@@ -1199,7 +1199,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider {
             }
             List<NetworkAclEntry> next = new ArrayList<>(acl.getEntries());
             next.removeIf(e -> e.getRuleNumber() == ruleNumber && e.isEgress() == egress);
-            NetworkAclEntry entry = naclEntry(ruleNumber, protocol, ruleAction, egress, cidrBlock);
+            NetworkAclEntry entry = naclEntry(ruleNumber, protocol, ruleAction, egress, canonicalizeIpv4Cidr(cidrBlock));
             entry.setPortRangeFrom(from);
             entry.setPortRangeTo(to);
             next.add(entry);
@@ -7892,6 +7892,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider {
      * same network now collide as duplicates instead of coexisting as two routes with undefined
      * ReplaceRoute/DeleteRoute behaviour — and it is also why DescribeRouteTables echoes back the
      * canonical form: the stored Route never holds anything else.
+     *
+     * <p>CreateNetworkAclEntry's CidrBlock carries the same sentence, so network ACL entries
+     * (create and replace) are canonicalized here too.
      *
      * <p>DestinationIpv6CidrBlock has no equivalent sentence in the CreateRoute/ReplaceRoute model
      * and is left untouched. DestinationPrefixListId is an opaque ID, not a CIDR, and is likewise
