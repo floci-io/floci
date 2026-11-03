@@ -5480,6 +5480,34 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         svc.setDesiredCount(activeInstances.size());
         svc.setRunningCount(running);
         services.put(key, svc);
+        // running counts only kept non-stale RUNNING tasks (stale ones are skipped above) and
+        // fresh launches, at most one per active instance: equality means every instance runs
+        // the current deployment. No instances is vacuously converged, as REPLICA at desiredCount 0.
+        emitDeploymentProgress(key, svc, currentDeploymentId, running == activeInstances.size(), region);
+    }
+
+    /**
+     * Emits SERVICE_DEPLOYMENT_IN_PROGRESS once per deployment while it has not converged, and
+     * SERVICE_DEPLOYMENT_COMPLETED once when it has. Shared by the REPLICA and DAEMON paths.
+     */
+    private void emitDeploymentProgress(String key, EcsServiceModel svc, String deploymentId,
+                                        boolean converged, String region) {
+        if (eventPublisher == null) {
+            return;
+        }
+        ServiceDeployment pendingFailure = latestServiceDeployment(svc.getServiceArn(), candidate ->
+                DEPLOYMENT_STATUS_ROLLBACK_IN_PROGRESS.equals(candidate.getStatus()));
+        if (converged && pendingFailure == null) {
+            if (!deploymentId.equals(svc.getLastCompletedDeploymentId())) {
+                svc.setLastCompletedDeploymentId(deploymentId);
+                services.put(key, svc);
+                eventPublisher.emitDeploymentStateChange(svc, "SERVICE_DEPLOYMENT_COMPLETED",
+                        "ECS deployment " + deploymentId + " completed.", region);
+            }
+        } else if (inProgressEmitted.add(deploymentId)) {
+            eventPublisher.emitDeploymentStateChange(svc, "SERVICE_DEPLOYMENT_IN_PROGRESS",
+                    "ECS deployment " + deploymentId + " in progress.", region);
+        }
     }
 
     private static int daemonTaskRank(String lastStatus) {
@@ -5679,23 +5707,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
 
         svc.setRunningCount((int) running);
 
-        if (eventPublisher != null) {
-            String deploymentId = currentDeploymentId;
-            boolean converged = current >= svc.getDesiredCount() && !hasProtectedStaleTask(svc);
-            ServiceDeployment pendingFailure = latestServiceDeployment(svc.getServiceArn(), candidate ->
-                    DEPLOYMENT_STATUS_ROLLBACK_IN_PROGRESS.equals(candidate.getStatus()));
-            if (converged && pendingFailure == null) {
-                if (!deploymentId.equals(svc.getLastCompletedDeploymentId())) {
-                    svc.setLastCompletedDeploymentId(deploymentId);
-                    services.put(key, svc);
-                    eventPublisher.emitDeploymentStateChange(svc, "SERVICE_DEPLOYMENT_COMPLETED",
-                            "ECS deployment " + deploymentId + " completed.", region);
-                }
-            } else if (inProgressEmitted.add(deploymentId)) {
-                eventPublisher.emitDeploymentStateChange(svc, "SERVICE_DEPLOYMENT_IN_PROGRESS",
-                        "ECS deployment " + deploymentId + " in progress.", region);
-            }
-        }
+        emitDeploymentProgress(key, svc, currentDeploymentId,
+                current >= svc.getDesiredCount() && !hasProtectedStaleTask(svc), region);
 
         if (current < svc.getDesiredCount()) {
             if (!leftoverContainersCleared()) {

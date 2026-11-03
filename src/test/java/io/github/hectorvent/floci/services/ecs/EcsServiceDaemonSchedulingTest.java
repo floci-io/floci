@@ -31,8 +31,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.contains;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /** DAEMON scheduling: one task per ACTIVE container instance, nothing else. */
@@ -268,6 +273,57 @@ class EcsServiceDaemonSchedulingTest {
     }
 
     @Test
+    void daemonRolloutEmitsInProgressThenCompletedOnce() {
+        EcsEventPublisher publisher = mock(EcsEventPublisher.class);
+        EcsService service = newDockerModeServiceWhoseStopsFail(publisher);
+        service.createCluster("daemon-events", REGION);
+        service.registerContainerInstance("daemon-events", null, List.of(), REGION);
+        registerTaskDef(service);
+        service.createService("daemon-events", "daemon-svc", "daemon-fam", 1, LaunchType.EC2,
+                List.of(), null, null, "DAEMON", null, null, REGION);
+        service.reconcileServices();
+        EcsTask old = runningTasks(service).getFirst();
+
+        registerTaskDef(service);
+        service.updateService("daemon-events", "daemon-svc", "daemon-fam:2", null, null, REGION);
+        String deploymentId = service.describeServices("daemon-events", List.of("daemon-svc"), REGION)
+                .getFirst().getDeploymentId();
+        service.reconcileServices();
+
+        // The stale task is stuck STOPPING, so the instance has no current daemon yet.
+        assertEquals("STOPPING", old.getLastStatus());
+        verify(publisher, times(1)).emitDeploymentStateChange(any(), eq("SERVICE_DEPLOYMENT_IN_PROGRESS"),
+                contains(deploymentId), eq(REGION));
+        verify(publisher, never()).emitDeploymentStateChange(any(), eq("SERVICE_DEPLOYMENT_COMPLETED"),
+                contains(deploymentId), eq(REGION));
+
+        old.setLastStatus("STOPPED");
+        service.reconcileServices();
+        service.reconcileServices();
+        verify(publisher, times(1)).emitDeploymentStateChange(any(), eq("SERVICE_DEPLOYMENT_COMPLETED"),
+                contains(deploymentId), eq(REGION));
+        verify(publisher, times(1)).emitDeploymentStateChange(any(), eq("SERVICE_DEPLOYMENT_IN_PROGRESS"),
+                contains(deploymentId), eq(REGION));
+    }
+
+    @Test
+    void daemonWithNoInstancesCompletesVacuously() {
+        EcsEventPublisher publisher = mock(EcsEventPublisher.class);
+        EcsService service = newMockModeService(publisher);
+        service.createCluster("daemon-empty", REGION);
+        registerTaskDef(service);
+        service.createService("daemon-empty", "daemon-svc", "daemon-fam", 1, LaunchType.EC2,
+                List.of(), null, null, "DAEMON", null, null, REGION);
+        service.reconcileServices();
+        service.reconcileServices();
+
+        verify(publisher, times(1)).emitDeploymentStateChange(any(), eq("SERVICE_DEPLOYMENT_COMPLETED"),
+                any(), eq(REGION));
+        verify(publisher, never()).emitDeploymentStateChange(any(), eq("SERVICE_DEPLOYMENT_IN_PROGRESS"),
+                any(), eq(REGION));
+    }
+
+    @Test
     void daemonIsRejectedForFargateAndForNonEcsDeploymentControllers() {
         EcsService service = newMockModeService();
         service.createCluster("daemon-reject", REGION);
@@ -325,6 +381,10 @@ class EcsServiceDaemonSchedulingTest {
     }
 
     private static EcsService newDockerModeServiceWhoseStopsFail() {
+        return newDockerModeServiceWhoseStopsFail(null);
+    }
+
+    private static EcsService newDockerModeServiceWhoseStopsFail(EcsEventPublisher publisher) {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().ecs().mock()).thenReturn(false);
         when(config.effectiveBaseUrl()).thenReturn("http://localhost:4566");
@@ -335,12 +395,16 @@ class EcsServiceDaemonSchedulingTest {
         when(containerManager.stopTaskAndCollectExitCodes(any()))
                 .thenThrow(new RuntimeException("docker unavailable"));
         EcsService service = new EcsService(new RegionResolver(REGION, "000000000000"), containerManager,
-                config, mock(EcsLoadBalancerRegistrar.class), new InMemoryStorageFactory(), null);
+                config, mock(EcsLoadBalancerRegistrar.class), new InMemoryStorageFactory(), publisher);
         service.initializeStorage();
         return service;
     }
 
     private static EcsService newMockModeService() {
+        return newMockModeService(null);
+    }
+
+    private static EcsService newMockModeService(EcsEventPublisher publisher) {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().ecs().mock()).thenReturn(true);
         when(config.effectiveBaseUrl()).thenReturn("http://localhost:4566");
@@ -350,7 +414,7 @@ class EcsServiceDaemonSchedulingTest {
                 config,
                 mock(EcsLoadBalancerRegistrar.class),
                 new InMemoryStorageFactory(),
-                null);
+                publisher);
         service.initializeStorage();
         return service;
     }
