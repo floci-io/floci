@@ -99,6 +99,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -6677,6 +6678,141 @@ class Ec2ServiceTest {
         service.revokeSecurityGroupIngress("us-east-1", groupId, List.of(cidrPermission("6", 22, 22)));
         assertTrue(service.describeSecurityGroups("us-east-1", List.of(groupId), List.of(), Map.of())
                 .getFirst().getIpPermissions().isEmpty(), "protocol 6 is tcp");
+    }
+
+    // AWS canonicalizes rule CIDRs on input (Ipv6Range.CidrIpv6 / IpRange.CidrIp: "100.68.0.18/18"
+    // becomes "100.68.0.0/18"), so both describe APIs echo the canonical form, and a second
+    // spelling of a block the group already allows is InvalidPermission.Duplicate.
+
+    @Test
+    void ingressRuleCidrsAreCanonicalInBothDescribeApis() {
+        Ec2Service service = sgService();
+        String groupId = service.createSecurityGroup("us-east-1", "web", "web", null).getGroupId();
+        IpPermission perm = ipv4Permission("100.68.0.18/18");
+        perm.getIpRanges().add(ipRange("10.0.0.0/8"));
+        Ipv6Range v6 = new Ipv6Range();
+        v6.setCidrIpv6("2001:db8::1/32");
+        perm.getIpv6Ranges().add(v6);
+        service.authorizeSecurityGroupIngress("us-east-1", groupId, List.of(perm));
+
+        IpPermission stored = describeGroup(service, groupId).getIpPermissions().getFirst();
+        assertEquals(List.of("100.68.0.0/18", "10.0.0.0/8"),
+                stored.getIpRanges().stream().map(IpRange::getCidrIp).toList());
+        assertEquals(List.of("2001:db8::/32"),
+                stored.getIpv6Ranges().stream().map(Ipv6Range::getCidrIpv6).toList());
+        List<SecurityGroupRule> rules = service.describeSecurityGroupRules("us-east-1", List.of(groupId), List.of())
+                .stream().filter(r -> !r.isEgress()).toList();
+        assertEquals(Set.of("100.68.0.0/18", "10.0.0.0/8"), rules.stream().map(SecurityGroupRule::getCidrIpv4)
+                .filter(Objects::nonNull).collect(Collectors.toSet()));
+        assertEquals(List.of("2001:db8::/32"), rules.stream().map(SecurityGroupRule::getCidrIpv6)
+                .filter(Objects::nonNull).toList());
+    }
+
+    @Test
+    void egressRuleCidrsAreCanonicalInBothDescribeApis() {
+        Ec2Service service = sgService();
+        String groupId = service.createSecurityGroup("us-east-1", "web", "web", null).getGroupId();
+        IpPermission perm = ipv6Permission("2001:db8:0:0:1::5/64");
+        perm.getIpRanges().add(ipRange("192.168.7.9/24"));
+        service.authorizeSecurityGroupEgress("us-east-1", groupId, List.of(perm));
+
+        List<IpPermission> egress = describeGroup(service, groupId).getIpPermissionsEgress();
+        assertTrue(egress.stream().flatMap(p -> p.getIpRanges().stream())
+                .anyMatch(r -> "192.168.7.0/24".equals(r.getCidrIp())));
+        assertTrue(egress.stream().flatMap(p -> p.getIpv6Ranges().stream())
+                .anyMatch(r -> "2001:db8::/64".equals(r.getCidrIpv6())));
+        List<SecurityGroupRule> rules = service.describeSecurityGroupRules("us-east-1", List.of(groupId), List.of())
+                .stream().filter(SecurityGroupRule::isEgress).toList();
+        assertEquals(1, rules.stream().filter(r -> "192.168.7.0/24".equals(r.getCidrIpv4())).count());
+        assertEquals(1, rules.stream().filter(r -> "2001:db8::/64".equals(r.getCidrIpv6())).count());
+    }
+
+    @Test
+    void aNonCanonicalSpellingOfAnExistingRuleIsADuplicateAndWritesNothing() {
+        Ec2Service service = sgService();
+        String groupId = service.createSecurityGroup("us-east-1", "web", "web", null).getGroupId();
+        service.authorizeSecurityGroupIngress("us-east-1", groupId, List.of(ipv4Permission("10.0.0.0/16")));
+
+        // The new range comes first, so a check made inside the write loop would already have
+        // persisted it by the time the duplicate is reached.
+        IpPermission request = ipv4Permission("10.1.0.0/16");
+        request.getIpRanges().add(ipRange("10.0.5.5/16"));
+        AwsException e = assertThrows(AwsException.class,
+                () -> service.authorizeSecurityGroupIngress("us-east-1", groupId, List.of(request)));
+        assertEquals("InvalidPermission.Duplicate", e.getErrorCode());
+        assertEquals(400, e.getHttpStatus());
+        assertTrue(e.getMessage().contains("10.0.0.0/16"), e.getMessage());
+
+        assertEquals(List.of("10.0.0.0/16"), ingressCidrs(service, groupId));
+        assertEquals(1, ingressRuleIds(service, groupId).size());
+    }
+
+    @Test
+    void aNonCanonicalIpv6SpellingOfAnExistingEgressRuleIsADuplicate() {
+        Ec2Service service = sgService();
+        String groupId = service.createSecurityGroup("us-east-1", "web", "web", null).getGroupId();
+        service.authorizeSecurityGroupEgress("us-east-1", groupId, List.of(ipv6Permission("2001:db8:1::/64")));
+
+        AwsException e = assertThrows(AwsException.class, () -> service.authorizeSecurityGroupEgress(
+                "us-east-1", groupId, List.of(ipv6Permission("2001:db8:1::7/64"))));
+        assertEquals("InvalidPermission.Duplicate", e.getErrorCode());
+    }
+
+    @Test
+    void twoSpellingsOfOneBlockInOneRequestAreADuplicateAndWriteNothing() {
+        Ec2Service service = sgService();
+        String groupId = service.createSecurityGroup("us-east-1", "web", "web", null).getGroupId();
+
+        AwsException e = assertThrows(AwsException.class, () -> service.authorizeSecurityGroupIngress(
+                "us-east-1", groupId, List.of(ipv4Permission("10.2.0.0/16"), ipv4Permission("10.2.0.1/16"))));
+        assertEquals("InvalidPermission.Duplicate", e.getErrorCode());
+        assertEquals(List.of(), ingressCidrs(service, groupId));
+        assertEquals(List.of(), ingressRuleIds(service, groupId));
+    }
+
+    @Test
+    void revokeByANonCanonicalSpellingRemovesTheRule() {
+        Ec2Service service = sgService();
+        String groupId = service.createSecurityGroup("us-east-1", "web", "web", null).getGroupId();
+        service.authorizeSecurityGroupIngress("us-east-1", groupId,
+                List.of(ipv4Permission("10.0.0.0/16"), ipv4Permission("10.9.0.0/16")));
+        service.authorizeSecurityGroupEgress("us-east-1", groupId, List.of(ipv6Permission("2001:db8:1::/64")));
+
+        service.revokeSecurityGroupIngress("us-east-1", groupId, List.of(ipv4Permission("10.0.255.255/16")));
+        service.revokeSecurityGroupEgress("us-east-1", groupId, List.of(ipv6Permission("2001:db8:1::ff/64")));
+
+        assertEquals(List.of("10.9.0.0/16"), ingressCidrs(service, groupId));
+        assertTrue(describeGroup(service, groupId).getIpPermissionsEgress().stream()
+                .flatMap(p -> p.getIpv6Ranges().stream()).noneMatch(r -> "2001:db8:1::/64".equals(r.getCidrIpv6())));
+    }
+
+    @Test
+    void aMalformedCidrIsStoredAsSent() {
+        Ec2Service service = sgService();
+        String groupId = service.createSecurityGroup("us-east-1", "web", "web", null).getGroupId();
+        service.authorizeSecurityGroupIngress("us-east-1", groupId, List.of(ipv4Permission("not-a-cidr")));
+        assertEquals(List.of("not-a-cidr"), ingressCidrs(service, groupId));
+    }
+
+    private static SecurityGroup describeGroup(Ec2Service service, String groupId) {
+        return service.describeSecurityGroups("us-east-1", List.of(groupId), List.of(), Map.of()).getFirst();
+    }
+
+    private static List<String> ingressCidrs(Ec2Service service, String groupId) {
+        return describeGroup(service, groupId).getIpPermissions().stream()
+                .flatMap(p -> p.getIpRanges().stream()).map(IpRange::getCidrIp).toList();
+    }
+
+    private static IpPermission ipv4Permission(String cidr) {
+        IpPermission perm = basePermission();
+        perm.getIpRanges().add(ipRange(cidr));
+        return perm;
+    }
+
+    private static IpRange ipRange(String cidr) {
+        IpRange range = new IpRange();
+        range.setCidrIp(cidr);
+        return range;
     }
 
     /** Ingress only: createSecurityGroup seeds a default allow-all egress rule. */

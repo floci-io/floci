@@ -311,6 +311,16 @@ class CloudFormationSecurityGroupRulesIntegrationTest {
             .formParam("StackName", stackName)
             .formParam("TemplateBody", template)
         .when().post("/").then().statusCode(200);
+        // A failed update rolls back and leaves the group looking right, so the counts the
+        // callers assert would pass either way; the stack status is what tells them apart.
+        given()
+            .contentType("application/x-www-form-urlencoded")
+            .header("Authorization", CFN_AUTH)
+            .formParam("Action", "DescribeStacks")
+            .formParam("StackName", stackName)
+        .when().post("/").then()
+            .statusCode(200)
+            .body(containsString("<StackStatus>UPDATE_COMPLETE</StackStatus>"));
     }
 
     private static String output(String stackName, String key) {

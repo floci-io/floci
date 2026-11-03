@@ -2,6 +2,7 @@ package io.github.hectorvent.floci.services.cloudformation.provisioners;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import io.github.hectorvent.floci.core.common.AwsException;
+import io.github.hectorvent.floci.core.common.CidrCanonicalizer;
 import io.github.hectorvent.floci.services.cloudformation.CloudFormationTemplateEngine;
 import io.github.hectorvent.floci.services.cloudformation.model.StackResource;
 import io.github.hectorvent.floci.services.ec2.Ec2Service;
@@ -199,14 +200,24 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
      * it holds define no {@code equals}, so compare a canonical rendering instead. Descriptions
      * are left out: AWS treats a rule differing only by description as the same rule.
      */
+    /**
+     * EC2 stores rule CIDRs canonicalised, so a template's "10.0.0.5/8" has to key the same as the
+     * stored "10.0.0.0/8" or every update re-authorizes it into InvalidPermission.Duplicate.
+     */
+    private static String canonicalCidr(String cidr) {
+        return CidrCanonicalizer.canonicalize(cidr).orElse(cidr);
+    }
+
     private static String permissionKey(IpPermission p, UnaryOperator<String> peerGroupId) {
         return String.join("|",
                 String.valueOf(p.getIpProtocol()),
                 String.valueOf(p.getFromPort()),
                 String.valueOf(p.getToPort()),
-                p.getIpRanges().stream().map(IpRange::getCidrIp).filter(Objects::nonNull).sorted()
+                p.getIpRanges().stream().map(IpRange::getCidrIp).filter(Objects::nonNull)
+                        .map(Ec2SecurityGroupCfnProvisioner::canonicalCidr).sorted()
                         .collect(Collectors.joining(",")),
-                p.getIpv6Ranges().stream().map(Ipv6Range::getCidrIpv6).filter(Objects::nonNull).sorted()
+                p.getIpv6Ranges().stream().map(Ipv6Range::getCidrIpv6).filter(Objects::nonNull)
+                        .map(Ec2SecurityGroupCfnProvisioner::canonicalCidr).sorted()
                         .collect(Collectors.joining(",")),
                 p.getUserIdGroupPairs().stream()
                         .map(g -> peerIdentity(g, peerGroupId))
