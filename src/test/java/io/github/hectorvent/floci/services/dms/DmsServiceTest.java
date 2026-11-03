@@ -70,6 +70,8 @@ class DmsServiceTest {
         });
         RegionResolver regionResolver = mock(RegionResolver.class);
         when(regionResolver.getAccountId()).thenReturn(ACCOUNT_ID);
+        when(regionResolver.buildArn(eq("dms"), anyString(), anyString())).thenAnswer(invocation ->
+                "arn:aws:dms:" + invocation.getArgument(1) + ":" + ACCOUNT_ID + ":" + invocation.getArgument(2));
         service = new DmsService(storageFactory, ec2Service, regionResolver);
     }
 
@@ -605,6 +607,82 @@ class DmsServiceTest {
         AwsException wrongType = assertThrows(AwsException.class,
                 () -> service.createReplicationSubnetGroup(request, REGION));
         assertEquals("SerializationException", wrongType.getErrorCode());
+    }
+
+    @Test
+    void replicationConfigRunsBetweenStartAndStopAndCannotBeDeletedWhileRunning() {
+        String config = createReplicationConfig("rc-unit");
+        ObjectNode byArn = mapper.createObjectNode().put("ReplicationConfigArn", config);
+
+        assertEquals("created", replicationStatus(config));
+        service.startReplication(byArn.deepCopy().put("StartReplicationType", "resume-processing"), REGION);
+        assertEquals("running", replicationStatus(config));
+
+        AwsException running = assertThrows(AwsException.class,
+                () -> service.deleteReplicationConfig(byArn, REGION));
+        assertEquals("InvalidResourceStateFault", running.getErrorCode());
+        assertEquals("running", replicationStatus(config));
+
+        service.stopReplication(byArn, REGION);
+        assertEquals("stopped", replicationStatus(config));
+        AwsException notRunning = assertThrows(AwsException.class,
+                () -> service.stopReplication(byArn, REGION));
+        assertEquals("InvalidResourceStateFault", notRunning.getErrorCode());
+
+        service.deleteReplicationConfig(byArn, REGION);
+        AwsException gone = assertThrows(AwsException.class,
+                () -> service.describeReplications(configFilter(config), REGION));
+        assertEquals("ResourceNotFoundFault", gone.getErrorCode());
+    }
+
+    @Test
+    void replicationConfigArnIsTaggable() {
+        String config = createReplicationConfig("rc-tags");
+        ObjectNode add = mapper.createObjectNode().put("ResourceArn", config);
+        tagList(add.putArray("Tags"), "team", "data");
+        service.addTagsToResource(add, REGION);
+
+        ObjectNode list = mapper.createObjectNode().put("ResourceArn", config);
+        assertEquals(Map.of("team", "data"), service.listTagsForResource(list, REGION).stream()
+                .collect(Collectors.toMap(ResourceTag::key, ResourceTag::value)));
+    }
+
+    private String createReplicationConfig(String identifier) {
+        String source = endpoint(identifier + "-src", "source");
+        String target = endpoint(identifier + "-tgt", "target");
+        ObjectNode request = mapper.createObjectNode()
+                .put("ReplicationConfigIdentifier", identifier)
+                .put("SourceEndpointArn", source)
+                .put("TargetEndpointArn", target)
+                .put("ReplicationType", "full-load")
+                .put("TableMappings", "{\"rules\":[]}");
+        request.putObject("ComputeConfig").put("ReplicationSubnetGroupId", "default");
+        String arn = service.createReplicationConfig(request, REGION).getAttributes()
+                .path("ReplicationConfigArn").asText();
+        assertTrue(arn.startsWith("arn:aws:dms:" + REGION + ":" + ACCOUNT_ID + ":replication-config:"), arn);
+        return arn;
+    }
+
+    private String endpoint(String identifier, String type) {
+        ObjectNode request = mapper.createObjectNode()
+                .put("EndpointIdentifier", identifier)
+                .put("EndpointType", type)
+                .put("EngineName", "mysql");
+        return service.createEndpoint(request, REGION).getAttributes().path("EndpointArn").asText();
+    }
+
+    private String replicationStatus(String config) {
+        PaginatedResult<DmsResource> page = service.describeReplications(configFilter(config), REGION);
+        assertEquals(1, page.items().size());
+        return page.items().getFirst().getAttributes().path("Replication").path("Status").asText();
+    }
+
+    private ObjectNode configFilter(String config) {
+        ObjectNode request = mapper.createObjectNode();
+        ObjectNode filter = request.putArray("Filters").addObject();
+        filter.put("Name", "replication-config-arn");
+        filter.putArray("Values").add(config);
+        return request;
     }
 
     private Map<String, String> tagsOf(String identifier) {

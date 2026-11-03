@@ -496,6 +496,152 @@ class DmsLifecycleIntegrationTest {
         delete("DeleteEndpoint", "EndpointArn", source);
     }
 
+    /**
+     * The order the Terraform provider drives {@code aws_dms_replication_config} in with
+     * {@code start_replication = true}: create, read the replication, start with
+     * {@code resume-processing} (its choice for any status but {@code ready}), wait for
+     * {@code running}; on destroy stop, wait for {@code stopped}, delete, wait for the replication
+     * describe to fault {@code ResourceNotFoundFault}.
+     */
+    @Test
+    void replicationConfigLifecycleAcrossStartAndStop() {
+        String source = createEndpoint("lc-rc-src", "source", "");
+        String target = createEndpoint("lc-rc-tgt", "target", "");
+
+        String config = dms("CreateReplicationConfig")
+                .body("{\"ReplicationConfigIdentifier\":\"lc-rc\",\"SourceEndpointArn\":\"" + source + "\","
+                        + "\"TargetEndpointArn\":\"" + target + "\",\"ReplicationType\":\"cdc\","
+                        + "\"ComputeConfig\":{\"ReplicationSubnetGroupId\":\"default\",\"MaxCapacityUnits\":4},"
+                        + "\"TableMappings\":" + jsonString(mappings("%"))
+                        + ",\"Tags\":[{\"Key\":\"k\",\"Value\":\"v\"}]}")
+        .when().post("/")
+        .then()
+                .statusCode(200)
+                .body("ReplicationConfig.ReplicationConfigArn",
+                        matchesPattern("arn:aws:dms:us-east-1:" + ACCOUNT_ID + ":replication-config:[A-Z2-7]{26}"))
+                .extract().path("ReplicationConfig.ReplicationConfigArn");
+
+        describe("DescribeReplicationConfigs", "replication-config-arn", config)
+                .body("ReplicationConfigs", hasSize(1))
+                .body("ReplicationConfigs[0].ReplicationConfigIdentifier", equalTo("lc-rc"))
+                .body("ReplicationConfigs[0].SourceEndpointArn", equalTo(source))
+                .body("ReplicationConfigs[0].TargetEndpointArn", equalTo(target))
+                .body("ReplicationConfigs[0].ReplicationType", equalTo("cdc"))
+                .body("ReplicationConfigs[0].ComputeConfig.MaxCapacityUnits", equalTo(4))
+                .body("ReplicationConfigs[0].TableMappings", equalTo(mappings("%")))
+                .body("ReplicationConfigs[0].ReplicationConfigCreateTime", notNullValue())
+                .body("ReplicationConfigs[0]", not(hasKey("Replication")))
+                .body("ReplicationConfigs[0]", not(hasKey("Status")));
+        describe("DescribeReplications", "replication-config-arn", config)
+                .body("Replications", hasSize(1))
+                .body("Replications[0].ReplicationConfigArn", equalTo(config))
+                .body("Replications[0].ReplicationConfigIdentifier", equalTo("lc-rc"))
+                .body("Replications[0].Status", equalTo("created"));
+
+        dms("ListTagsForResource")
+                .body("{\"ResourceArn\":\"" + config + "\"}")
+        .when().post("/")
+        .then()
+                .statusCode(200)
+                .body("TagList[0].Key", equalTo("k"));
+
+        dms("ModifyReplicationConfig")
+                .body("{\"ReplicationConfigArn\":\"" + config + "\",\"ReplicationType\":\"full-load-and-cdc\","
+                        + "\"TableMappings\":" + jsonString(mappings("app")) + "}")
+        .when().post("/")
+        .then().statusCode(200);
+        describe("DescribeReplicationConfigs", "replication-config-id", "lc-rc")
+                .body("ReplicationConfigs[0].ReplicationType", equalTo("full-load-and-cdc"))
+                .body("ReplicationConfigs[0].TableMappings", equalTo(mappings("app")));
+
+        dms("StartReplication")
+                .body("{\"ReplicationConfigArn\":\"" + config + "\",\"StartReplicationType\":\"resume-processing\"}")
+        .when().post("/")
+        .then().statusCode(200);
+        describe("DescribeReplications", "replication-config-arn", config)
+                .body("Replications[0].Status", equalTo("running"))
+                .body("Replications[0].ProvisionData.ProvisionState", equalTo("provisioned"));
+
+        for (String action : new String[] {"DeleteReplicationConfig", "ModifyReplicationConfig"}) {
+            dms(action)
+                    .body("{\"ReplicationConfigArn\":\"" + config + "\"}")
+            .when().post("/")
+            .then()
+                    .statusCode(400)
+                    .body("__type", equalTo("InvalidResourceStateFault"));
+        }
+        dms("DeleteEndpoint")
+                .body("{\"EndpointArn\":\"" + source + "\"}")
+        .when().post("/")
+        .then()
+                .statusCode(400)
+                .body("__type", equalTo("InvalidResourceStateFault"));
+
+        dms("StopReplication")
+                .body("{\"ReplicationConfigArn\":\"" + config + "\"}")
+        .when().post("/")
+        .then().statusCode(200);
+        describe("DescribeReplications", "replication-config-arn", config)
+                .body("Replications[0].Status", equalTo("stopped"));
+        dms("StopReplication")
+                .body("{\"ReplicationConfigArn\":\"" + config + "\"}")
+        .when().post("/")
+        .then()
+                .statusCode(400)
+                .body("__type", equalTo("InvalidResourceStateFault"));
+
+        dms("DeleteReplicationConfig")
+                .body("{\"ReplicationConfigArn\":\"" + config + "\"}")
+        .when().post("/")
+        .then()
+                .statusCode(200)
+                .body("ReplicationConfig.ReplicationConfigArn", equalTo(config));
+        for (String action : new String[] {"DescribeReplications", "DescribeReplicationConfigs"}) {
+            dms(action)
+                    .body("{\"Filters\":[{\"Name\":\"replication-config-arn\",\"Values\":[\"" + config + "\"]}]}")
+            .when().post("/")
+            .then()
+                    .statusCode(400)
+                    .body("__type", equalTo("ResourceNotFoundFault"));
+        }
+
+        delete("DeleteEndpoint", "EndpointArn", source);
+        delete("DeleteEndpoint", "EndpointArn", target);
+    }
+
+    @Test
+    void replicationConfigRejectsDuplicatesAndUnknownEndpoints() {
+        String source = createEndpoint("lc-rc2-src", "source", "");
+        String target = createEndpoint("lc-rc2-tgt", "target", "");
+        String body = "{\"ReplicationConfigIdentifier\":\"lc-rc2\",\"SourceEndpointArn\":\"SOURCE_ARN\","
+                + "\"TargetEndpointArn\":\"" + target + "\",\"ReplicationType\":\"full-load\","
+                + "\"ComputeConfig\":{\"ReplicationSubnetGroupId\":\"default\"},"
+                + "\"TableMappings\":" + jsonString(mappings("%")) + "}";
+
+        dms("CreateReplicationConfig")
+                .body(body.replace("SOURCE_ARN", source.replaceAll("[A-Z2-7]{26}$", "AAAAAAAAAAAAAAAAAAAAAAAAAA")))
+        .when().post("/")
+        .then()
+                .statusCode(400)
+                .body("__type", equalTo("ResourceNotFoundFault"));
+        String config = dms("CreateReplicationConfig")
+                .body(body.replace("SOURCE_ARN", source))
+        .when().post("/")
+        .then()
+                .statusCode(200)
+                .extract().path("ReplicationConfig.ReplicationConfigArn");
+        dms("CreateReplicationConfig")
+                .body(body.replace("SOURCE_ARN", source))
+        .when().post("/")
+        .then()
+                .statusCode(400)
+                .body("__type", equalTo("ResourceAlreadyExistsFault"));
+
+        delete("DeleteReplicationConfig", "ReplicationConfigArn", config);
+        delete("DeleteEndpoint", "EndpointArn", source);
+        delete("DeleteEndpoint", "EndpointArn", target);
+    }
+
     private static String mappings(String schema) {
         return "{\"rules\":[{\"rule-type\":\"selection\",\"rule-id\":\"1\",\"rule-name\":\"1\","
                 + "\"object-locator\":{\"schema-name\":\"" + schema + "\",\"table-name\":\"%\"},"

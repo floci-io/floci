@@ -367,7 +367,7 @@ class DmsIntegrationTest {
 
     @Test
     void unsupportedDmsActionReportsUnknownOperation() {
-        dms("CreateReplicationConfig")
+        dms("TestConnection")
                 .body("{}")
         .when()
                 .post("/")

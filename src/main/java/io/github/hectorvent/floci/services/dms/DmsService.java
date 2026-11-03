@@ -36,6 +36,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 @ApplicationScoped
 public class DmsService implements Resettable {
@@ -93,6 +94,7 @@ public class DmsService implements Resettable {
     private final Kind endpoints;
     private final Kind instances;
     private final Kind tasks;
+    private final Kind configs;
     private final Ec2Service ec2Service;
     private final RegionResolver regionResolver;
 
@@ -122,6 +124,11 @@ public class DmsService implements Resettable {
                         "migration-type", List.of("MigrationType"),
                         "endpoint-arn", List.of("SourceEndpointArn", "TargetEndpointArn"),
                         "replication-instance-arn", List.of("ReplicationInstanceArn")));
+        this.configs = new Kind("Replication config",
+                storageFactory.create("dms", "dms-replication-configs.json", type),
+                "replication-config", "ReplicationConfigIdentifier", "ReplicationConfigArn", 255, false,
+                Map.of("replication-config-arn", List.of("ReplicationConfigArn"),
+                        "replication-config-id", List.of("ReplicationConfigIdentifier")));
         this.ec2Service = ec2Service;
         this.regionResolver = regionResolver;
     }
@@ -166,11 +173,13 @@ public class DmsService implements Resettable {
     public synchronized DmsResource deleteEndpoint(JsonNode request, String region) {
         Found found = requireByArn(endpoints, request, endpoints.arnMember(), region);
         String arn = arnOf(endpoints, found.resource());
-        boolean inUse = regionScan(tasks, region).stream()
+        boolean inUse = Stream.concat(regionScan(tasks, region).stream(),
+                        regionScan(configs, region).stream())
                 .anyMatch(task -> arn.equals(member(task, "SourceEndpointArn"))
                         || arn.equals(member(task, "TargetEndpointArn")));
         if (inUse) {
-            throw invalidState("Endpoint " + arn + " is in use by a replication task and cannot be deleted.");
+            throw invalidState("Endpoint " + arn
+                    + " is in use by a replication task or replication config and cannot be deleted.");
         }
         DmsResource removed = remove(found);
         removed.getAttributes().put("Status", "deleting");
@@ -323,7 +332,7 @@ public class DmsService implements Resettable {
 
     public synchronized DmsResource modifyReplicationTask(JsonNode request, String region) {
         Found found = requireByArn(tasks, request, tasks.arnMember(), region);
-        requireNotRunning(found, "modified");
+        requireNotRunning(found, member(found.resource(), "Status"), "modified");
         ObjectNode attributes = found.resource().getAttributes().deepCopy();
         rename(tasks, region, found, attributes, request);
         applyTaskMembers(attributes, request);
@@ -332,7 +341,7 @@ public class DmsService implements Resettable {
 
     public synchronized DmsResource deleteReplicationTask(JsonNode request, String region) {
         Found found = requireByArn(tasks, request, tasks.arnMember(), region);
-        requireNotRunning(found, "deleted");
+        requireNotRunning(found, member(found.resource(), "Status"), "deleted");
         DmsResource removed = remove(found);
         removed.getAttributes().put("Status", "deleting");
         return removed;
@@ -348,7 +357,7 @@ public class DmsService implements Resettable {
         if (startType == null || !START_TYPES.contains(startType)) {
             throw invalidParameter("StartReplicationTaskType must be one of " + START_TYPES + ".");
         }
-        requireNotRunning(found, "started");
+        requireNotRunning(found, member(found.resource(), "Status"), "started");
         ObjectNode attributes = found.resource().getAttributes().deepCopy();
         attributes.put("Status", TASK_RUNNING);
         attributes.put("ReplicationTaskStartDate", now());
@@ -364,6 +373,137 @@ public class DmsService implements Resettable {
         ObjectNode attributes = found.resource().getAttributes().deepCopy();
         attributes.put("Status", "stopped");
         return save(found, attributes);
+    }
+
+    // ---------------------------------------------------------------- replication configs (DMS Serverless)
+
+    /**
+     * The config is stored in its {@code ReplicationConfig} wire shape plus a {@code Replication}
+     * member holding the state of the replication DMS pairs with it, which the handler strips from
+     * the config view and renders as the {@code Replication} DescribeReplications returns. A new
+     * replication is {@code created}, which the Terraform provider's stop step treats as nothing to
+     * stop and its start step starts with {@code resume-processing}.
+     */
+    public synchronized DmsResource createReplicationConfig(JsonNode request, String region) {
+        String identifier = requireResourceIdentifier(configs, request);
+        ObjectNode attributes = JsonNodeFactory.instance.objectNode();
+        attributes.put("SourceEndpointArn", requireEndpointOfType(request, "SourceEndpointArn", "SOURCE", region));
+        attributes.put("TargetEndpointArn", requireEndpointOfType(request, "TargetEndpointArn", "TARGET", region));
+        for (String required : List.of("ReplicationType", "TableMappings")) {
+            if (text(request, required) == null) {
+                throw invalidParameter("The parameter " + required + " must be provided.");
+            }
+        }
+        JsonNode compute = request == null ? null : request.get("ComputeConfig");
+        if (compute == null || compute.isNull()) {
+            throw invalidParameter("The parameter ComputeConfig must be provided.");
+        }
+        double now = now();
+        attributes.put("ReplicationConfigCreateTime", now);
+        attributes.put("ReplicationConfigUpdateTime", now);
+        applyConfigMembers(attributes, request, region);
+        attributes.putObject("Replication").put("Status", "created").put("ReplicationCreateTime", now);
+        return create(configs, region, identifier, attributes, request);
+    }
+
+    public PaginatedResult<DmsResource> describeReplicationConfigs(JsonNode request, String region) {
+        return describe(configs, request, region);
+    }
+
+    /** One replication per config, so this is the config describe rendered as replications. */
+    public PaginatedResult<DmsResource> describeReplications(JsonNode request, String region) {
+        return describe(configs, request, region);
+    }
+
+    public synchronized DmsResource modifyReplicationConfig(JsonNode request, String region) {
+        Found found = requireByArn(configs, request, configs.arnMember(), region);
+        requireNotRunning(found, replicationStatus(found), "modified");
+        ObjectNode attributes = found.resource().getAttributes().deepCopy();
+        rename(configs, region, found, attributes, request);
+        if (text(request, "SourceEndpointArn") != null) {
+            attributes.put("SourceEndpointArn", requireEndpointOfType(request, "SourceEndpointArn", "SOURCE", region));
+        }
+        if (text(request, "TargetEndpointArn") != null) {
+            attributes.put("TargetEndpointArn", requireEndpointOfType(request, "TargetEndpointArn", "TARGET", region));
+        }
+        applyConfigMembers(attributes, request, region);
+        attributes.put("ReplicationConfigUpdateTime", now());
+        return save(found, attributes);
+    }
+
+    public synchronized DmsResource deleteReplicationConfig(JsonNode request, String region) {
+        Found found = requireByArn(configs, request, configs.arnMember(), region);
+        requireNotRunning(found, replicationStatus(found), "deleted");
+        return remove(found);
+    }
+
+    /** Straight to {@code running}, as tasks do: there is no capacity to provision. */
+    public synchronized DmsResource startReplication(JsonNode request, String region) {
+        Found found = requireByArn(configs, request, configs.arnMember(), region);
+        String startType = text(request, "StartReplicationType");
+        if (startType == null || startType.isBlank()) {
+            throw invalidParameter("The parameter StartReplicationType must be provided.");
+        }
+        requireNotRunning(found, replicationStatus(found), "started");
+        ObjectNode attributes = found.resource().getAttributes().deepCopy();
+        ObjectNode replication = (ObjectNode) attributes.get("Replication");
+        replication.put("Status", TASK_RUNNING);
+        replication.put("StartReplicationType", startType);
+        replication.put("ReplicationUpdateTime", now());
+        replication.remove("StopReason");
+        return save(found, attributes);
+    }
+
+    public synchronized DmsResource stopReplication(JsonNode request, String region) {
+        Found found = requireByArn(configs, request, configs.arnMember(), region);
+        if (!TASK_RUNNING.equals(replicationStatus(found))) {
+            throw invalidState("Replication " + arnOf(configs, found.resource()) + " is currently not running.");
+        }
+        ObjectNode attributes = found.resource().getAttributes().deepCopy();
+        ObjectNode replication = (ObjectNode) attributes.get("Replication");
+        double now = now();
+        replication.put("Status", "stopped");
+        replication.put("StopReason", "Stop Replication");
+        replication.put("ReplicationUpdateTime", now);
+        replication.put("ReplicationLastStopTime", now);
+        return save(found, attributes);
+    }
+
+    private static String replicationStatus(Found found) {
+        return found.resource().getAttributes().path("Replication").path("Status").asText(null);
+    }
+
+    private void applyConfigMembers(ObjectNode attributes, JsonNode request, String region) {
+        String replicationType = text(request, "ReplicationType");
+        if (replicationType != null) {
+            if (!MIGRATION_TYPES.contains(replicationType)) {
+                throw invalidParameter("ReplicationType must be one of " + MIGRATION_TYPES + ".");
+            }
+            attributes.put("ReplicationType", replicationType);
+        }
+        for (String name : List.of("TableMappings", "ReplicationSettings", "SupplementalSettings")) {
+            String value = text(request, name);
+            if (value != null) {
+                requireJsonObject(name, value);
+                attributes.put(name, value);
+            }
+        }
+        JsonNode compute = request == null ? null : request.get("ComputeConfig");
+        if (compute != null && !compute.isNull()) {
+            if (!compute.isObject()) {
+                throw serialization("ComputeConfig must be a structure.");
+            }
+            String subnetGroup = text(compute, "ReplicationSubnetGroupId");
+            ObjectNode stored = ((ObjectNode) compute).deepCopy();
+            if (subnetGroup != null) {
+                subnetGroup = subnetGroup.toLowerCase(Locale.ROOT);
+                if (!"default".equals(subnetGroup) && subnetGroups.get(storageKey(region, subnetGroup)).isEmpty()) {
+                    throw notFound(subnetGroup);
+                }
+                stored.put("ReplicationSubnetGroupId", subnetGroup);
+            }
+            attributes.set("ComputeConfig", stored);
+        }
     }
 
     public synchronized ReplicationSubnetGroup createReplicationSubnetGroup(JsonNode request, String region) {
@@ -469,6 +609,7 @@ public class DmsService implements Resettable {
         endpoints.store().clear();
         instances.store().clear();
         tasks.store().clear();
+        configs.store().clear();
     }
 
     // ---------------------------------------------------------------- shared resource plumbing
@@ -587,7 +728,7 @@ public class DmsService implements Resettable {
     }
 
     private Kind kindForArnType(String arnType, String resourceArn) {
-        for (Kind kind : List.of(endpoints, instances, tasks)) {
+        for (Kind kind : List.of(endpoints, instances, tasks, configs)) {
             if (kind.arnType().equals(arnType)) {
                 return kind;
             }
@@ -734,9 +875,9 @@ public class DmsService implements Resettable {
         throw invalidParameter(member + " must be a JSON object.");
     }
 
-    private void requireNotRunning(Found found, String verb) {
-        if (TASK_RUNNING.equals(member(found.resource(), "Status"))) {
-            throw invalidState("Replication task " + arnOf(tasks, found.resource())
+    private static void requireNotRunning(Found found, String status, String verb) {
+        if (TASK_RUNNING.equals(status)) {
+            throw invalidState(found.kind().label() + " " + arnOf(found.kind(), found.resource())
                     + " is running and cannot be " + verb + ". Stop it first.");
         }
     }
@@ -1046,7 +1187,8 @@ public class DmsService implements Resettable {
      * Splits a DMS ARN into its resource type and resource id. DescribeReplicationSubnetGroups does
      * not return an ARN, so Terraform builds {@code arn:aws:dms:<region>:<account>:subgrp:<id>}
      * itself and tags against that; endpoints ({@code endpoint}), replication instances
-     * ({@code rep}) and tasks ({@code task}) carry the ARN DMS minted. Anything that is not such an
+     * ({@code rep}), tasks ({@code task}) and replication configs ({@code replication-config}) carry
+     * the ARN DMS minted. Anything that is not such an
      * ARN names no DMS resource Floci holds, which is a ResourceNotFoundFault rather than a
      * parameter error.
      *
