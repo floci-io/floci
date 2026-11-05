@@ -51,6 +51,9 @@ jobs:
       - name: Test Docker runner failure aggregation
         run: bash docker/test-run-docker-tests.sh
 
+      - name: Test Java SDK report collection
+        run: python3 -m unittest discover -s compatibility-tests/sdk-test-java -p test_runner.py
+
       - name: Test container healthcheck listener
         run: python3 -m unittest discover -s docker -p test_healthcheck.py
 
@@ -624,8 +627,7 @@ jobs:
             -e FLOCI_ENDPOINT=http://floci:4566 \
             -e FLOCI_EC2_CONTAINERS="$1" \
             -v "$(pwd)/test-results/$1:/results" \
-            --entrypoint bash \
-            compat-sdk-test-java -c 'status=0; mvn test -B -Dtest=Ec2ContainerTest,Ec2CreateVpcLatencyTest -Dorg.slf4j.simpleLogger.defaultLogLevel=warn || status=$?; cp target/surefire-reports/TEST-*.xml /results/ 2>/dev/null || true; exit $status'
+            compat-sdk-test-java -B -Dtest=Ec2ContainerTest,Ec2CreateVpcLatencyTest
           SH
 
       - name: Run tests with security group enforcement
@@ -664,6 +666,14 @@ jobs:
         uses: test-summary/action@37b508cfee6d4d080eedd00b5bb240a6a784a6a5 # v2
         with:
           paths: test-results/*/*.xml
+
+      - name: Upload EC2 test reports on failure
+        if: failure() && steps.tests.outcome != 'skipped'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: compat-results-arm64-ec2-containers
+          path: test-results/
+          if-no-files-found: warn
 
       - name: Dump floci logs
         if: failure() || cancelled()
