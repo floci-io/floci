@@ -27,6 +27,8 @@ import io.floci.aws.services.iam.ResourcePolicyProvider;
 import io.floci.aws.services.iam.ResourcePolicyProviders;
 import io.floci.aws.services.iam.ScpProvider;
 import io.floci.aws.services.iam.model.CallerContext;
+import io.floci.aws.services.s3.S3CloudTrailEvents;
+import io.floci.aws.services.s3.S3CloudTrailFilter;
 import io.floci.aws.services.s3.S3ObjectActions;
 import io.floci.aws.services.s3.S3ScratchSpace;
 import io.floci.aws.services.s3.S3Service;
@@ -1525,7 +1527,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             String denyMessage = refusalMessage(caller.context(), caller.arns().map(CallerArns::callerArn).orElse(null),
                     akid, accountId, decided.resourceOwnerAccountId(), action, resource, decided.explained());
             if (deniedEvent != null) {
-                emitS3Denial(akid, deniedEvent.name(), resource, deniedEvent.region(), denyMessage);
+                emitS3Denial(akid, deniedEvent.name(), Map.of(), resource, deniedEvent.region(), denyMessage);
             }
             throw new AwsException("AccessDenied", denyMessage, 403);
         } finally {
@@ -1759,8 +1761,22 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             if (operation == null || !operation.startsWith("s3:")) {
                 return;
             }
-            S3DataEvents.forOperation(operation.substring("s3:".length()))
-                    .ifPresent(event -> emitS3Denial(akid, event.name(), resource, region, denyMessage));
+            // A data event is named as the request's matched operation is recorded ({@link S3DataEvents}).
+            Optional<S3DataEvents.Event> data = S3DataEvents.forOperation(operation.substring("s3:".length()));
+            if (data.isPresent()) {
+                emitS3Denial(akid, data.get().name(), S3CloudTrailEvents.recordedQueryParameters(
+                        ctx.getUriInfo().getQueryParameters()), resource, region, denyMessage);
+                ctx.setProperty(S3CloudTrailFilter.RECORDED_PROPERTY, Boolean.TRUE);
+                return;
+            }
+            // A management event is recorded by S3CloudTrailFilter, from the refusal this filter answers.
+            String[] target = parseS3Resource(resource);
+            String copySource = ctx.getHeaderString("x-amz-copy-source");
+            S3CloudTrailEvents.Event event = S3CloudTrailEvents.of(ctx.getMethod(), target[0], target[1],
+                    ctx.getUriInfo().getQueryParameters().keySet(), copySource != null && !copySource.isEmpty());
+            if (event != null && event.category() == S3CloudTrailEvents.Category.MANAGEMENT) {
+                ctx.setProperty(S3CloudTrailFilter.DENIAL_MESSAGE_PROPERTY, denyMessage);
+            }
         } catch (RuntimeException e) {
             // The request is refused either way; a record that could not be written is logged, not raised.
             LOG.warnv(e, "CloudTrail denial emission failed for {0} on {1}", operation, resource);
@@ -1791,7 +1807,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     }
 
     /** Records an S3 request IAM refused as a CloudTrail data event named {@code eventName}. */
-    private void emitS3Denial(String akid, String eventName, String resource, String region, String denyMessage) {
+    private void emitS3Denial(String akid, String eventName, Map<String, String> queryParameters, String resource,
+                              String region, String denyMessage) {
         try {
             String[] bk = parseS3Resource(resource);
             String bucket = bk[0];
@@ -1822,6 +1839,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                     .userAgent(userAgent)
                     .errorCode("AccessDenied")
                     .errorMessage(denyMessage)
+                    .queryParameters(queryParameters)
                     .eventTimeMillis(System.currentTimeMillis())
                     .build());
         } catch (RuntimeException e) {

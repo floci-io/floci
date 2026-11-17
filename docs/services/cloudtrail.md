@@ -3,7 +3,7 @@
 **Protocol:** JSON 1.1 (`X-Amz-Target: com.amazonaws.cloudtrail.v20131101.CloudTrail_20131101.*`)
 **Endpoint:** `POST http://localhost:4566/`
 
-Floci emulates a CloudTrail trail's full life cycle and emits S3 data events, IAM API calls
+Floci emulates a CloudTrail trail's full life cycle and emits S3 data and management events, IAM API calls
 and selected Secrets Manager management writes to the trail's destination bucket as gzipped JSON log files at the
 AWS-shaped key path:
 
@@ -91,36 +91,56 @@ A request IAM enforcement refuses names the same caller in its `errorMessage`.
 
 `CreateTrail` and `UpdateTrail` record `KmsKeyId`, `CloudWatchLogsLogGroupArn` and `CloudWatchLogsRoleArn`, and `DescribeTrails` returns them, so a Terraform `aws_cloudtrail` with encryption or log delivery reads back what it declared. `UpdateTrail` with an empty value clears one, as on AWS. A log group without a role is refused with `InvalidCloudWatchLogsRoleArnException`, and a role without a log group with `InvalidCloudWatchLogsLogGroupArnException`. The settings are recorded only: log files are not encrypted, events are not delivered to the log group, and `KmsKeyId` is stored as sent (an alias is not resolved to the key ARN, and an unknown key is not refused).
 
-## S3 Hook Coverage
+## S3 Coverage
 
-Floci emits a CloudTrail data event whenever any of these S3 ops runs
-against a bucket matched by an active trail's selectors:
+S3 requests are recorded under the event names and categories the S3 User Guide gives them
+([Amazon S3 CloudTrail events](https://docs.aws.amazon.com/AmazonS3/latest/userguide/cloudtrail-logging-s3-info.html)),
+which are not always the API's: `PutBucketLifecycleConfiguration` is `PutBucketLifecycle`,
+`PutObjectLockConfiguration` is `PutBucketObjectLockConfiguration`, `PutPublicAccessBlock` is
+`PutBucketPublicAccessBlock`, and `PutObjectRetention` is `PutObjectLockRetention`. The other Object Lock calls are
+named the same way, as AWS's sample events and EventBridge schema for S3's CloudTrail events name them:
+`GetObjectLockRetention`, `PutObjectLockLegalHold`, `GetObjectLockLegalHold`.
 
-- `PutObject`, `GetObject`, `HeadObject`, `DeleteObject`, `ListObjects`,
-  `GetObjectAcl`
+- **Data events**, matched by data event selectors: the object-level operations (`PutObject`, `GetObject`,
+  `HeadObject`, `DeleteObject`, `CopyObject`, the object ACL, tagging, Object Lock, attributes and annotation
+  operations, `CreateMultipartUpload`, `UploadPart`, `UploadPartCopy`, `CompleteMultipartUpload`,
+  `AbortMultipartUpload`, `ListParts`, `RestoreObject`, `SelectObjectContent`), `ListObjects`, `ListObjectVersions`,
+  `HeadBucket`, and `DeleteObjects`, followed by a `DeleteObject` for each object it deleted, as the guide says
+  "the event record for an Amazon S3 DeleteObjects data event includes both the DeleteObjects event and a
+  DeleteObject event for each object deleted". An Object Lock call carries the retention and legal hold it read or
+  left in `additionalEventData.objectRetentionInfo`: `retentionInfo` (`retainUntilMode`, `retainUntilTime`,
+  `lastModifiedTime`, in epoch milliseconds) for a retention call, `legalHoldInfo` (`isUnderLegalHold`,
+  `lastModifiedTime`) for a legal hold call and for a retention a call sets on an object under one.
+- **Management events**, matched by management event selectors: `ListBuckets`, `CreateBucket`, `DeleteBucket` and
+  the bucket configuration operations the guide lists (versioning, lifecycle, Object Lock, policy, tagging, ACL,
+  CORS, encryption, public access block, ownership controls, logging, notification, replication, website, request
+  payment, accelerate, and the analytics, inventory, metrics and Intelligent-Tiering configurations).
+  `requestParameters` carries `bucketName`, `Host`, the request's query parameters (a sub-resource with an empty
+  value, `"versioning": ""`), an XML configuration body as the guide's `PutBucketAcl` record writes one
+  (`"VersioningConfiguration": {"Status": "Suspended", "xmlns": "..."}`, booleans and numbers such as `Days` typed),
+  and a bucket policy as its document under `bucketPolicy`. The record carries the bucket in `resources` (except
+  for `CreateBucket`) and `additionalEventData`, and `responseElements` is `null`.
 
-Both success and `AwsException` paths emit; the latter populates
-`errorCode` / `errorMessage` (`NoSuchKey`, `NoSuchBucketPolicy`, etc.).
+A request the guide lists no event for, such as `ListMultipartUploads`, is not recorded. Both success and error paths
+emit; an error populates `errorCode` and `errorMessage` (`NoSuchKey`, `NoSuchBucketPolicy`, etc.), and a failure
+whose response carries no error code, such as a failed `HEAD`, is not recorded.
 
 If `floci.services.iam.enforcement-enabled` is set, IAM-deny responses also
-emit records with `errorCode: "AccessDenied"`, for every operation CloudTrail
-records as a data event on an object of a general purpose bucket, named as
-CloudTrail names it and marked `readOnly` as it does. The operations, their
-names and their flags come from `src/main/resources/aws/cloudtrail-s3-data-events.json`,
-which `make cloudtrail-s3-data-events-sync` generates from botocore's S3 model,
-the S3 user guide's [data events table](https://docs.aws.amazon.com/AmazonS3/latest/userguide/cloudtrail-logging-s3-info.html)
-(vendored by `tools/aws/fetch_cloudtrail_s3_data_events.py`) and AWS's S3 service
-reference. A request is named after the operation it matched, so `HeadBucket`,
-`CopyObject`, `UploadPart` and `CreateMultipartUpload` are recorded as themselves
-although they are checked as `s3:ListBucket` or `s3:PutObject`. `ListObjectsV2`
-is recorded as `ListObjects`, the only name the guide lists for a general
-purpose bucket, and `PutObjectRetention` as `PutObjectLockRetention`, as the
-guide says. A request refused for a permission it needs besides its own, such
-as `s3:PutObjectTagging` for an upload that sets tags, is recorded as the
-operation. An operation CloudTrail records as a management event, such as
-`ListBuckets` or `GetBucketPolicy`, is not recorded as a data event. A browser
-`POST` upload, whose credential is in its form fields, is recorded as
-`PostObject` when IAM refuses it.
+emit records with `errorCode: "AccessDenied"` and an `errorMessage` in the format S3's
+[access denied messages](https://docs.aws.amazon.com/AmazonS3/latest/userguide/troubleshoot-403-errors.html)
+take, which "is also available in AWS CloudTrail logs": the message S3 answers with (`User: <caller> is not
+authorized to perform: <action> on resource: "<resource>" because <the policy that refused it>`, or `Access Denied`
+for a caller outside the bucket owner's organization). A refused data event is named as CloudTrail names the
+operation the request matched and marked `readOnly` as it does, from
+`src/main/resources/aws/cloudtrail-s3-data-events.json`, which `make cloudtrail-s3-data-events-sync` generates from
+botocore's S3 model, the S3 user guide's [data events table](https://docs.aws.amazon.com/AmazonS3/latest/userguide/cloudtrail-logging-s3-info.html)
+(vendored by `tools/aws/fetch_cloudtrail_s3_data_events.py`) and AWS's S3 service reference: `HeadBucket`,
+`CopyObject`, `UploadPart` and `CreateMultipartUpload` are recorded as themselves although they are checked as
+`s3:ListBucket` or `s3:PutObject`, `ListObjectsV2` as `ListObjects`, and `PutObjectRetention` as
+`PutObjectLockRetention`. A refused management event, such as `ListBuckets` or `PutBucketVersioning`, is recorded
+as a management event, under the name above. A request refused for a permission it needs besides its own, such as
+`s3:PutObjectTagging` for an upload that sets tags, is recorded as the operation. A browser `POST` upload, whose
+credential is in its form fields, is recorded as `PostObject` when IAM refuses it.
 
 ## IAM Coverage
 
