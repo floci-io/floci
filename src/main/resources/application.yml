@@ -1273,6 +1273,8 @@ floci:
       enabled: true
     cloudtrail:
       enabled: true
+      start-logging-delay-seconds: 50       # A trail begins recording this long after StartLogging
+      stop-logging-delay-seconds: 120       # A trail keeps recording this long after StopLogging
     lightsail:
       enabled: true
     cloudcontrol:
