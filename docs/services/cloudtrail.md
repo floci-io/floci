@@ -110,6 +110,12 @@ A request IAM enforcement refuses names the same caller in its `errorMessage`.
 
 `DescribeTrails` with no `trailNameList` returns the trails of the caller's Region and, as shadow trails, the multi-Region trails created in another Region. With `includeShadowTrails` set to false it returns only the trails whose home Region is the caller's, as on AWS, so a walk over every Region sees each trail once. A trail named by ARN is returned whatever the flag. Floci does not replicate organization trails into member accounts, so there are no organization shadow trails.
 
+## Recursive logging
+
+`CreateTrail` and `UpdateTrail` accept `RecursiveLogging`, which defaults to `true`, and `CreateTrail`,
+`UpdateTrail` and `DescribeTrails` report it. Floci's own log delivery generates no events, so the setting changes
+nothing else.
+
 ## Encryption and CloudWatch Logs settings
 
 `CreateTrail` and `UpdateTrail` record `KmsKeyId`, `CloudWatchLogsLogGroupArn` and `CloudWatchLogsRoleArn`, and `DescribeTrails` returns them, so a Terraform `aws_cloudtrail` with encryption or log delivery reads back what it declared. `UpdateTrail` with an empty value clears one, as on AWS. A log group without a role is refused with `InvalidCloudWatchLogsRoleArnException`, and a role without a log group with `InvalidCloudWatchLogsLogGroupArnException`. The settings are recorded only: log files are not encrypted, events are not delivered to the log group, and `KmsKeyId` is stored as sent (an alias is not resolved to the key ARN, and an unknown key is not refused).
