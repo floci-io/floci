@@ -122,6 +122,10 @@ class StsCloudTrailIntegrationTest {
         assertThat(response.path("sessionTokenSize").asInt(), equalTo(assumed.getInt(result + "SessionTokenSize")));
         assertThat(response.path("sessionTokenUtilization").asInt(),
                 equalTo(assumed.getInt(result + "SessionTokenUtilization")));
+        assertThat(assumeRole.path("additionalEventData").path("RequestDetails").path("endpointType").asString(),
+                equalTo("regional"));
+        assertThat(assumeRole.path("additionalEventData").path("RequestDetails").path("awsServingRegion").asString(),
+                equalTo("us-east-1"));
         JsonNode resource = assumeRole.path("resources").get(0);
         assertThat(resource.path("type").asString(), equalTo("AWS::IAM::Role"));
         assertThat(resource.path("ARN").asString(), equalTo(roleArn));
@@ -132,11 +136,15 @@ class StsCloudTrailIntegrationTest {
         assertThat(refused.path("errorMessage").asString(), matchesPattern(".*not authorized to perform: sts:AssumeRole.*"));
         assertThat(refused.path("requestParameters").isNull(), equalTo(true));
         assertThat(refused.path("responseElements").isNull(), equalTo(true));
+        assertThat(refused.has("additionalEventData"), equalTo(false));
+        assertThat(refused.has("resources"), equalTo(false));
 
         JsonNode whoAmI = only(records, "GetCallerIdentity", caller.accessKeyId());
         assertThat(whoAmI.path("readOnly").asBoolean(), equalTo(true));
         assertThat(whoAmI.path("requestParameters").isNull(), equalTo(true));
         assertThat(whoAmI.path("responseElements").isNull(), equalTo(true));
+        assertThat(whoAmI.path("additionalEventData").path("RequestDetails").path("endpointType").asString(),
+                equalTo("regional"));
 
         JsonNode sessionToken = only(records, "GetSessionToken", caller.accessKeyId());
         assertThat(sessionToken.path("readOnly").asBoolean(), equalTo(false));
@@ -144,6 +152,8 @@ class StsCloudTrailIntegrationTest {
         assertThat(sessionToken.path("responseElements").path("credentials").path("expiration").asString(),
                 matchesPattern(EXPIRATION));
         assertThat(sessionToken.toString().contains(tokenSecret), equalTo(false));
+        assertThat(sessionToken.path("responseElements").has("packedPolicySize"), equalTo(false));
+        assertThat(sessionToken.path("responseElements").path("sessionTokenSize").isInt(), equalTo(true));
 
         JsonNode keyInfo = only(records, "GetAccessKeyInfo", ACCOUNT);
         assertThat(keyInfo.path("readOnly").asBoolean(), equalTo(true));
@@ -162,12 +172,20 @@ class StsCloudTrailIntegrationTest {
                 trusting("arn:aws:iam::" + ACCOUNT + ":user/" + user), allowAll());
         EnforcementFixtures.putUserPolicy(baseUri.getPort(), auth(ACCOUNT, "iam"), user, "deny",
                 "{\"Version\":\"2012-10-17\",\"Statement\":[" + EnforcementFixtures.statement("Deny", "sts:AssumeRole", "*")
-                        + "]}");
+                        + "," + EnforcementFixtures.statement("Deny", "sts:GetWebIdentityToken", "*") + "]}");
 
         XmlPath refusal = sts(caller.accessKeyId(), "AssumeRole", "RoleArn", roleArn, "RoleSessionName", "s-" + suffix)
                 .statusCode(403).extract().xmlPath();
+        sts(caller.accessKeyId(), "GetWebIdentityToken", "Audience.member.1", "https://api.example.com",
+                "SigningAlgorithm", "RS256").statusCode(403);
 
-        JsonNode refused = only(stsRecords(logs), "AssumeRole", caller.accessKeyId());
+        List<JsonNode> records = stsRecords(logs);
+        JsonNode tokenRefused = only(records, "GetWebIdentityToken", caller.accessKeyId());
+        assertThat(tokenRefused.path("errorCode").asString(), equalTo("AccessDenied"));
+        assertThat(tokenRefused.path("readOnly").asBoolean(), equalTo(false));
+        assertThat(tokenRefused.path("requestParameters").isNull(), equalTo(true));
+
+        JsonNode refused = only(records, "AssumeRole", caller.accessKeyId());
         assertThat(refused.path("errorCode").asString(), equalTo("AccessDenied"));
         assertThat(refused.path("errorMessage").asString(), equalTo(refusal.getString("ErrorResponse.Error.Message")));
         assertThat(refused.path("requestID").asString(), equalTo(refusal.getString("ErrorResponse.RequestId")));
@@ -197,6 +215,8 @@ class StsCloudTrailIntegrationTest {
 
         JsonNode global = only(stsRecords(included), "GetCallerIdentity", caller.accessKeyId());
         assertThat(global.path("awsRegion").asString(), equalTo("us-east-1"));
+        assertThat(global.path("additionalEventData").path("RequestDetails").path("endpointType").asString(),
+                equalTo("global"));
         only(stsRecords(included), "GetAccessKeyInfo", caller.accessKeyId());
         assertThat(byCaller(stsRecords(excluded), "GetCallerIdentity", caller.accessKeyId()), hasSize(0));
         only(stsRecords(excluded), "GetAccessKeyInfo", caller.accessKeyId());
