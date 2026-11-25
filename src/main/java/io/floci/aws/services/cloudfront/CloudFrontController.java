@@ -1289,6 +1289,7 @@ public class CloudFrontController {
     @Path("/key-value-store")
     public Response createKeyValueStore(String body) {
         try {
+            validateRequestXml(body, "CreateKeyValueStoreRequest");
             String name = XmlParser.extractFirst(body, "Name", null);
             String comment = XmlParser.extractFirst(body, "Comment", null);
             boolean hasImportSource = XmlParser.extractElementTree(body, "ImportSource") != null;
@@ -1351,6 +1352,7 @@ public class CloudFrontController {
                                         @HeaderParam("If-Match") String ifMatch,
                                         String body) {
         try {
+            validateRequestXml(body, "UpdateKeyValueStoreRequest");
             KeyValueStore kvs = service.updateKeyValueStore(name, ifMatch, XmlParser.extractFirst(body, "Comment", null));
             return Response.ok(xmlKeyValueStore(kvs), XML)
                     .header("ETag", kvs.getEtag())
@@ -4181,6 +4183,12 @@ public class CloudFrontController {
         oai.setCallerReference(XmlParser.extractFirst(body, "CallerReference", null));
         oai.setComment(XmlParser.extractFirst(body, "Comment", null));
         return oai;
+    }
+
+    private static void validateRequestXml(String body, String root) {
+        if (!root.equals(XmlParser.rootElementName(body))) {
+            throw new AwsException("InvalidArgument", "The request XML is malformed or has an invalid root element.", 400);
+        }
     }
 
     private CloudFrontFunction parseFunction(String body) {
