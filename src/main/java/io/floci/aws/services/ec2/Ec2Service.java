@@ -7616,19 +7616,26 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             egressOnlyInternetGateways.delete(key(region, eigwId));
             removeTags(region, eigwId);
         }
+        blackholeRoutes(region, route -> eigwId.equals(route.getEgressOnlyInternetGatewayId()));
+    }
+
+    private void blackholeRoutes(String region, Predicate<Route> targetsGateway) {
         for (RouteTable table : routeTables.scan(k -> k.startsWith(region + "::"))) {
-            if (table.getRoutes().stream().noneMatch(r -> eigwId.equals(r.getEgressOnlyInternetGatewayId()))) {
+            if (table.getRoutes().stream().noneMatch(targetsGateway)) {
                 continue;
             }
-            synchronized (lockFor(key(region, table.getRouteTableId()))) {
-                RouteTable current = routeTables.get(key(region, table.getRouteTableId())).orElse(null);
+            String tableKey = key(region, table.getRouteTableId());
+            synchronized (lockFor(tableKey)) {
+                RouteTable current = routeTables.get(tableKey).orElse(null);
                 if (current == null) {
                     continue;
                 }
-                current.getRoutes().stream()
-                        .filter(r -> eigwId.equals(r.getEgressOnlyInternetGatewayId()))
-                        .forEach(r -> r.setState("blackhole"));
-                routeTables.put(key(region, current.getRouteTableId()), current);
+                List<Route> affected = current.getRoutes().stream().filter(targetsGateway).toList();
+                if (affected.isEmpty()) {
+                    continue;
+                }
+                affected.forEach(route -> route.setState("blackhole"));
+                routeTables.put(tableKey, current);
                 notifyRouteTableUpdated(region, current);
             }
         }
@@ -13572,11 +13579,14 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      */
     public void deleteRouteTable(String region, String routeTableId, boolean dryRun) {
         ensureDefaultResources(region);
-        RouteTable rt = getRequiredRouteTable(region, routeTableId);
-        if (dryRun) {
-            throw dryRunOperation();
+        RouteTable rt;
+        synchronized (lockFor(key(region, routeTableId))) {
+            rt = getRequiredRouteTable(region, routeTableId);
+            if (dryRun) {
+                throw dryRunOperation();
+            }
+            routeTables.delete(key(region, routeTableId));
         }
-        routeTables.delete(key(region, routeTableId));
         notifyRouteTableUpdated(region, rt);
     }
 
@@ -15005,6 +15015,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     public NatGateway deleteNatGateway(String region, String natGatewayId) {
         ensureDefaultResources(region);
+        // Keep the gateway available for retry if a route write fails. Route listeners run outside
+        // the address allocation lock, which protects the gateway and its address leases below.
+        getRequiredNatGateway(region, natGatewayId);
+        blackholeRoutes(region, route -> natGatewayId.equals(route.getNatGatewayId()));
         // Read under the lock createNatGateway and updateNatGatewaySecondaryAddresses take, so what
         // is given back is what the gateway holds now. The Elastic IP is handed back only if the
         // association is still the gateway's own, so a concurrent create cannot have it wiped.
