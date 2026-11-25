@@ -124,6 +124,36 @@ class GlueCustomEntityServiceTest {
         assertTrue(store.keys().isEmpty());
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"{}", "{\"Names\":null}", "{\"Names\":[]}", "{\"Names\":\"one\"}",
+            "{\"Names\":[1]}", "{\"Names\":[\"\"]}", "{\"Names\":[\"line\\nbreak\"]}"})
+    void batchReadsRejectMalformedNames(String request) {
+        AwsException error = assertThrows(AwsException.class, () -> service.batchGet(json(request), REGION));
+        assertEquals("InvalidInputException", error.getErrorCode());
+        assertTrue(error.getMessage().contains("Names"));
+    }
+
+    @Test
+    void batchReadsEnforceNameAndListSizeLimits() {
+        ObjectNode request = MAPPER.createObjectNode();
+        List<String> names = new ArrayList<>();
+        names.add("x".repeat(255));
+        for (int i = 1; i < 50; i++) {
+            names.add("missing-" + i);
+        }
+        request.set("Names", MAPPER.valueToTree(names));
+        Map<String, Object> result = service.batchGet(request, REGION);
+        assertEquals(List.of(), result.get("CustomEntityTypes"));
+        assertEquals(names, result.get("CustomEntityTypesNotFound"));
+
+        request.withArray("Names").add("one-too-many");
+        assertEquals("InvalidInputException", assertThrows(AwsException.class,
+                () -> service.batchGet(request, REGION)).getErrorCode());
+        request.putArray("Names").add("x".repeat(256));
+        assertEquals("InvalidInputException", assertThrows(AwsException.class,
+                () -> service.batchGet(request, REGION)).getErrorCode());
+    }
+
     @Test
     void invalidStringAndCollectionSizesLeaveExistingDefinitionsAlone() {
         service.create(pattern("existing", "kept"), REGION);

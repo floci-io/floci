@@ -15,6 +15,7 @@ import software.amazon.awssdk.services.glue.GlueClient;
 import software.amazon.awssdk.services.glue.model.EntityNotFoundException;
 import software.amazon.awssdk.services.glue.model.GlueException;
 
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -71,6 +72,35 @@ class GlueCustomEntityIamIntegrationTest {
                 }
                 assertThrows(EntityNotFoundException.class, () -> root.getCustomEntityType(r -> r.name(pattern)));
             }
+        }
+    }
+
+    @Test
+    void batchReadsRequireBothBatchAndGetPermissions() {
+        String account = "000000000000";
+        String userName = "batch-reader-" + UUID.randomUUID();
+        String name = "missing-" + UUID.randomUUID();
+        EnforcementFixtures.UserCredentials credentials = EnforcementFixtures.createUser(
+                cleanup, RestAssured.port, auth(account, "iam"), userName);
+        try (GlueClient user = AwsTestClients.create(GlueClient.builder(),
+                credentials.accessKeyId(), credentials.secretAccessKey(), Region.US_EAST_1)) {
+            policy(account, userName, "GetCustomEntityType");
+            forbidden(() -> user.batchGetCustomEntityTypes(r -> r.names(name)));
+            policy(account, userName, "BatchGetCustomEntityTypes");
+            forbidden(() -> user.batchGetCustomEntityTypes(r -> r.names(name)));
+            EnforcementFixtures.putUserPolicy(RestAssured.port, auth(account, "iam"), userName, "individual-read", """
+                    {
+                      "Version": "2012-10-17",
+                      "Statement": [
+                        {
+                          "Effect": "Allow",
+                          "Action": "glue:GetCustomEntityType",
+                          "Resource": "*"
+                        }
+                      ]
+                    }
+                    """);
+            assertEquals(List.of(name), user.batchGetCustomEntityTypes(r -> r.names(name)).customEntityTypesNotFound());
         }
     }
 

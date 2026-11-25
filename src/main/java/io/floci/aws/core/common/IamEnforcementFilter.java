@@ -697,6 +697,13 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             }
         }
 
+        // Glue lists both actions for this batch read. Neither action has a resource-level ARN.
+        if ("glue:BatchGetCustomEntityTypes".equals(action)
+                && abortIfDenied(ctx, caller, principal, "glue:GetCustomEntityType", action, credentialScope,
+                        checkedOn, targetContexts, region, accountId, akid)) {
+            return;
+        }
+
         // Tagged group creation requires either tagging permission, using the same resolved
         // caller (including session, boundary and SCP ceilings) as the primary operation, on the
         // group the table checks the create on; the evaluator matches TagLogGroup's policies on it
