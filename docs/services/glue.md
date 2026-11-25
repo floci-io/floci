@@ -313,6 +313,19 @@ Blueprints are not emulated.
 | UpdateClassifier | Partially updates a classifier without changing its type. |
 | DeleteClassifier | Deletes a classifier by name. |
 
+#### Custom sensitive-data patterns
+
+| Action | Description |
+|--------|-------------|
+| CreateCustomEntityType | Saves a named regular expression with optional context words and tags. |
+| GetCustomEntityType | Returns the name, regular expression and any context words. |
+| ListCustomEntityTypes | Lists definitions that match all supplied tags. Use `MaxResults` and `NextToken` to page through them. |
+| DeleteCustomEntityType | Deletes a definition and makes its name available again. |
+
+Definitions belong to the calling account and Region and use the configured Glue storage mode.
+Floci stores the pattern for these configuration calls. With IAM enforcement enabled, each call needs its
+corresponding Glue action on `*`. Creating a definition with tags also needs `glue:TagResource`.
+
 #### Data quality rulesets
 
 | Action | Description |

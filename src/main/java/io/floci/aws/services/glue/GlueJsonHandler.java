@@ -46,6 +46,7 @@ public class GlueJsonHandler {
     private final GlueJobRunService jobRunService;
     private final GlueCrawlerRunService crawlerRunService;
     private final GlueTriggerService triggerService;
+    private final GlueCustomEntityService customEntities;
     private final GlueSchemaRegistryService schemaRegistryService;
     private final GlueCatalogService catalogService;
     private final ObjectMapper mapper;
@@ -55,6 +56,7 @@ public class GlueJsonHandler {
                            GlueJobRunService jobRunService,
                            GlueCrawlerRunService crawlerRunService,
                            GlueTriggerService triggerService,
+                           GlueCustomEntityService customEntities,
                            GlueSchemaRegistryService schemaRegistryService,
                            GlueCatalogService catalogService,
                            ObjectMapper mapper) {
@@ -62,6 +64,7 @@ public class GlueJsonHandler {
         this.jobRunService = jobRunService;
         this.crawlerRunService = crawlerRunService;
         this.triggerService = triggerService;
+        this.customEntities = customEntities;
         this.schemaRegistryService = schemaRegistryService;
         this.catalogService = catalogService;
         this.mapper = mapper;
@@ -350,6 +353,10 @@ public class GlueJsonHandler {
                 yield Response.ok(pageResponse("JobRuns", page.items(), page.nextToken())).build();
             }
             case "BatchStopJobRun" -> handleBatchStopJobRun(request);
+            case "CreateCustomEntityType" -> Response.ok(customEntities.create(request, region)).build();
+            case "GetCustomEntityType" -> Response.ok(customEntities.get(request, region)).build();
+            case "DeleteCustomEntityType" -> Response.ok(customEntities.delete(request, region)).build();
+            case "ListCustomEntityTypes" -> Response.ok(customEntities.list(request, region)).build();
             case "CreateClassifier" -> {
                 Classifier classifier = mapper.treeToValue(request, Classifier.class);
                 glueService.createClassifier(classifier);
