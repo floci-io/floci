@@ -1449,6 +1449,12 @@ Validation matches AWS behavior:
 | DescribeFlowLogs | Lists stored flow logs, optionally filtered by id. |
 | DeleteFlowLogs | Deletes the named flow logs. `DryRun=true` is answered with `DryRunOperation` and deletes nothing. |
 
+For `AWS::EC2::FlowLog`, set `LogGroupName` to the log group name or a `Ref` to
+an `AWS::Logs::LogGroup`. You can also set `LogDestination` to the group's ARN.
+Floci infers `cloud-watch-logs` for either form. Updating only tags keeps the
+same flow log ID. Changing or removing the group requires replacement, which
+Floci currently reports as a `ValidationError`.
+
 ### Spot Instances
 
 | Action | Description |
