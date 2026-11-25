@@ -11,16 +11,16 @@ S3 Tables requests are signed as `s3tables` and use REST JSON routes such as
 
 ## Scope
 
-This service stores table-bucket, namespace, table, policy, maintenance
-configuration, and metadata-location state, and gives every table a warehouse:
-a bucket of its own, named like the ones AWS creates (`<id>--table-s3`), which
+Floci stores table buckets, namespaces, tables, policies, maintenance and metrics
+configurations, and metadata locations. Each table has its own warehouse bucket,
+named like the ones AWS creates (`<id>--table-s3`), which
 `GetTable` and `GetTableMetadataLocation` report as `warehouseLocation`. An
 Iceberg client such as Spark's `S3TablesCatalog` writes the table's data and
 metadata files there through Floci's S3 and commits each new metadata file
 with `UpdateTableMetadataLocation`. Deleting the table deletes its warehouse
 and everything in it, every object version included. A warehouse bucket is the
 table's storage, not a general purpose bucket, so `ListBuckets` leaves it out. Floci does not run an Iceberg engine itself: compaction,
-snapshot expiry, replication, data encryption, and metrics are outside
+snapshot expiry, replication, data encryption, and publishing metrics to CloudWatch are outside
 this implementation.
 
 A table's ARN ends in an id Floci mints when it creates the table
@@ -39,6 +39,7 @@ was stored with, which ends in its name.
 | Bucket policy | PutTableBucketPolicy, GetTableBucketPolicy, DeleteTableBucketPolicy |
 | Bucket storage class | GetTableBucketStorageClass |
 | Bucket maintenance | PutTableBucketMaintenanceConfiguration, GetTableBucketMaintenanceConfiguration |
+| Bucket metrics configuration | PutTableBucketMetricsConfiguration, GetTableBucketMetricsConfiguration, DeleteTableBucketMetricsConfiguration |
 | Namespaces | CreateNamespace, GetNamespace, ListNamespaces, DeleteNamespace |
 | Tables | CreateTable, GetTable, ListTables, DeleteTable, RenameTable |
 | Metadata location | GetTableMetadataLocation, UpdateTableMetadataLocation |
@@ -63,6 +64,14 @@ without an explicit configuration, including those loaded from older
 snapshots, report `AES256`. This is configuration readback; Floci does not
 encrypt table data or perform KMS cryptographic operations. Updating or
 deleting a bucket's encryption configuration is not implemented.
+
+`PutTableBucketMetricsConfiguration` enables metrics configuration on a table
+bucket. `GetTableBucketMetricsConfiguration` returns its ARN and the fixed ID
+`EntireBucket`. A new bucket starts with metrics disabled. After
+`DeleteTableBucketMetricsConfiguration`, reads return `NotFoundException` until
+you enable the configuration again. Snapshots store the setting only for enabled
+buckets. Before downgrading Floci, delete active metrics configurations and
+stop Floci cleanly so the file-backed stores flush the updated records.
 
 ## Example
 
