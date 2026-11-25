@@ -116,6 +116,28 @@ class LambdaCfnProvisionerTest {
     }
 
     @Test
+    void createAppliesRecursiveLoopThroughTheLambdaRecursionApi() {
+        when(lambda.createFunction(eq(REGION), anyMap())).thenReturn(lambdaFunction("my-fn"));
+        provisioner.provision(function(null), props("my-fn").put("RecursiveLoop", "Allow"), ctx());
+
+        assertFalse(capturedCreateRequest().containsKey("RecursiveLoop"));
+        verify(lambda).putFunctionRecursionConfig(REGION, "my-fn", "Allow");
+    }
+
+    @Test
+    void invalidRecursiveLoopLeavesTheExistingFunctionInPlace() {
+        stubInPlaceUpdate("my-fn", Map.of());
+        ObjectNode replacement = props("replacement").put("RecursiveLoop", "allow");
+        AwsException error = assertThrows(AwsException.class,
+                () -> provisioner.provision(function("my-fn"), replacement, updateCtx("my-fn")));
+
+        assertEquals("ValidationException", error.getErrorCode());
+        verify(lambda, never()).createFunction(anyString(), anyMap());
+        verify(lambda, never()).deleteFunction(anyString(), anyString());
+        verify(lambda, never()).putFunctionRecursionConfig(anyString(), anyString(), anyString());
+    }
+
+    @Test
     void functionTagsFromTheTemplateReachCreateFunction() {
         when(lambda.createFunction(eq(REGION), anyMap())).thenReturn(lambdaFunction("my-fn"));
         StackResource r = function(null);
