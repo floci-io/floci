@@ -32,6 +32,9 @@ The AWS CLI calls it `aws eventsv2` and the SDKs `EventBridgeV2`.
 | `RotateWebhookCredentials` | Replace the credential in a webhook event source's secret, with a given or a generated one |
 | `RevokeResource` | Revoke a webhook event source or a subscriber for good, keeping it but ending its use |
 | `DeleteEventSource` | Delete a webhook event source and schedule its secret for deletion |
+| `TagResource` | Add tags to an event bus, a subscriber or an event source |
+| `UntagResource` | Remove tags from an event bus, a subscriber or an event source |
+| `ListTagsForResource` | List the tags of an event bus, a subscriber or an event source |
 | `PutEvents` | Publish events in the EventBridge envelope to an event bus |
 <!-- floci:actions:end -->
 
@@ -224,6 +227,13 @@ An `AwsServiceEventsConfiguration` source forwards the events of one AWS service
 
 A `PartnerEventsConfiguration` always fails with `InvalidInputException`, as AWS does for a partner event source
 that does not exist, since Floci models no partner event sources.
+
+## Tags
+
+`TagResource` refuses to take a bus, a subscriber or an event source past 50 tags with `LimitExceededException`.
+A key that starts with `aws:` in any case is refused with `AccessDeniedException` (403). A revoked subscriber or
+event source cannot be tagged or untagged, and still lists its tags. `TagResource` and `UntagResource` do not change
+`LastModifiedTime`. `DescribeEventBus`, `DescribeSubscriber` and `DescribeEventSource` return no tags.
 
 ## IAM
 

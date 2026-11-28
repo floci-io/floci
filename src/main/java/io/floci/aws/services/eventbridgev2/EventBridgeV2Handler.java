@@ -17,6 +17,7 @@ import jakarta.ws.rs.core.Response;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -60,6 +61,9 @@ public class EventBridgeV2Handler {
             case "RotateWebhookCredentials" -> handleRotateWebhookCredentials(request, region);
             case "RevokeResource" -> handleRevokeResource(request, region);
             case "DeleteEventSource" -> handleDeleteEventSource(request, region);
+            case "TagResource" -> handleTagResource(request, region);
+            case "UntagResource" -> handleUntagResource(request, region);
+            case "ListTagsForResource" -> handleListTagsForResource(request, region);
             case "PutEvents" -> handlePutEvents(request, region);
             default -> throw new AwsException("UnsupportedOperation",
                     "Operation " + operation + " is not supported.", 400);
@@ -313,6 +317,24 @@ public class EventBridgeV2Handler {
         webhook.put("WebhookUrl", service.webhookUrl(source));
         webhook.put("SecretArn", source.getSecretArn());
         return details;
+    }
+
+    private Response handleTagResource(JsonNode request, String region) {
+        service.tagResource(request, region);
+        return Response.ok(objectMapper.createObjectNode()).build();
+    }
+
+    private Response handleUntagResource(JsonNode request, String region) {
+        service.untagResource(request, region);
+        return Response.ok(objectMapper.createObjectNode()).build();
+    }
+
+    private Response handleListTagsForResource(JsonNode request, String region) {
+        Map<String, String> tags = service.listTagsForResource(request, region);
+        ObjectNode response = objectMapper.createObjectNode();
+        ObjectNode listed = response.putObject("Tags");
+        tags.forEach(listed::put);
+        return Response.ok(response).build();
     }
 
     private Response handlePutEvents(JsonNode request, String region) {

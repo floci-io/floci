@@ -441,6 +441,13 @@ public class EventBridgeV2EventSources implements Resettable {
         return now.isBefore(request.rotatedAt().plus(ROTATION_TOKEN_MEMORY));
     }
 
+    /** Stores {@code tags} on the source and changes nothing else about it. */
+    void storeTags(EventSourceV2 source, Map<String, String> tags, String region) {
+        EventSourceV2 changed = copyOf(source);
+        changed.setTags(tags);
+        sources.put(EventBridgeV2Service.storageKey(region, source.getName()), changed);
+    }
+
     private void requireSecretUsable(EventSourceV2 source, String region) {
         boolean unusable;
         try {
@@ -707,12 +714,13 @@ public class EventBridgeV2EventSources implements Resettable {
         return Base64.getEncoder().encodeToString(bytes);
     }
 
-    private static void requireBus(String eventBusArn, Function<String, Optional<EventBusV2>> findBusByName) {
+    static EventBusV2 requireBus(String eventBusArn, Function<String, Optional<EventBusV2>> findBusByName) {
         String busName = EventBridgeV2Service.busName(eventBusArn);
         EventBusV2 bus = findBusByName.apply(busName).orElseThrow(EventBridgeV2EventSources::busMissing);
         if (!eventBusArn.equals(bus.getArn())) {
             throw new AwsException("ResourceNotFoundException", "Event bus not found: " + busName, 404);
         }
+        return bus;
     }
 
     static AwsException busMissing() {
@@ -733,7 +741,7 @@ public class EventBridgeV2EventSources implements Resettable {
         checkArn(eventSourceArn, region, "EventSourceArn");
     }
 
-    private Optional<EventSourceV2> lookup(String eventSourceArn, String region) {
+    Optional<EventSourceV2> lookup(String eventSourceArn, String region) {
         return lookup(eventSourceArn, region, sources.accountId());
     }
 
@@ -749,7 +757,7 @@ public class EventBridgeV2EventSources implements Resettable {
         return lookup(eventSourceArn, region).orElseThrow(() -> notFound(eventSourceArn));
     }
 
-    private static AwsException notFound(String eventSourceArn) {
+    static AwsException notFound(String eventSourceArn) {
         return new AwsException("ResourceNotFoundException", "EventSource not found: " + eventSourceArn, 404);
     }
 
@@ -776,7 +784,7 @@ public class EventBridgeV2EventSources implements Resettable {
         sources.put(EventBridgeV2Service.storageKey(region, source.getName()), revoked);
     }
 
-    private void requireEndpointRegion(String arn, String region, String member) {
+    void requireEndpointRegion(String arn, String region, String member) {
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
         if (!parsed.region().equals(region) || !parsed.partition().equals(regionResolver.partitionForRegion(region))) {
             throw EventBridgeV2Service.invalidInput(
@@ -784,7 +792,7 @@ public class EventBridgeV2EventSources implements Resettable {
         }
     }
 
-    private void requireOwnAccount(String arn) {
+    void requireOwnAccount(String arn) {
         if (AwsArnUtils.isForeignAccount(AwsArnUtils.parse(arn), regionResolver.getAccountId())) {
             throw accessDenied();
         }

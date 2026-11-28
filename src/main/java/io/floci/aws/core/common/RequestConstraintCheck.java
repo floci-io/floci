@@ -546,7 +546,15 @@ public final class RequestConstraintCheck {
     }
 
     private String mapText(JsonNode map) {
-        Map<String, String> quoted = order.mapsInHashOrder() ? new HashMap<>(map.size()) : new LinkedHashMap<>();
+        return order.mapsInHashOrder() ? hashOrderedMapText(map) : mapText(map, new LinkedHashMap<>());
+    }
+
+    /** {@code map} quoted as a violation does with {@link ViolationOrder#mapsInHashOrder()}. */
+    public static String hashOrderedMapText(JsonNode map) {
+        return mapText(map, new HashMap<>(map.size()));
+    }
+
+    private static String mapText(JsonNode map, Map<String, String> quoted) {
         for (Map.Entry<String, JsonNode> entry : map.properties()) {
             quoted.put(entry.getKey(), elementText(entry.getValue()));
         }

@@ -8,8 +8,11 @@
     "DeleteEventSource": "DeleteEventSourceRequest",
     "DescribeEventSource": "DescribeEventSourceRequest",
     "ListEventSources": "ListEventSourcesRequest",
+    "ListTagsForResource": "ListTagsForResourceRequest",
     "RevokeResource": "RevokeResourceRequest",
     "RotateWebhookCredentials": "RotateWebhookCredentialsRequest",
+    "TagResource": "TagResourceRequest",
+    "UntagResource": "UntagResourceRequest",
     "UpdateEventSource": "UpdateEventSourceRequest"
   },
   "shapes": {
@@ -136,6 +139,15 @@
         "EventBusArn": "EventBusArn"
       }
     },
+    "ListTagsForResourceRequest": {
+      "type": "structure",
+      "required": [
+        "ResourceArn"
+      ],
+      "members": {
+        "ResourceArn": "TaggableResourceArn"
+      }
+    },
     "LogConfiguration": {
       "type": "structure",
       "members": {
@@ -236,11 +248,50 @@
       "key": "TagKey",
       "value": "TagValue"
     },
+    "TagResourceRequest": {
+      "type": "structure",
+      "required": [
+        "ResourceArn",
+        "Tags"
+      ],
+      "members": {
+        "ResourceArn": "TaggableResourceArn",
+        "Tags": "TagResourceRequestTagsMap"
+      }
+    },
+    "TagResourceRequestTagsMap": {
+      "type": "map",
+      "min": 1,
+      "key": "TagKey",
+      "value": "TagValue"
+    },
     "TagValue": {
       "type": "string",
       "min": 0,
       "max": 256,
       "pattern": "(\\S([\\s\\S]*\\S)?)?(?![\\s\\S]).*"
+    },
+    "TaggableResourceArn": {
+      "type": "string",
+      "min": 1,
+      "max": 1011,
+      "pattern": "arn:aws(-[a-z0-9]+)*:events:[a-z][a-z0-9]*(-[a-z0-9]+)*:([0-9]{12}):(event-busv2|subscriber|event-sourcev2\\/(aws\\.service|aws\\.partner|webhook))\\/[A-Za-z0-9][\\.\\-_A-Za-z0-9]{0,255}\\/[a-z0-9]{25}"
+    },
+    "UntagResourceRequest": {
+      "type": "structure",
+      "required": [
+        "ResourceArn",
+        "TagKeys"
+      ],
+      "members": {
+        "TagKeys": "UntagResourceRequestTagKeysList",
+        "ResourceArn": "TaggableResourceArn"
+      }
+    },
+    "UntagResourceRequestTagKeysList": {
+      "type": "list",
+      "min": 1,
+      "member": "TagKey"
     },
     "UpdateEventSourceRequest": {
       "type": "structure",
