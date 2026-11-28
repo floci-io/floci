@@ -145,6 +145,9 @@ def test_the_vendored_table_covers_its_namespaces():
     "tools/aws/sources/eventbridge-condition-keys.json",
     "tools/aws/fetch_eventbridge_conditions.py",
     "tools/aws/test_fetch_eventbridge_conditions.py",
+    "tools/aws/sources/eks-condition-keys.json",
+    "tools/aws/fetch_eks_conditions.py",
+    "tools/aws/test_fetch_eks_conditions.py",
     "tools/aws/regen_iam_passed_roles.py",
     "tools/aws/regen_partitions.py",
     "tools/aws/regen_query_services.py",
@@ -262,3 +265,51 @@ def test_the_vendored_table_reads_eventbridge_rules_and_targets():
     assert document["members"]["events:PutRule"]["events:detail.service"] == ["EventPattern#detail.service.*"]
     assert document["members"]["events:PutTargets"] == {"events:TargetArn": ["Targets.*.Arn"]}
     assert "events:PutEvents" not in document["members"]
+
+
+EKS = {"metadata": {"protocol": "rest-json"}, "operations": {
+    "CreateAccessEntry": {"input": {"shape": "Create"}}, "UpdateAccessEntry": {"input": {"shape": "Update"}},
+    "AssociateAccessPolicy": {"input": {"shape": "Associate"}},
+    "DisassociateAccessPolicy": {"input": {"shape": "Disassociate"}}}, "shapes": {
+    "Create": {"type": "structure", "members": {"principalArn": {"shape": "String"},
+                                                "kubernetesGroups": {"shape": "Groups"}}},
+    "Update": {"type": "structure", "members": {"principalArn": {"shape": "String", "location": "uri"},
+                                                "kubernetesGroups": {"shape": "Groups"}}},
+    "Associate": {"type": "structure", "members": {"policyArn": {"shape": "String"},
+                                                   "accessScope": {"shape": "Scope"}}},
+    "Disassociate": {"type": "structure", "members": {"policyArn": {"shape": "String", "location": "uri"}}},
+    "Scope": {"type": "structure", "members": {"type": {"shape": "String"}, "namespaces": {"shape": "Groups"}}},
+    "Groups": {"type": "list", "member": {"shape": "String"}}, "String": {"type": "string"}}}
+
+
+def test_a_vendored_key_is_read_where_the_request_carries_its_member_in_the_body():
+    # The Service Authorization Reference gives EKS's access entry keys as what the requests carry: a list's values
+    # are read each, a member in the URI or a structure, which the page does not say which value of holds the key,
+    # is not read.
+    actions = {"eks:CreateAccessEntry": ["eks:kubernetesGroups", "eks:principalArn"],
+               "eks:AssociateAccessPolicy": ["eks:accessScope", "eks:namespaces", "eks:policyArn"],
+               "eks:DisassociateAccessPolicy": ["eks:accessScope", "eks:namespaces", "eks:policyArn"]}
+    assert request_members("eks", EKS, actions) == {
+        "eks:CreateAccessEntry": {"eks:kubernetesGroups": ["kubernetesGroups.*"], "eks:principalArn": ["principalArn"]},
+        "eks:AssociateAccessPolicy": {"eks:namespaces": ["accessScope.namespaces.*"], "eks:policyArn": ["policyArn"]}}
+
+
+def test_a_vendored_key_on_a_resource_type_alone_is_not_read_from_the_request():
+    # eks:kubernetesGroups is the access entry's own on UpdateAccessEntry, which takes it from its resource type
+    # alone, not what the update asks for.
+    reference = {"Name": "eks", "Resources": [{"Name": "access-entry", "ConditionKeys": ["eks:kubernetesGroups"]}],
+                 "Actions": [{"Name": "UpdateAccessEntry", "Resources": [{"Name": "access-entry"}]},
+                             {"Name": "CreateAccessEntry", "ActionConditionKeys": ["eks:kubernetesGroups"],
+                              "Resources": [{"Name": "cluster"}]}]}
+    assert action_keys("eks", reference) == {"eks:CreateAccessEntry": ["eks:kubernetesGroups"]}
+
+
+def test_the_vendored_table_reads_eks_access_entries_and_policies():
+    document = json.loads(OUTPUT.read_text())
+    assert document["members"]["eks:CreateAccessEntry"] == {
+        "eks:accessEntryType": ["type"], "eks:kubernetesGroups": ["kubernetesGroups.*"],
+        "eks:principalArn": ["principalArn"], "eks:username": ["username"]}
+    assert document["members"]["eks:AssociateAccessPolicy"] == {
+        "eks:namespaces": ["accessScope.namespaces.*"], "eks:policyArn": ["policyArn"]}
+    assert "eks:DisassociateAccessPolicy" not in document["members"]
+    assert "eks:UpdateAccessEntry" not in document["actions"]
