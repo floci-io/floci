@@ -21,7 +21,7 @@ import java.util.function.UnaryOperator;
 /**
  * Provisions IoT Core things, policies, and topic rules. The resource name is the physical id.
  * A replacement leaves the prior entity in place until the stack update commits. If the update
- * rolls back, the prior entity is restored as the stack resource and the replacement is deleted.
+ * rolls back, the prior entity is restored as the stack resource and any newly created replacement is deleted.
  */
 @ApplicationScoped
 public class IotCfnProvisioner implements CfnResourceProvisioner {
@@ -50,14 +50,16 @@ public class IotCfnProvisioner implements CfnResourceProvisioner {
             ReplacementCleanup.endRollbackRetry(r);
         }
         Map<String, String> attributesBefore = new HashMap<>(r.getAttributes());
-        NamedChange change = switch (r.getResourceType()) {
+        ProvisionResult result = switch (r.getResourceType()) {
             case THING -> provisionThing(r, props, ctx);
             case POLICY -> provisionPolicy(r, props, ctx);
             case TOPIC_RULE -> provisionTopicRule(r, props, ctx);
             default -> throw new IllegalStateException("IotCfnProvisioner cannot handle " + r.getResourceType());
         };
-        ReplacementCleanup.record(r, ctx, attributesBefore, change.replaces());
+        ReplacementCleanup.record(r, ctx, attributesBefore, result.replaces(), result.replacementCreated());
     }
+
+    private record ProvisionResult(boolean replaces, boolean replacementCreated) { }
 
     @Override
     public boolean hasReplacementUpdate(StackResource resource) {
@@ -101,20 +103,36 @@ public class IotCfnProvisioner implements CfnResourceProvisioner {
      * {@code AttributePayload.Attributes} is the whole desired attribute set: an update replaces the
      * stored attributes rather than merging into them, as the CloudFormation handler does.
      */
-    private NamedChange provisionThing(StackResource r, JsonNode props, ProvisionContext ctx) {
+    private ProvisionResult provisionThing(StackResource r, JsonNode props, ProvisionContext ctx) {
         NamedChange change = ctx.changes(THING, props, ctx.resolveOptional(props, "ThingName"),
                 r.getLogicalId(), NAME_MAX_LENGTH, false, UnaryOperator.identity());
         String name = change.name();
         Map<String, String> attributes = thingAttributes(props, ctx);
         String region = ctx.region();
         boolean sameThing = ctx.isUpdate() && !change.replaces();
-        Thing thing = sameThing
-                ? iotService.updateThing(name, attributes, null, region)
-                : iotService.createThing(name, attributes, region);
+        Thing thing;
+        boolean replacementCreated = false;
+        if (sameThing) {
+            thing = iotService.updateThing(name, attributes, null, region);
+        } else {
+            replacementCreated = !thingExists(name, region);
+            thing = iotService.createThing(name, attributes, region);
+        }
         r.setPhysicalId(name);
         r.getAttributes().put("Arn", thing.getThingArn());
         r.getAttributes().put("Id", thing.getThingId());
-        return change;
+        return new ProvisionResult(change.replaces(), replacementCreated);
+    }
+
+    private boolean thingExists(String name, String region) {
+        try {
+            return iotService.describeThing(name, region) != null;
+        } catch (AwsException e) {
+            if (NOT_FOUND.equals(e.getErrorCode())) {
+                return false;
+            }
+            throw e;
+        }
     }
 
     /**
@@ -122,7 +140,7 @@ public class IotCfnProvisioner implements CfnResourceProvisioner {
      * document is compared as the string the policy stores, which is what this provisioner wrote
      * on the previous execution. {@code Id} is the policy name, as on AWS.
      */
-    private NamedChange provisionPolicy(StackResource r, JsonNode props, ProvisionContext ctx) {
+    private ProvisionResult provisionPolicy(StackResource r, JsonNode props, ProvisionContext ctx) {
         NamedChange change = ctx.changes(POLICY, props, ctx.resolveOptional(props, "PolicyName"),
                 r.getLogicalId(), NAME_MAX_LENGTH, false, UnaryOperator.identity());
         String name = change.name();
@@ -139,12 +157,12 @@ public class IotCfnProvisioner implements CfnResourceProvisioner {
             }
             reconcileTags(policy.getPolicyArn(), tags);
             recordPolicy(r, name, policy.getPolicyArn());
-            return change;
+            return new ProvisionResult(false, false);
         }
         IotPolicy policy = iotService.createPolicy(name, document, region);
         recordPolicy(r, name, policy.getPolicyArn());
         finishCreate(r, ctx, () -> applyTags(policy.getPolicyArn(), tags));
-        return change;
+        return new ProvisionResult(change.replaces(), true);
     }
 
     /**
@@ -177,7 +195,7 @@ public class IotCfnProvisioner implements CfnResourceProvisioner {
      * the characters a rule name allows, since AWS rejects the hyphens
      * {@link ProvisionContext#generatePhysicalName} emits.
      */
-    private NamedChange provisionTopicRule(StackResource r, JsonNode props, ProvisionContext ctx) {
+    private ProvisionResult provisionTopicRule(StackResource r, JsonNode props, ProvisionContext ctx) {
         String explicitName = ctx.resolveOptional(props, "RuleName");
         UnaryOperator<String> normalizeName = explicitName == null || explicitName.isBlank()
                 ? name -> name.replaceAll("[^A-Za-z0-9_]", "") : UnaryOperator.identity();
@@ -195,12 +213,12 @@ public class IotCfnProvisioner implements CfnResourceProvisioner {
             IotTopicRule rule = iotService.replaceTopicRule(name, payload, region);
             reconcileTags(rule.getRuleArn(), tags);
             recordTopicRule(r, name, rule.getRuleArn());
-            return change;
+            return new ProvisionResult(false, false);
         }
         IotTopicRule rule = iotService.createTopicRule(name, payload, region);
         recordTopicRule(r, name, rule.getRuleArn());
         finishCreate(r, ctx, () -> applyTags(rule.getRuleArn(), tags));
-        return change;
+        return new ProvisionResult(change.replaces(), true);
     }
 
     /**
