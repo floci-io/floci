@@ -4195,6 +4195,21 @@ floci populates:
   given a JSON null is absent, never the cluster's stored value. The actions, members and protocol come from
   the same `request-condition-keys.json`. A boolean member given anything but a boolean or its text is refused
   before it is read (see [EKS](eks.md)), so the key never misses a value the cluster takes.
+- `eks:principalArn`, `eks:accessEntryType`, `eks:kubernetesGroups` and `eks:username`: the `principalArn`,
+  `type`, each of the `kubernetesGroups` and the `username` a `CreateAccessEntry` request names; `eks:policyArn`
+  and `eks:namespaces`: the `policyArn` and each namespace of the `accessScope` an `AssociateAccessPolicy` request
+  names. A member the request leaves out names nothing: an entry created without a `type` carries no
+  `eks:accessEntryType`, and a `cluster` scope no `eks:namespaces`, so a `Null` check on it refuses that scope.
+  Neither botocore nor the Service Reference says which member carries these keys, so a vendored source,
+  `tools/aws/sources/eks-condition-keys.json`, written by `tools/aws/fetch_eks_conditions.py` from the
+  [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonelastickubernetesservice.html),
+  gives each: "the principalArn present in the access entry requests", "the access entry type", "the Kubernetes
+  username". It is read where the Service Reference lists the key on the action itself. `eks:accessScope` is not
+  read: the page names the `accessScope` structure, not which of its values the key holds. Nor is
+  `DisassociateAccessPolicy`'s `eks:policyArn`, which its request carries in its path. The keys the Service
+  Reference gives the access entry itself, its stored principal, type, groups and username on the operations
+  acting on one, are not read yet: those requests are checked on an access entry ARN whose identity and id are
+  left open, which names no one entry to read them from.
 - `sts:RoleSessionName` and `sts:ExternalId`: the `RoleSessionName` and `ExternalId` an `AssumeRole` request
   passes, as given, for the caller's identity-based policies, permissions boundary, session policy and SCPs, as
   the role's trust policy reads them (see [STS](sts.md)); `sts:ExternalId` is absent when the request passes none.

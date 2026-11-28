@@ -11,11 +11,27 @@
       "ec2-instance-connect:privateIpAddress",
       "ec2-instance-connect:remotePort"
     ],
+    "eks:AssociateAccessPolicy": [
+      "eks:accessScope",
+      "eks:namespaces",
+      "eks:policyArn"
+    ],
+    "eks:CreateAccessEntry": [
+      "eks:accessEntryType",
+      "eks:kubernetesGroups",
+      "eks:principalArn",
+      "eks:username"
+    ],
     "eks:CreateCluster": [
       "eks:authenticationMode",
       "eks:bootstrapClusterCreatorAdminPermissions",
       "eks:endpointPrivateAccess",
       "eks:endpointPublicAccess"
+    ],
+    "eks:DisassociateAccessPolicy": [
+      "eks:accessScope",
+      "eks:namespaces",
+      "eks:policyArn"
     ],
     "eks:UpdateClusterConfig": [
       "eks:authenticationMode",
@@ -93,6 +109,28 @@
       ],
       "ec2-instance-connect:remotePort": [
         "remotePort"
+      ]
+    },
+    "eks:AssociateAccessPolicy": {
+      "eks:namespaces": [
+        "accessScope.namespaces.*"
+      ],
+      "eks:policyArn": [
+        "policyArn"
+      ]
+    },
+    "eks:CreateAccessEntry": {
+      "eks:accessEntryType": [
+        "type"
+      ],
+      "eks:kubernetesGroups": [
+        "kubernetesGroups.*"
+      ],
+      "eks:principalArn": [
+        "principalArn"
+      ],
+      "eks:username": [
+        "username"
       ]
     },
     "eks:CreateCluster": {
@@ -188,6 +226,16 @@
     }
   },
   "memberShapes": {
+    "eks:AssociateAccessPolicy": {
+      "accessScope.namespaces.*": "String",
+      "policyArn": "String"
+    },
+    "eks:CreateAccessEntry": {
+      "type": "String",
+      "kubernetesGroups.*": "String",
+      "principalArn": "String",
+      "username": "String"
+    },
     "eks:CreateCluster": {
       "accessConfig.authenticationMode": "AuthenticationMode",
       "accessConfig.bootstrapClusterCreatorAdminPermissions": "BoxedBoolean",

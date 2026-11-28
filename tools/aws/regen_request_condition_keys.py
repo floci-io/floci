@@ -6,7 +6,11 @@ it. `SERVICES` names, for each namespace, the keys read and where:
 
 - `eks`: a CreateCluster or UpdateClusterConfig request is checked with the access configuration and endpoint
   flags it names in its JSON body, as `eks:authenticationMode`, `eks:bootstrapClusterCreatorAdminPermissions`,
-  `eks:endpointPrivateAccess` and `eks:endpointPublicAccess`; a member it leaves out names nothing.
+  `eks:endpointPrivateAccess` and `eks:endpointPublicAccess`; a member it leaves out names nothing. A
+  CreateAccessEntry request is checked with its principal, type, Kubernetes groups and username, and an
+  AssociateAccessPolicy request with its policy and each namespace of its scope, as the Service Authorization
+  Reference gives them (`CONDITION_SOURCES`); `eks:accessScope`, a structure the page does not say which value of
+  holds the key, and a member the request carries in its path are not read.
 - `lambda`: a Lambda Web Functions request is checked with the endpoint's authType as
   `lambda:Request/WebFunctionAuthType`, the one the request names, and `lambda:Resource/WebFunctionAuthType`,
   the one the endpoint has before the request, read from the stored endpoint.
@@ -77,6 +81,7 @@ import sys
 import urllib.request
 from pathlib import Path
 
+import fetch_eks_conditions
 import fetch_eventbridge_conditions
 from regen_dynamodb_condition_keys import member_paths
 from regen_iam_tag_on_create import _condition_keys, _resource_keys
@@ -152,28 +157,43 @@ SERVICES = {
 # for EventBridge: its user guide's table of condition keys gives `events:source`, `events:detail-type` and the
 # `events:detail.*` keys as "the literal string for the <field> field of the event", which a rule's "event pattern"
 # gives ("EventPattern is a mandatory argument to PutRule"), and `events:TargetArn` as "the ARN of the target for the
-# rule"; tools/aws/fetch_eventbridge_conditions.py vendors that page and `vendored_service` reads it. Each file is
-# written by its own script from the page, unchanged, and nothing about an operation is stated here.
+# rule"; tools/aws/fetch_eventbridge_conditions.py vendors that page and `vendored_service` reads it. And granted for
+# EKS: the Service Authorization Reference's table of the keys EKS defines gives `eks:principalArn`,
+# `eks:kubernetesGroups`, `eks:policyArn` and `eks:namespaces` as "the <member> present in the access entry requests"
+# or in "the associate / disassociate access policy requests", and `eks:accessEntryType` and `eks:username` as "the
+# access entry type" and "the Kubernetes username" present in them; tools/aws/fetch_eks_conditions.py vendors that
+# page and `vendored_service` reads it. Each file is written by its own script from the page, unchanged, and nothing
+# about an operation is stated here.
 CONDITION_SOURCES: dict[str, dict] = {
+    "eks": {"model": "eks", "source": REPO_ROOT / "tools/aws/sources/eks-condition-keys.json",
+            "fetcher": fetch_eks_conditions},
     "events": {"model": "events", "source": REPO_ROOT / "tools/aws/sources/eventbridge-condition-keys.json",
                "fetcher": fetch_eventbridge_conditions},
 }
 
 
 def vendored_service(namespace: str) -> dict:
-    """The `SERVICES` entry of a namespace a vendored page gives (`CONDITION_SOURCES`): each key read from the member
-    the page says carries it, a field of a JSON document after `#`, in the one operation the page names for it."""
+    """The `SERVICES` entry of a namespace a vendored page gives (`CONDITION_SOURCES`), beside any it has: each key
+    read from the member the page says carries it, a field of a JSON document after `#`, in the one operation the
+    page names for it where it names one (`operations`). The page gives what a request carries, so a key is read
+    from an action's request only where the reference lists it on that action, not only on a resource type, whose
+    key is the stored resource's value (`vendored`)."""
     granted = CONDITION_SOURCES[namespace]
     document = json.loads(granted["source"].read_text(encoding="utf-8"))
-    request, operations = {}, {}
+    base = SERVICES.get(namespace, {"request": {}, "stored": (), "not_in_request": {}})
+    request, operations = dict(base["request"]), {}
     for entry in document["keys"]:
         request[entry["key"]] = entry["member"] + (f"#{entry['field']}.*" if "field" in entry else "")
-        operations[entry["key"]] = entry["operation"]
-    return {"model": granted["model"], "request": request, "stored": (), "not_in_request": {},
-            "operations": operations}
+        if "operation" in entry:
+            operations[entry["key"]] = entry["operation"]
+    return {**base, "model": granted["model"], "request": request, "operations": operations,
+            "vendored": frozenset(entry["key"] for entry in document["keys"])}
 
 
 SERVICES.update({namespace: vendored_service(namespace) for namespace in CONDITION_SOURCES})
+
+# The locations a request carries a member outside its body in, which the request condition reader does not read.
+OUTSIDE_THE_BODY = {"uri", "querystring", "header", "headers"}
 
 
 def url(namespace: str) -> str:
@@ -184,10 +204,13 @@ def action_keys(namespace: str, reference: dict) -> dict[str, list[str]]:
     """Every action of the namespace that takes a key it reads, with the ones it takes."""
     service = SERVICES[namespace]
     read = set(service["request"]) | set(service["stored"])
+    vendored = service.get("vendored", frozenset())
     resource_keys = _resource_keys([reference])
     found = {}
     for action in sorted(reference["Actions"], key=lambda entry: entry["Name"]):
-        keys = read & _condition_keys(namespace, action, resource_keys)
+        own = set(action.get("ActionConditionKeys") or ())
+        keys = {key for key in read & _condition_keys(namespace, action, resource_keys)
+                if key not in vendored or key in own}
         if keys:
             found[f"{namespace}:{action['Name']}"] = sorted(keys)
     return found
@@ -235,6 +258,14 @@ def _located(namespace: str, model: dict | None, actions: dict[str, list[str]]):
                 raise ValueError(f"{action} takes {key} but botocore has no request for it")
             # A vendored page gives a member by its path; `SERVICES` by its name, wherever it is.
             paths = [name] if "." in name else member_paths(model, operation["input"]["shape"], {name})
+            vendored = key in service.get("vendored", ())
+            if vendored and "." not in name and not document:
+                # A request carrying the member a vendored page names outside its body, or as a structure, which
+                # the page does not say which value of holds the key, carries no value read here.
+                paths = [path for path in paths if _in_the_body(model, operation["input"]["shape"], path)
+                         and _scalar_or_list(model, operation["input"]["shape"], path)]
+                if not paths:
+                    continue
             if not paths:
                 raise ValueError(f"{action} takes {key} but its request has no {name} member")
             nested = [path for path in paths if protocol in FLAT_PROTOCOLS and "." in path]
@@ -247,7 +278,26 @@ def _located(namespace: str, model: dict | None, actions: dict[str, list[str]]):
                     raise ValueError(f"{action} takes {key} from {path}, which its request does not have") from e
                 if document and model["shapes"][shape].get("type") != "string":
                     raise ValueError(f"{action} takes {key} from a document in {path}, which is not a string")
+                if model["shapes"][shape].get("type") == "list" and not document:
+                    # Each value of a list of them, as an ArrayOfString key holds them.
+                    carried, shape = carried + ".*", model["shapes"][shape]["member"]["shape"]
                 yield action, key, carried + (f"#{document}" if document else ""), shape
+
+
+def _in_the_body(model: dict, shape: str, path: str) -> bool:
+    """Whether the request carries the member at `path` in its body, not in its URI, query string or headers."""
+    return model["shapes"][shape]["members"][path.split(".", 1)[0]].get("location") not in OUTSIDE_THE_BODY
+
+
+def _scalar_or_list(model: dict, shape: str, path: str) -> bool:
+    """Whether the member at `path` holds a value or a list of them, not a structure or a map."""
+    for step in path.split("."):
+        spec = model["shapes"][shape]
+        shape = (spec.get("member") or spec.get("value"))["shape"] if step == "*" else spec["members"][step]["shape"]
+    spec = model["shapes"][shape]
+    return spec.get("type") not in ("structure", "map") and (
+        spec.get("type") != "list" or model["shapes"][spec["member"]["shape"]].get("type") not in ("structure", "map",
+                                                                                                   "list"))
 
 
 def carried_member(model: dict, shape: str, path: str, xml: bool) -> tuple[str, str]:
