@@ -91,7 +91,8 @@ class ConfigurationRecorderIntegrationTest {
             .post("/")
         .then()
             .statusCode(400)
-            .body("__type", equalTo("NoAvailableDeliveryChannelException"));
+            .body("__type", equalTo("NoAvailableDeliveryChannelException"))
+            .body("message", equalTo("Delivery channel is not available to start configuration recorder."));
 
         given()
             .header("X-Amz-Target", TARGET_PREFIX + "DescribeConfigurationRecorderStatus")

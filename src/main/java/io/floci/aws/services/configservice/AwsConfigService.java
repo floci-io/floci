@@ -687,7 +687,7 @@ public class AwsConfigService {
             }
             if (!deliveryChannels.containsKey(region)) {
                 throw new AwsException("NoAvailableDeliveryChannelException",
-                        "You must create a delivery channel before starting the configuration recorder.", 400);
+                        "Delivery channel is not available to start configuration recorder.", 400);
             }
             recorderRunning.put(runtimeKey(region), true);
             recorderLastStartTime.put(runtimeKey(region), now());
