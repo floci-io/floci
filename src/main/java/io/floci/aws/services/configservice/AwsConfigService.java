@@ -679,13 +679,19 @@ public class AwsConfigService {
     }
 
     public void startConfigurationRecorder(String region, String name) {
-        ConfigurationRecorder recorder = configurationRecorders.get(region);
-        if (recorder == null || !recorder.name().equals(name)) {
-            throw new AwsException("NoSuchConfigurationRecorderException",
-                    "Cannot find configuration recorder with the specified name.", 400);
+        synchronized (lockFor(recorderLockKey(region))) {
+            ConfigurationRecorder recorder = configurationRecorders.get(region);
+            if (recorder == null || !recorder.name().equals(name)) {
+                throw new AwsException("NoSuchConfigurationRecorderException",
+                        "Cannot find configuration recorder with the specified name.", 400);
+            }
+            if (!deliveryChannels.containsKey(region)) {
+                throw new AwsException("NoAvailableDeliveryChannelException",
+                        "Delivery channel is not available to start configuration recorder.", 400);
+            }
+            recorderRunning.put(runtimeKey(region), true);
+            recorderLastStartTime.put(runtimeKey(region), now());
         }
-        recorderRunning.put(runtimeKey(region), true);
-        recorderLastStartTime.put(runtimeKey(region), now());
     }
 
     public void stopConfigurationRecorder(String region, String name) {
@@ -762,17 +768,19 @@ public class AwsConfigService {
     }
 
     public void deleteDeliveryChannel(String region, String name) {
-        DeliveryChannel channel = deliveryChannels.get(region);
-        if (channel == null || !channel.name().equals(name)) {
-            throw new AwsException("NoSuchDeliveryChannelException",
-                    "Cannot find delivery channel with the specified name.", 400);
+        synchronized (lockFor(recorderLockKey(region))) {
+            DeliveryChannel channel = deliveryChannels.get(region);
+            if (channel == null || !channel.name().equals(name)) {
+                throw new AwsException("NoSuchDeliveryChannelException",
+                        "Cannot find delivery channel with the specified name.", 400);
+            }
+            if (recorderRunning.getOrDefault(runtimeKey(region), false)) {
+                throw new AwsException("LastDeliveryChannelDeleteFailedException",
+                        "You cannot delete the delivery channel you specified because the customer managed "
+                                + "configuration recorder is running.", 400);
+            }
+            deliveryChannels.remove(region);
         }
-        if (recorderRunning.getOrDefault(runtimeKey(region), false)) {
-            throw new AwsException("LastDeliveryChannelDeleteFailedException",
-                    "You cannot delete the delivery channel you specified because the customer managed "
-                            + "configuration recorder is running.", 400);
-        }
-        deliveryChannels.remove(region);
     }
 
     // --- Retention Configuration ---

@@ -82,6 +82,32 @@ class ConfigurationRecorderIntegrationTest {
 
     @Test
     @Order(3)
+    void startWithoutDeliveryChannelFailsWithoutChangingStatus() {
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "StartConfigurationRecorder")
+            .contentType(CONTENT_TYPE)
+            .body("{\"ConfigurationRecorderName\": \"default\"}")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("NoAvailableDeliveryChannelException"))
+            .body("message", equalTo("Delivery channel is not available to start configuration recorder."));
+
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "DescribeConfigurationRecorderStatus")
+            .contentType(CONTENT_TYPE)
+            .body("{\"ConfigurationRecorderNames\": [\"default\"]}")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("ConfigurationRecordersStatus[0].recording", equalTo(false))
+            .body("ConfigurationRecordersStatus[0].lastStartTime", nullValue());
+    }
+
+    @Test
+    @Order(5)
     void startConfigurationRecorder() {
         given()
             .header("X-Amz-Target", TARGET_PREFIX + "StartConfigurationRecorder")
@@ -96,7 +122,7 @@ class ConfigurationRecorderIntegrationTest {
     }
 
     @Test
-    @Order(4)
+    @Order(6)
     void describeConfigurationRecorderStatusAfterStart() {
         given()
             .header("X-Amz-Target", TARGET_PREFIX + "DescribeConfigurationRecorderStatus")
@@ -116,7 +142,7 @@ class ConfigurationRecorderIntegrationTest {
     }
 
     @Test
-    @Order(5)
+    @Order(7)
     void stopConfigurationRecorder() {
         given()
             .header("X-Amz-Target", TARGET_PREFIX + "StopConfigurationRecorder")
@@ -131,7 +157,7 @@ class ConfigurationRecorderIntegrationTest {
     }
 
     @Test
-    @Order(6)
+    @Order(8)
     void describeConfigurationRecorderStatusAfterStop() {
         given()
             .header("X-Amz-Target", TARGET_PREFIX + "DescribeConfigurationRecorderStatus")
@@ -148,7 +174,7 @@ class ConfigurationRecorderIntegrationTest {
     }
 
     @Test
-    @Order(7)
+    @Order(9)
     void startNonexistentConfigurationRecorder() {
         given()
             .header("X-Amz-Target", TARGET_PREFIX + "StartConfigurationRecorder")
@@ -166,7 +192,7 @@ class ConfigurationRecorderIntegrationTest {
     // --- Delivery Channel ---
 
     @Test
-    @Order(8)
+    @Order(4)
     void putDeliveryChannel() {
         given()
             .header("X-Amz-Target", TARGET_PREFIX + "PutDeliveryChannel")
@@ -190,7 +216,7 @@ class ConfigurationRecorderIntegrationTest {
     }
 
     @Test
-    @Order(9)
+    @Order(10)
     void describeDeliveryChannels() {
         given()
             .header("X-Amz-Target", TARGET_PREFIX + "DescribeDeliveryChannels")
@@ -222,7 +248,7 @@ class ConfigurationRecorderIntegrationTest {
     // --- Deletes ---
 
     @Test
-    @Order(10)
+    @Order(11)
     void deleteDeliveryChannelWhileRecorderRunning() {
         given()
             .header("X-Amz-Target", TARGET_PREFIX + "StartConfigurationRecorder")
@@ -249,7 +275,7 @@ class ConfigurationRecorderIntegrationTest {
     }
 
     @Test
-    @Order(11)
+    @Order(12)
     void deleteDeliveryChannelAfterRecorderStopped() {
         given()
             .header("X-Amz-Target", TARGET_PREFIX + "StopConfigurationRecorder")
@@ -275,7 +301,7 @@ class ConfigurationRecorderIntegrationTest {
     }
 
     @Test
-    @Order(12)
+    @Order(13)
     void deleteDeliveryChannelAgain() {
         given()
             .header("X-Amz-Target", TARGET_PREFIX + "DeleteDeliveryChannel")
@@ -291,7 +317,7 @@ class ConfigurationRecorderIntegrationTest {
     }
 
     @Test
-    @Order(13)
+    @Order(14)
     void deleteConfigurationRecorder() {
         given()
             .header("X-Amz-Target", TARGET_PREFIX + "DeleteConfigurationRecorder")
@@ -306,7 +332,7 @@ class ConfigurationRecorderIntegrationTest {
     }
 
     @Test
-    @Order(14)
+    @Order(15)
     void describeConfigurationRecordersAfterDelete() {
         given()
             .header("X-Amz-Target", TARGET_PREFIX + "DescribeConfigurationRecorders")
@@ -320,7 +346,7 @@ class ConfigurationRecorderIntegrationTest {
     }
 
     @Test
-    @Order(15)
+    @Order(16)
     void deleteConfigurationRecorderAgain() {
         given()
             .header("X-Amz-Target", TARGET_PREFIX + "DeleteConfigurationRecorder")
@@ -336,7 +362,7 @@ class ConfigurationRecorderIntegrationTest {
     }
 
     @Test
-    @Order(16)
+    @Order(17)
     void recordingStrategyRoundTrips() {
         given()
             .header("X-Amz-Target", TARGET_PREFIX + "PutConfigurationRecorder")
@@ -365,7 +391,7 @@ class ConfigurationRecorderIntegrationTest {
     }
 
     @Test
-    @Order(17)
+    @Order(18)
     void exclusionsAndRecordingModeRoundTrip() {
         given()
             .header("X-Amz-Target", TARGET_PREFIX + "PutConfigurationRecorder")
@@ -407,7 +433,7 @@ class ConfigurationRecorderIntegrationTest {
     }
 
     @Test
-    @Order(18)
+    @Order(19)
     void absentFieldsAreNotSynthesized() {
         given()
             .header("X-Amz-Target", TARGET_PREFIX + "PutConfigurationRecorder")
@@ -436,7 +462,7 @@ class ConfigurationRecorderIntegrationTest {
 
     /** PutConfigurationRecorder's Tags is a TagsList, and the operation models ValidationException. */
     @Test
-    @Order(19)
+    @Order(20)
     void putConfigurationRecorderRejectsAnInvalidTagWithoutStoringIt() {
         given()
             .header("X-Amz-Target", TARGET_PREFIX + "DeleteConfigurationRecorder")
@@ -474,7 +500,7 @@ class ConfigurationRecorderIntegrationTest {
     }
 
     @Test
-    @Order(20)
+    @Order(21)
     void recorderTagsAreListedUnderItsArnUntilItIsDeleted() {
         given()
             .header("X-Amz-Target", TARGET_PREFIX + "PutConfigurationRecorder")
@@ -539,7 +565,7 @@ class ConfigurationRecorderIntegrationTest {
     }
 
     @Test
-    @Order(21)
+    @Order(22)
     void bothDescribeCallsReturnAndFilterByTheRecorderArn() {
         RestAssuredJsonUtils.awsAction("StarlingDoveService", "PutConfigurationRecorder", """
             {"ConfigurationRecorder": {"name": "default", "roleARN": "arn:aws:iam::123456789012:role/r"}}
@@ -565,7 +591,7 @@ class ConfigurationRecorderIntegrationTest {
     }
 
     @Test
-    @Order(22)
+    @Order(23)
     void anArnOrNameThatMissesTheRecorderIsNoSuchConfigurationRecorder() {
         String arn = RestAssuredJsonUtils.awsAction("StarlingDoveService", "DescribeConfigurationRecorders", "{}")
             .then().statusCode(200)
@@ -596,7 +622,7 @@ class ConfigurationRecorderIntegrationTest {
 
     /** Arn is an AmazonResourceName, 1-1000 characters, on both Describe calls. */
     @Test
-    @Order(23)
+    @Order(24)
     void anArnOutsideItsModeledLengthIsAValidationException() {
         for (String action : List.of("DescribeConfigurationRecorders", "DescribeConfigurationRecorderStatus")) {
             RestAssuredJsonUtils.awsAction("StarlingDoveService", action, "{\"Arn\": \"\"}")
