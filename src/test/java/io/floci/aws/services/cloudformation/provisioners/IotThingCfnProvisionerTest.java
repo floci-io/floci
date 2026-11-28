@@ -183,6 +183,27 @@ class IotThingCfnProvisionerTest {
     }
 
     @Test
+    void thingRenameRollbackPreservesAnExistingTargetThing() {
+        Map<String, String> attributes = Map.of("Model", "M2");
+        Thing existing = thing("sensor-2", attributes);
+        when(iot.describeThing("sensor-2", REGION)).thenReturn(existing);
+        when(iot.createThing("sensor-2", attributes, REGION)).thenReturn(existing);
+        StackResource r = resource(TYPE, "Sensor");
+        r.setPhysicalId("sensor-1");
+        r.getAttributes().putAll(Map.of("Arn", ARN, "Id", THING_ID));
+
+        provisioner.provision(r, props("sensor-2", attributes), ctx("sensor-1", props("sensor-1", null)));
+        assertEquals("sensor-2", r.getPhysicalId());
+        boolean rolledBack = provisioner.rollbackUpdate(r);
+
+        assertAll(
+                () -> verify(iot, never()).deleteThing("sensor-2", REGION),
+                () -> assertTrue(rolledBack),
+                () -> assertEquals("sensor-1", r.getPhysicalId()),
+                () -> assertEquals(Map.of("Arn", ARN, "Id", THING_ID), r.getAttributes()));
+    }
+
+    @Test
     void thingUpdateReplacesThePriorThingWhenUnchangedPropertiesResolveToADifferentName() {
         when(iot.createThing("sensor-b", Map.of(), REGION)).thenReturn(thing("sensor-b", Map.of()));
         StackResource r = resource(TYPE, "Sensor");
