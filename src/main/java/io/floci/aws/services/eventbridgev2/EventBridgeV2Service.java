@@ -14,8 +14,10 @@ import io.floci.aws.core.common.AwsJsonTimestamp;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestConstraintCheck;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.Resettable;
+import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.eventbridgev2.model.EventBusV2;
@@ -31,8 +33,10 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Queue;
@@ -42,6 +46,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
@@ -75,6 +80,7 @@ public class EventBridgeV2Service implements Resettable {
     private static final String ID_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
     static final int ID_LENGTH = 25;
     private static final int MAX_TAGS = 200;
+    private static final int MAX_STORED_TAGS = 50;
     private static final int MAX_ENTRIES = 100;
     static final int MAX_LIST_RESULTS = 100;
     private static final List<String> UPDATABLE_SETTINGS = List.of("Description", "State", "FilterConfiguration",
@@ -429,16 +435,109 @@ public class EventBridgeV2Service implements Resettable {
         if (!AwsArnUtils.isArnFor(resourceArn, "events")) {
             return Map.of();
         }
+        return taggable(resourceArn).map(found -> new LinkedHashMap<>(found.tags())).orElseGet(LinkedHashMap::new);
+    }
+
+    /** Adds the tags {@code Tags} gives to the bus, subscriber or event source {@code ResourceArn} names. */
+    public synchronized void tagResource(JsonNode request, String region) {
+        EventBridgeV2RequestShapes.check("TagResource", request);
+        JsonNode tags = request.get("Tags");
+        List<String> keys = new ArrayList<>(tags.size());
+        tags.fieldNames().forEachRemaining(keys::add);
+        Taggable resource = findTaggable(request, region, keys, "tagged");
+        if (tags.size() > MAX_TAGS) {
+            throw SmithyValidationErrors.exception("InvalidInputException", "Value '"
+                    + RequestConstraintCheck.hashOrderedMapText(tags)
+                    + "' at 'addedTags' failed to satisfy constraint: Member must have length less than or equal to "
+                    + MAX_TAGS);
+        }
+        Map<String, String> merged = new LinkedHashMap<>(resource.tags());
+        tags.properties().forEach(tag -> merged.put(tag.getKey(), tag.getValue().textValue()));
+        if (merged.size() > MAX_STORED_TAGS) {
+            throw new AwsException("LimitExceededException",
+                    "The maximum number of tags for this resource was exceeded.", 400);
+        }
+        resource.store().accept(merged);
+    }
+
+    /** Removes the tags {@code TagKeys} lists from the bus, subscriber or event source {@code ResourceArn} names. */
+    public synchronized void untagResource(JsonNode request, String region) {
+        EventBridgeV2RequestShapes.check("UntagResource", request);
+        List<String> keys = new ArrayList<>(request.get("TagKeys").size());
+        request.get("TagKeys").forEach(key -> keys.add(key.textValue()));
+        Taggable resource = findTaggable(request, region, keys, "untagged");
+        if (keys.size() > MAX_TAGS) {
+            throw SmithyValidationErrors.exception("InvalidInputException", "Value '" + keys
+                    + "' at 'removedTagKeys' failed to satisfy constraint: Member must have length less than or equal to "
+                    + MAX_TAGS);
+        }
+        Map<String, String> remaining = new LinkedHashMap<>(resource.tags());
+        remaining.keySet().removeAll(keys);
+        resource.store().accept(remaining);
+    }
+
+    /** The tags of the resource {@code ResourceArn} names, in the order AWS answers in. */
+    public Map<String, String> listTagsForResource(JsonNode request, String region) {
+        EventBridgeV2RequestShapes.check("ListTagsForResource", request);
+        Map<String, String> stored = findTaggable(request, region, List.of(), null).tags();
+        // AWS answers a copy of a HashMap filled in key order.
+        Map<String, String> filled = new HashMap<>();
+        stored.keySet().stream().sorted().forEach(key -> filled.put(key, stored.get(key)));
+        return new HashMap<>(filled);
+    }
+
+    private record Taggable(Map<String, String> tags, boolean revoked, Consumer<Map<String, String>> store) {
+    }
+
+    /** {@code revokedVerb} is null for a read, which a revoked resource allows. */
+    private Taggable findTaggable(JsonNode request, String region, List<String> keys, String revokedVerb) {
+        String arn = request.get("ResourceArn").textValue();
+        eventSources.requireEndpointRegion(arn, region, "ResourceArn");
+        if (keys.stream().anyMatch(key -> key.toLowerCase(Locale.ROOT).startsWith("aws:"))) {
+            throw new AwsException("AccessDeniedException",
+                    "Not authorized to set or remove tag keys with the reserved 'aws:' prefix", 403);
+        }
+        eventSources.requireOwnAccount(arn);
+        Taggable resource = taggable(arn).orElseThrow(() -> taggableNotFound(arn, region));
+        if (resource.revoked() && revokedVerb != null) {
+            throw new AwsException("InvalidStateException", "Resource is revoked and cannot be " + revokedVerb, 409);
+        }
+        return resource;
+    }
+
+    /** The bus, subscriber or event source the exact ARN names, in the account and Region the ARN names. */
+    private Optional<Taggable> taggable(String resourceArn) {
         AwsArnUtils.Arn arn = AwsArnUtils.parse(resourceArn);
-        Optional<Map<String, String>> tags = switch (arn.resource().split("/")[0]) {
-            case "event-busv2" -> findEventBus(resourceArn, arn.region(), arn.accountId()).map(EventBusV2::getTags);
-            case "subscriber" -> findSubscriber(resourceArn, arn.region(), arn.accountId())
-                    .map(SubscriberV2::getTags);
-            case "event-sourcev2" -> eventSources.lookup(resourceArn, arn.region(), arn.accountId())
-                    .map(EventSourceV2::getTags);
+        String region = arn.region();
+        String account = arn.accountId();
+        return switch (arn.resource().split("/")[0]) {
+            case "event-busv2" -> findEventBus(resourceArn, region, account).map(bus -> new Taggable(bus.getTags(),
+                    false, tags -> {
+                        EventBusV2 changed = copyOf(bus);
+                        changed.setTags(tags);
+                        buses.putForAccount(account, storageKey(region, bus.getName()), changed);
+                    }));
+            case "subscriber" -> findSubscriber(resourceArn, region, account).map(subscriber -> new Taggable(
+                    subscriber.getTags(), subscriber.isRevoked(), tags -> {
+                        SubscriberV2 changed = copyOf(subscriber);
+                        changed.setTags(tags);
+                        subscribers.putForAccount(account, keyOf(subscriber, region, account), changed);
+                    }));
+            case "event-sourcev2" -> eventSources.lookup(resourceArn, region, account).map(source -> new Taggable(
+                    source.getTags(), source.isRevoked(), tags -> eventSources.storeTags(source, tags, region,
+                    account)));
             default -> Optional.empty();
         };
-        return tags.map(found -> new LinkedHashMap<>(found)).orElseGet(LinkedHashMap::new);
+    }
+
+    /** What AWS answers for an ARN {@link #taggable} finds nothing under, which depends on the resource kind. */
+    private AwsException taggableNotFound(String arn, String region) {
+        return switch (AwsArnUtils.parse(arn).resource().split("/")[0]) {
+            case "event-busv2" -> buses.get(storageKey(region, busName(arn))).isPresent()
+                    ? EventBridgeV2EventSources.busNotFound(busName(arn)) : EventBridgeV2EventSources.busMissing();
+            case "subscriber" -> new AwsException("ResourceNotFoundException", "Subscriber not found: " + arn, 404);
+            default -> EventBridgeV2EventSources.notFound(arn);
+        };
     }
 
     // ──────────────────────────── Event sources ────────────────────────────
@@ -517,6 +616,23 @@ public class EventBridgeV2Service implements Resettable {
         revoked.setRevoked(true);
         revoked.setLastModifiedTime(clock.instant());
         subscribers.put(keyOf(subscriber, region), revoked);
+    }
+
+    private static EventBusV2 copyOf(EventBusV2 bus) {
+        EventBusV2 copy = new EventBusV2();
+        copy.setName(bus.getName());
+        copy.setArn(bus.getArn());
+        copy.setDescription(bus.getDescription());
+        copy.setKmsKeyIdentifier(bus.getKmsKeyIdentifier());
+        copy.setRetentionPeriodInDays(bus.getRetentionPeriodInDays());
+        copy.setState(bus.getState());
+        copy.setCreationTime(bus.getCreationTime());
+        copy.setLastModifiedTime(bus.getLastModifiedTime());
+        copy.setTags(bus.getTags());
+        copy.setClientToken(bus.getClientToken());
+        copy.setCreateRequest(bus.getCreateRequest());
+        copy.setSequenceNumber(bus.getSequenceNumber());
+        return copy;
     }
 
     private static SubscriberV2 copyOf(SubscriberV2 subscriber) {
@@ -1017,7 +1133,11 @@ public class EventBridgeV2Service implements Resettable {
 
     /** Where a subscriber is stored: under its bus's name while the bus exists, and under its bus's id after. */
     private String keyOf(SubscriberV2 subscriber, String region) {
-        return findEventBus(subscriber.getEventBusArn(), region).isPresent()
+        return keyOf(subscriber, region, subscribers.accountId());
+    }
+
+    private String keyOf(SubscriberV2 subscriber, String region, String accountId) {
+        return findEventBus(subscriber.getEventBusArn(), region, accountId).isPresent()
                 ? subscriberKey(region, busName(subscriber.getEventBusArn()), subscriber.getName())
                 : orphanKey(region, subscriber);
     }

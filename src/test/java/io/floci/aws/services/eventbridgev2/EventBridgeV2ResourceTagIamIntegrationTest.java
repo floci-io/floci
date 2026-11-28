@@ -65,6 +65,25 @@ class EventBridgeV2ResourceTagIamIntegrationTest {
         }
     }
 
+    @Test
+    void aTagAddedByTagResourceMakesTheDenyOnTagPolicyApply() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        try (EventBridgeV2Client root = AwsTestClients.create(EventBridgeV2Client.builder(), ACCOUNT,
+                Region.US_EAST_1)) {
+            String bus = root.createEventBus(r -> r.name("late-" + suffix)).eventBusArn();
+
+            EnforcementFixtures.UserCredentials credentials = limitedUser();
+            try (EventBridgeV2Client limited = AwsTestClients.create(EventBridgeV2Client.builder(),
+                    credentials.accessKeyId(), credentials.secretAccessKey(), Region.US_EAST_1)) {
+                assertEquals(bus, limited.describeEventBus(r -> r.eventBusArn(bus)).eventBusArn());
+
+                root.tagResource(r -> r.resourceArn(bus).tags(DENY));
+
+                assertDenied(() -> limited.describeEventBus(r -> r.eventBusArn(bus)));
+            }
+        }
+    }
+
     private EnforcementFixtures.UserCredentials limitedUser() {
         String user = "v2-tag-user-" + UUID.randomUUID();
         EnforcementFixtures.UserCredentials credentials = EnforcementFixtures.createUser(

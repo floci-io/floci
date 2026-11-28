@@ -596,8 +596,9 @@ def test_eventbridgev2_shapes_keep_the_measured_orders_and_the_sensitive_mark():
     shapes = doc["shapes"]
 
     assert sorted(doc["operations"]) == ["CreateEventSource", "DeleteEventSource", "DescribeEventSource",
-                                         "ListEventSources", "RevokeResource",
-                                         "RotateWebhookCredentials", "UpdateEventSource"]
+                                         "ListEventSources", "ListTagsForResource", "RevokeResource",
+                                         "RotateWebhookCredentials", "TagResource", "UntagResource",
+                                         "UpdateEventSource"]
     assert shapes["WebhookSecretValue"] == {"type": "string", "min": 6, "max": 512, "sensitive": True}
     assert shapes["WebhookMetadataHttpHeaderList"]["max"] == 20
     assert shapes["TagMap"]["max"] == 200
