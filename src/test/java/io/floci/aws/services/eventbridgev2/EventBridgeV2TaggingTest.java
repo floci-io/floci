@@ -25,10 +25,14 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 
 class EventBridgeV2TaggingTest {
     private static final String REGION = "us-east-1";
@@ -61,6 +65,7 @@ class EventBridgeV2TaggingTest {
 
     private AccountAwareStorageBackend<EventBusV2> buses;
     private AccountAwareStorageBackend<SubscriberV2> subscribers;
+    private AccountAwareStorageBackend<EventSourceV2> sources;
     private EventBridgeV2Service service;
     private String busArn;
     private String subscriberArn;
@@ -70,13 +75,13 @@ class EventBridgeV2TaggingTest {
     void setUp() {
         RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
         ManualClock clock = new ManualClock(Instant.parse("2026-11-27T00:00:00Z"));
-        AccountAwareStorageBackend<EventSourceV2> sources = AccountAwareStorageBackend.inMemory(ACCOUNT);
+        sources = spy(AccountAwareStorageBackend.<EventSourceV2>inMemory(ACCOUNT));
         EventBridgeV2EventSources eventSources = new EventBridgeV2EventSources(sources,
                 mock(SecretsManagerService.class, RETURNS_DEEP_STUBS), regionResolver, clock,
                 "http://floci.test:4566", mock(TlsCertificateManager.class), mock(EventBridgeService.class),
                 mock(KmsService.class));
-        buses = AccountAwareStorageBackend.inMemory(ACCOUNT);
-        subscribers = AccountAwareStorageBackend.inMemory(ACCOUNT);
+        buses = spy(AccountAwareStorageBackend.<EventBusV2>inMemory(ACCOUNT));
+        subscribers = spy(AccountAwareStorageBackend.<SubscriberV2>inMemory(ACCOUNT));
         service = new EventBridgeV2Service(buses, subscribers, regionResolver, mock(EventBridgeV2Delivery.class),
                 eventSources, clock, true);
         busArn = service.createEventBus(json("{\"Name\":\"orders\",\"Tags\":{\"b\":\"2\",\"a\":\"1\"}}"), REGION)
@@ -101,6 +106,22 @@ class EventBridgeV2TaggingTest {
         assertEquals(Map.of("b", "2", "a", "9", "c", "3"), service.storedTags(busArn));
         assertEquals(Map.of("team", "y", "env", "dev"), service.storedTags(subscriberArn));
         assertEquals(Map.of("src", "z", "env", "dev"), service.storedTags(sourceArn));
+    }
+
+    @Test
+    void aFailedWriteLeavesTheTagsOfEachKindAsTheyWere() {
+        IllegalStateException failure = new IllegalStateException("disk full");
+        doThrow(failure).when(buses).putForAccount(any(), any(), any());
+        doThrow(failure).when(subscribers).putForAccount(any(), any(), any());
+        doThrow(failure).when(sources).putForAccount(any(), any(), any());
+
+        for (String arn : List.of(busArn, subscriberArn, sourceArn)) {
+            Map<String, String> before = service.storedTags(arn);
+            assertSame(failure, assertThrows(IllegalStateException.class, () -> tag(arn, Map.of("c", "3"))));
+            assertSame(failure, assertThrows(IllegalStateException.class,
+                    () -> untag(arn, before.keySet().toArray(new String[0]))));
+            assertEquals(before, service.storedTags(arn));
+        }
     }
 
     @Test

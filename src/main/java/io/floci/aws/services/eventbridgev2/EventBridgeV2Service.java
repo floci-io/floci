@@ -435,16 +435,7 @@ public class EventBridgeV2Service implements Resettable {
         if (!AwsArnUtils.isArnFor(resourceArn, "events")) {
             return Map.of();
         }
-        AwsArnUtils.Arn arn = AwsArnUtils.parse(resourceArn);
-        Optional<Map<String, String>> tags = switch (arn.resource().split("/")[0]) {
-            case "event-busv2" -> findEventBus(resourceArn, arn.region(), arn.accountId()).map(EventBusV2::getTags);
-            case "subscriber" -> findSubscriber(resourceArn, arn.region(), arn.accountId())
-                    .map(SubscriberV2::getTags);
-            case "event-sourcev2" -> eventSources.lookup(resourceArn, arn.region(), arn.accountId())
-                    .map(EventSourceV2::getTags);
-            default -> Optional.empty();
-        };
-        return tags.map(found -> new LinkedHashMap<>(found)).orElseGet(LinkedHashMap::new);
+        return taggable(resourceArn).map(found -> new LinkedHashMap<>(found.tags())).orElseGet(LinkedHashMap::new);
     }
 
     /** Adds the tags {@code Tags} gives to the bus, subscriber or event source {@code ResourceArn} names. */
@@ -507,35 +498,46 @@ public class EventBridgeV2Service implements Resettable {
                     "Not authorized to set or remove tag keys with the reserved 'aws:' prefix", 403);
         }
         eventSources.requireOwnAccount(arn);
-        Taggable resource = switch (AwsArnUtils.parse(arn).resource().split("/")[0]) {
-            case "event-busv2" -> {
-                EventBusV2 bus = EventBridgeV2EventSources.requireBus(arn,
-                        name -> buses.get(storageKey(region, name)));
-                yield new Taggable(bus.getTags(), false, tags -> {
-                    bus.setTags(tags);
-                    buses.put(storageKey(region, bus.getName()), bus);
-                });
-            }
-            case "subscriber" -> {
-                SubscriberV2 subscriber = findSubscriber(arn, region).orElseThrow(() -> new AwsException(
-                        "ResourceNotFoundException", "Subscriber not found: " + arn, 404));
-                yield new Taggable(subscriber.getTags(), subscriber.isRevoked(), tags -> {
-                    SubscriberV2 changed = copyOf(subscriber);
-                    changed.setTags(tags);
-                    subscribers.put(keyOf(subscriber, region), changed);
-                });
-            }
-            default -> {
-                EventSourceV2 source = eventSources.lookup(arn, region)
-                        .orElseThrow(() -> EventBridgeV2EventSources.notFound(arn));
-                yield new Taggable(source.getTags(), source.isRevoked(),
-                        tags -> eventSources.storeTags(source, tags, region));
-            }
-        };
+        Taggable resource = taggable(arn).orElseThrow(() -> taggableNotFound(arn, region));
         if (resource.revoked() && revokedVerb != null) {
             throw new AwsException("InvalidStateException", "Resource is revoked and cannot be " + revokedVerb, 409);
         }
         return resource;
+    }
+
+    /** The bus, subscriber or event source the exact ARN names, in the account and Region the ARN names. */
+    private Optional<Taggable> taggable(String resourceArn) {
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(resourceArn);
+        String region = arn.region();
+        String account = arn.accountId();
+        return switch (arn.resource().split("/")[0]) {
+            case "event-busv2" -> findEventBus(resourceArn, region, account).map(bus -> new Taggable(bus.getTags(),
+                    false, tags -> {
+                        EventBusV2 changed = copyOf(bus);
+                        changed.setTags(tags);
+                        buses.putForAccount(account, storageKey(region, bus.getName()), changed);
+                    }));
+            case "subscriber" -> findSubscriber(resourceArn, region, account).map(subscriber -> new Taggable(
+                    subscriber.getTags(), subscriber.isRevoked(), tags -> {
+                        SubscriberV2 changed = copyOf(subscriber);
+                        changed.setTags(tags);
+                        subscribers.putForAccount(account, keyOf(subscriber, region, account), changed);
+                    }));
+            case "event-sourcev2" -> eventSources.lookup(resourceArn, region, account).map(source -> new Taggable(
+                    source.getTags(), source.isRevoked(), tags -> eventSources.storeTags(source, tags, region,
+                    account)));
+            default -> Optional.empty();
+        };
+    }
+
+    /** What AWS answers for an ARN {@link #taggable} finds nothing under, which depends on the resource kind. */
+    private AwsException taggableNotFound(String arn, String region) {
+        return switch (AwsArnUtils.parse(arn).resource().split("/")[0]) {
+            case "event-busv2" -> buses.get(storageKey(region, busName(arn))).isPresent()
+                    ? EventBridgeV2EventSources.busNotFound(busName(arn)) : EventBridgeV2EventSources.busMissing();
+            case "subscriber" -> new AwsException("ResourceNotFoundException", "Subscriber not found: " + arn, 404);
+            default -> EventBridgeV2EventSources.notFound(arn);
+        };
     }
 
     // ──────────────────────────── Event sources ────────────────────────────
@@ -614,6 +616,23 @@ public class EventBridgeV2Service implements Resettable {
         revoked.setRevoked(true);
         revoked.setLastModifiedTime(clock.instant());
         subscribers.put(keyOf(subscriber, region), revoked);
+    }
+
+    private static EventBusV2 copyOf(EventBusV2 bus) {
+        EventBusV2 copy = new EventBusV2();
+        copy.setName(bus.getName());
+        copy.setArn(bus.getArn());
+        copy.setDescription(bus.getDescription());
+        copy.setKmsKeyIdentifier(bus.getKmsKeyIdentifier());
+        copy.setRetentionPeriodInDays(bus.getRetentionPeriodInDays());
+        copy.setState(bus.getState());
+        copy.setCreationTime(bus.getCreationTime());
+        copy.setLastModifiedTime(bus.getLastModifiedTime());
+        copy.setTags(bus.getTags());
+        copy.setClientToken(bus.getClientToken());
+        copy.setCreateRequest(bus.getCreateRequest());
+        copy.setSequenceNumber(bus.getSequenceNumber());
+        return copy;
     }
 
     private static SubscriberV2 copyOf(SubscriberV2 subscriber) {
@@ -1114,7 +1133,11 @@ public class EventBridgeV2Service implements Resettable {
 
     /** Where a subscriber is stored: under its bus's name while the bus exists, and under its bus's id after. */
     private String keyOf(SubscriberV2 subscriber, String region) {
-        return findEventBus(subscriber.getEventBusArn(), region).isPresent()
+        return keyOf(subscriber, region, subscribers.accountId());
+    }
+
+    private String keyOf(SubscriberV2 subscriber, String region, String accountId) {
+        return findEventBus(subscriber.getEventBusArn(), region, accountId).isPresent()
                 ? subscriberKey(region, busName(subscriber.getEventBusArn()), subscriber.getName())
                 : orphanKey(region, subscriber);
     }

@@ -442,10 +442,10 @@ public class EventBridgeV2EventSources implements Resettable {
     }
 
     /** Stores {@code tags} on the source and changes nothing else about it. */
-    void storeTags(EventSourceV2 source, Map<String, String> tags, String region) {
+    void storeTags(EventSourceV2 source, Map<String, String> tags, String region, String accountId) {
         EventSourceV2 changed = copyOf(source);
         changed.setTags(tags);
-        sources.put(EventBridgeV2Service.storageKey(region, source.getName()), changed);
+        sources.putForAccount(accountId, EventBridgeV2Service.storageKey(region, source.getName()), changed);
     }
 
     private void requireSecretUsable(EventSourceV2 source, String region) {
@@ -714,13 +714,16 @@ public class EventBridgeV2EventSources implements Resettable {
         return Base64.getEncoder().encodeToString(bytes);
     }
 
-    static EventBusV2 requireBus(String eventBusArn, Function<String, Optional<EventBusV2>> findBusByName) {
+    private static void requireBus(String eventBusArn, Function<String, Optional<EventBusV2>> findBusByName) {
         String busName = EventBridgeV2Service.busName(eventBusArn);
         EventBusV2 bus = findBusByName.apply(busName).orElseThrow(EventBridgeV2EventSources::busMissing);
         if (!eventBusArn.equals(bus.getArn())) {
-            throw new AwsException("ResourceNotFoundException", "Event bus not found: " + busName, 404);
+            throw busNotFound(busName);
         }
-        return bus;
+    }
+
+    static AwsException busNotFound(String busName) {
+        return new AwsException("ResourceNotFoundException", "Event bus not found: " + busName, 404);
     }
 
     static AwsException busMissing() {
@@ -741,7 +744,7 @@ public class EventBridgeV2EventSources implements Resettable {
         checkArn(eventSourceArn, region, "EventSourceArn");
     }
 
-    Optional<EventSourceV2> lookup(String eventSourceArn, String region) {
+    private Optional<EventSourceV2> lookup(String eventSourceArn, String region) {
         return lookup(eventSourceArn, region, sources.accountId());
     }
 
