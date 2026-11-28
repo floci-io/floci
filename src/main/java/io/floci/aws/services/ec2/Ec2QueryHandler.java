@@ -5868,12 +5868,13 @@ public class Ec2QueryHandler {
 
     /**
      * An instance's {@code operator}, as AWS writes it for every instance: the service that manages a managed one,
-     * and {@code <managed>false</managed>} alone for one the account manages itself.
+     * and {@code managed} and {@code hiddenByDefault} both {@code false}, with no principal, for one the account
+     * manages itself (measured on AWS, in DescribeInstances and on a DescribeInstanceStatus item alike).
      */
     private static void operatorXml(XmlBuilder xml, Instance inst) {
         xml.start("operator");
         if (inst.getOperator() == null) {
-            xml.elem("managed", "false");
+            xml.elem("managed", "false").elem("hiddenByDefault", "false");
         } else {
             xml.elem("managed", String.valueOf(inst.getOperator().isManaged()))
                     .elem("principal", inst.getOperator().getPrincipal())

@@ -393,8 +393,8 @@ When an EKS cluster is running, its synthesized node instance is registered and 
 
 An instance a service provider runs for the account, such as an [EKS Auto Mode node](eks.md#auto-mode-nodes), is a
 managed instance, as on AWS. Its `operator` says so: `managed` is `true`, `principal` names the service
-(`eks.amazonaws.com`), and `hiddenByDefault` is `true`. Every other instance has an `operator` too, with only `managed`
-`false`, as AWS writes it. `RunInstances`, `DescribeInstances` and each `DescribeInstanceStatus` item carry it.
+(`eks.amazonaws.com`), and `hiddenByDefault` is `true`. Every other instance has an `operator` too, with `managed` and
+`hiddenByDefault` `false` and no principal, as AWS writes it. `RunInstances`, `DescribeInstances` and each `DescribeInstanceStatus` item carry it.
 
 - **Hidden from lists and filters.** A `DescribeInstances` or `DescribeInstanceStatus` call that lists or filters
   instances leaves it out, unless it sets `IncludeManagedResources` to `true`. A value that isn't a boolean is refused
