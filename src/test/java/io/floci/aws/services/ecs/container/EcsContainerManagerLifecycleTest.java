@@ -346,13 +346,10 @@ class EcsContainerManagerLifecycleTest {
             doThrow(new IllegalStateException("busy again")).when(lifecycle).removeVolumeStrict("alpha");
             assertFalse(manager.removeLeftoverTaskVolumes("current"));
         });
-        // The removals run on this thread; another ECS test running beside this one logs through the same logger.
-        long thisThread = Thread.currentThread().threadId();
         assertEquals(List.of(Level.WARNING.intValue(), Level.WARNING.intValue(),
                 Level.FINE.intValue(), Level.FINE.intValue(), Level.FINE.intValue(),
                 Level.WARNING.intValue(), Level.FINE.intValue()),
-                records.stream().filter(record -> record.getLongThreadID() == thisThread)
-                        .map(record -> record.getLevel().intValue()).toList());
+                logLevelsOnCurrentThread(records));
         verify(lifecycle, times(4)).removeVolumeStrict("alpha");
         verify(lifecycle, times(4)).removeVolumeStrict("beta");
         verify(lifecycle, never()).removeVolume(anyString());
@@ -376,7 +373,16 @@ class EcsContainerManagerLifecycleTest {
             assertFalse(manager.removeLeftoverTaskVolumes("current"));
         });
         assertEquals(List.of(Level.WARNING.intValue(), Level.FINE.intValue(), Level.WARNING.intValue()),
-                records.stream().map(record -> record.getLevel().intValue()).toList());
+                logLevelsOnCurrentThread(records));
+    }
+
+    private static List<Integer> logLevelsOnCurrentThread(List<LogRecord> records) {
+        // Cleanup runs synchronously. Parallel ECS tests can write to the same logger.
+        long threadId = Thread.currentThread().threadId();
+        return records.stream()
+                .filter(record -> record.getLongThreadID() == threadId)
+                .map(record -> record.getLevel().intValue())
+                .toList();
     }
 
     private static InspectVolumeResponse leftoverVolume(String name, String owner, String run) {
