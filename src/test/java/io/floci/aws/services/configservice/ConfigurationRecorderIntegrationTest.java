@@ -461,7 +461,7 @@ class ConfigurationRecorderIntegrationTest {
 
     /** PutConfigurationRecorder's Tags is a TagsList, and the operation models ValidationException. */
     @Test
-    @Order(19)
+    @Order(20)
     void putConfigurationRecorderRejectsAnInvalidTagWithoutStoringIt() {
         given()
             .header("X-Amz-Target", TARGET_PREFIX + "DeleteConfigurationRecorder")
@@ -499,7 +499,7 @@ class ConfigurationRecorderIntegrationTest {
     }
 
     @Test
-    @Order(20)
+    @Order(21)
     void recorderTagsAreListedUnderItsArnUntilItIsDeleted() {
         given()
             .header("X-Amz-Target", TARGET_PREFIX + "PutConfigurationRecorder")
@@ -564,7 +564,7 @@ class ConfigurationRecorderIntegrationTest {
     }
 
     @Test
-    @Order(21)
+    @Order(22)
     void bothDescribeCallsReturnAndFilterByTheRecorderArn() {
         RestAssuredJsonUtils.awsAction("StarlingDoveService", "PutConfigurationRecorder", """
             {"ConfigurationRecorder": {"name": "default", "roleARN": "arn:aws:iam::123456789012:role/r"}}
@@ -590,7 +590,7 @@ class ConfigurationRecorderIntegrationTest {
     }
 
     @Test
-    @Order(22)
+    @Order(23)
     void anArnOrNameThatMissesTheRecorderIsNoSuchConfigurationRecorder() {
         String arn = RestAssuredJsonUtils.awsAction("StarlingDoveService", "DescribeConfigurationRecorders", "{}")
             .then().statusCode(200)
@@ -621,7 +621,7 @@ class ConfigurationRecorderIntegrationTest {
 
     /** Arn is an AmazonResourceName, 1-1000 characters, on both Describe calls. */
     @Test
-    @Order(23)
+    @Order(24)
     void anArnOutsideItsModeledLengthIsAValidationException() {
         for (String action : List.of("DescribeConfigurationRecorders", "DescribeConfigurationRecorderStatus")) {
             RestAssuredJsonUtils.awsAction("StarlingDoveService", action, "{\"Arn\": \"\"}")
