@@ -713,7 +713,10 @@ class EksAutoModeComputeTest {
         order.verify(ec2).terminateInstances(REGION, List.of("i-node"));
     }
 
-    /** A claim younger than its expireAfter, or whose expireAfter is Never, isn't deleted. */
+    /**
+     * A claim younger than its expireAfter, or whose expireAfter is Never and younger than Auto Mode's 21 days, isn't
+     * deleted; a Never claim past them is.
+     */
     @Test
     void aClaimNotYetExpiredStays() {
         joinedNode("i-node", "node-1");
@@ -724,13 +727,19 @@ class EksAutoModeComputeTest {
 
         compute.reconcile(cluster("prod"), REGION);
 
-        // A claim whose expireAfter is Never stays however old it is.
-        lists.put("nodeclaims", "{\"items\": [" + claimOfAge(claim, "Never", Duration.ofDays(30)) + "]}");
+        // A claim whose expireAfter is Never stays until Auto Mode's 21 days are up.
+        lists.put("nodeclaims", "{\"items\": [" + claimOfAge(claim, "Never", Duration.ofDays(20)) + "]}");
         compute.reconcile(cluster("prod"), REGION);
 
         verify(clusterManager, never()).execInContainerForResult("k3s-1", new String[]{"kubectl", "delete",
                 "nodeclaim", claim, "--wait=false"}, 15);
         verify(ec2, never()).terminateInstances(anyString(), anyList());
+
+        lists.put("nodeclaims", "{\"items\": [" + claimOfAge(claim, "Never", Duration.ofDays(21)) + "]}");
+        compute.reconcile(cluster("prod"), REGION);
+
+        verify(clusterManager).execInContainerForResult("k3s-1", new String[]{"kubectl", "delete", "nodeclaim", claim,
+                "--wait=false"}, 15);
     }
 
     /** A deleted claim whose instance was stopped has its node deleted, without a drain, and its instance ended. */

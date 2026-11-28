@@ -531,7 +531,8 @@ launches nodes on AWS. Floci checks every 10 seconds.
   with its instance, Karpenter's finalizer taken off (other finalizers stay). Once it has lived its `expireAfter`,
   counted from its creation, it is deleted, whatever the pool's disruption budgets, as AWS expired a `5m` pool's
   claims five minutes in, a `nodes: "0"` budget aside; its node then goes as a deleted claim's does, and its pods get
-  another. A claim that couldn't be made is made
+  another. No claim lives more than 21 days, Auto Mode's documented maximum node lifetime, which `expireAfter` can
+  only shorten: a pool's `Never`, or an `expireAfter` longer than that, still has its claims go at 21 days. A claim that couldn't be made is made
   on a later pass. Floci touches only the claims labelled `app.kubernetes.io/managed-by: eks`. `kubectl get
   nodeclaims` shows the type, capacity type, zone, node and readiness, as Karpenter's columns do.
 - **Pool status.** Each pool's `status.resources` (`cpu`, `memory`, `pods`, `nodes`) and `status.nodes` say what its
