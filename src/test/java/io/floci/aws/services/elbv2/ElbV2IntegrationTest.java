@@ -474,29 +474,9 @@ class ElbV2IntegrationTest {
     @Test
     @Order(10)
     void createLoadBalancerWithSubnetsFromDifferentVpcsThrows() {
-        String otherVpcId = given()
-                .formParam("Action", "CreateVpc")
-                .formParam("CidrBlock", "10.0.0.0/16")
-                .header("Authorization", EC2_AUTH)
-            .when()
-                .post("/")
-            .then()
-                .statusCode(200)
-                .extract()
-                .path("CreateVpcResponse.vpc.vpcId");
+        String otherVpcId = createVpc("10.0.0.0/16");
 
-        String otherSubnetId = given()
-                .formParam("Action", "CreateSubnet")
-                .formParam("VpcId", otherVpcId)
-                .formParam("CidrBlock", "10.0.1.0/24")
-                .formParam("AvailabilityZone", "us-east-1a")
-                .header("Authorization", EC2_AUTH)
-            .when()
-                .post("/")
-            .then()
-                .statusCode(200)
-                .extract()
-                .path("CreateSubnetResponse.subnet.subnetId");
+        String otherSubnetId = createSubnet(otherVpcId, "10.0.1.0/24", "us-east-1a");
 
         given()
                 .formParam("Action", "CreateLoadBalancer")
@@ -515,29 +495,9 @@ class ElbV2IntegrationTest {
     @Test
     @Order(11)
     void setSubnetsWithSubnetsFromDifferentVpcsThrows() {
-        String otherVpcId = given()
-                .formParam("Action", "CreateVpc")
-                .formParam("CidrBlock", "10.1.0.0/16")
-                .header("Authorization", EC2_AUTH)
-            .when()
-                .post("/")
-            .then()
-                .statusCode(200)
-                .extract()
-                .path("CreateVpcResponse.vpc.vpcId");
+        String otherVpcId = createVpc("10.1.0.0/16");
 
-        String otherSubnetId = given()
-                .formParam("Action", "CreateSubnet")
-                .formParam("VpcId", otherVpcId)
-                .formParam("CidrBlock", "10.1.1.0/24")
-                .formParam("AvailabilityZone", "us-east-1b")
-                .header("Authorization", EC2_AUTH)
-            .when()
-                .post("/")
-            .then()
-                .statusCode(200)
-                .extract()
-                .path("CreateSubnetResponse.subnet.subnetId");
+        String otherSubnetId = createSubnet(otherVpcId, "10.1.1.0/24", "us-east-1b");
 
         String subnetLbArn = given()
                 .formParam("Action", "CreateLoadBalancer")
@@ -642,18 +602,7 @@ class ElbV2IntegrationTest {
     @Test
     @Order(13)
     void createLoadBalancerWithSubnetsInSameAvailabilityZoneThrowsInvalidConfigurationRequest() {
-        String secondSubnetId = given()
-                .formParam("Action", "CreateSubnet")
-                .formParam("VpcId", Ec2Service.defaultVpcId("us-east-1", "000000000000"))
-                .formParam("CidrBlock", "172.31.64.0/24")
-                .formParam("AvailabilityZone", "us-east-1a")
-                .header("Authorization", EC2_AUTH)
-            .when()
-                .post("/")
-            .then()
-                .statusCode(200)
-                .extract()
-                .path("CreateSubnetResponse.subnet.subnetId");
+        String secondSubnetId = createSubnet(Ec2Service.defaultVpcId("us-east-1", "000000000000"), "172.31.64.0/24", "us-east-1a");
 
         given()
                 .formParam("Action", "CreateLoadBalancer")
@@ -672,18 +621,7 @@ class ElbV2IntegrationTest {
     @Test
     @Order(14)
     void setSubnetsWithSubnetsInSameAvailabilityZoneThrowsInvalidConfigurationRequest() {
-        String secondSubnetId = given()
-                .formParam("Action", "CreateSubnet")
-                .formParam("VpcId", Ec2Service.defaultVpcId("us-east-1", "000000000000"))
-                .formParam("CidrBlock", "172.31.65.0/24")
-                .formParam("AvailabilityZone", "us-east-1a")
-                .header("Authorization", EC2_AUTH)
-            .when()
-                .post("/")
-            .then()
-                .statusCode(200)
-                .extract()
-                .path("CreateSubnetResponse.subnet.subnetId");
+        String secondSubnetId = createSubnet(Ec2Service.defaultVpcId("us-east-1", "000000000000"), "172.31.65.0/24", "us-east-1a");
 
         String duplicateAzLbArn = given()
                 .formParam("Action", "CreateLoadBalancer")
@@ -712,6 +650,58 @@ class ElbV2IntegrationTest {
                 .body("ErrorResponse.Error.Code", equalTo("InvalidConfigurationRequest"));
     }
 
+    @Test
+    @Order(15)
+    void setSubnetsPreservesCustomVpc() {
+        String customVpcId = createVpc("10.2.0.0/16");
+
+        String customSubnetAId = createSubnet(customVpcId, "10.2.1.0/24", "us-east-1b");
+
+        String customSubnetBId = createSubnet(customVpcId, "10.2.2.0/24", "us-east-1c");
+
+        String customSubnetCId = createSubnet(customVpcId, "10.2.3.0/24", "us-east-1a");
+
+        String subnetLbArn = given()
+                .formParam("Action", "CreateLoadBalancer")
+                .formParam("Name", "custom-vpc-subnets-lb")
+                .formParam("Type", "application")
+                .formParam("Subnets.member.1", customSubnetAId)
+                .formParam("Subnets.member.2", customSubnetBId)
+                .header("Authorization", AUTH)
+            .when()
+                .post("/")
+            .then()
+                .statusCode(200)
+                .extract()
+                .path("CreateLoadBalancerResponse.CreateLoadBalancerResult.LoadBalancers.member.LoadBalancerArn");
+
+        given()
+                .formParam("Action", "SetSubnets")
+                .formParam("LoadBalancerArn", subnetLbArn)
+                .formParam("Subnets.member.1", customSubnetAId)
+                .formParam("Subnets.member.2", customSubnetCId)
+                .header("Authorization", AUTH)
+            .when()
+                .post("/")
+            .then()
+                .statusCode(200);
+
+        given()
+                .formParam("Action", "DescribeLoadBalancers")
+                .formParam("LoadBalancerArns.member.1", subnetLbArn)
+                .header("Authorization", AUTH)
+            .when()
+                .post("/")
+            .then()
+                .statusCode(200)
+                .body("DescribeLoadBalancersResponse.DescribeLoadBalancersResult.LoadBalancers.member.VpcId",
+                        equalTo(customVpcId))
+                .body("DescribeLoadBalancersResponse.DescribeLoadBalancersResult.LoadBalancers.member.AvailabilityZones.member.size()",
+                        equalTo(2))
+                .body("DescribeLoadBalancersResponse.DescribeLoadBalancersResult.LoadBalancers.member.AvailabilityZones.member.SubnetId",
+                        hasItems(customSubnetAId, customSubnetCId));
+    }
+
     /**
      * A load balancer stays in the VPC it was created in. A balancer saved without one, before
      * CreateLoadBalancer required subnets, takes the VPC of its first SetSubnets instead
@@ -720,42 +710,11 @@ class ElbV2IntegrationTest {
     @Test
     @Order(15)
     void setSubnetsInAnotherVpcIsRefused() {
-        String customVpcId = given()
-                .formParam("Action", "CreateVpc")
-                .formParam("CidrBlock", "10.2.0.0/16")
-                .header("Authorization", EC2_AUTH)
-            .when()
-                .post("/")
-            .then()
-                .statusCode(200)
-                .extract()
-                .path("CreateVpcResponse.vpc.vpcId");
+        String customVpcId = createVpc("10.2.0.0/16");
 
-        String customSubnetAId = given()
-                .formParam("Action", "CreateSubnet")
-                .formParam("VpcId", customVpcId)
-                .formParam("CidrBlock", "10.2.1.0/24")
-                .formParam("AvailabilityZone", "us-east-1b")
-                .header("Authorization", EC2_AUTH)
-            .when()
-                .post("/")
-            .then()
-                .statusCode(200)
-                .extract()
-                .path("CreateSubnetResponse.subnet.subnetId");
+        String customSubnetAId = createSubnet(customVpcId, "10.2.1.0/24", "us-east-1b");
 
-        String customSubnetBId = given()
-                .formParam("Action", "CreateSubnet")
-                .formParam("VpcId", customVpcId)
-                .formParam("CidrBlock", "10.2.2.0/24")
-                .formParam("AvailabilityZone", "us-east-1c")
-                .header("Authorization", EC2_AUTH)
-            .when()
-                .post("/")
-            .then()
-                .statusCode(200)
-                .extract()
-                .path("CreateSubnetResponse.subnet.subnetId");
+        String customSubnetBId = createSubnet(customVpcId, "10.2.2.0/24", "us-east-1c");
 
         String otherVpcLbArn = given()
                 .formParam("Action", "CreateLoadBalancer")
@@ -1779,5 +1738,33 @@ class ElbV2IntegrationTest {
                 .post("/")
             .then()
                 .statusCode(200);
+    }
+
+    private String createVpc(String cidr) {
+        return given()
+                .formParam("Action", "CreateVpc")
+                .formParam("CidrBlock", cidr)
+                .header("Authorization", EC2_AUTH)
+            .when()
+                .post("/")
+            .then()
+                .statusCode(200)
+                .extract()
+                .path("CreateVpcResponse.vpc.vpcId");
+    }
+
+    private String createSubnet(String vpcId, String cidr, String zone) {
+        return given()
+                .formParam("Action", "CreateSubnet")
+                .formParam("VpcId", vpcId)
+                .formParam("CidrBlock", cidr)
+                .formParam("AvailabilityZone", zone)
+                .header("Authorization", EC2_AUTH)
+            .when()
+                .post("/")
+            .then()
+                .statusCode(200)
+                .extract()
+                .path("CreateSubnetResponse.subnet.subnetId");
     }
 }
