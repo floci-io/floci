@@ -5439,6 +5439,199 @@ class DynamoDbServiceTest {
                 latestRestorableLagSeconds, clock);
     }
 
+    private static final String KEY_MISMATCH = "The provided key element does not match the schema";
+
+    @Test
+    void getItem_keyWithNonKeyAttribute_rejected() {
+        String region = "eu-west-1";
+        createUsersTable(region);
+        service.putItem("Users", item("userId", "u1", "name", "Alice"), region);
+
+        AwsException error = assertThrows(AwsException.class, () ->
+                service.getItem("Users", item("userId", "u1", "name", "Alice"), region));
+        assertEquals("ValidationException", error.getErrorCode());
+        assertEquals(KEY_MISMATCH, error.getMessage());
+    }
+
+    @Test
+    void getItem_keyWithNonKeyAttributeOnHashRangeTable_rejected() {
+        String region = "eu-west-1";
+        createOrdersTable(region);
+        service.putItem("Orders", item("customerId", "c1", "orderId", "o1", "total", "5"), region);
+
+        AwsException error = assertThrows(AwsException.class, () ->
+                service.getItem("Orders", item("customerId", "c1", "orderId", "o1", "total", "5"), region));
+        assertEquals(KEY_MISMATCH, error.getMessage());
+        assertNotNull(service.getItem("Orders", item("customerId", "c1", "orderId", "o1"), region));
+    }
+
+    @Test
+    void deleteItem_keyWithNonKeyAttribute_rejectedAndItemKept() {
+        String region = "eu-west-1";
+        createUsersTable(region);
+        service.putItem("Users", item("userId", "u1", "name", "Alice"), region);
+
+        AwsException error = assertThrows(AwsException.class, () ->
+                service.deleteItem("Users", item("userId", "u1", "name", "Alice"), region));
+        assertEquals(KEY_MISMATCH, error.getMessage());
+        assertEquals("Alice", service.getItem("Users", item("userId", "u1"), region).path("name").path("S").asText());
+    }
+
+    @Test
+    void deleteItem_keyWithNonKeyAttributeOnHashRangeTable_rejectedAndItemKept() {
+        String region = "eu-west-1";
+        createOrdersTable(region);
+        service.putItem("Orders", item("customerId", "c1", "orderId", "o1", "total", "5"), region);
+
+        AwsException error = assertThrows(AwsException.class, () ->
+                service.deleteItem("Orders", item("customerId", "c1", "orderId", "o1", "total", "5"), region));
+        assertEquals(KEY_MISMATCH, error.getMessage());
+        assertNotNull(service.getItem("Orders", item("customerId", "c1", "orderId", "o1"), region));
+    }
+
+    @Test
+    void updateItem_keyWithNonKeyAttribute_rejectedAndItemUnchanged() {
+        String region = "eu-west-1";
+        createUsersTable(region);
+        service.putItem("Users", item("userId", "u1", "name", "Alice"), region);
+        ObjectNode values = mapper.createObjectNode();
+        values.set(":n", attributeValue("S", "Bob"));
+
+        AwsException error = assertThrows(AwsException.class, () ->
+                service.updateItem("Users", item("userId", "u1", "name", "Alice"), null,
+                        "SET #n = :n", mapper.createObjectNode().put("#n", "name"), values, null, region));
+        assertEquals(KEY_MISMATCH, error.getMessage());
+        assertEquals("Alice", service.getItem("Users", item("userId", "u1"), region).path("name").path("S").asText());
+    }
+
+    @Test
+    void updateItem_keyWithNonKeyAttributeOnHashRangeTable_rejectedAndItemUnchanged() {
+        String region = "eu-west-1";
+        createOrdersTable(region);
+        service.putItem("Orders", item("customerId", "c1", "orderId", "o1", "total", "5"), region);
+        ObjectNode values = mapper.createObjectNode();
+        values.set(":t", attributeValue("S", "9"));
+
+        AwsException error = assertThrows(AwsException.class, () ->
+                service.updateItem("Orders", item("customerId", "c1", "orderId", "o1", "total", "5"), null,
+                        "SET total = :t", null, values, null, region));
+        assertEquals(KEY_MISMATCH, error.getMessage());
+        assertEquals("5", service.getItem("Orders", item("customerId", "c1", "orderId", "o1"), region)
+                .path("total").path("S").asText());
+    }
+
+    @Test
+    void batchGetItem_keyWithNonKeyAttribute_rejected() {
+        createUsersTable("us-east-1");
+        service.putItem("Users", item("userId", "u1", "name", "Alice"), "us-east-1");
+        ObjectNode request = mapper.createObjectNode();
+        request.set("Keys", mapper.createArrayNode().add(item("userId", "u1", "name", "Alice")));
+
+        AwsException error = assertThrows(AwsException.class, () ->
+                service.batchGetItem(Map.of("Users", request), "us-east-1"));
+        assertEquals(KEY_MISMATCH, error.getMessage());
+    }
+
+    @Test
+    void batchWriteItem_deleteRequestKeyWithNonKeyAttribute_rejected() {
+        createUsersTable("us-east-1");
+        service.putItem("Users", item("userId", "u1", "name", "Alice"), "us-east-1");
+
+        AwsException error = assertThrows(AwsException.class, () -> service.batchWriteItem(
+                Map.of("Users", List.of(deleteRequest(item("userId", "u1", "name", "Alice")))), "us-east-1"));
+        assertEquals(KEY_MISMATCH, error.getMessage());
+        assertNotNull(service.getItem("Users", item("userId", "u1"), "us-east-1"));
+    }
+
+    @Test
+    void batchWriteItem_putRequestFullItem_stillAccepted() {
+        createUsersTable("us-east-1");
+
+        service.batchWriteItem(
+                Map.of("Users", List.of(putRequest(item("userId", "u1", "name", "Alice")))), "us-east-1");
+
+        assertEquals("Alice", service.getItem("Users", item("userId", "u1"), "us-east-1")
+                .path("name").path("S").asText());
+    }
+
+    @Test
+    void putItem_fullItem_stillAccepted() {
+        createUsersTable("us-east-1");
+
+        service.putItem("Users", item("userId", "u1", "name", "Alice"), "us-east-1");
+
+        assertEquals("Alice", service.getItem("Users", item("userId", "u1"), "us-east-1")
+                .path("name").path("S").asText());
+    }
+
+    @Test
+    void transactGetItems_keyWithNonKeyAttribute_rejected() throws Exception {
+        String region = "eu-west-1";
+        createUsersTable(region);
+        service.putItem("Users", item("userId", "u1", "name", "Alice"), region);
+        JsonNode get = mapper.readTree("""
+                {"Get":{"TableName":"Users","Key":{"userId":{"S":"u1"},"name":{"S":"Alice"}}}}
+                """);
+
+        assertThrows(TransactionCanceledException.class, () -> service.transactGetItems(List.of(get), region));
+    }
+
+    @Test
+    void transactWriteItems_updateKeyWithNonKeyAttribute_rejected() throws Exception {
+        String region = "eu-west-1";
+        createUsersTable(region);
+        service.putItem("Users", item("userId", "u1", "name", "Alice"), region);
+        JsonNode update = mapper.readTree("""
+                {"Update":{"TableName":"Users","Key":{"userId":{"S":"u1"},"name":{"S":"Alice"}},
+                  "UpdateExpression":"SET #n = :n",
+                  "ExpressionAttributeNames":{"#n":"name"},
+                  "ExpressionAttributeValues":{":n":{"S":"Bob"}}}}
+                """);
+
+        assertThrows(TransactionCanceledException.class, () -> service.transactWriteItems(List.of(update), region));
+        assertEquals("Alice", service.getItem("Users", item("userId", "u1"), region).path("name").path("S").asText());
+    }
+
+    @Test
+    void transactWriteItems_deleteKeyWithNonKeyAttribute_rejected() throws Exception {
+        String region = "eu-west-1";
+        createUsersTable(region);
+        service.putItem("Users", item("userId", "u1", "name", "Alice"), region);
+        JsonNode delete = mapper.readTree("""
+                {"Delete":{"TableName":"Users","Key":{"userId":{"S":"u1"},"name":{"S":"Alice"}}}}
+                """);
+
+        assertThrows(TransactionCanceledException.class, () -> service.transactWriteItems(List.of(delete), region));
+        assertNotNull(service.getItem("Users", item("userId", "u1"), region));
+    }
+
+    @Test
+    void validateTransactMemberKeys_conditionCheckKeyWithNonKeyAttribute_rejected() throws Exception {
+        String region = "eu-west-1";
+        createUsersTable(region);
+        service.putItem("Users", item("userId", "u1", "name", "Alice"), region);
+        JsonNode check = mapper.readTree("""
+                {"ConditionCheck":{"TableName":"Users","Key":{"userId":{"S":"u1"},"name":{"S":"Alice"}},
+                  "ConditionExpression":"attribute_exists(userId)"}}
+                """);
+
+        assertThrows(TransactionCanceledException.class,
+                () -> service.validateTransactMemberKeysAndSizes(List.of(check), region));
+    }
+
+    @Test
+    void transactWriteItems_putFullItem_stillAccepted() throws Exception {
+        String region = "eu-west-1";
+        createUsersTable(region);
+        JsonNode put = mapper.readTree("""
+                {"Put":{"TableName":"Users","Item":{"userId":{"S":"u1"},"name":{"S":"Alice"}}}}
+                """);
+
+        service.transactWriteItems(List.of(put), region);
+
+        assertEquals("Alice", service.getItem("Users", item("userId", "u1"), region).path("name").path("S").asText());
+    }
+
     private static List<String> userIds(DynamoDbService.PointInTimeState state) {
         return state.items().stream().map(i -> i.path("userId").path("S").asText()).sorted().toList();
     }

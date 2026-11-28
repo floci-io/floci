@@ -2037,7 +2037,7 @@ public class DynamoDbService {
                     if (key == null) {
                         throw new AwsException("ValidationException", "Key is required for DeleteRequest", 400);
                     }
-                    itemKey = buildItemKey(table, key, KeySurface.BATCH_WRITE);
+                    itemKey = buildItemKey(table, key, KeySurface.BATCH_DELETE);
                 } else {
                     continue;
                 }
@@ -4868,7 +4868,8 @@ public class DynamoDbService {
     // AWS words a key rejection by the surface the key arrived on. A PutItem item body
     // names the mismatched types, a Key argument and a BatchWriteItem entry report a
     // schema mismatch instead. An empty key value is worded the same on every surface.
-    enum KeySurface { ITEM_BODY, KEY_ARGUMENT, BATCH_WRITE }
+    // A Key argument and a BatchWriteItem DeleteRequest key may hold only the key attributes.
+    enum KeySurface { ITEM_BODY, KEY_ARGUMENT, BATCH_WRITE, BATCH_DELETE }
 
     String buildItemKey(TableDefinition table, JsonNode item) {
         return buildItemKey(table, item, KeySurface.ITEM_BODY);
@@ -4879,6 +4880,24 @@ public class DynamoDbService {
     }
 
     String buildItemKey(TableDefinition table, JsonNode item, KeySurface surface) {
+        String itemKey = buildItemKeyValues(table, item, surface);
+        if (surface == KeySurface.KEY_ARGUMENT || surface == KeySurface.BATCH_DELETE) {
+            requireKeyElementsOnly(table, item);
+        }
+        return itemKey;
+    }
+
+    void requireKeyElementsOnly(TableDefinition table, JsonNode key) {
+        String pkName = table.getPartitionKeyName();
+        String skName = table.getSortKeyName();
+        for (String name : (Iterable<String>) key::fieldNames) {
+            if (!name.equals(pkName) && !name.equals(skName)) {
+                throw new KeySchemaMismatchException("The provided key element does not match the schema");
+            }
+        }
+    }
+
+    private String buildItemKeyValues(TableDefinition table, JsonNode item, KeySurface surface) {
         String pkName = table.getPartitionKeyName();
         JsonNode pkAttr = item.get(pkName);
         if (pkAttr == null) {
