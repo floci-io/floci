@@ -6,6 +6,7 @@ import io.floci.aws.services.dynamodb.ExpressionEvaluator.Token;
 import io.floci.aws.services.dynamodb.ExpressionEvaluator.TokenType;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -25,7 +26,7 @@ final class DynamoDbUpdateExpressionSyntax {
 
     private sealed interface Operand permits PathOperand, ValueOperand, Call, Sum, Group {}
 
-    private record PathOperand(List<Token> names) implements Operand {}
+    private record PathOperand(List<Token> names, List<Token> elements) implements Operand {}
 
     private record ValueOperand(Token placeholder) implements Operand {}
 
@@ -40,6 +41,8 @@ final class DynamoDbUpdateExpressionSyntax {
     private final String expression;
     private final List<Token> tokens;
     private final List<Action> actions = new ArrayList<>();
+    private final Set<String> sectionsSeen = new HashSet<>();
+    private boolean repeatedSection;
     private final JsonNode names;
     private final JsonNode values;
     private int pos;
@@ -67,6 +70,7 @@ final class DynamoDbUpdateExpressionSyntax {
                 throw syntaxError();
             }
             String section = tokens.get(pos++).value().toUpperCase(Locale.ROOT);
+            repeatedSection |= !sectionsSeen.add(section);
             do {
                 actions.add(readAction(section));
             } while (accept(TokenType.COMMA));
@@ -135,15 +139,21 @@ final class DynamoDbUpdateExpressionSyntax {
 
     private PathOperand readPath() {
         List<Token> pathNames = new ArrayList<>();
-        pathNames.add(expectName());
+        List<Token> elements = new ArrayList<>();
+        Token first = expectName();
+        pathNames.add(first);
+        elements.add(first);
         while (true) {
             if (accept(TokenType.DOT)) {
-                pathNames.add(expectName());
+                Token name = expectName();
+                pathNames.add(name);
+                elements.add(name);
             } else if (accept(TokenType.LBRACKET)) {
+                elements.add(peek());
                 expect(TokenType.NUMBER);
                 expect(TokenType.RBRACKET);
             } else {
-                return new PathOperand(pathNames);
+                return new PathOperand(pathNames, elements);
             }
         }
     }
@@ -168,6 +178,14 @@ final class DynamoDbUpdateExpressionSyntax {
                 default -> { }
             }
         }
+        if (repeatedSection) {
+            return;
+        }
+        List<List<Token>> targets = new ArrayList<>();
+        for (Action action : actions) {
+            targets.add(action.target().elements());
+        }
+        ProjectionEvaluator.requireDisjointPaths(EXPRESSION_TYPE, targets, names);
     }
 
     private void checkOperand(Operand operand, boolean nested) {
