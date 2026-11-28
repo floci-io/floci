@@ -1657,6 +1657,29 @@ class EksServiceTest {
     }
 
     @Test
+    void readinessPollerSetsUpAndFinalizesANodeStartedAgainAfterItExited() {
+        EksClusterManager clusterManager = capacitySwapManager(true);
+        EksService service = newService(clusterManager, false);
+        Cluster cluster = activeClusterWithRunningNode(service, "restarted-node");
+        when(clusterManager.nodeRestarted(cluster)).thenReturn(true);
+
+        // Its API server not answering yet, isReady (which starts the node's setup once it does) is asked again.
+        service.pollClusterReadiness();
+        verify(clusterManager).isReady(cluster);
+        verify(clusterManager, never()).finalizeCluster(cluster);
+
+        when(clusterManager.isReady(cluster)).thenReturn(true);
+        service.pollClusterReadiness();
+        verify(clusterManager).finalizeCluster(cluster);
+        verify(clusterManager).restartedNodeFinalized(cluster);
+        assertEquals(ClusterStatus.ACTIVE, service.describeCluster("restarted-node").getStatus());
+
+        when(clusterManager.nodeRestarted(cluster)).thenReturn(false);
+        service.pollClusterReadiness();
+        verify(clusterManager).finalizeCluster(cluster);
+    }
+
+    @Test
     void failedNodeReplacementStillHasThePreviousNodeVerified() {
         EksClusterManager clusterManager = capacitySwapManager(false);
         EksService service = newService(clusterManager, false);

@@ -812,6 +812,16 @@ services:
 !!! note "No port mapping needed for k3s ports"
     k3s containers bind their API server port (6500-6599) directly on the host via Docker: no `ports:` entry is required in `docker-compose.yml`. See [Ports Reference](../configuration/ports.md#ports-65006599-eks-real-mode) for the full explanation.
 
+#### A node that stops by itself comes back
+
+On EKS the control plane comes back by itself. While Floci runs, a cluster's k3s container that exits without
+Floci stopping it, k3s crashing say, is adopted again as a Floci restart adopts it, and the devices of the EBS
+volumes attached to its node are made again, as a stopped container loses them. Once its API server answers, what
+Floci sets up in the node is made again too, as after a Floci restart: the link-local metadata and Pod Identity
+addresses, the VPC routes and the audit log follower, and the node is finalized (its joined instances' nodes and
+its Auto Mode label). A container started again outside Floci meanwhile (`docker start`) gets the same. A node that
+exits more than 3 times within 10 minutes is left stopped, with an error in Floci's log.
+
 #### Clusters survive a restart
 
 With a persistent [storage mode](../configuration/storage.md) (the default), clusters recorded in
