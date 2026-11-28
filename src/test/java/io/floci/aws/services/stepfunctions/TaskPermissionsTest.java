@@ -1206,7 +1206,8 @@ class TaskPermissionsTest {
 
     @Test
     void itemReaderNamingAVersionReadsItAsTheVersionAction() {
-        assertEquals(List.of(new Permission("s3:GetObjectVersion", "arn:aws:s3:::b/k")),
+        assertEquals(List.of(new Permission("s3:GetObjectVersion", "arn:aws:s3:::b/k",
+                        Map.of("s3:versionid", List.of("v1")))),
                 TaskPermissions.itemReaderGetObject("b", "k", "v1", machine("aws")));
     }
 

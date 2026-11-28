@@ -347,6 +347,13 @@ class StepFunctionsMapS3IamIntegrationTest {
         Response refused = terminal(start(machine(map, role(STATES_TRUST, allow(object, "s3:GetObject"))), "{}"));
         assertFailed(refused, READER_REFUSED);
         assertTrue(refused.jsonPath().getString("cause").contains("s3:GetObjectVersion"), refused.asString());
+
+        // As S3 does for a direct read of a version, the reader offers s3:versionid, so a deny naming it applies.
+        Response denied = terminal(start(machine(map, role(STATES_TRUST, policy(List.of(
+                Map.of("Effect", "Allow", "Action", "s3:GetObjectVersion", "Resource", object),
+                Map.of("Effect", "Deny", "Action", "s3:GetObjectVersion", "Resource", object,
+                        "Condition", Map.of("StringEquals", Map.of("s3:versionid", first))))))), "{}"));
+        assertFailed(denied, READER_REFUSED);
     }
 
     @Test

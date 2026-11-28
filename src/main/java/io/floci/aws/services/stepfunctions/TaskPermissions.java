@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.databind.node.TextNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.RequestChecks;
 import io.floci.aws.core.common.RequestResources;
@@ -441,15 +442,17 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
 
     /**
      * What a Distributed Map's {@code ItemReader} needs to read one object: {@code s3:GetObject} on it, or
-     * {@code s3:GetObjectVersion} when the reader names a {@code VersionId}, as S3 checks a direct read of a version.
-     * A request naming no bucket or key needs nothing, and is answered by the reader or by S3.
+     * {@code s3:GetObjectVersion} offering {@code s3:versionid} when the reader names a {@code VersionId}, as S3
+     * checks a direct read of a version. A request naming no bucket or key needs nothing, and is answered by the
+     * reader or by S3.
      */
     static List<Permission> itemReaderGetObject(String bucket, String key, String versionId, StateMachine machine) {
         if (bucket == null || bucket.isBlank() || key == null) {
             return List.of();
         }
         return List.of(new Permission(S3ObjectActions.forVersion("s3:GetObject", versionId),
-                s3ObjectArn(machine, bucket, key)));
+                s3ObjectArn(machine, bucket, key),
+                versionId == null ? Map.of() : Map.of(IamConditionContextResolver.VERSION_ID, List.of(versionId))));
     }
 
     /**
