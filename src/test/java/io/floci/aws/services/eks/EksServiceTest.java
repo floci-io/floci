@@ -8,6 +8,12 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.docker.ContainerBuilder;
+import io.floci.aws.core.common.docker.ContainerDetector;
+import io.floci.aws.core.common.docker.ContainerExec;
+import io.floci.aws.core.common.docker.ContainerLifecycleManager;
+import io.floci.aws.core.common.docker.DockerHostResolver;
+import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
@@ -27,6 +33,7 @@ import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.model.Vpc;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
+import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.eks.model.AccessConfig;
 import io.floci.aws.services.eks.model.BlockStorage;
 import io.floci.aws.services.eks.model.Cluster;
@@ -64,6 +71,7 @@ import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
+import org.mockito.Mockito;
 
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
@@ -91,10 +99,12 @@ import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -2875,6 +2885,82 @@ class EksServiceTest {
         assertEquals(compute, described.getComputeConfig());
         assertEquals(new StorageConfig(new BlockStorage(true)), described.getStorageConfig());
         assertEquals(new ElasticLoadBalancing(true), described.getKubernetesNetworkConfig().getElasticLoadBalancing());
+    }
+
+    /**
+     * A cluster created with Auto Mode compute has its node labelled as Auto Mode's; a cluster created without it that
+     * turns compute on later through UpdateClusterConfig keeps its node unlabelled, as Auto Mode leaves existing nodes.
+     */
+    @Test
+    void anExistingClustersNodeIsNotLabelledWhenAutoModeComputeTurnsOn() {
+        ComputeConfig on = new ComputeConfig(true, List.of("general-purpose", "system"), AUTO_MODE_NODE_ROLE);
+        eksService.createCluster(autoModeRequest("born-auto", on, true, true));
+        eksService.createCluster(createTestClusterRequest("turned-auto"));
+
+        assertEquals(AUTO_MODE_LABEL, nodeLabelApplied(eksService.describeCluster("born-auto")));
+
+        Cluster turnedAuto = eksService.describeCluster("turned-auto");
+        turnAutoModeOn(turnedAuto);
+
+        assertTrue(EksClusterManager.computeOn(turnedAuto));
+        assertEquals(AUTO_MODE_LABEL_REMOVED, nodeLabelApplied(turnedAuto));
+    }
+
+    /**
+     * A cluster stored before Floci recorded how it was created: one that turns compute on now had none, so its node
+     * stays unlabelled; one that has compute on already keeps its label.
+     */
+    @Test
+    void aClusterStoredBeforeTheRecordFollowsWhetherItHadComputeWhenItTurnsOn() {
+        Cluster legacy = activeCluster();
+        legacy.setKubernetesNetworkConfig(new KubernetesNetworkConfig());
+
+        turnAutoModeOn(legacy);
+
+        assertEquals(AUTO_MODE_LABEL_REMOVED, nodeLabelApplied(legacy));
+
+        Cluster legacyOn = activeCluster();
+        legacyOn.setComputeConfig(new ComputeConfig(true, List.of("general-purpose"), AUTO_MODE_NODE_ROLE));
+        assertEquals(AUTO_MODE_LABEL, nodeLabelApplied(legacyOn));
+    }
+
+    private static final String AUTO_MODE_LABEL = "eks.amazonaws.com/compute-type=auto";
+    private static final String AUTO_MODE_LABEL_REMOVED = "eks.amazonaws.com/compute-type-";
+
+    /** The label a cluster manager gives {@code cluster}'s running node: Auto Mode's, or its removal. */
+    private String nodeLabelApplied(Cluster cluster) {
+        EksClusterManager manager = spy(EksClusterManagers.create(mock(ContainerBuilder.class),
+                mock(ContainerLifecycleManager.class), mock(ContainerDetector.class), mock(PortAllocator.class),
+                mock(DockerHostResolver.class), mock(EcrRegistryManager.class),
+                mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS), regionResolver));
+        doReturn(new ContainerExec.Result(0L, "", "", false)).when(manager)
+                .execInContainerForResult(anyString(), any(), anyInt());
+
+        manager.applyComputeLabel(cluster, "container-1");
+
+        ArgumentCaptor<String[]> command = ArgumentCaptor.forClass(String[].class);
+        verify(manager).execInContainerForResult(eq("container-1"), command.capture(), anyInt());
+        return command.getValue()[command.getValue().length - 1];
+    }
+
+    /** Turns Auto Mode on for {@code cluster} through UpdateClusterConfig, in a service that stores it alone. */
+    private void turnAutoModeOn(Cluster cluster) {
+        EksAddonService addons = mock(EksAddonService.class);
+        when(addons.recordUpdate(any(), anyString(), any(), any(), any()))
+                .thenReturn(new Update("u", "Successful", "AutoModeUpdate", List.of(), 0, List.of()));
+        AccountAwareStorageBackend<Cluster> clusterStore =
+                new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null, "000000000000");
+        clusterStore.putForAccount("000000000000", EksService.clusterKey("us-east-1", cluster.getName()), cluster);
+        EksService service = new EksService(fixedStorageFactory(clusterStore), testConfig(true),
+                new RegionResolver("us-east-1", "000000000000"), mock(EksClusterManager.class), null,
+                new EksOidcService(fixedStorageFactory(new InMemoryStorage<String, ClusterOidcKey>()),
+                        new ObjectMapper()), mock(EksAccessEntryService.class),
+                mock(EksPodIdentityAssociationService.class), addons);
+        KubernetesNetworkConfig loadBalancing = new KubernetesNetworkConfig();
+        loadBalancing.setElasticLoadBalancing(new ElasticLoadBalancing(true));
+        service.updateClusterConfig(cluster.getName(), new UpdateClusterConfigRequest(null, null, null, null, null,
+                new ComputeConfig(true, List.of("general-purpose"), AUTO_MODE_NODE_ROLE),
+                new StorageConfig(new BlockStorage(true)), loadBalancing));
     }
 
     @Test

@@ -950,6 +950,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         cluster.setCreateRequest(requestSnapshot);
         cluster.setAccessConfig(accessConfig);
         cluster.setComputeConfig(request.getComputeConfig());
+        cluster.setCreatedWithAutoModeCompute(EksClusterManager.computeOn(cluster));
         cluster.setStorageConfig(request.getStorageConfig());
         cluster.setUpgradePolicy(upgradePolicy);
         cluster.setArn(arn);
@@ -1507,6 +1508,11 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
 
     /** Stores {@code next}, and returns the Auto Mode members the request names as the update's parameters. */
     private static List<UpdateParam> applyAutoMode(Cluster cluster, AutoMode next, UpdateClusterConfigRequest request) {
+        if (next.computeOn() && !EksClusterManager.computeOn(cluster)
+                && cluster.getCreatedWithAutoModeCompute() == null) {
+            // Compute turns on for a cluster stored before Floci recorded how it was created: it had none.
+            cluster.setCreatedWithAutoModeCompute(false);
+        }
         storeAutoMode(cluster, next);
         List<UpdateParam> params = new ArrayList<>();
         if (request.computeConfig() != null) {

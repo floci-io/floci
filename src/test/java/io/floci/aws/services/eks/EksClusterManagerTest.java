@@ -599,9 +599,14 @@ class EksClusterManagerTest {
         assertFalse(manifest.contains("kind: StorageClass"), manifest);
     }
 
+    /**
+     * Auto Mode's capabilities are on together; the node carries the compute-type label unless the cluster turned
+     * compute on after it was created (createdWithAutoMode false), or for one stored before Floci recorded it (empty).
+     */
     @ParameterizedTest
-    @ValueSource(booleans = {true, false})
-    void aNodeOfAClusterWithAutoModeLoadBalancingStartsWithoutServiceLb(boolean loadBalancing) {
+    @CsvSource({"true,", "true,true", "true,false", "false,"})
+    void aNodeOfAClusterWithAutoModeLoadBalancingStartsWithoutServiceLb(boolean loadBalancing,
+                                                                        Boolean createdWithAutoMode) {
         EmulatorConfig config = Mockito.mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS);
         when(config.services().eks().defaultImage()).thenReturn("rancher/k3s:v1.30.0-k3s1");
         ContainerLifecycleManager lifecycleManager = Mockito.mock(ContainerLifecycleManager.class, Mockito.RETURNS_DEEP_STUBS);
@@ -620,6 +625,7 @@ class EksClusterManagerTest {
         network.setElasticLoadBalancing(new ElasticLoadBalancing(loadBalancing));
         cluster.setKubernetesNetworkConfig(network);
         cluster.setComputeConfig(new ComputeConfig(loadBalancing, List.of(), null));
+        cluster.setCreatedWithAutoModeCompute(createdWithAutoMode);
 
         manager.startCluster(cluster);
 
@@ -627,8 +633,8 @@ class EksClusterManagerTest {
         ArgumentCaptor<List<String>> cmd = ArgumentCaptor.forClass(List.class);
         verify(builder).withCmd(cmd.capture());
         assertEquals(loadBalancing, cmd.getValue().contains("--disable=servicelb"));
-        // Auto Mode's capabilities are on together, and its nodes carry the compute-type label.
-        assertEquals(loadBalancing, cmd.getValue().contains("--node-label=" + EksClusterManager.AUTO_COMPUTE_LABEL));
+        assertEquals(loadBalancing && !Boolean.FALSE.equals(createdWithAutoMode),
+                cmd.getValue().contains("--node-label=" + EksClusterManager.AUTO_COMPUTE_LABEL));
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Map<String, String>> labels = ArgumentCaptor.forClass(Map.class);
         verify(builder).withLabels(labels.capture());
@@ -4543,6 +4549,27 @@ class EksClusterManagerTest {
             order.verify(spyManager).execInContainerForResult("container-1", new String[]{"kubectl", "label", "node",
                     node, "--overwrite", "eks.amazonaws.com/compute-type-"}, 15);
             verify(spyManager, times(2)).execInContainerForResult(anyString(), any(), anyInt());
+        }
+
+        /**
+         * A cluster that turned compute on after it was created keeps its node as it was: the running node loses the
+         * label rather than gaining it, and a new node starts without it.
+         */
+        @Test
+        void aNodeOfAClusterThatTurnedComputeOnLaterIsNotLabelled() {
+            EksClusterManager spyManager = Mockito.spy(manager);
+            doReturn(new ContainerExec.Result(0L, "", "", false)).when(spyManager)
+                    .execInContainerForResult(anyString(), any(), anyInt());
+            Cluster cluster = cluster();
+            cluster.setComputeConfig(new ComputeConfig(true, List.of(), null));
+            cluster.setCreatedWithAutoModeCompute(false);
+            String node = spyManager.deriveClusterNodePrivateDnsName(cluster);
+
+            spyManager.applyComputeLabel(cluster, "container-1");
+
+            verify(spyManager).execInContainerForResult("container-1", new String[]{"kubectl", "label", "node",
+                    node, "--overwrite", "eks.amazonaws.com/compute-type-"}, 15);
+            verify(spyManager, times(1)).execInContainerForResult(anyString(), any(), anyInt());
         }
 
         /** With no subnets or security group known, the terms are empty lists on their keys' lines, which k3s parses. */

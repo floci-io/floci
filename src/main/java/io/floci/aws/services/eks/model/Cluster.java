@@ -164,6 +164,16 @@ public class Cluster {
     @JsonInclude(JsonInclude.Include.NON_EMPTY)
     private Map<String, String> joinedInstanceIds;
 
+    /**
+     * Whether the cluster was created with EKS Auto Mode compute on, so that its node stands for Auto Mode's own
+     * nodes; false for one that turned compute on later, whose node stands for the nodes it had, which Auto Mode leaves
+     * as they were. Null for a cluster stored before Floci recorded it. Internal metadata omitted from AWS API
+     * responses.
+     */
+    @JsonProperty("createdWithAutoModeCompute")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Boolean createdWithAutoModeCompute;
+
     private AccessConfig accessConfig;
 
     @JsonProperty("computeConfig")
@@ -211,6 +221,11 @@ public class Cluster {
     }
 
     public Cluster() {}
+
+    public Boolean getCreatedWithAutoModeCompute() { return createdWithAutoModeCompute; }
+    public void setCreatedWithAutoModeCompute(Boolean createdWithAutoModeCompute) {
+        this.createdWithAutoModeCompute = createdWithAutoModeCompute;
+    }
 
     public String getName() { return name; }
     public void setName(String name) { this.name = name; }
@@ -339,6 +354,7 @@ public class Cluster {
         c.clusterArgs = this.clusterArgs != null ? new ArrayList<>(this.clusterArgs) : null;
         c.defaultStorageClass = this.defaultStorageClass;
         c.joinedInstanceIds = this.joinedInstanceIds != null ? new ConcurrentHashMap<>(this.joinedInstanceIds) : null;
+        c.createdWithAutoModeCompute = this.createdWithAutoModeCompute;
         c.accessConfig = this.accessConfig;
         c.computeConfig = this.computeConfig;
         c.storageConfig = this.storageConfig;

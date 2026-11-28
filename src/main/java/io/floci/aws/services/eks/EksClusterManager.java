@@ -839,7 +839,7 @@ public class EksClusterManager
             if (!serviceLb) {
                 serverArgs.add("--disable=servicelb");
             }
-            if (computeOn(cluster)) {
+            if (nodeIsAutoMode(cluster)) {
                 // Auto Mode's nodes carry this label, which workloads select them by.
                 serverArgs.add("--node-label=" + AUTO_COMPUTE_LABEL);
             }
@@ -3172,8 +3172,8 @@ public class EksClusterManager
     }
 
     /**
-     * Gives the cluster's running node the label EKS Auto Mode's nodes carry while compute is on, and takes it off
-     * once compute is off. k3s's {@code --node-label} adds a label when the node starts but never removes one, and a
+     * Gives the cluster's running node the label EKS Auto Mode's nodes carry while it stands for them
+     * ({@link #nodeIsAutoMode}), and takes it off otherwise. k3s's {@code --node-label} adds a label when the node starts but never removes one, and a
      * node started before Floci set it has none until it restarts. A cluster that never had Auto Mode compute is left
      * alone.
      */
@@ -3181,7 +3181,7 @@ public class EksClusterManager
         if (cluster.getComputeConfig() == null || containerId == null) {
             return;
         }
-        String label = computeOn(cluster) ? AUTO_COMPUTE_LABEL : AUTO_COMPUTE_LABEL_KEY + "-";
+        String label = nodeIsAutoMode(cluster) ? AUTO_COMPUTE_LABEL : AUTO_COMPUTE_LABEL_KEY + "-";
         try {
             ContainerExec.Result result = execInContainerForResult(containerId, new String[]{"kubectl", "label",
                     "node", deriveClusterNodePrivateDnsName(cluster), "--overwrite", label}, 15);
@@ -3193,6 +3193,15 @@ public class EksClusterManager
             LOG.warnv("Could not set the Auto Mode label of EKS cluster {0}''s node: {1}", cluster.getName(),
                     e.getMessage());
         }
+    }
+
+    /**
+     * Whether the cluster's node stands for EKS Auto Mode's nodes and so carries their label: while compute is on, for
+     * a cluster created with it. A cluster that turned compute on later keeps its node as it was, as Auto Mode leaves
+     * the nodes a cluster already has. One stored before Floci recorded how it was created keeps the label.
+     */
+    static boolean nodeIsAutoMode(Cluster cluster) {
+        return computeOn(cluster) && !Boolean.FALSE.equals(cluster.getCreatedWithAutoModeCompute());
     }
 
     static boolean computeOn(Cluster cluster) {
