@@ -100,7 +100,7 @@ class EventBridgeV2WebhookIntegrationTest {
             post(hmac, hmacBody, "X-Sig", "sha256=" + sign(HMAC_SECRET, hmacBody)).then().statusCode(200)
                     .body(equalTo("OK"));
 
-            List<ObjectNode> withMetadata = received(sqs, fixture.metadataQueue(), 3);
+            List<ObjectNode> withMetadata = received(sqs, fixture.metadataQueue());
             assertEquals(3, withMetadata.size());
             assertEquals("{\"Data\":{\"n\":1,\"f\":100.0},\"Metadata\":{\"x-request-id\":\"r-1\"},"
                     + system("1"), normalized(withMetadata.get(0)));
@@ -108,7 +108,7 @@ class EventBridgeV2WebhookIntegrationTest {
             assertEquals("{\"Data\":{\"n\":3,\"s\":\"\u00e9/\"},\"Metadata\":{}," + system("3"),
                     normalized(withMetadata.get(2)));
 
-            List<String> raw = rawBodies(sqs, fixture.rawQueue(), 3);
+            List<String> raw = rawBodies(sqs, fixture.rawQueue());
             assertEquals(List.of(tokenBody, basicBody, hmacBody), raw);
 
             fixture.cleanUp(events, sqs, token, basic, hmac);
@@ -153,11 +153,11 @@ class EventBridgeV2WebhookIntegrationTest {
             expect(post(one, atLimit, "X-Token", "one-token"), 200, "OK");
 
             // The queue refuses the 1 MiB message, so only the first request reaches it.
-            assertEquals(1, messages(sqs, fixture.metadataQueue(), 2).size());
+            assertEquals(1, messages(sqs, fixture.metadataQueue()).size());
             events.deleteEventSource(request -> request.eventSourceArn(one.arn()));
             expect(post(one, "{}", "X-Token", "one-token"), 403, "Forbidden");
             expect(post(one, "{bad", "X-Token", "one-token"), 403, "Forbidden");
-            assertEquals(0, messages(sqs, fixture.metadataQueue(), 1).size());
+            assertEquals(0, messages(sqs, fixture.metadataQueue()).size());
 
             fixture.cleanUp(events, sqs, two);
         }
@@ -179,7 +179,7 @@ class EventBridgeV2WebhookIntegrationTest {
             expect(post(endpoint, "{\"dd\":1}", "X-Token", "dedup-token", "X-Meta", "m1"), 200, "OK");
             expect(post(endpoint, "{\"dd\":1}", "X-Token", "dedup-token", "X-Meta", "m1", "X-Other", "o"), 200, "OK");
 
-            List<ObjectNode> delivered = received(sqs, fixture.metadataQueue(), 3);
+            List<ObjectNode> delivered = received(sqs, fixture.metadataQueue());
             assertEquals(3, delivered.size());
             for (ObjectNode event : delivered) {
                 JsonNode system = event.get("SystemMetadata");
@@ -232,7 +232,7 @@ class EventBridgeV2WebhookIntegrationTest {
                 String answer = new String(socket.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
                 assertTrue(answer.startsWith("HTTP/1.1 200 OK\r\n"), answer);
             }
-            assertEquals(List.of(body), rawBodies(sqs, fixture.rawQueue(), 1));
+            assertEquals(List.of(body), rawBodies(sqs, fixture.rawQueue()));
             fixture.cleanUp(events, sqs, endpoint);
         }
     }
@@ -365,8 +365,8 @@ class EventBridgeV2WebhookIntegrationTest {
             assertEquals(Boolean.TRUE, events.listSubscribers(request -> request.eventBusArn(fixture.bus()))
                     .subscribers().stream().filter(summary -> summary.subscriberArn().equals(fixture.rawSubscriber()))
                     .findFirst().orElseThrow().revoked());
-            assertEquals(1, received(sqs, fixture.metadataQueue(), 1).size());
-            assertTrue(messages(sqs, fixture.rawQueue(), 1).isEmpty());
+            assertEquals(1, received(sqs, fixture.metadataQueue()).size());
+            assertTrue(messages(sqs, fixture.rawQueue()).isEmpty());
             InvalidStateException update = assertThrows(InvalidStateException.class,
                     () -> events.updateSubscriber(request -> request.subscriberArn(fixture.rawSubscriber())
                             .description("changed")));
@@ -511,9 +511,9 @@ class EventBridgeV2WebhookIntegrationTest {
         assertEquals(status == 400 ? "close" : null, response.header("Connection"));
     }
 
-    private static List<ObjectNode> received(SqsClient sqs, String queueUrl, int expected) throws Exception {
+    private static List<ObjectNode> received(SqsClient sqs, String queueUrl) throws Exception {
         List<ObjectNode> bodies = new ArrayList<>();
-        for (Message message : messages(sqs, queueUrl, expected)) {
+        for (Message message : messages(sqs, queueUrl)) {
             bodies.add((ObjectNode) MAPPER.readTree(message.body()));
         }
         bodies.sort(Comparator.comparingLong(event -> Long.parseLong(
@@ -521,8 +521,8 @@ class EventBridgeV2WebhookIntegrationTest {
         return bodies;
     }
 
-    private static List<String> rawBodies(SqsClient sqs, String queueUrl, int expected) {
-        return messages(sqs, queueUrl, expected).stream().map(Message::body)
+    private static List<String> rawBodies(SqsClient sqs, String queueUrl) {
+        return messages(sqs, queueUrl).stream().map(Message::body)
                 .sorted(Comparator.comparing(EventBridgeV2WebhookIntegrationTest::dataNumber)).toList();
     }
 
@@ -534,13 +534,9 @@ class EventBridgeV2WebhookIntegrationTest {
         }
     }
 
-    private static List<Message> messages(SqsClient sqs, String queueUrl, int expected) {
-        List<Message> messages = new ArrayList<>();
-        for (int attempt = 0; attempt < 3 && messages.size() < expected; attempt++) {
-            messages.addAll(sqs.receiveMessage(request -> request.queueUrl(queueUrl).maxNumberOfMessages(10)
-                    .waitTimeSeconds(1)).messages());
-        }
-        return messages;
+    private static List<Message> messages(SqsClient sqs, String queueUrl) {
+        return sqs.receiveMessage(request -> request.queueUrl(queueUrl).maxNumberOfMessages(10)
+                .waitTimeSeconds(0)).messages();
     }
 
     /** The event with the random ids and the time replaced, after checking their shape. */
