@@ -219,9 +219,11 @@ class IotTopicRuleCfnProvisionerTest {
     void topicRuleRenameCreatesTheReplacementThenDeletesThePriorRule() {
         when(iot.createTopicRule(eq("renamedRule"), any(), eq(REGION))).thenReturn(rule("renamedRule"));
         StackResource r = resource(TYPE, "Rule");
+        r.setPhysicalId("telemetryRule");
 
         provisioner.provision(r, props("renamedRule", templatePayload(), null),
                 ctx("telemetryRule", props("telemetryRule", templatePayload(), null)));
+        provisioner.completeUpdate(r);
 
         verify(iot).deleteTopicRule("telemetryRule", REGION);
         verify(iot, never()).replaceTopicRule(anyString(), any(), anyString());

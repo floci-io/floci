@@ -17,6 +17,7 @@ import static io.floci.aws.services.cloudformation.provisioners.IotCfnProvisione
 import static io.floci.aws.services.cloudformation.provisioners.IotCfnProvisionerTestSupport.ctx;
 import static io.floci.aws.services.cloudformation.provisioners.IotCfnProvisionerTestSupport.notFound;
 import static io.floci.aws.services.cloudformation.provisioners.IotCfnProvisionerTestSupport.resource;
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -145,16 +146,40 @@ class IotThingCfnProvisionerTest {
     }
 
     @Test
-    void thingRenameCreatesTheReplacementThenDeletesThePriorThing() {
+    void thingRenameKeepsThePriorThingUntilUpdateCleanup() {
         when(iot.createThing(eq("sensor-2"), any(), eq(REGION))).thenReturn(thing("sensor-2", Map.of()));
         StackResource r = resource(TYPE, "Sensor");
+        r.setPhysicalId("sensor-1");
+        r.getAttributes().putAll(Map.of("Arn", ARN, "Id", THING_ID));
 
         provisioner.provision(r, props("sensor-2", null), ctx("sensor-1", props("sensor-1", null)));
 
-        verify(iot).deleteThing("sensor-1", REGION);
+        verify(iot, never()).deleteThing("sensor-1", REGION);
         verify(iot, never()).updateThing(anyString(), any(), any(), anyString());
         assertEquals("sensor-2", r.getPhysicalId());
         assertEquals("arn:aws:iot:us-east-1:000000000000:thing/sensor-2", r.getAttributes().get("Arn"));
+
+        assertTrue(provisioner.completeUpdate(r).complete());
+
+        verify(iot).deleteThing("sensor-1", REGION);
+        verify(iot, never()).deleteThing("sensor-2", REGION);
+    }
+
+    @Test
+    void thingRenameRollbackDeletesTheReplacementAndKeepsThePriorThing() {
+        when(iot.createThing(eq("sensor-2"), any(), eq(REGION))).thenReturn(thing("sensor-2", Map.of()));
+        StackResource r = resource(TYPE, "Sensor");
+        r.setPhysicalId("sensor-1");
+        r.getAttributes().putAll(Map.of("Arn", ARN, "Id", THING_ID));
+
+        provisioner.provision(r, props("sensor-2", null), ctx("sensor-1", props("sensor-1", null)));
+        boolean rolledBack = provisioner.rollbackUpdate(r);
+
+        assertAll(
+                () -> verify(iot).deleteThing("sensor-2", REGION),
+                () -> verify(iot, never()).deleteThing("sensor-1", REGION));
+        assertTrue(rolledBack);
+        assertEquals("sensor-1", r.getPhysicalId());
     }
 
     @Test
@@ -165,6 +190,7 @@ class IotThingCfnProvisionerTest {
         ObjectNode properties = props("sensor-b", null);
 
         provisioner.provision(r, properties, ctx("sensor-a", properties.deepCopy()));
+        provisioner.completeUpdate(r);
 
         InOrder calls = inOrder(iot);
         calls.verify(iot).createThing("sensor-b", Map.of(), REGION);
@@ -180,10 +206,13 @@ class IotThingCfnProvisionerTest {
         when(iot.createThing(eq("sensor-2"), any(), eq(REGION))).thenReturn(thing("sensor-2", Map.of()));
         doThrow(notFound("Thing")).when(iot).deleteThing("sensor-1", REGION);
         StackResource r = resource(TYPE, "Sensor");
+        r.setPhysicalId("sensor-1");
 
         assertDoesNotThrow(() -> provisioner.provision(r, props("sensor-2", null),
                 ctx("sensor-1", props("sensor-1", null))));
+        assertDoesNotThrow(() -> provisioner.completeUpdate(r));
 
+        verify(iot).deleteThing("sensor-1", REGION);
         assertEquals("sensor-2", r.getPhysicalId());
     }
 
@@ -194,10 +223,13 @@ class IotThingCfnProvisionerTest {
         when(iot.createThing(eq("sensor-2"), any(), eq(REGION))).thenReturn(thing("sensor-2", Map.of()));
         doThrow(new AwsException("InvalidRequestException", "Cannot delete", 400)).when(iot).deleteThing("sensor-1", REGION);
         StackResource r = resource(TYPE, "Sensor");
+        r.setPhysicalId("sensor-1");
 
         assertDoesNotThrow(() -> provisioner.provision(r, props("sensor-2", null),
                 ctx("sensor-1", props("sensor-1", null))));
+        assertDoesNotThrow(() -> provisioner.completeUpdate(r));
 
+        verify(iot).deleteThing("sensor-1", REGION);
         assertEquals("sensor-2", r.getPhysicalId());
     }
 

@@ -207,9 +207,11 @@ class IotPolicyCfnProvisionerTest {
         when(iot.createPolicy("renamed", DOCUMENT, REGION)).thenReturn(policy("renamed", DOCUMENT));
         when(iot.listTargetsForPolicy("device-policy", REGION)).thenReturn(Set.of("arn:aws:iot:us-east-1:000000000000:cert/abc"));
         StackResource r = resource(TYPE, "Policy");
+        r.setPhysicalId("device-policy");
 
         provisioner.provision(r, props("renamed", document(), null),
                 ctx("device-policy", props("device-policy", document(), null)));
+        provisioner.completeUpdate(r);
 
         InOrder inOrder = inOrder(iot);
         inOrder.verify(iot).createPolicy("renamed", DOCUMENT, REGION);
@@ -228,11 +230,14 @@ class IotPolicyCfnProvisionerTest {
         when(iot.createPolicy("renamed", DOCUMENT, REGION)).thenReturn(policy("renamed", DOCUMENT));
         doThrow(new AwsException("InternalFailureException", "storage", 500)).when(iot).deletePolicy("device-policy", REGION);
         StackResource r = resource(TYPE, "Policy");
+        r.setPhysicalId("device-policy");
 
         assertDoesNotThrow(() -> provisioner.provision(r, props("renamed", document(), null),
                 ctx("device-policy", props("device-policy", document(), null))));
+        assertDoesNotThrow(() -> provisioner.completeUpdate(r));
 
         assertEquals("renamed", r.getPhysicalId());
+        verify(iot).deletePolicy("device-policy", REGION);
         verify(iot, never()).deletePolicy("renamed", REGION);
     }
 
