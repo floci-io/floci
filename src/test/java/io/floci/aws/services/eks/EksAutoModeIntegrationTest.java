@@ -175,6 +175,42 @@ class EksAutoModeIntegrationTest {
         }
     }
 
+    /**
+     * Auto Mode turned on as the Terraform AWS provider turns it on: its kubernetesNetworkConfig carries the
+     * cluster's current ipFamily and serviceIpv4Cidr with elasticLoadBalancing, as EKS accepts. Another
+     * serviceIpv4Cidr is still refused, as Floci doesn't apply it.
+     */
+    @Test
+    void autoModeTurnsOnWithTheClustersUnchangedIpFamilyAndServiceCidr() {
+        String name = "auto-tf-" + UUID.randomUUID().toString().substring(0, 8);
+        eks(ACCOUNT, REGION).body(cluster(name, false, false, false)).post("/clusters").then().statusCode(200);
+        try {
+            String cidr = eks(ACCOUNT, REGION).get("/clusters/" + name).then().statusCode(200)
+                    .extract().path("cluster.kubernetesNetworkConfig.serviceIpv4Cidr");
+            String update = """
+                    {"computeConfig":{"enabled":true,"nodePools":["general-purpose","system"],"nodeRoleArn":"%s"},
+                     "kubernetesNetworkConfig":{"elasticLoadBalancing":{"enabled":true},"ipFamily":"ipv4",
+                       "serviceIpv4Cidr":"%s"},
+                     "storageConfig":{"blockStorage":{"enabled":true}}}""";
+
+            eks(ACCOUNT, REGION).body(update.formatted(NODE_ROLE, "10.99.0.0/16"))
+                    .post("/clusters/" + name + "/update-config").then().statusCode(400)
+                    .body("message", equalTo("Floci does not support updating "
+                            + "kubernetesNetworkConfig.serviceIpv4Cidr through UpdateClusterConfig yet"));
+
+            eks(ACCOUNT, REGION).body(update.formatted(NODE_ROLE, cidr))
+                    .post("/clusters/" + name + "/update-config").then().statusCode(200)
+                    .body("update.type", equalTo("AutoModeUpdate"));
+            eks(ACCOUNT, REGION).get("/clusters/" + name).then().statusCode(200)
+                    .body("cluster.computeConfig.enabled", equalTo(true))
+                    .body("cluster.kubernetesNetworkConfig.elasticLoadBalancing.enabled", equalTo(true))
+                    .body("cluster.kubernetesNetworkConfig.ipFamily", equalTo("ipv4"))
+                    .body("cluster.kubernetesNetworkConfig.serviceIpv4Cidr", equalTo(cidr));
+        } finally {
+            eks(ACCOUNT, REGION).delete("/clusters/" + name).then().statusCode(200);
+        }
+    }
+
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
             // turning compute off alone would leave block storage and load balancing on
