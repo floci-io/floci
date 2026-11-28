@@ -42,6 +42,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -445,6 +446,45 @@ public class IamConditionContextResolver {
             case "UserName" -> iamService.get().findUser(account, name).map(userValue).orElse(null);
             default -> throw new IllegalStateException("Unknown IAM condition key target: " + target);
         };
+    }
+
+    /**
+     * The contexts a Query request for {@code action} is checked in by a policy the operation evaluates itself, as STS
+     * does the trust policy of the role an AssumeRole names: {@code context} with each key the request condition key
+     * table reads from the request's members ({@code sts:RoleSessionName}, {@code sts:ExternalId}), once for each set
+     * of tags the tag-on-create table reads from it, with that set's tags as {@code aws:RequestTag/<key>} and
+     * {@code aws:TagKeys}, as the enforcement filter checks the caller's own policies; once with the member keys alone
+     * when it carries none. A repeated parameter keeps its first value, as a Query handler reads it.
+     */
+    public static List<Map<String, List<String>>> requestContextsOfForm(String action,
+                                                                        MultivaluedMap<String, String> params,
+                                                                        Map<String, List<String>> context) {
+        Map<String, String> form = firstValues(params);
+        Map<String, List<String>> withMembers = new HashMap<>(context);
+        Map<String, List<String>> members = requestConditions(action, form::get);
+        if (members != null) {
+            withMembers.putAll(members);
+        }
+        return withRequestTags(withMembers, TagOnCreate.ofForm(action, form).filter(TagOnCreate.Tagging::requestTags)
+                .map(TagOnCreate::requestTagContexts).orElse(List.of()));
+    }
+
+    /**
+     * The context once for each set of tags the request carries, with that set's keys where the context has
+     * none of its own, so each resource's tags are checked apart; the context alone when it carries none.
+     */
+    static List<Map<String, List<String>>> withRequestTags(Map<String, List<String>> context,
+                                                           List<Map<String, List<String>>> requestTags) {
+        List<Map<String, List<String>>> contexts = new ArrayList<>();
+        if (requestTags.isEmpty()) {
+            contexts.add(context);
+        }
+        for (Map<String, List<String>> tags : requestTags) {
+            Map<String, List<String>> withTags = context == null ? new HashMap<>() : new HashMap<>(context);
+            tags.forEach(withTags::putIfAbsent);
+            contexts.add(withTags);
+        }
+        return contexts;
     }
 
     /**
@@ -1313,13 +1353,7 @@ public class IamConditionContextResolver {
             return Map.of();
         }
         if ("GET".equalsIgnoreCase(ctx.getMethod()) && IamActionRegistry.isQueryRequest(ctx)) {
-            Map<String, String> parameters = new LinkedHashMap<>();
-            ctx.getUriInfo().getQueryParameters().forEach((key, values) -> {
-                if (!values.isEmpty()) {
-                    parameters.put(key, values.getFirst());
-                }
-            });
-            return parameters;
+            return firstValues(ctx.getUriInfo().getQueryParameters());
         }
         // Only a request the Query controller dispatches carries its members as a form. Another protocol's handler
         // reads its own body (S3's XML, a REST service's JSON) whatever Content-Type it is sent with, so a form type on
@@ -1349,6 +1383,17 @@ public class IamConditionContextResolver {
                     QueryFormDecoder.decode(value, charset, ctx));
         }
         ctx.setProperty(BUFFERED_FORM_BODY, parameters);
+        return parameters;
+    }
+
+    /** Each parameter with its first value, the one a Query handler reads through {@code getFirst}. */
+    private static Map<String, String> firstValues(MultivaluedMap<String, String> params) {
+        Map<String, String> parameters = new LinkedHashMap<>();
+        params.forEach((key, values) -> {
+            if (values != null && !values.isEmpty()) {
+                parameters.put(key, values.getFirst());
+            }
+        });
         return parameters;
     }
 

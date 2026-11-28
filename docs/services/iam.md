@@ -3385,6 +3385,9 @@ As with passed roles, an operation Floci does not serve is in the table too.
   member names and numeric keys are rejected by its handler. Query form
   parameters are read under the spelling the SDK sends, from 1 to the first number with no key, and
   under the further spellings the RDS, DocumentDB, Neptune, ElastiCache and Redshift handlers read.
+  IAM's and STS's are read as those handlers read them, through the one Query list reader:
+  `Tags.member.N` or the bare `Tags.N`, at every number sent, in the order of the numbers, so a key
+  sent twice keeps the later number's value, as the session or the resource does.
   EC2's are read from every tag specification, under `TagSpecification` or `TagSpecifications`, as EC2
   applies either, to the first that names no resource type. SQS's are read from `Tag.N.Key` and
   `Tag.N.Value` over the Query protocol. The tagging action is also checked for tags under any other
@@ -3799,7 +3802,8 @@ A role trust policy is the narrower case, because `sts:AssumeRole` is authorized
 session to describe: its context carries `aws:PrincipalArn`, `aws:PrincipalAccount`,
 `aws:ResourceAccount`, `aws:RequestedRegion`, `aws:PrincipalIsAWSService`, `aws:CurrentTime`,
 `aws:EpochTime`, `sts:RoleSessionName`, `aws:TokenIssueTime` when the caller is itself a session,
-and `sts:ExternalId` when the request passes one. `aws:username`, `aws:userid` and
+`sts:ExternalId` when the request passes one, and `aws:RequestTag/<key>` and `aws:TagKeys` for the
+tags an `AssumeRole` passes. `aws:username`, `aws:userid` and
 `aws:PrincipalType` are not among them, so a variable naming one of those resolves to nothing in a
 trust policy and the value it sits in matches nothing.
 
@@ -4228,11 +4232,13 @@ floci populates:
   the role's trust policy reads them (see [STS](sts.md)); `sts:ExternalId` is absent when the request passes none.
   The actions and request members come from the same `request-condition-keys.json`.
   `AssumeRoleWithWebIdentity` and `AssumeRoleWithSAML` are not signed, so no identity-based policy is
-  evaluated for them. `sts:SourceIdentity`, `sts:TransitiveTagKeys`, `aws:RequestTag/<key>` and `aws:TagKeys`
-  are not populated for `AssumeRole`: source identity is not modelled, and the three tag keys are not in
-  this file for the action, which is what fills the context here. A session's own tags are modelled, and
-  reach a policy as `aws:PrincipalTag/<key>`; `sts:TransitiveTagKeys` reaches the role's trust policy,
-  which the STS handler reads with a context of its own (see [STS](sts.md#transitive-tags)).
+  evaluated for them. `sts:SourceIdentity` and `sts:TransitiveTagKeys` are not populated for `AssumeRole`:
+  source identity is not modelled, and the tag key is not in this file for the action, which is what fills
+  the context here. The tags the request passes are its `aws:RequestTag/<key>` and `aws:TagKeys`, from
+  `iam-tag-on-create.json`, for the caller's policies and the role's trust policy alike. A session's own
+  tags are modelled, and reach a policy as `aws:PrincipalTag/<key>`; `sts:TransitiveTagKeys` reaches the
+  role's trust policy, which the STS handler reads with a context of its own (see
+  [STS](sts.md#transitive-tags)).
 
 **Any other condition key is absent from the request context.** A positive scalar operator
 without `IfExists` on an absent key makes the whole statement *not apply*: it neither matches nor

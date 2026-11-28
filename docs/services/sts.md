@@ -496,6 +496,19 @@ operation runs, answering `User is not authorized to perform: sts:TagSession`. S
 take their tags from an assertion or a token carry no `Tags` member, so nothing asks their caller's
 policy for the action and the trust policy is the whole of it.
 
+The tags an `AssumeRole` passes are in the trust policy's context too, as `aws:RequestTag/<key>` and
+`aws:TagKeys`, read from its `Tags` through the generated `iam-tag-on-create.json` as the caller's own
+policies read them, beside the session name and external ID that `request-condition-keys.json` gives
+the action. The list is read as STS reads it, `Tags.member.N` or the bare `Tags.N` at every number
+sent, so a tag the session takes is a tag the trust policy sees. The session tags page has a trust
+policy reading both: with `aws:RequestTag` "you can allow the principal to pass the specified session
+tags, but only with the specified values", and with `aws:TagKeys` "pass only session tags with the
+specified tag keys". The assume and the `sts:TagSession`
+permission are each read once for every set of tags a reading of the list gives, past a gap in its
+numbering or with each value of a key sent twice, as the caller's policies are, so a `Deny` on a tag
+holds however the list is sent. A request passing no tags carries neither key, so a trust statement
+that requires one does not allow it.
+
 The session's tags sit over the tags of the identity it acts as. For a role session that is the
 role's own tags, for a federated user the tags of the user whose key minted it, "the session
 principal tags include the user tags and the passed session tags", and a session tag "overrides the
@@ -613,12 +626,14 @@ states.
 
 ### Known limitations
 
-- **The tag and source-identity condition keys are not in the request context.**
-  `aws:RequestTag/*`, `aws:TagKeys` and `sts:SourceIdentity` are not populated, so a condition on
-  them does not match. A trust policy keyed on one of them therefore reads as unsatisfied, including
-  on the `sts:TagSession` permission a tagged assume needs, and `sts:SetSourceIdentity` is not
-  checked at all. `sts:TransitiveTagKeys` is populated for the trust policy and not for the caller's
-  own identity-based policies, as [Transitive tags](#transitive-tags) says.
+- **The source-identity condition key is not in the request context.** `sts:SourceIdentity` is
+  not populated, so a condition on it does not match, and `sts:SetSourceIdentity` is not checked at
+  all. `sts:TransitiveTagKeys` is populated for the trust policy and not for the caller's own
+  identity-based policies, as [Transitive tags](#transitive-tags) says.
+- **A federated assume's tags are not request tags of its trust policy.** The trust policy of an
+  `AssumeRoleWithSAML` or `AssumeRoleWithWebIdentity` does not see the tags the assertion or the
+  token passes as `aws:RequestTag/<key>` and `aws:TagKeys`, which the Service Authorization Reference
+  gives both actions; [Session tags](#session-tags) says how they reach the session.
 
 ## Web Identity Validation (IRSA)
 

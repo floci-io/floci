@@ -545,11 +545,6 @@ public class StsQueryHandler {
 
         Map<String, List<String>> trustContext = IamConditionContextResolver.withGlobalContext(
                 null, roleArn, regionResolver.getRegion(), callerAccount, roleAccountId);
-        trustContext.put("sts:RoleSessionName", List.of(getParam(params, "RoleSessionName")));
-        String externalId = getParam(params, "ExternalId");
-        if (externalId != null) {
-            trustContext.put("sts:ExternalId", List.of(externalId));
-        }
         // "Compares the transitive session tag keys in the request with those specified in the
         // policy", so it is the keys this request names rather than the ones it inherits, and a
         // request naming none leaves the key absent, which is what the guide's own policy example
@@ -562,11 +557,21 @@ public class StsQueryHandler {
         // to pass session tags only if the role they assume includes the specified tags".
         trustContext = IamConditionContextResolver.withResourceTags(trustContext,
                 IamConditionContextResolver.resourceTagKeys(roleArn, role.getTags()));
-        if (!trustPolicyEvaluator.allows(role.getAssumeRolePolicyDocument(), caller, callerAccount,
-                trustContext)) {
-            return AwsQueryResponse.error("AccessDenied",
-                    "User: " + callerArn + " is not authorized to perform: sts:AssumeRole on resource: " + roleArn,
-                    AwsNamespaces.STS, 403);
+        // The keys the request carries, as the generated tables read them: the members the request condition key
+        // table gives sts:AssumeRole, its session name and external ID, and the tags it passes, which the
+        // tag-on-create table reads as aws:RequestTag/<key> and aws:TagKeys, once for each set of them it reads, as
+        // the caller's own policies are checked. The Service Reference gives the action both keys, and the session
+        // tags page has a trust policy reading them: with aws:RequestTag "you can allow the principal to pass the
+        // specified session tags, but only with the specified values", and with aws:TagKeys "pass only session tags
+        // with the specified tag keys".
+        List<Map<String, List<String>>> trustContexts = IamConditionContextResolver.requestContextsOfForm(
+                "sts:AssumeRole", params, trustContext);
+        for (Map<String, List<String>> context : trustContexts) {
+            if (!trustPolicyEvaluator.allows(role.getAssumeRolePolicyDocument(), caller, callerAccount, context)) {
+                return AwsQueryResponse.error("AccessDenied", "User: " + callerArn
+                        + " is not authorized to perform: sts:AssumeRole on resource: " + roleArn,
+                        AwsNamespaces.STS, 403);
+            }
         }
         // A session the request tags needs the trust policy's permission to carry them: "for roles
         // without this permission in the trust policy, the AssumeRole operation fails". The tags
@@ -574,12 +579,16 @@ public class StsQueryHandler {
         // mints: the guide lists "incoming transitive session tags" among the tags a principal
         // carries, and where a base role's tags are passed on by STS "the trust policy must also
         // allow sts:TagSession", the refusal naming that action as this one does.
-        if ((!requestTags(params).isEmpty() || !inheritedTags.isEmpty())
-                && !trustPolicyEvaluator.allowsTagging(role.getAssumeRolePolicyDocument(), caller,
-                        callerAccount, trustContext)) {
-            return AwsQueryResponse.error("AccessDenied", "User: " + callerArn
-                    + " is not authorized to perform: " + AssumeRolePolicyEvaluator.TAG_SESSION_ACTION
-                    + " on resource: " + roleArn, AwsNamespaces.STS, 403);
+        if (requestTags(params).isEmpty() && inheritedTags.isEmpty()) {
+            return null;
+        }
+        for (Map<String, List<String>> context : trustContexts) {
+            if (!trustPolicyEvaluator.allowsTagging(role.getAssumeRolePolicyDocument(), caller, callerAccount,
+                    context)) {
+                return AwsQueryResponse.error("AccessDenied", "User: " + callerArn
+                        + " is not authorized to perform: " + AssumeRolePolicyEvaluator.TAG_SESSION_ACTION
+                        + " on resource: " + roleArn, AwsNamespaces.STS, 403);
+            }
         }
         return null;
     }
