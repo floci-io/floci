@@ -2109,7 +2109,8 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     /**
      * The secret a connection stored under {@code arn}, in the account and Region the ARN names, keeps its
      * credentials in, for {@code SecretArn} as botocore names that member of {@code DescribeConnection}'s output;
-     * empty for any other member or an ARN naming no connection held under that whole ARN.
+     * empty for any other member or an ARN naming no connection held under that whole ARN. A connection the default
+     * account saved before stores kept accounts apart is found where it is, as the HTTP call that uses it finds it.
      */
     @Override
     public Optional<String> recorded(String arn, String member) {
@@ -2123,7 +2124,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         String remainder = parsed.resource().substring("connection/".length());
         int slash = remainder.indexOf('/');
         String name = slash > 0 ? remainder.substring(0, slash) : remainder;
-        return getInAccount(connectionStore, parsed.accountId(), connectionKey(parsed.region(), name))
+        return readInAccount(connectionStore, parsed.accountId(), connectionKey(parsed.region(), name))
                 .filter(connection -> arn.equals(connection.getConnectionArn()))
                 .map(Connection::getSecretArn)
                 .filter(secret -> !secret.isBlank());
