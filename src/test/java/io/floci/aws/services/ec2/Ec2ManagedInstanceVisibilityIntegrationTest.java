@@ -21,7 +21,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 /**
  * A managed instance, one a service provider such as EKS Auto Mode runs for the account, is hidden from list and
  * filter calls by default, as on AWS: a plain DescribeInstances or DescribeInstanceStatus leaves it out,
- * {@code IncludeManagedResources} shows it with its {@code operator}, and naming it by ID returns it either way.
+ * {@code IncludeManagedResources} shows it with its {@code operator}, and naming it by ID returns it either way. Every
+ * instance, in DescribeInstances and DescribeInstanceStatus alike, carries an {@code operator}: one the account manages
+ * itself says {@code managed} and {@code hiddenByDefault} false.
  */
 @QuarkusTest
 class Ec2ManagedInstanceVisibilityIntegrationTest {
@@ -60,6 +62,13 @@ class Ec2ManagedInstanceVisibilityIntegrationTest {
         assertEquals("true", all.getString(operator + ".managed"));
         assertEquals("eks.amazonaws.com", all.getString(operator + ".principal"));
         assertEquals("true", all.getString(operator + ".hiddenByDefault"));
+        // An instance the account manages itself has an operator too, managed and hidden by default false with no
+        // principal, as AWS writes it.
+        String own = "DescribeInstancesResponse.reservationSet.item.instancesSet.item.find { it.instanceId == '"
+                + plain + "' }.operator";
+        assertEquals("false", all.getString(own + ".managed"));
+        assertEquals("false", all.getString(own + ".hiddenByDefault"));
+        assertEquals("", all.getString(own + ".principal"));
     }
 
     @Test
@@ -88,6 +97,14 @@ class Ec2ManagedInstanceVisibilityIntegrationTest {
 
         assertEquals(List.of(plain), plainStatus);
         assertEquals(2, allStatus.size());
+        // Each status item carries its instance's operator, as DescribeInstances does.
+        XmlPath all = describe("DescribeInstanceStatus", "true");
+        String item = "DescribeInstanceStatusResponse.instanceStatusSet.item.find { it.instanceId == '%s' }.operator";
+        assertEquals("true", all.getString(item.formatted(managed) + ".managed"));
+        assertEquals("eks.amazonaws.com", all.getString(item.formatted(managed) + ".principal"));
+        assertEquals("true", all.getString(item.formatted(managed) + ".hiddenByDefault"));
+        assertEquals("false", all.getString(item.formatted(plain) + ".managed"));
+        assertEquals("false", all.getString(item.formatted(plain) + ".hiddenByDefault"));
     }
 
     @Test
