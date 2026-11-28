@@ -2129,14 +2129,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             return Optional.empty();
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        if (!parsed.resource().startsWith("connection/")) {
-            return Optional.empty();
-        }
-        String remainder = parsed.resource().substring("connection/".length());
-        int slash = remainder.indexOf('/');
-        String name = slash > 0 ? remainder.substring(0, slash) : remainder;
-        return readInAccount(connectionStore, parsed.accountId(), connectionKey(parsed.region(), name))
-                .filter(connection -> arn.equals(connection.getConnectionArn()))
+        return connectionNamedBy(arn, parsed.region(), parsed.accountId())
                 .map(Connection::getSecretArn)
                 .filter(secret -> !secret.isBlank());
     }
@@ -2463,25 +2456,38 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         return connectionByArn(connectionArn, region, null);
     }
 
+    /**
+     * The connection {@code connectionArn} names, looked up by its name in the ARN's Region ({@code region} when the ARN
+     * names none) and held under that whole ARN: the ARN carries a generated id, so one for a connection deleted and
+     * recreated under the same name does not match. {@code accountId} reads it in that account, in place, also finding
+     * one the default account saved before stores kept accounts apart; null reads it in the request's account.
+     */
+    private Optional<Connection> connectionNamedBy(String connectionArn, String region, String accountId) {
+        if (!AwsArnUtils.isArn(connectionArn)) {
+            return Optional.empty();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(connectionArn);
+        if (!parsed.resource().startsWith("connection/")) {
+            return Optional.empty();
+        }
+        String remainder = parsed.resource().substring("connection/".length());
+        int slash = remainder.indexOf('/');
+        String name = slash > 0 ? remainder.substring(0, slash) : remainder;
+        String key = connectionKey(parsed.region().isEmpty() ? region : parsed.region(), name);
+        Optional<Connection> stored = accountId == null
+                ? connectionStore.get(key)
+                : readInAccount(connectionStore, accountId, key);
+        return stored.filter(connection -> connectionArn.equals(connection.getConnectionArn()));
+    }
+
     /** {@code verb} names the failing api-destination call in the not-found message, as AWS words it; null keeps the plain wording for internal callers. */
     private Connection connectionByArn(String connectionArn, String region, String verb) {
         if (connectionArn == null || connectionArn.isBlank()) {
             throw new AwsException("ResourceNotFoundException", "Connection ARN is required.", 400);
         }
-        if (AwsArnUtils.isArn(connectionArn)) {
-            AwsArnUtils.Arn parsed = AwsArnUtils.parse(connectionArn);
-            String resource = parsed.resource();
-            if (resource.startsWith("connection/")) {
-                String remainder = resource.substring("connection/".length());
-                int slash = remainder.indexOf('/');
-                String name = slash > 0 ? remainder.substring(0, slash) : remainder;
-                String connRegion = parsed.region().isEmpty() ? region : parsed.region();
-                Optional<Connection> opt = connectionStore.get(connectionKey(connRegion, name));
-                // The ARN carries a generated id: one for a connection deleted and recreated under the same name must not match
-                if (opt.isPresent() && connectionArn.equals(opt.get().getConnectionArn())) {
-                    return opt.get();
-                }
-            }
+        Optional<Connection> named = connectionNamedBy(connectionArn, region, null);
+        if (named.isPresent()) {
+            return named.get();
         }
         return connectionStore.scan(k -> {
             Connection c = connectionStore.get(k).orElse(null);
