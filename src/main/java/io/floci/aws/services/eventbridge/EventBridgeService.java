@@ -2460,7 +2460,10 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
      * The connection {@code connectionArn} names, looked up by its name in the ARN's Region ({@code region} when the ARN
      * names none) and held under that whole ARN: the ARN carries a generated id, so one for a connection deleted and
      * recreated under the same name does not match. {@code accountId} reads it in that account, in place, also finding
-     * one the default account saved before stores kept accounts apart; null reads it in the request's account.
+     * one the default account saved before stores kept accounts apart; null reads it in the request's account, moving
+     * such a legacy connection into that account only when it is the account the ARN names. A connection belongs to
+     * the account its ARN names, so a request of another account finds none, which keeps this lookup and the one in
+     * the ARN's account, which an HTTP task's secret permissions read, in agreement.
      */
     private Optional<Connection> connectionNamedBy(String connectionArn, String region, String accountId) {
         if (!AwsArnUtils.isArn(connectionArn)) {
@@ -2470,13 +2473,23 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         if (!parsed.resource().startsWith("connection/")) {
             return Optional.empty();
         }
+        String reader = accountId == null ? regionResolver.getAccountId() : accountId;
+        if (!reader.equals(parsed.accountId())) {
+            return Optional.empty();
+        }
         String remainder = parsed.resource().substring("connection/".length());
         int slash = remainder.indexOf('/');
         String name = slash > 0 ? remainder.substring(0, slash) : remainder;
         String key = connectionKey(parsed.region().isEmpty() ? region : parsed.region(), name);
-        Optional<Connection> stored = accountId == null
-                ? connectionStore.get(key)
-                : readInAccount(connectionStore, accountId, key);
+        Optional<Connection> stored;
+        if (accountId != null) {
+            stored = readInAccount(connectionStore, accountId, key);
+        } else if (connectionStore instanceof AccountAwareStorageBackend<Connection> accounts) {
+            stored = accounts.getForAccountMigratingLegacy(reader, key,
+                    legacy -> connectionArn.equals(legacy.getConnectionArn()));
+        } else {
+            stored = connectionStore.get(key);
+        }
         return stored.filter(connection -> connectionArn.equals(connection.getConnectionArn()));
     }
 
@@ -2488,6 +2501,12 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         Optional<Connection> named = connectionNamedBy(connectionArn, region, null);
         if (named.isPresent()) {
             return named.get();
+        }
+        if (AwsArnUtils.isArn(connectionArn)
+                && !regionResolver.getAccountId().equals(AwsArnUtils.parse(connectionArn).accountId())) {
+            throw verb == null
+                    ? EventBridgeErrors.plainConnectionNotFound(connectionArn)
+                    : EventBridgeErrors.apiDestinationConnectionNotFound(verb, connectionArn);
         }
         return connectionStore.scan(k -> {
             Connection c = connectionStore.get(k).orElse(null);
