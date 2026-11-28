@@ -351,6 +351,9 @@ public final class CfnRollback {
      */
     public static final String VPC_LINK_UPDATE_SNAPSHOT_ATTR = "__FlociVpcLinkUpdateSnapshot";
 
+    /** The API Gateway V2 authorizer settings, including its optional role, before an in-place update. */
+    public static final String API_GATEWAY_V2_AUTHORIZER_UPDATE_SNAPSHOT_ATTR = "__FlociApiGatewayV2AuthorizerUpdate";
+
     /**
      * Holds the connection type and id an API Gateway V2 integration carried before an update, and
      * whether that update also changed another field, so a failed stack update can put the

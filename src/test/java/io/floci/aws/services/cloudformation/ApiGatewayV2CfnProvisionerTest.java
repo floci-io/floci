@@ -1204,6 +1204,8 @@ class ApiGatewayV2CfnProvisionerTest {
     void removedAuthorizerCredentialsAreExplicitlyCleared() throws Exception {
         Authorizer auth = new Authorizer();
         auth.setAuthorizerId("auth-1");
+        auth.setAuthorizerCredentialsArn("arn:aws:iam::000000000000:role/old");
+        when(apiGatewayV2Service.getAuthorizer(REGION, API_ID, "auth-1")).thenReturn(auth);
         when(apiGatewayV2Service.updateAuthorizer(eq(REGION), eq(API_ID), eq("auth-1"), anyMap())).thenReturn(auth);
         StackResource resource = provisioner.provision("Auth", "AWS::ApiGatewayV2::Authorizer",
                 mapper.readTree("{\"ApiId\":\"api-123\",\"Name\":\"auth\",\"AuthorizerType\":\"REQUEST\"}"),

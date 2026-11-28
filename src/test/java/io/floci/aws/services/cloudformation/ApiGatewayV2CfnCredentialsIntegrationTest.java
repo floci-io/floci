@@ -19,7 +19,6 @@ import java.net.URI;
 import java.util.Map;
 import java.util.UUID;
 
-import static io.floci.aws.services.cloudformation.ApiGatewayV2StackTestSupport.FAILING_RESOURCE;
 import static io.floci.aws.services.cloudformation.ApiGatewayV2StackTestSupport.stack;
 import static io.floci.aws.services.cloudformation.ApiGatewayV2StackTestSupport.stackAction;
 import static org.junit.jupiter.api.Assertions.*;
@@ -67,7 +66,7 @@ class ApiGatewayV2CfnCredentialsIntegrationTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"HTTP", "WEBSOCKET"})
-    void unrelatedTemplateUpdatePreservesCredentialsSetOutsideStack(String protocol) {
+    void updatingBothChildrenPreservesCredentialsSetOutsideStack(String protocol) {
         try (ApiGatewayV2Client api = api()) {
             String name = "v2-external-credentials-" + UUID.randomUUID();
             String apiId;
@@ -81,9 +80,15 @@ class ApiGatewayV2CfnCredentialsIntegrationTest {
                 api.updateAuthorizer(b -> b.apiId(apiId).authorizerId(ids.get("Authorizer"))
                         .authorizerCredentialsArn(OTHER));
                 assertCredentials(api, ids, ROLE, OTHER);
-                stackAction("UpdateStack", name, original.replace("\"Name\":\"credentials\"",
-                        "\"Name\":\"renamed credentials\""));
+                String updated = original.replace("\"IntegrationMethod\":\"POST\"",
+                        "\"IntegrationMethod\":\"POST\",\"TimeoutInMillis\":12000")
+                        .replace("\"Name\":\"auth\"", "\"Name\":\"renamed authorizer\"");
+                stackAction("UpdateStack", name, updated);
                 assertEquals(ids, outputs(waitFor(name, "UPDATE_COMPLETE")));
+                assertEquals(12000, api.getIntegration(b -> b.apiId(apiId)
+                        .integrationId(ids.get("Integration"))).timeoutInMillis());
+                assertEquals("renamed authorizer", api.getAuthorizer(b -> b.apiId(apiId)
+                        .authorizerId(ids.get("Authorizer"))).name());
                 assertCredentials(api, ids, ROLE, OTHER);
             }
             assertThrows(NotFoundException.class, () -> api.getApi(b -> b.apiId(apiId)));
@@ -92,15 +97,37 @@ class ApiGatewayV2CfnCredentialsIntegrationTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"HTTP", "WEBSOCKET"})
-    void failedLaterResourceRestoresIntegrationCredentials(String protocol) {
+    void failedLaterResourceRestoresBothCredentialRoles(String protocol) {
         try (ApiGatewayV2Client api = api()) {
             String name = "v2-credentials-rollback-" + UUID.randomUUID();
             try (StackCleanup cleanup = new StackCleanup(name)) {
                 stackAction("CreateStack", name, template(protocol, ROLE, ROLE, false));
                 Map<String, String> ids = outputs(waitFor(name, "CREATE_COMPLETE"));
-                stackAction("UpdateStack", name, template(protocol, null, ROLE, true));
-                waitFor(name, "UPDATE_ROLLBACK_COMPLETE");
+                stackAction("UpdateStack", name, template(protocol, null, null, true));
+                assertRollbackAfterBrokenResource(name, 1);
                 assertCredentials(api, ids, ROLE, ROLE);
+                String rotated = template(protocol, ROLE, OTHER, true)
+                        .replace("\"Name\":\"auth\"", "\"Name\":\"rotated\"");
+                stackAction("UpdateStack", name, rotated);
+                assertRollbackAfterBrokenResource(name, 2);
+                assertCredentials(api, ids, ROLE, ROLE);
+                assertEquals("auth", api.getAuthorizer(b -> b.apiId(ids.get("Api"))
+                        .authorizerId(ids.get("Authorizer"))).name());
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"HTTP", "WEBSOCKET"})
+    void failedLaterResourceRestoresAbsentAuthorizerRole(String protocol) {
+        try (ApiGatewayV2Client api = api()) {
+            String name = "v2-credentials-null-rollback-" + UUID.randomUUID();
+            try (StackCleanup cleanup = new StackCleanup(name)) {
+                stackAction("CreateStack", name, template(protocol, ROLE, null, false));
+                Map<String, String> ids = outputs(waitFor(name, "CREATE_COMPLETE"));
+                stackAction("UpdateStack", name, template(protocol, ROLE, OTHER, true));
+                assertRollbackAfterBrokenResource(name, 1);
+                assertCredentials(api, ids, ROLE, null);
             }
         }
     }
@@ -178,6 +205,9 @@ class ApiGatewayV2CfnCredentialsIntegrationTest {
         String payload = websocket ? "" : ",\"PayloadFormatVersion\":\"2.0\"";
         String authorizerPayload = websocket ? "" : ",\"AuthorizerPayloadFormatVersion\":\"2.0\"";
         String identity = websocket ? "route.request.header.Authorization" : "$request.header.Authorization";
+        String failingResource = broken ? """
+                ,"Broken":{"Type":"AWS::ApiGatewayV2::VpcLink","DependsOn":["Integration","Authorizer"],
+                  "Properties":{"Name":"broken"}}""" : "";
         return """
                 {"Resources":{
                   "Api":{"Type":"AWS::ApiGatewayV2::Api","Properties":{
@@ -195,7 +225,17 @@ class ApiGatewayV2CfnCredentialsIntegrationTest {
                    "Authorizer":{"Value":{"Ref":"Authorizer"}},
                    "AuthorizerAttr":{"Value":{"Fn::GetAtt":["Authorizer","AuthorizerId"]}}}}
                 """.formatted(protocol, route, payload, integrationProperty, identity, authorizerPayload,
-                        authorizerProperty, broken ? FAILING_RESOURCE : "");
+                        authorizerProperty, failingResource);
+    }
+
+    private void assertRollbackAfterBrokenResource(String name, int failedAttempts) {
+        waitFor(name, "UPDATE_ROLLBACK_COMPLETE");
+        long failedCreates = cloudFormation.describeStackEvents(name, "us-east-1").stream()
+                .filter(event -> "Broken".equals(event.getLogicalResourceId()))
+                .filter(event -> "CREATE_FAILED".equals(event.getResourceStatus()))
+                .filter(event -> event.getResourceStatusReason().contains("requires SubnetIds"))
+                .count();
+        assertEquals(failedAttempts, failedCreates);
     }
 
     private Stack waitFor(String name, String status) {

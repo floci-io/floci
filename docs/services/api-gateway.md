@@ -905,8 +905,8 @@ Integration copies and authorizer restore paths retain them too.
 
 CloudFormation accepts `CredentialsArn` on integrations and `AuthorizerCredentialsArn` on
 request authorizers. Updating a credential role preserves the resource ID. Removing the
-property clears the role if the stack previously set it. Rolling back an integration
-update restores its previous role. These properties configure the stored credential selection.
+property clears the role if the stack previously set it. If a stack update fails, rollback
+restores the previous integration and authorizer roles, including an absent role.
 
 **Protocol:** REST JSON
 **Endpoint:** `http://localhost:4566/v2/apis/...`

@@ -55,6 +55,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
     private static final String DEPLOYMENT = "AWS::ApiGatewayV2::Deployment";
     private static final String VPC_LINK = "AWS::ApiGatewayV2::VpcLink";
 
+    private static final String AUTHORIZER_SNAPSHOT = CfnRollback.API_GATEWAY_V2_AUTHORIZER_UPDATE_SNAPSHOT_ATTR;
     private static final String BODY_ROUTE_IDS_ATTR = "__FlociApiGatewayV2BodyRouteIds";
     private static final String BODY_INTEGRATION_IDS_ATTR = "__FlociApiGatewayV2BodyIntegrationIds";
     private static final String BODY_AUTHORIZER_IDS_ATTR = "__FlociApiGatewayV2BodyAuthorizerIds";
@@ -148,6 +149,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public void clearUpdate(StackResource resource) {
+        resource.getAttributes().remove(AUTHORIZER_SNAPSHOT);
         resource.getAttributes().remove(CfnRollback.VPC_LINK_UPDATE_SNAPSHOT_ATTR);
         resource.getAttributes().remove(CfnRollback.INTEGRATION_CONNECTION_SNAPSHOT_ATTR);
         ReplacementCleanup.clear(resource);
@@ -157,6 +159,9 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
     public boolean rollbackUpdate(StackResource resource) {
         if (ReplacementCleanup.rollback(resource, this::delete)) {
             return true;
+        }
+        if (AUTHORIZER.equals(resource.getResourceType())) {
+            return rollbackAuthorizerUpdate(resource);
         }
         if (VPC_LINK.equals(resource.getResourceType())) {
             return rollbackVpcLinkUpdate(resource);
@@ -169,6 +174,10 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public void mergeFailedUpdateResourceTracking(StackResource previous, StackResource attempted) {
+        if (AUTHORIZER.equals(previous.getResourceType())) {
+            CfnRollback.carryFailedUndoSnapshot(previous, attempted, AUTHORIZER_SNAPSHOT);
+            return;
+        }
         // Only the Api carries body-generated sub-resource ids; keep any the failed attempt created
         // so the restored resource still owns them for the next cleanup or stack delete.
         if (!API.equals(previous.getResourceType())) {
@@ -856,35 +865,68 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
             req.put("jwtConfiguration", jwtConfig);
         }
 
-        Authorizer authorizer;
-        if (r.getPhysicalId() == null) {
-            authorizer = apiGatewayV2Service.createAuthorizer(region, apiId, req);
-        } else {
-            authorizer = apiGatewayV2Service.updateAuthorizer(region, apiId, r.getPhysicalId(), req);
+        r.getAttributes().remove(AUTHORIZER_SNAPSHOT);
+        String authorizerId;
+        if (ctx.isUpdate()) {
+            authorizerId = ctx.priorPhysicalId();
             Set<String> dropped = ctx.droppedProperties(props);
-            if (dropped.contains("AuthorizerUri") || dropped.contains("AuthorizerPayloadFormatVersion")
-                    || dropped.contains("JwtConfiguration") || dropped.contains("AuthorizerResultTtlInSeconds")
-                    || dropped.contains("EnableSimpleResponses")) {
-                // UpdateAuthorizer keeps a field it is not given, so a dropped one is cleared here and
-                // the others keep what the update left, a value set outside the stack included.
-                authorizer = apiGatewayV2Service.replaceAuthorizerSettings(region, apiId, r.getPhysicalId(),
-                        dropped.contains("AuthorizerUri") ? null : authorizer.getAuthorizerUri(),
-                        dropped.contains("AuthorizerPayloadFormatVersion")
-                                ? null : authorizer.getAuthorizerPayloadFormatVersion(),
-                        dropped.contains("JwtConfiguration") ? null : authorizer.getJwtConfiguration(),
-                        dropped.contains("AuthorizerResultTtlInSeconds")
-                                ? null : authorizer.getAuthorizerResultTtlInSeconds(),
-                        dropped.contains("EnableSimpleResponses")
-                                ? null : authorizer.getEnableSimpleResponses());
+            if (req.get("authorizerCredentialsArn") != null || dropped.contains("AuthorizerCredentialsArn")) {
+                rememberAuthorizer(r, region, apiId, authorizerId);
+                CfnRollback.guarded(r, ctx, false, () -> { }, () -> rollbackAuthorizerUpdate(r),
+                        () -> updateAuthorizer(region, apiId, authorizerId, req, dropped));
+            } else {
+                updateAuthorizer(region, apiId, authorizerId, req, dropped);
             }
-            if (dropped.contains("AuthorizerCredentialsArn")) {
-                apiGatewayV2Service.replaceAuthorizerCredentials(region, apiId, r.getPhysicalId(), null);
-            }
+        } else {
+            authorizerId = apiGatewayV2Service.createAuthorizer(region, apiId, req).getAuthorizerId();
         }
-        r.setPhysicalId(authorizer.getAuthorizerId());
-        r.getAttributes().put("AuthorizerId", authorizer.getAuthorizerId());
-        // ApiId is needed by delete() to scope deleteAuthorizer; the id-only delete path has none.
+        r.setPhysicalId(authorizerId);
+        r.getAttributes().put("AuthorizerId", authorizerId);
         r.getAttributes().put("ApiId", apiId);
+    }
+
+    private void rememberAuthorizer(StackResource resource, String region, String apiId, String authorizerId) {
+        Authorizer prior = apiGatewayV2Service.getAuthorizer(region, apiId, authorizerId);
+        ObjectNode snapshot = objectMapper.createObjectNode();
+        snapshot.put("region", region);
+        snapshot.put("apiId", apiId);
+        snapshot.set("authorizer", objectMapper.valueToTree(prior));
+        resource.getAttributes().put(AUTHORIZER_SNAPSHOT, snapshot.toString());
+    }
+
+    private void updateAuthorizer(String region, String apiId, String authorizerId, Map<String, Object> req,
+                                  Set<String> dropped) {
+        Authorizer authorizer = apiGatewayV2Service.updateAuthorizer(region, apiId, authorizerId, req);
+        if (dropped.contains("AuthorizerUri") || dropped.contains("AuthorizerPayloadFormatVersion")
+                || dropped.contains("JwtConfiguration") || dropped.contains("AuthorizerResultTtlInSeconds")
+                || dropped.contains("EnableSimpleResponses")) {
+            // UpdateAuthorizer keeps a field it is not given, so a dropped one is cleared here and
+            // the others keep what the update left, a value set outside the stack included.
+            apiGatewayV2Service.replaceAuthorizerSettings(region, apiId, authorizerId,
+                    dropped.contains("AuthorizerUri") ? null : authorizer.getAuthorizerUri(),
+                    dropped.contains("AuthorizerPayloadFormatVersion")
+                            ? null : authorizer.getAuthorizerPayloadFormatVersion(),
+                    dropped.contains("JwtConfiguration") ? null : authorizer.getJwtConfiguration(),
+                    dropped.contains("AuthorizerResultTtlInSeconds")
+                            ? null : authorizer.getAuthorizerResultTtlInSeconds(),
+                    dropped.contains("EnableSimpleResponses")
+                            ? null : authorizer.getEnableSimpleResponses());
+        }
+        if (dropped.contains("AuthorizerCredentialsArn")) {
+            apiGatewayV2Service.replaceAuthorizerCredentials(region, apiId, authorizerId, null);
+        }
+    }
+
+    private boolean rollbackAuthorizerUpdate(StackResource resource) {
+        JsonNode snapshot = CfnRollback.updateSnapshot(resource, AUTHORIZER_SNAPSHOT);
+        if (snapshot == null) {
+            return false;
+        }
+        Authorizer prior = objectMapper.convertValue(snapshot.required("authorizer"), Authorizer.class);
+        apiGatewayV2Service.restoreAuthorizer(snapshot.required("region").asText(),
+                snapshot.required("apiId").asText(), prior);
+        resource.getAttributes().remove(AUTHORIZER_SNAPSHOT);
+        return true;
     }
 
     // ── Route ────────────────────────────────────────────────────────────────
