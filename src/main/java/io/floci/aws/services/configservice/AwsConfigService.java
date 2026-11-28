@@ -749,38 +749,34 @@ public class AwsConfigService {
 
     public List<DeliveryChannel> describeDeliveryChannels(String region, List<String> names) {
         DeliveryChannel channel = deliveryChannels.get(region);
-        if (channel == null) {
-            if (names != null && !names.isEmpty()) {
-                throw new AwsException("NoSuchDeliveryChannelException",
-                        "Cannot find delivery channel with the specified name.", 400);
-            }
-            return Collections.emptyList();
-        }
-        if (names != null && !names.isEmpty()) {
+        if (names != null) {
             for (String name : names) {
-                if (!name.equals(channel.name())) {
-                    throw new AwsException("NoSuchDeliveryChannelException",
-                            "Cannot find delivery channel with the specified name.", 400);
+                if (channel == null || !name.equals(channel.name())) {
+                    throw noSuchDeliveryChannel(name);
                 }
             }
         }
-        return List.of(channel);
+        return channel == null ? List.of() : List.of(channel);
     }
 
     public void deleteDeliveryChannel(String region, String name) {
         synchronized (lockFor(recorderLockKey(region))) {
             DeliveryChannel channel = deliveryChannels.get(region);
             if (channel == null || !channel.name().equals(name)) {
-                throw new AwsException("NoSuchDeliveryChannelException",
-                        "Cannot find delivery channel with the specified name.", 400);
+                throw noSuchDeliveryChannel(name);
             }
             if (recorderRunning.getOrDefault(runtimeKey(region), false)) {
                 throw new AwsException("LastDeliveryChannelDeleteFailedException",
-                        "You cannot delete the delivery channel you specified because the customer managed "
-                                + "configuration recorder is running.", 400);
+                        "Failed to delete last specified delivery channel with name '" + name
+                                + "', because there is a running configuration recorder.", 400);
             }
             deliveryChannels.remove(region);
         }
+    }
+
+    private static AwsException noSuchDeliveryChannel(String name) {
+        return new AwsException("NoSuchDeliveryChannelException",
+                "Cannot find delivery channel with specified name '" + name + "'.", 400);
     }
 
     // --- Retention Configuration ---
