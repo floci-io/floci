@@ -498,21 +498,21 @@ public class ApiGatewayV2Service {
     }
 
     /**
-     * Sets the URI, payload format version, JWT configuration, result TTL and simple-responses flag
-     * exactly as given, null included. UpdateAuthorizer keeps a field the request leaves out, so it
-     * cannot remove one that CloudFormation dropped.
+     * Sets the template-owned authorizer settings exactly as given, including nulls.
+     * UpdateAuthorizer preserves omitted fields, so CloudFormation clears removed properties here.
      */
     public Authorizer replaceAuthorizerSettings(String region, String apiId, String authorizerId,
                                                 String authorizerUri, String authorizerPayloadFormatVersion,
                                                 Authorizer.JwtConfiguration jwtConfiguration,
                                                 Integer authorizerResultTtlInSeconds,
-                                                Boolean enableSimpleResponses) {
+                                                Boolean enableSimpleResponses, String credentialsArn) {
         Authorizer auth = getAuthorizer(region, apiId, authorizerId);
         auth.setAuthorizerUri(authorizerUri);
         auth.setAuthorizerPayloadFormatVersion(authorizerPayloadFormatVersion);
         auth.setJwtConfiguration(jwtConfiguration);
         auth.setAuthorizerResultTtlInSeconds(authorizerResultTtlInSeconds);
         auth.setEnableSimpleResponses(enableSimpleResponses);
+        auth.setAuthorizerCredentialsArn(credentialsArn);
         authorizerStore.put(authorizerKey(region, apiId, authorizerId), auth);
         return auth;
     }
@@ -851,6 +851,14 @@ public class ApiGatewayV2Service {
         getApi(region, apiId);
         integrationStore.put(integrationKey(region, apiId, integration.getIntegrationId()),
                 new Integration(integration));
+    }
+
+    /** Replaces template-owned credentials, including clearing a removed CloudFormation property. */
+    public void replaceIntegrationCredentials(String region, String apiId, String integrationId,
+                                              String credentialsArn) {
+        Integration resource = new Integration(getIntegration(region, apiId, integrationId));
+        resource.setCredentialsArn(credentialsArn);
+        integrationStore.put(integrationKey(region, apiId, integrationId), resource);
     }
 
     public Integration updateIntegration(String region, String apiId, String integrationId,
