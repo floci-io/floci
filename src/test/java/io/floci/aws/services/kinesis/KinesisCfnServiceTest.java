@@ -15,6 +15,7 @@ import io.floci.aws.testing.MutableClock;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.file.Path;
@@ -109,12 +110,15 @@ class KinesisCfnServiceTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {
-            "{\"EncryptionType\": \"AES\", \"KeyId\": \"alias/aws/kinesis\"}",
-            "{\"EncryptionType\": \"NONE\", \"KeyId\": \"alias/aws/kinesis\"}",
-            "{\"KeyId\": \"alias/aws/kinesis\"}",
-            "{\"EncryptionType\": \"KMS\"}"})
-    void invalidStreamEncryptionIsRejectedBeforeTheStreamIsCreated(String encryption) throws Exception {
+    @CsvSource(delimiter = '|', value = {
+            "{\"EncryptionType\": \"AES\", \"KeyId\": \"alias/aws/kinesis\"}"
+                    + "|#/StreamEncryption/EncryptionType: failed validation constraint for keyword [enum]",
+            "{\"EncryptionType\": \"NONE\", \"KeyId\": \"alias/aws/kinesis\"}"
+                    + "|#/StreamEncryption/EncryptionType: failed validation constraint for keyword [enum]",
+            "{\"KeyId\": \"alias/aws/kinesis\"}|#/StreamEncryption: required key [EncryptionType] not found",
+            "{\"EncryptionType\": \"KMS\"}|#/StreamEncryption: required key [KeyId] not found"})
+    void invalidStreamEncryptionIsRejectedBeforeTheStreamIsCreated(String encryption, String violation)
+            throws Exception {
         KinesisService service = new KinesisService(new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new RegionResolver(REGION, "000000000000"));
 
@@ -122,7 +126,8 @@ class KinesisCfnServiceTest {
                 {"Name": "s", "StreamEncryption": %s}
                 """.formatted(encryption), null));
 
-        assertEquals("ValidationError", error.getErrorCode());
+        assertEquals("InvalidRequest", error.getErrorCode());
+        assertEquals("Model validation failed (" + violation + ")", error.getMessage());
         assertEquals(0, service.listStreamDetails(REGION).size());
     }
 
@@ -137,7 +142,9 @@ class KinesisCfnServiceTest {
                  "StreamEncryption": {"EncryptionType": "AES", "KeyId": "alias/aws/kinesis"}}
                 """, "s"));
 
-        assertEquals("ValidationError", error.getErrorCode());
+        assertEquals("InvalidRequest", error.getErrorCode());
+        assertEquals("Model validation failed (#/StreamEncryption/EncryptionType:"
+                + " failed validation constraint for keyword [enum])", error.getMessage());
         assertEquals("NONE", stream.getEncryptionType());
         assertEquals(24, stream.getRetentionPeriodHours());
     }

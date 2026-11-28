@@ -154,12 +154,15 @@ public class KinesisCfnProvisioner implements CfnResourceProvisioner {
 
     /** aws-kinesis-stream.json: both members are required and KMS is the only EncryptionType. */
     private static void validateStreamEncryption(String encryptionType, String keyId) {
-        if (!KMS_ENCRYPTION.equals(encryptionType)) {
-            throw new AwsException("ValidationError", RESOURCE_TYPE
-                    + " StreamEncryption.EncryptionType must be KMS, got '" + encryptionType + "'", 400);
+        if (encryptionType == null) {
+            throw CfnPropertyTypes.modelValidation("#/StreamEncryption: required key [EncryptionType] not found)");
         }
         if (keyId == null) {
-            throw new AwsException("ValidationError", RESOURCE_TYPE + " requires StreamEncryption.KeyId", 400);
+            throw CfnPropertyTypes.modelValidation("#/StreamEncryption: required key [KeyId] not found)");
+        }
+        if (!KMS_ENCRYPTION.equals(encryptionType)) {
+            throw CfnPropertyTypes.modelValidation(
+                    "#/StreamEncryption/EncryptionType: failed validation constraint for keyword [enum])");
         }
     }
 
