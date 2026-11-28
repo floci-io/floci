@@ -290,8 +290,25 @@ class CloudWatchDashboardsServiceTest {
     }
 
     /**
-     * Only a key whose part before the separator is a Region was stored per Region. A name an older Floci accepted
-     * with the separator in it, once folded, is a name and stays where it is on the next load.
+     * Floci serves a Region a partition's pattern admits, or any Region with {@code allow-unknown-regions}, so a
+     * dashboard stored per Region may sit under a Region no catalog publishes. It folds like any other.
+     */
+    @Test
+    void legacyKeysOfRegionsNoCatalogPublishesFoldToo() {
+        InMemoryStorage<String, Dashboard> store = new InMemoryStorage<>();
+        store.put("us-east-5::ops", legacyDashboard("ops", "us-east-5", BODY, 100));
+        store.put("local::solo", legacyDashboard("solo", "local", BODY, 100));
+
+        CloudWatchDashboardsService folded = new CloudWatchDashboardsService(store,
+                new RegionResolver(REGION, "000000000000"));
+
+        assertEquals(Set.of("ops", "solo"), store.keys());
+        assertEquals("ops", folded.getDashboard("ops", REGION).getDashboardName());
+    }
+
+    /**
+     * A key stored per Region ends in the dashboard's own name after the separator. A name an older Floci accepted
+     * with the separator in it, once folded, is its whole key, so it stays where it is on the next load.
      */
     @Test
     void aFoldedNameHoldingTheSeparatorIsNotFoldedAgain() {

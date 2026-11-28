@@ -92,8 +92,8 @@ public class CloudWatchDashboardsService {
 
     /**
      * Moves dashboards stored under the old {@code region::name} keys onto their name, in every
-     * account that holds one: a key whose part before the separator is a published Region, which
-     * no dashboard name can be since names allow only letters, digits, dashes and underscores. A
+     * account that holds one: a key that ends in the dashboard's own name after the separator, which
+     * no dashboard name can hold since names allow only letters, digits, dashes and underscores. A
      * folded source is deleted where it was stored. When one account stored the same
      * name in several Regions, only one dashboard can survive: the most recently modified copy is
      * kept, a tie going to the Region that sorts first, and the other copies are dropped.
@@ -101,9 +101,11 @@ public class CloudWatchDashboardsService {
     private void foldLegacyRegionKeys() {
         if (dashboardStore instanceof AccountAwareStorageBackend<Dashboard> accounts) {
             Map<String, Map<String, Dashboard>> legacyByAccount = new TreeMap<>();
-            for (AccountEntry<Dashboard> entry : accounts.scanAllAccountEntries(CloudWatchDashboardsService::isLegacyKey)) {
-                legacyByAccount.computeIfAbsent(entry.accountId(), ignored -> new LinkedHashMap<>())
-                        .put(entry.key(), entry.value());
+            for (AccountEntry<Dashboard> entry : accounts.scanAllAccountEntries(key -> key.contains(LEGACY_SEPARATOR))) {
+                if (isLegacyEntry(entry.key(), entry.value())) {
+                    legacyByAccount.computeIfAbsent(entry.accountId(), ignored -> new LinkedHashMap<>())
+                            .put(entry.key(), entry.value());
+                }
             }
             legacyByAccount.forEach((accountId, legacy) -> foldLegacyEntries(legacy,
                     key -> accounts.getForAccount(accountId, key),
@@ -113,9 +115,8 @@ public class CloudWatchDashboardsService {
         }
         Map<String, Dashboard> legacy = new LinkedHashMap<>();
         for (String key : dashboardStore.keys()) {
-            if (isLegacyKey(key)) {
-                dashboardStore.get(key).ifPresent(dashboard -> legacy.put(key, dashboard));
-            }
+            dashboardStore.get(key).filter(dashboard -> isLegacyEntry(key, dashboard))
+                    .ifPresent(dashboard -> legacy.put(key, dashboard));
         }
         foldLegacyEntries(legacy, dashboardStore::get, dashboardStore::put, dashboardStore::delete);
     }
@@ -155,12 +156,14 @@ public class CloudWatchDashboardsService {
     }
 
     /**
-     * A key of the old {@code region::name} form: a published Region before the separator. A name an older Floci
-     * accepted with the separator in it is not one, so a folded name is not folded again.
+     * An entry stored under the old {@code region::name} form: a Region before the separator and the dashboard's own
+     * name after it. The Region is not checked against a catalog, since Floci serves Regions none publishes. A name
+     * an older Floci accepted with the separator in it, once folded, is its whole key, so it is not folded again.
      */
-    private static boolean isLegacyKey(String key) {
+    private static boolean isLegacyEntry(String key, Dashboard dashboard) {
         int separator = key.indexOf(LEGACY_SEPARATOR);
-        return separator > 0 && AwsRegions.isRegionId(key.substring(0, separator));
+        return separator > 0
+                && key.substring(separator + LEGACY_SEPARATOR.length()).equals(dashboard.getDashboardName());
     }
 
     /** Creates the dashboard, or replaces it wholesale when the name is already taken. */
