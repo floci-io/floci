@@ -491,7 +491,7 @@ class S3CfnProvisionerTest {
                 """);
 
         verify(s3).enableObjectLockOnCreate("b");
-        verify(s3, never()).putObjectLockConfiguration(anyString(), anyString(), anyString(), anyInt());
+        verify(s3, never()).putObjectLockConfiguration(anyString(), any(), any(), anyInt());
     }
 
     @Test
@@ -517,7 +517,7 @@ class S3CfnProvisionerTest {
                 """);
 
         verify(s3, never()).enableObjectLockOnCreate(anyString());
-        verify(s3, never()).putObjectLockConfiguration(anyString(), anyString(), anyString(), anyInt());
+        verify(s3, never()).putObjectLockConfiguration(anyString(), any(), any(), anyInt());
     }
 
     @Test
@@ -528,7 +528,7 @@ class S3CfnProvisionerTest {
                    "Rule": {"DefaultRetention": {"Days": 7}}}}
                 """));
 
-        verify(s3, never()).putObjectLockConfiguration(anyString(), anyString(), anyString(), anyInt());
+        verify(s3, never()).putObjectLockConfiguration(anyString(), any(), any(), anyInt());
     }
 
     @Test
@@ -539,7 +539,7 @@ class S3CfnProvisionerTest {
                    "Rule": {"DefaultRetention": {"Mode": "GOVERNANCE"}}}}
                 """));
 
-        verify(s3, never()).putObjectLockConfiguration(anyString(), anyString(), anyString(), anyInt());
+        verify(s3, never()).putObjectLockConfiguration(anyString(), any(), any(), anyInt());
     }
 
     @Test
@@ -550,7 +550,7 @@ class S3CfnProvisionerTest {
                    "Rule": {"DefaultRetention": {"Mode": "GOVERNANCE", "Days": 7, "Years": 1}}}}
                 """));
 
-        verify(s3, never()).putObjectLockConfiguration(anyString(), anyString(), anyString(), anyInt());
+        verify(s3, never()).putObjectLockConfiguration(anyString(), any(), any(), anyInt());
     }
 
     @Test
@@ -592,7 +592,7 @@ class S3CfnProvisionerTest {
                 """);
 
         verify(s3, never()).enableObjectLockOnCreate(anyString());
-        verify(s3, never()).putObjectLockConfiguration(anyString(), anyString(), anyString(), anyInt());
+        verify(s3, never()).putObjectLockConfiguration(anyString(), any(), any(), anyInt());
     }
 
     private NotificationConfiguration provisionedNotifications(String json) {
