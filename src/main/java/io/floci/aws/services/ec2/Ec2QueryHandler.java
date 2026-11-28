@@ -1617,8 +1617,9 @@ public class Ec2QueryHandler {
         for (Instance inst : runningInstances) {
             xml.start("item")
                     .elem("instanceId", inst.getInstanceId())
-                    .elem("availabilityZone", inst.getPlacement() != null ? inst.getPlacement().getAvailabilityZone() : "")
-                    .start("instanceState")
+                    .elem("availabilityZone", inst.getPlacement() != null ? inst.getPlacement().getAvailabilityZone() : "");
+            operatorXml(xml, inst);
+            xml.start("instanceState")
                     .elem("code", String.valueOf(inst.getState().getCode()))
                     .elem("name", inst.getState().getName())
                     .end("instanceState")
@@ -2486,12 +2487,12 @@ public class Ec2QueryHandler {
         }
     }
 
-    /** The request's DryRun flag. A blank or non-boolean value is refused rather than read as false. */
     /** {@code IncludeManagedResources}: whether a list or filter call also returns hidden managed resources. */
     private static boolean includeManagedResources(MultivaluedMap<String, String> params) {
         return flag(params, "IncludeManagedResources");
     }
 
+    /** The request's DryRun flag. A blank or non-boolean value is refused rather than read as false. */
     static boolean dryRun(MultivaluedMap<String, String> params) {
         return flag(params, "DryRun");
     }
@@ -5865,6 +5866,22 @@ public class Ec2QueryHandler {
 
     // ─── XML fragment builders ────────────────────────────────────────────────
 
+    /**
+     * An instance's {@code operator}, as AWS writes it for every instance: the service that manages a managed one,
+     * and {@code <managed>false</managed>} alone for one the account manages itself.
+     */
+    private static void operatorXml(XmlBuilder xml, Instance inst) {
+        xml.start("operator");
+        if (inst.getOperator() == null) {
+            xml.elem("managed", "false");
+        } else {
+            xml.elem("managed", String.valueOf(inst.getOperator().isManaged()))
+                    .elem("principal", inst.getOperator().getPrincipal())
+                    .elem("hiddenByDefault", String.valueOf(inst.getOperator().isHiddenByDefault()));
+        }
+        xml.end("operator");
+    }
+
     private String instanceXml(Instance inst, Map<String, String> capacityAssociations,
                                Map<String, List<VolumeAttachment>> volumeAttachments,
                                Ec2Service.ElasticAddresses elasticAddresses) {
@@ -5886,13 +5903,7 @@ public class Ec2QueryHandler {
         if (inst.isSpot()) {
             xml.elem("instanceLifecycle", "spot");
         }
-        if (inst.getOperator() != null) {
-            xml.start("operator")
-                    .elem("managed", String.valueOf(inst.getOperator().isManaged()))
-                    .elem("principal", inst.getOperator().getPrincipal())
-                    .elem("hiddenByDefault", String.valueOf(inst.getOperator().isHiddenByDefault()))
-                    .end("operator");
-        }
+        operatorXml(xml, inst);
 
         if (inst.getPlacement() != null) {
             xml.start("placement")
