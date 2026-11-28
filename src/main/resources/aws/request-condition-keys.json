@@ -83,10 +83,28 @@
     "redshift:GetClusterCredentials": [
       "redshift:DbUser"
     ],
+    "route53:AssociateVPCWithHostedZone": [
+      "route53:VPCs"
+    ],
     "route53:ChangeResourceRecordSets": [
       "route53:ChangeResourceRecordSetsActions",
       "route53:ChangeResourceRecordSetsNormalizedRecordNames",
       "route53:ChangeResourceRecordSetsRecordTypes"
+    ],
+    "route53:CreateHostedZone": [
+      "route53:VPCs"
+    ],
+    "route53:CreateVPCAssociationAuthorization": [
+      "route53:VPCs"
+    ],
+    "route53:DeleteVPCAssociationAuthorization": [
+      "route53:VPCs"
+    ],
+    "route53:DisassociateVPCFromHostedZone": [
+      "route53:VPCs"
+    ],
+    "route53:ListHostedZonesByVPC": [
+      "route53:VPCs"
     ],
     "sts:AssumeRole": [
       "sts:ExternalId",
@@ -200,6 +218,11 @@
         "DbUser"
       ]
     },
+    "route53:AssociateVPCWithHostedZone": {
+      "route53:VPCs": [
+        "VPCId={VPC.VPCId},VPCRegion={VPC.VPCRegion}"
+      ]
+    },
     "route53:ChangeResourceRecordSets": {
       "route53:ChangeResourceRecordSetsActions": [
         "ChangeBatch.Changes.Change.Action"
@@ -209,6 +232,31 @@
       ],
       "route53:ChangeResourceRecordSetsRecordTypes": [
         "ChangeBatch.Changes.Change.ResourceRecordSet.Type"
+      ]
+    },
+    "route53:CreateHostedZone": {
+      "route53:VPCs": [
+        "VPCId={VPC.VPCId},VPCRegion={VPC.VPCRegion}"
+      ]
+    },
+    "route53:CreateVPCAssociationAuthorization": {
+      "route53:VPCs": [
+        "VPCId={VPC.VPCId},VPCRegion={VPC.VPCRegion}"
+      ]
+    },
+    "route53:DeleteVPCAssociationAuthorization": {
+      "route53:VPCs": [
+        "VPCId={VPC.VPCId},VPCRegion={VPC.VPCRegion}"
+      ]
+    },
+    "route53:DisassociateVPCFromHostedZone": {
+      "route53:VPCs": [
+        "VPCId={VPC.VPCId},VPCRegion={VPC.VPCRegion}"
+      ]
+    },
+    "route53:ListHostedZonesByVPC": {
+      "route53:VPCs": [
+        "VPCId={?vpcid},VPCRegion={?vpcregion}"
       ]
     },
     "sts:AssumeRole": {

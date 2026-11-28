@@ -22,7 +22,9 @@ import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.QueryParam;
+import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.UriInfo;
 
 import javax.xml.stream.XMLStreamConstants;
 import javax.xml.stream.XMLStreamReader;
@@ -407,8 +409,15 @@ public class Route53Controller {
     public Response listHostedZonesByVpc(@QueryParam("vpcid") String vpcId,
                                          @QueryParam("vpcregion") String vpcRegion,
                                          @QueryParam("maxitems") @DefaultValue("100") int maxItems,
-                                         @QueryParam("nexttoken") String nextToken) {
+                                         @QueryParam("nexttoken") String nextToken,
+                                         @Context UriInfo uriInfo) {
         try {
+            // One VPC, as IAM reads route53:VPCs from these same parameters: a second copy of either is refused.
+            for (String parameter : List.of("vpcid", "vpcregion")) {
+                if (uriInfo != null && uriInfo.getQueryParameters().getOrDefault(parameter, List.of()).size() > 1) {
+                    throw new AwsException("InvalidInput", "The request names " + parameter + " more than once.", 400);
+                }
+            }
             if (vpcId == null || vpcId.isEmpty()) {
                 throw new AwsException("InvalidInput", "VPCId is required.", 400);
             }
@@ -936,14 +945,60 @@ public class Route53Controller {
 
     // ── Request parsers ───────────────────────────────────────────────────────
 
+    /**
+     * The VPC a request names, read only where Route 53's schema puts it, its {@code VPCId} and {@code VPCRegion} in
+     * the {@code VPC} below the request's root, refusing a second {@code VPC} or a second copy of either, as a change
+     * batch's elements are refused. IAM reads {@code route53:VPCs} from these same elements, through the members the
+     * generated condition key table names, so both read one VPC. Null when the request names none.
+     */
     private VpcAssociation parseVpcAssociation(String body) {
-        List<Map<String, String>> vpcs = XmlParser.extractGroups(body, "VPC");
-        if (vpcs.isEmpty()) {
+        if (body == null || body.isBlank()) {
             return null;
         }
-        Map<String, String> vpc = vpcs.get(0);
-        String vpcId = vpc.get("VPCId");
-        String vpcRegion = vpc.get("VPCRegion");
+        boolean named = false;
+        String vpcId = null;
+        String vpcRegion = null;
+        try {
+            XMLStreamReader r = XmlParser.newStreamReader(body);
+            Deque<String> open = new ArrayDeque<>();
+            boolean rootOpen = false;
+            Set<String> read = new HashSet<>();
+            while (r.hasNext()) {
+                int event = r.next();
+                if (event == XMLStreamConstants.START_ELEMENT) {
+                    if (!rootOpen) {
+                        rootOpen = true;
+                        continue;
+                    }
+                    String name = r.getLocalName();
+                    if (open.isEmpty() && "VPC".equals(name)) {
+                        readOnce(read, name);
+                        named = true;
+                    } else if (open.size() == 1 && "VPC".equals(open.peekLast())
+                            && ("VPCId".equals(name) || "VPCRegion".equals(name))) {
+                        readOnce(read, name);
+                        String text = r.getElementText();
+                        if ("VPCId".equals(name)) {
+                            vpcId = text;
+                        } else {
+                            vpcRegion = text;
+                        }
+                        continue;
+                    }
+                    open.addLast(name);
+                } else if (event == XMLStreamConstants.END_ELEMENT && !open.isEmpty()) {
+                    open.pollLast();
+                }
+            }
+            r.close();
+        } catch (AwsException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new AwsException("InvalidInput", "The XML you provided was not well-formed.", 400);
+        }
+        if (!named) {
+            return null;
+        }
         // AWS requires VPCId and VPCRegion together whenever VPC is present; a
         // half-populated element must not mark the zone private.
         if (vpcId == null || vpcId.isEmpty() || vpcRegion == null || vpcRegion.isEmpty()) {

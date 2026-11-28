@@ -1,0 +1,28 @@
+{
+  "_source": {
+    "page": "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/specifying-conditions-route53.html",
+    "fetcher": "tools/aws/fetch_route53_conditions.py",
+    "retrieved": "2026-11-28",
+    "note": "Each Route 53 key whose row of the page's table of condition keys gives its value in a format of request members, with the operations the row names, the format and its members in order, and the row's description, copied as it stands."
+  },
+  "keys": [
+    {
+      "key": "route53:VPCs",
+      "operations": [
+        "AssociateVPCWithHostedZone",
+        "DisassociateVPCFromHostedZone",
+        "ListHostedZonesByVPC",
+        "CreateHostedZone",
+        "CreateVPCAssociationAuthorization",
+        "DeleteVPCAssociationAuthorization"
+      ],
+      "format": "VPCId=<vpc-id>,VPCRegion=<region>",
+      "members": [
+        "VPCId",
+        "VPCRegion"
+      ],
+      "valueType": "Multi-valued",
+      "row": "Represents a list of VPCs in the request of AssociateVPCWithHostedZone , DisassociateVPCFromHostedZone , ListHostedZonesByVPC , CreateHostedZone , CreateVPCAssociationAuthorization , and DeleteVPCAssociationAuthorization , in the format of \"VPCId=<vpc-id>,VPCRegion=<region>"
+    }
+  ]
+}
