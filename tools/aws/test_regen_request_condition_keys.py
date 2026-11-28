@@ -148,6 +148,9 @@ def test_the_vendored_table_covers_its_namespaces():
     "tools/aws/sources/eks-condition-keys.json",
     "tools/aws/fetch_eks_conditions.py",
     "tools/aws/test_fetch_eks_conditions.py",
+    "tools/aws/sources/route53-condition-keys.json",
+    "tools/aws/fetch_route53_conditions.py",
+    "tools/aws/test_fetch_route53_conditions.py",
     "tools/aws/regen_iam_passed_roles.py",
     "tools/aws/regen_partitions.py",
     "tools/aws/regen_query_services.py",
@@ -313,3 +316,33 @@ def test_the_vendored_table_reads_eks_access_entries_and_policies():
         "eks:namespaces": ["accessScope.namespaces.*"], "eks:policyArn": ["policyArn"]}
     assert "eks:DisassociateAccessPolicy" not in document["members"]
     assert "eks:UpdateAccessEntry" not in document["actions"]
+
+
+ROUTE53 = {"metadata": {"protocol": "rest-xml"}, "operations": {
+    "AssociateVPCWithHostedZone": {"input": {"shape": "Associate"}},
+    "ListHostedZonesByVPC": {"input": {"shape": "ByVpc"}}}, "shapes": {
+    "Associate": {"type": "structure", "members": {"HostedZoneId": {"shape": "String", "location": "uri"},
+                                                   "VPC": {"shape": "VPC"}}},
+    "VPC": {"type": "structure", "members": {"VPCRegion": {"shape": "String"}, "VPCId": {"shape": "String"}}},
+    "ByVpc": {"type": "structure", "members": {
+        "VPCId": {"shape": "String", "location": "querystring", "locationName": "vpcid"},
+        "VPCRegion": {"shape": "String", "location": "querystring", "locationName": "vpcregion"}}},
+    "String": {"type": "string"}}}
+
+
+def test_a_vendored_format_composes_the_members_each_request_carries():
+    # Route 53's developer guide gives route53:VPCs "in the format of VPCId=<vpc-id>,VPCRegion=<region>": each member's
+    # place holds where the request carries it, in an XML body or in the query string.
+    actions = {"route53:AssociateVPCWithHostedZone": ["route53:VPCs"], "route53:ListHostedZonesByVPC": ["route53:VPCs"]}
+    assert request_members("route53", ROUTE53, actions) == {
+        "route53:AssociateVPCWithHostedZone": {"route53:VPCs": ["VPCId={VPC.VPCId},VPCRegion={VPC.VPCRegion}"]},
+        "route53:ListHostedZonesByVPC": {"route53:VPCs": ["VPCId={?vpcid},VPCRegion={?vpcregion}"]}}
+    assert member_shapes("route53", ROUTE53, actions) == {}
+
+
+def test_the_vendored_table_reads_route53_vpcs():
+    document = json.loads(OUTPUT.read_text())
+    assert document["members"]["route53:CreateHostedZone"] == {
+        "route53:VPCs": ["VPCId={VPC.VPCId},VPCRegion={VPC.VPCRegion}"]}
+    assert document["members"]["route53:ListHostedZonesByVPC"] == {
+        "route53:VPCs": ["VPCId={?vpcid},VPCRegion={?vpcregion}"]}

@@ -647,7 +647,9 @@ REQUEST_CONDITION_KEYS_PATHS := src/main/resources/aws/request-condition-keys.js
 	tools/aws/regen_dynamodb_condition_keys.py tools/aws/regen_iam_tag_on_create.py $(IAM_PASSED_ROLES_GENERATOR) \
 	tools/aws/sources/eventbridge-condition-keys.json tools/aws/fetch_eventbridge_conditions.py \
 	tools/aws/test_fetch_eventbridge_conditions.py tools/aws/sources/eks-condition-keys.json \
-	tools/aws/fetch_eks_conditions.py tools/aws/test_fetch_eks_conditions.py
+	tools/aws/fetch_eks_conditions.py tools/aws/test_fetch_eks_conditions.py \
+	tools/aws/sources/route53-condition-keys.json tools/aws/fetch_route53_conditions.py \
+	tools/aws/test_fetch_route53_conditions.py
 DOCUMENTED_ROUTES_PATHS := src/main/resources/aws/rest-routes.json tools/aws/regen_rest_routes.py \
 	tools/aws/test_regen_rest_routes.py tools/aws/regen_partitions.py tools/aws/regen_query_services.py
 IAM_REQUEST_RESOURCES_PATHS := src/main/resources/aws/iam-request-resources.json \

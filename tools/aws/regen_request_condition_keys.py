@@ -25,7 +25,9 @@ it. `SERVICES` names, for each namespace, the keys read and where:
 - `route53`: a ChangeResourceRecordSets request is checked with every change's action, record type and record
   name as `route53:ChangeResourceRecordSetsActions`, `...RecordTypes` and `...NormalizedRecordNames`. The names
   are read as `DNSName` members, which Route 53 spells as AWS normalizes them for the key, through the spelling
-  the service registers for that shape.
+  the service registers for that shape. The six VPC association operations are checked with the VPC they name as
+  `route53:VPCs`, `VPCId=<vpc-id>,VPCRegion=<region>`, as the developer guide gives it (`CONDITION_SOURCES`), read
+  from the body or, for ListHostedZonesByVPC, the query string.
 - `events`: a PutRule request is checked with the literal strings its event pattern gives the event's `source`,
   `detail-type`, `detail.service`, `detail.eventTypeCode` and `detail.userIdentity.principalId` fields as
   `events:source`, `events:detail-type` and the `events:detail.*` keys, and a PutTargets request with the ARN of
@@ -77,12 +79,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 import urllib.request
 from pathlib import Path
 
 import fetch_eks_conditions
 import fetch_eventbridge_conditions
+import fetch_route53_conditions
 from regen_dynamodb_condition_keys import member_paths
 from regen_iam_tag_on_create import _condition_keys, _resource_keys
 from regen_partitions import resolve_botocore_data
@@ -92,6 +96,9 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/aws/request-condition-keys.json"
 REFERENCE = "https://servicereference.us-east-1.amazonaws.com/"
 FLAT_PROTOCOLS = ("query", "ec2")
+# A `<Member>=<value>` part of a key's format, and a member's place in the format the table writes.
+FORMAT_VALUE_RE = re.compile(r"(?P<member>[A-Za-z]+)=<[a-z-]+>")
+FORMAT_PLACE_RE = re.compile(r"\{(?P<member>[A-Za-z]+)}")
 
 # For each namespace: its botocore model, each key read from the request with the name of the member that
 # carries it, each key read from the stored resource, and the actions that take a key their request does not
@@ -162,38 +169,49 @@ SERVICES = {
 # `eks:kubernetesGroups`, `eks:policyArn` and `eks:namespaces` as "the <member> present in the access entry requests"
 # or in "the associate / disassociate access policy requests", and `eks:accessEntryType` and `eks:username` as "the
 # access entry type" and "the Kubernetes username" present in them; tools/aws/fetch_eks_conditions.py vendors that
-# page and `vendored_service` reads it. Each file is written by its own script from the page, unchanged, and nothing
-# about an operation is stated here.
+# page and `vendored_service` reads it. And granted for Route 53: its developer guide's table of condition keys gives
+# `route53:VPCs` as "a list of VPCs in the request of" the six VPC association operations, "in the format of
+# VPCId=<vpc-id>,VPCRegion=<region>"; tools/aws/fetch_route53_conditions.py vendors that page and `vendored_service`
+# reads it. Each file is written by its own script from the page, unchanged, and nothing about an operation is stated
+# here.
 CONDITION_SOURCES: dict[str, dict] = {
     "eks": {"model": "eks", "source": REPO_ROOT / "tools/aws/sources/eks-condition-keys.json",
             "fetcher": fetch_eks_conditions},
     "events": {"model": "events", "source": REPO_ROOT / "tools/aws/sources/eventbridge-condition-keys.json",
                "fetcher": fetch_eventbridge_conditions},
+    "route53": {"model": "route53", "source": REPO_ROOT / "tools/aws/sources/route53-condition-keys.json",
+                "fetcher": fetch_route53_conditions},
 }
 
 
 def vendored_service(namespace: str) -> dict:
     """The `SERVICES` entry of a namespace a vendored page gives (`CONDITION_SOURCES`), beside any it has: each key
-    read from the member the page says carries it, a field of a JSON document after `#`, in the one operation the
-    page names for it where it names one (`operations`). The page gives what a request carries, so a key is read
-    from an action's request only where the reference lists it on that action, not only on a resource type, whose
-    key is the stored resource's value (`vendored`)."""
+    read from the member the page says carries it, a field of a JSON document after `#`, or the members its format
+    composes, each in braces in the format's place of its value (`VPCId={VPCId},VPCRegion={VPCRegion}`), in the
+    operations the page names for it where it names them (`operations`). The page gives what a request carries, so a
+    key is read from an action's request only where the reference lists it on that action, not only on a resource
+    type, whose key is the stored resource's value (`vendored`)."""
     granted = CONDITION_SOURCES[namespace]
     document = json.loads(granted["source"].read_text(encoding="utf-8"))
     base = SERVICES.get(namespace, {"request": {}, "stored": (), "not_in_request": {}})
     request, operations = dict(base["request"]), {}
     for entry in document["keys"]:
-        request[entry["key"]] = entry["member"] + (f"#{entry['field']}.*" if "field" in entry else "")
-        if "operation" in entry:
-            operations[entry["key"]] = entry["operation"]
+        if "format" in entry:
+            request[entry["key"]] = FORMAT_VALUE_RE.sub(
+                lambda part: f"{part.group('member')}={{{part.group('member')}}}", entry["format"])
+        else:
+            request[entry["key"]] = entry["member"] + (f"#{entry['field']}.*" if "field" in entry else "")
+        if "operation" in entry or "operations" in entry:
+            operations[entry["key"]] = frozenset(entry.get("operations") or [entry["operation"]])
     return {**base, "model": granted["model"], "request": request, "operations": operations,
             "vendored": frozenset(entry["key"] for entry in document["keys"])}
 
 
 SERVICES.update({namespace: vendored_service(namespace) for namespace in CONDITION_SOURCES})
 
-# The locations a request carries a member outside its body in, which the request condition reader does not read.
-OUTSIDE_THE_BODY = {"uri", "querystring", "header", "headers"}
+# The locations a request carries a member outside its body and query string in, which the request condition reader
+# does not read.
+OUTSIDE_THE_BODY = {"uri", "header", "headers"}
 
 
 def url(namespace: str) -> str:
@@ -246,8 +264,11 @@ def _located(namespace: str, model: dict | None, actions: dict[str, list[str]]):
         for key in keys:
             if key not in service["request"] or (action, key) in service["not_in_request"]:
                 continue
-            # A vendored page names the one operation it reads a key from; another taking the key is not read.
-            if service.get("operations", {}).get(key, action.split(":", 1)[1]) != action.split(":", 1)[1]:
+            # A vendored page names the operations it reads a key from; another taking the key is not read.
+            if action.split(":", 1)[1] not in service.get("operations", {}).get(key, {action.split(":", 1)[1]}):
+                continue
+            if "{" in service["request"][key]:
+                yield from _formatted(action, key, service["request"][key], model, protocol)
                 continue
             name, _, document = service["request"][key].partition("#")
             if model is None:  # not modelled by botocore: the member is the name SERVICES gives
@@ -284,6 +305,23 @@ def _located(namespace: str, model: dict | None, actions: dict[str, list[str]]):
                 yield action, key, carried + (f"#{document}" if document else ""), shape
 
 
+def _formatted(action: str, key: str, template: str, model: dict, protocol: str):
+    """The (action, key, path, shape) of a key a vendored page gives as a format of request members: the format with
+    each member's place holding the path the request carries it at, in braces (`VPCId={VPC.VPCId}`), and no shape. Each
+    member must be one member of the request."""
+    operation = model["operations"].get(action.split(":", 1)[1])
+    if operation is None or "input" not in operation:
+        raise ValueError(f"{action} takes {key} but botocore has no request for it")
+
+    def carried(found: re.Match) -> str:
+        paths = member_paths(model, operation["input"]["shape"], {found.group("member")})
+        if len(paths) != 1:
+            raise ValueError(f"{action} takes {key} from {found.group('member')}, which its request has "
+                             f"{len(paths)} of, not one")
+        return "{" + carried_member(model, operation["input"]["shape"], paths[0], protocol == "rest-xml")[0] + "}"
+    yield action, key, FORMAT_PLACE_RE.sub(carried, template), None
+
+
 def _in_the_body(model: dict, shape: str, path: str) -> bool:
     """Whether the request carries the member at `path` in its body, not in its URI, query string or headers."""
     return model["shapes"][shape]["members"][path.split(".", 1)[0]].get("location") not in OUTSIDE_THE_BODY
@@ -303,8 +341,12 @@ def _scalar_or_list(model: dict, shape: str, path: str) -> bool:
 def carried_member(model: dict, shape: str, path: str, xml: bool) -> tuple[str, str]:
     """The member at `path`, as `member_paths` spells it, as the request carries it, with its botocore shape: the
     same path in a form or a JSON body; in an XML body the elements botocore names, a list's own by the name of its
-    member. An XML body is read from its elements alone, so a member in the URI or a header, or one reached through a
-    map or a flattened list, which do not nest as these paths do, fails rather than being read wrong."""
+    member. A member of the query string is `?` and the parameter's name (`?vpcid`), read from the query of a request
+    of any protocol. An XML body is read from its elements alone, so a member in the URI or a header, or one reached
+    through a map or a flattened list, which do not nest as these paths do, fails rather than being read wrong."""
+    first = model["shapes"][shape]["members"].get(path.split(".", 1)[0], {})
+    if first.get("location") == "querystring" and "." not in path:
+        return "?" + first.get("locationName", path), first["shape"]
     steps = []
     for index, step in enumerate(path.split(".")):
         spec = model["shapes"][shape]

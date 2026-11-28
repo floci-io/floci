@@ -4173,6 +4173,19 @@ floci populates:
   `ForAllValues:StringEquals` with `Null` set to `false` to require every change to match. The actions, the
   request members, their botocore shapes and the request protocol come from the same
   `request-condition-keys.json`, and Route 53 spells the names as its `DNSName` shape.
+- `route53:VPCs`: the VPC an `AssociateVPCWithHostedZone`, `DisassociateVPCFromHostedZone`, `CreateHostedZone`,
+  `CreateVPCAssociationAuthorization` or `DeleteVPCAssociationAuthorization` request names in its body, or a
+  `ListHostedZonesByVPC` request in its `vpcid` and `vpcregion` query parameters, as
+  `VPCId=<vpc-id>,VPCRegion=<region>`, the values as the request gives them. A request naming no VPC, as a public
+  `CreateHostedZone` does, carries none. Route 53 reads the VPC only where its schema puts it, the `VPC` below the
+  request's root, and refuses a second `VPC`, a second `VPCId` or `VPCRegion`, or a repeated `vpcid` or `vpcregion`
+  query parameter with `InvalidInput`, as it refuses a change batch naming an element twice, so the VPC IAM checks is
+  the one the request acts on.
+  Neither botocore nor the Service Reference says where a request carries the key or in what form, so a vendored
+  source, `tools/aws/sources/route53-condition-keys.json`, written by `tools/aws/fetch_route53_conditions.py` from the
+  [Route 53 condition keys](https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/specifying-conditions-route53.html)
+  page, gives the operations and the format: "a list of VPCs in the request of" those six, "in the format of
+  VPCId=<vpc-id>,VPCRegion=<region>". The page asks for the values in lowercase, as AWS's VPC ids and Regions are.
 - `events:source`, `events:detail-type`, `events:detail.service`, `events:detail.eventTypeCode` and
   `events:detail.userIdentity.principalId`: each literal string a `PutRule` request's event pattern gives the
   event's field of that name, and `events:TargetArn`: the `Arn` of each target a `PutTargets` request adds, not its
