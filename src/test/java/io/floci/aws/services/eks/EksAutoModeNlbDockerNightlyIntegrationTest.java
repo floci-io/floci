@@ -90,7 +90,9 @@ class EksAutoModeNlbDockerNightlyIntegrationTest {
 
     @Test
     void aServiceOfTheNlbClassGetsALoadBalancerOnItsNodePortWhichGoesWithIt() {
-        cluster = clusterInAVpc("nlb-", "10.61", false);
+        // Started as a cluster with load balancing on is, without k3s's ServiceLB: ServiceLB clears the status of a
+        // Service of another class too ("There are no available nodes for LoadBalancer"), racing the hostname written.
+        cluster = clusterInAVpc("nlb-", "10.61", true);
         EksTestNode node = EksTestNode.start(dockerClient, eksClusterManager, cluster, Duration.ofSeconds(90));
         node.apply("""
                 apiVersion: v1
