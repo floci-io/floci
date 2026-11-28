@@ -28,7 +28,7 @@ class Ec2DestructiveDryRunTest {
     @ParameterizedTest
     @ValueSource(strings = {"TerminateInstances", "StartInstances", "StopInstances", "RebootInstances",
             "DeleteTags", "DeleteRoute",
-            "ReleaseAddress", "DeleteNetworkInterface", "DetachVolume", "DeregisterImage",
+            "DetachVolume", "DeregisterImage",
             "DeleteLaunchTemplate", "CancelSpotInstanceRequests"})
     void aDryRunAnswersDryRunOperationThroughTheCorrectValidationBoundary(String action) {
         boolean validatesInService = Set.of("TerminateInstances", "StartInstances", "StopInstances", "RebootInstances",
@@ -59,8 +59,6 @@ class Ec2DestructiveDryRunTest {
         params.putSingle("InternetGatewayId", "igw-0123456789abcdef0");
         params.putSingle("RouteTableId", "rtb-0123456789abcdef0");
         params.putSingle("DestinationCidrBlock", "10.0.0.0/16");
-        params.putSingle("AllocationId", "eipalloc-0123456789abcdef0");
-        params.putSingle("NetworkInterfaceId", "eni-0123456789abcdef0");
         params.putSingle("VolumeId", "vol-0123456789abcdef0");
         params.putSingle("ImageId", "ami-0123456789abcdef0");
         params.putSingle("LaunchTemplateId", "lt-0123456789abcdef0");

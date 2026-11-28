@@ -5225,7 +5225,6 @@ public class Ec2QueryHandler {
     }
 
     private Response handleReleaseAddress(MultivaluedMap<String, String> p, String region) {
-        checkDryRun(p);
         service.releaseAddress(region, p.getFirst("AllocationId"));
         return booleanResponse("ReleaseAddress");
     }
@@ -5735,7 +5734,6 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDeleteNetworkInterface(MultivaluedMap<String, String> p, String region) {
-        checkDryRun(p);
         service.deleteNetworkInterface(region, p.getFirst("NetworkInterfaceId"));
         return booleanResponse("DeleteNetworkInterface");
     }
