@@ -1144,7 +1144,9 @@ final class PassedRoles {
             if (encoding != null && AwsJsonCborController.isGZipped(List.of(encoding))) {
                 body = AwsJsonCborController.decodeBody(body);
             }
-            JsonNode node = (isCbor(ctx.getMediaType()) ? CBOR_MAPPER : MAPPER).readTree(body);
+            String contentType = ctx.getHeaderString(HttpHeaders.CONTENT_TYPE);
+            MediaType mediaType = contentType != null && contentType.isBlank() ? null : ctx.getMediaType();
+            JsonNode node = (isCbor(mediaType) ? CBOR_MAPPER : MAPPER).readTree(body);
             ctx.setProperty(IamConditionContextResolver.BUFFERED_JSON_BODY, node);
             return node;
         } catch (IOException | AwsException e) {
