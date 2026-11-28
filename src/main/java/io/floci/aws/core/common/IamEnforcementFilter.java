@@ -595,11 +595,12 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         Optional<TagOnCreate.Tagging> tagOnCreate = TagOnCreate.of(resolvedOperation.operation(), ctx);
         List<Map<String, List<String>>> requestTags = tagOnCreate.filter(TagOnCreate.Tagging::requestTags)
                 .map(TagOnCreate::requestTagContexts).orElse(List.of());
-        List<Map<String, List<String>>> targetContexts = withRequestTags(conditionContext, requestTags);
+        List<Map<String, List<String>>> targetContexts = IamConditionContextResolver.withRequestTags(conditionContext,
+                requestTags);
         for (Map<String, List<String>> target : remainingTargets) {
             Map<String, List<String>> targetContext = new HashMap<>(target);
             callerArns.ifPresent(arns -> arns.putPrincipalKeys(targetContext));
-            targetContexts.addAll(withRequestTags(targetContext, requestTags));
+            targetContexts.addAll(IamConditionContextResolver.withRequestTags(targetContext, requestTags));
         }
 
         RequestPrincipal principal = RequestPrincipal.caller(callerArns.orElse(null));
@@ -1064,24 +1065,6 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             }
         }
         return false;
-    }
-
-    /**
-     * The context once for each set of tags the request carries, with that set's keys where the context has
-     * none of its own, so each resource's tags are checked apart; the context alone when it carries none.
-     */
-    private static List<Map<String, List<String>>> withRequestTags(Map<String, List<String>> context,
-                                                                  List<Map<String, List<String>>> requestTags) {
-        List<Map<String, List<String>>> contexts = new ArrayList<>();
-        if (requestTags.isEmpty()) {
-            contexts.add(context);
-        }
-        for (Map<String, List<String>> tags : requestTags) {
-            Map<String, List<String>> withTags = context == null ? new HashMap<>() : new HashMap<>(context);
-            tags.forEach(withTags::putIfAbsent);
-            contexts.add(withTags);
-        }
-        return contexts;
     }
 
     /**
