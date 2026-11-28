@@ -259,14 +259,19 @@ class ApiGatewayV2RouteAuthorizerDropTest {
     // ── Authorizer ───────────────────────────────────────────────────────────
 
     @Test
-    void authorizerResultTtlDroppedFromTheTemplateReadsBackAbsent() throws Exception {
+    void droppingAuthorizerResultTtlPreservesCredentialsSetThroughTheApi() throws Exception {
         String declared = ",\"AuthorizerResultTtlInSeconds\":300";
         StackResource created = createAuthorizer(declared);
         assertEquals(300, authorizer(created).getAuthorizerResultTtlInSeconds());
+        String externalRole = "arn:aws:iam::000000000000:role/external";
+        service.updateAuthorizer(REGION, apiId, created.getPhysicalId(),
+                Map.of("authorizerCredentialsArn", externalRole));
 
         updateAuthorizer(created, declared, "");
 
-        assertNull(authorizer(created).getAuthorizerResultTtlInSeconds());
+        Authorizer updated = authorizer(created);
+        assertNull(updated.getAuthorizerResultTtlInSeconds());
+        assertEquals(externalRole, updated.getAuthorizerCredentialsArn());
     }
 
     @Test

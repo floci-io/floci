@@ -899,7 +899,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         Authorizer authorizer = apiGatewayV2Service.updateAuthorizer(region, apiId, authorizerId, req);
         if (dropped.contains("AuthorizerUri") || dropped.contains("AuthorizerPayloadFormatVersion")
                 || dropped.contains("JwtConfiguration") || dropped.contains("AuthorizerResultTtlInSeconds")
-                || dropped.contains("EnableSimpleResponses")) {
+                || dropped.contains("EnableSimpleResponses") || dropped.contains("AuthorizerCredentialsArn")) {
             // UpdateAuthorizer keeps a field it is not given, so a dropped one is cleared here and
             // the others keep what the update left, a value set outside the stack included.
             apiGatewayV2Service.replaceAuthorizerSettings(region, apiId, authorizerId,
@@ -910,10 +910,8 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
                     dropped.contains("AuthorizerResultTtlInSeconds")
                             ? null : authorizer.getAuthorizerResultTtlInSeconds(),
                     dropped.contains("EnableSimpleResponses")
-                            ? null : authorizer.getEnableSimpleResponses());
-        }
-        if (dropped.contains("AuthorizerCredentialsArn")) {
-            apiGatewayV2Service.replaceAuthorizerCredentials(region, apiId, authorizerId, null);
+                            ? null : authorizer.getEnableSimpleResponses(),
+                    dropped.contains("AuthorizerCredentialsArn") ? null : authorizer.getAuthorizerCredentialsArn());
         }
     }
 

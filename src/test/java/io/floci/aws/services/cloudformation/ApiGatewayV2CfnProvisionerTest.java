@@ -1201,10 +1201,12 @@ class ApiGatewayV2CfnProvisionerTest {
     }
 
     @Test
-    void removedAuthorizerCredentialsAreExplicitlyCleared() throws Exception {
+    void removedAuthorizerCredentialsAndTtlAreClearedTogether() throws Exception {
         Authorizer auth = new Authorizer();
         auth.setAuthorizerId("auth-1");
         auth.setAuthorizerCredentialsArn("arn:aws:iam::000000000000:role/old");
+        auth.setAuthorizerResultTtlInSeconds(60);
+        auth.setAuthorizerPayloadFormatVersion("2.0");
         when(apiGatewayV2Service.getAuthorizer(REGION, API_ID, "auth-1")).thenReturn(auth);
         when(apiGatewayV2Service.updateAuthorizer(eq(REGION), eq(API_ID), eq("auth-1"), anyMap())).thenReturn(auth);
         StackResource resource = provisioner.provision("Auth", "AWS::ApiGatewayV2::Authorizer",
@@ -1212,11 +1214,12 @@ class ApiGatewayV2CfnProvisionerTest {
                 engine(), REGION, "000000000000", "test-stack", "auth-1", Map.of(),
                 event -> { }, mapper.readTree("""
                         {"ApiId":"api-123","Name":"auth","AuthorizerType":"REQUEST",
-                         "AuthorizerCredentialsArn":"arn:aws:iam::000000000000:role/old"}
+                         "AuthorizerCredentialsArn":"arn:aws:iam::000000000000:role/old","AuthorizerResultTtlInSeconds":60}
                         """));
         assertEquals("auth-1", resource.getPhysicalId());
         assertEquals("auth-1", resource.getAttributes().get("AuthorizerId"));
-        verify(apiGatewayV2Service).replaceAuthorizerCredentials(REGION, API_ID, "auth-1", null);
+        verify(apiGatewayV2Service).replaceAuthorizerSettings(REGION, API_ID, "auth-1",
+                null, "2.0", null, null, null, null);
     }
 
     private static Integration priorVpcLinkIntegration() {

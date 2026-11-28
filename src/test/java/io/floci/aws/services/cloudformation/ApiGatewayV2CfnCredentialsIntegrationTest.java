@@ -19,6 +19,7 @@ import java.net.URI;
 import java.util.Map;
 import java.util.UUID;
 
+import static io.floci.aws.services.cloudformation.ApiGatewayV2StackTestSupport.failingResourceAfter;
 import static io.floci.aws.services.cloudformation.ApiGatewayV2StackTestSupport.stack;
 import static io.floci.aws.services.cloudformation.ApiGatewayV2StackTestSupport.stackAction;
 import static org.junit.jupiter.api.Assertions.*;
@@ -205,9 +206,7 @@ class ApiGatewayV2CfnCredentialsIntegrationTest {
         String payload = websocket ? "" : ",\"PayloadFormatVersion\":\"2.0\"";
         String authorizerPayload = websocket ? "" : ",\"AuthorizerPayloadFormatVersion\":\"2.0\"";
         String identity = websocket ? "route.request.header.Authorization" : "$request.header.Authorization";
-        String failingResource = broken ? """
-                ,"Broken":{"Type":"AWS::ApiGatewayV2::VpcLink","DependsOn":["Integration","Authorizer"],
-                  "Properties":{"Name":"broken"}}""" : "";
+        String failingResource = broken ? failingResourceAfter("Integration", "Authorizer") : "";
         return """
                 {"Resources":{
                   "Api":{"Type":"AWS::ApiGatewayV2::Api","Properties":{
