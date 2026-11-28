@@ -4,6 +4,7 @@ import io.floci.aws.services.cloudformation.model.Stack;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.DockerAvailability;
+import io.floci.aws.testing.EcrRegistryWarmup;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.http.ContentType;
 import jakarta.inject.Inject;
@@ -136,6 +137,11 @@ class CfnReplacementIntegrationTest {
 
     static Stream<Row> rows() {
         String app = appConfigApplication("replacement-orders");
+        String iotName = json("'Name': {'Type': 'String', 'Default': 'repl-iot-@V@'}");
+        String iotThingName = json("'ThingName': {'Ref': 'Name'}");
+        String iotPolicy = json("'PolicyName': {'Ref': 'Name'},"
+                + " 'PolicyDocument': {'Version': '2012-10-17',"
+                + " 'Statement': [{'Effect': 'Allow', 'Action': 'iot:Connect', 'Resource': '*'}]}");
         return Stream.of(
                 createOnlyRow("AppConfig profile Type", app, "", PROFILE_TYPE,
                         PROFILE + "\"LocationUri\": \"hosted\", \"Type\": \"AWS.Freeform\"",
@@ -184,6 +190,12 @@ class CfnReplacementIntegrationTest {
                         "Subject", "True", true, null),
                 createOnlyRow("ECR repository RepositoryName removed", "", "", "AWS::ECR::Repository",
                         "\"RepositoryName\": \"repl-ecr-named\"", "", "True", false, null),
+                createOnlyRow("IoT thing ThingName", "", iotName, "AWS::IoT::Thing",
+                        iotThingName, iotThingName, "True", false, null),
+                createOnlyRow("IoT policy PolicyName", "", iotName, "AWS::IoT::Policy",
+                        iotPolicy, iotPolicy, "True", false, null),
+                createOnlyRow("IoT thing ThingName removed", "", "", "AWS::IoT::Thing",
+                        "\"ThingName\": \"repl-iot-named\"", "", "True", false, null),
                 createOnlyRow("DynamoDB table explicit TableName removed", "", "", "AWS::DynamoDB::Table",
                         DDB_KEYS + ", \"TableName\": \"repl-ddb-removed\"", DDB_KEYS, "True", false, null),
                 new Row("log group given a Properties block that sets its name",
@@ -291,6 +303,9 @@ class CfnReplacementIntegrationTest {
     void aChangeSetReportsReplacementExactlyWhenTheUpdateChangesThePhysicalId(Row row) throws Exception {
         if (row.needsDocker()) {
             Assumptions.assumeTrue(DockerAvailability.isAvailable(), "Docker is required for the cache data plane");
+        }
+        if (row.before().contains("\"AWS::ECR::Repository\"")) {
+            EcrRegistryWarmup.warm();
         }
         String stack = "repl-" + Long.toString(System.nanoTime(), 36);
         try (CloudFormationClient client = AwsTestClients.create(
@@ -658,6 +673,7 @@ class CfnReplacementIntegrationTest {
 
     @Test
     void aRenamedEcrRepositoryLeavesNoRepositoryUnderTheOldName() throws Exception {
+        EcrRegistryWarmup.warm();
         String suffix = Long.toString(System.nanoTime(), 36);
         String stack = "repl-ecr-" + suffix;
         String first = "repl-ecr-a-" + suffix;
@@ -690,6 +706,7 @@ class CfnReplacementIntegrationTest {
     @Test
     void aRenamedEcrRepositoryThatStillHoldsAnImageIsKept() throws Exception {
         Assumptions.assumeTrue(DockerAvailability.isAvailable(), "Docker is required for the registry data plane");
+        EcrRegistryWarmup.warm();
         String suffix = Long.toString(System.nanoTime(), 36);
         String stack = "repl-ecr-full-" + suffix;
         String first = "repl-ecr-full-a-" + suffix;

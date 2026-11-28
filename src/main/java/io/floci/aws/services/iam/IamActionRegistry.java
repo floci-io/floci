@@ -227,6 +227,17 @@ public class IamActionRegistry {
                 || routes.takesPath(credentialScope, sentPath(uriInfo), uriInfo.getQueryParameters());
     }
 
+    /**
+     * Whether a request of the method sent to the URI {@code uriInfo} gives is a route of the credential scope's
+     * vendored model, its path matched as {@link #modelRoutes(String, UriInfo)} matches it. True for a scope whose
+     * routes are not vendored.
+     */
+    public static boolean modelRoutes(String credentialScope, String method, UriInfo uriInfo) {
+        IamRestRoutes routes = IamRestRoutes.vendored();
+        return !routes.routes(credentialScope)
+                || routes.takesRoute(credentialScope, method, sentPath(uriInfo), uriInfo.getQueryParameters());
+    }
+
     /** Keep the modeled operation when AWS authorizes its route under a different action name. */
     public String operationForRoute(String credentialScope, String action, ContainerRequestContext ctx) {
         if (credentialScope == null || action == null) {
@@ -299,7 +310,9 @@ public class IamActionRegistry {
      * The path the router matched, relative to the application root. A request no filter rewrote is matched
      * on its normalized path, still percent-encoded but with encoded unreserved characters such as {@code %2E}
      * decoded and dot segments removed, so {@code /functions/x/%2E%2E/fn} is {@code /functions/fn}; a request
-     * a filter rewrote is matched on its new path, decoded. {@link #sentPath} for a synthetic context.
+     * a filter rewrote is matched on its new path decoded once, which stays percent-encoded when the filter escaped
+     * it first ({@code RequestUriRewrite}, as {@link SignedServiceRoute} does). {@link #sentPath} for a synthetic
+     * context.
      */
     static String rawPath(ContainerRequestContext ctx) {
         ResteasyReactiveRequestContext request = ResteasyRequests.of(ctx);
@@ -358,7 +371,10 @@ public class IamActionRegistry {
                 .orElse(path);
     }
 
-    /** Whether a route filter moved the request under an internal prefix, so the router matched its path decoded. */
+    /**
+     * Whether a route filter moved the request under an internal prefix, so its path is matched on the model's routes
+     * without the prefix and a label may span the slashes it was sent with unencoded.
+     */
     private static boolean movedUnderPrefix(ContainerRequestContext ctx) {
         return SignedServiceRoute.internalPrefix(ctx).isPresent();
     }

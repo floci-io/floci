@@ -2452,7 +2452,7 @@ class DynamoDbIntegrationTest {
 
     @Test
     @Order(30)
-    void deleteFromSetWithAddInSameExpression() {
+    void deleteFromSetWithAddInSameExpressionIsRefused() {
         // Create table
         given()
             .header("X-Amz-Target", "DynamoDB_20120810.CreateTable")
@@ -2485,7 +2485,7 @@ class DynamoDbIntegrationTest {
         .then()
             .statusCode(200);
 
-        // Combined: ADD "c" then DELETE "a" in the same expression
+        // ADD and DELETE on the same set overlap, so DynamoDB refuses the whole update
         given()
             .header("X-Amz-Target", "DynamoDB_20120810.UpdateItem")
             .contentType(DYNAMODB_CONTENT_TYPE)
@@ -2503,9 +2503,13 @@ class DynamoDbIntegrationTest {
         .when()
             .post("/")
         .then()
-            .statusCode(200);
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo("1 validation error detected: Invalid UpdateExpression: "
+                    + "Two document paths overlap with each other; "
+                    + "must remove or rewrite one of these paths; path one: [tags], path two: [tags]"));
 
-        // Verify: should have "b" and "c", not "a"
+        // The set is unchanged
         given()
             .header("X-Amz-Target", "DynamoDB_20120810.GetItem")
             .contentType(DYNAMODB_CONTENT_TYPE)
@@ -2520,8 +2524,7 @@ class DynamoDbIntegrationTest {
         .then()
             .statusCode(200)
             .body("Item.tags.SS.size()", equalTo(2))
-            .body("Item.tags.SS", hasItems("b", "c"))
-            .body("Item.tags.SS", not(hasItem("a")));
+            .body("Item.tags.SS", hasItems("a", "b"));
 
         // Cleanup
         given()

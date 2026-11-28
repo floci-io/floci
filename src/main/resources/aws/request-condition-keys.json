@@ -2,7 +2,7 @@
   "_source": {
     "generator": "tools/aws/regen_request_condition_keys.py",
     "reference": "https://servicereference.us-east-1.amazonaws.com/",
-    "botocore": "botocore 1.43.118 (installed package)",
+    "botocore": "botocore 1.44.9 (installed package)",
     "note": "make request-condition-keys-check re-derives members, their shapes and the protocols from botocore; make request-condition-keys-verify checks actions against AWS."
   },
   "actions": {
@@ -11,16 +11,52 @@
       "ec2-instance-connect:privateIpAddress",
       "ec2-instance-connect:remotePort"
     ],
+    "eks:AssociateAccessPolicy": [
+      "eks:accessScope",
+      "eks:namespaces",
+      "eks:policyArn"
+    ],
+    "eks:CreateAccessEntry": [
+      "eks:accessEntryType",
+      "eks:kubernetesGroups",
+      "eks:principalArn",
+      "eks:username"
+    ],
     "eks:CreateCluster": [
       "eks:authenticationMode",
       "eks:bootstrapClusterCreatorAdminPermissions",
       "eks:endpointPrivateAccess",
       "eks:endpointPublicAccess"
     ],
+    "eks:DisassociateAccessPolicy": [
+      "eks:accessScope",
+      "eks:namespaces",
+      "eks:policyArn"
+    ],
     "eks:UpdateClusterConfig": [
       "eks:authenticationMode",
       "eks:endpointPrivateAccess",
       "eks:endpointPublicAccess"
+    ],
+    "events:CreateEventSource": [
+      "events:source"
+    ],
+    "events:PutEvents": [
+      "events:detail-type",
+      "events:source"
+    ],
+    "events:PutRule": [
+      "events:detail-type",
+      "events:detail.eventTypeCode",
+      "events:detail.service",
+      "events:detail.userIdentity.principalId",
+      "events:source"
+    ],
+    "events:PutTargets": [
+      "events:TargetArn"
+    ],
+    "events:UpdateEventSource": [
+      "events:source"
     ],
     "lambda:CreateWebFunction": [
       "lambda:Request/WebFunctionAuthType"
@@ -75,6 +111,28 @@
         "remotePort"
       ]
     },
+    "eks:AssociateAccessPolicy": {
+      "eks:namespaces": [
+        "accessScope.namespaces.*"
+      ],
+      "eks:policyArn": [
+        "policyArn"
+      ]
+    },
+    "eks:CreateAccessEntry": {
+      "eks:accessEntryType": [
+        "type"
+      ],
+      "eks:kubernetesGroups": [
+        "kubernetesGroups.*"
+      ],
+      "eks:principalArn": [
+        "principalArn"
+      ],
+      "eks:username": [
+        "username"
+      ]
+    },
     "eks:CreateCluster": {
       "eks:authenticationMode": [
         "accessConfig.authenticationMode"
@@ -98,6 +156,28 @@
       ],
       "eks:endpointPublicAccess": [
         "resourcesVpcConfig.endpointPublicAccess"
+      ]
+    },
+    "events:PutRule": {
+      "events:detail-type": [
+        "EventPattern#detail-type.*"
+      ],
+      "events:detail.eventTypeCode": [
+        "EventPattern#detail.eventTypeCode.*"
+      ],
+      "events:detail.service": [
+        "EventPattern#detail.service.*"
+      ],
+      "events:detail.userIdentity.principalId": [
+        "EventPattern#detail.userIdentity.principalId.*"
+      ],
+      "events:source": [
+        "EventPattern#source.*"
+      ]
+    },
+    "events:PutTargets": {
+      "events:TargetArn": [
+        "Targets.*.Arn"
       ]
     },
     "lambda:CreateWebFunction": {
@@ -146,6 +226,16 @@
     }
   },
   "memberShapes": {
+    "eks:AssociateAccessPolicy": {
+      "accessScope.namespaces.*": "String",
+      "policyArn": "String"
+    },
+    "eks:CreateAccessEntry": {
+      "type": "String",
+      "kubernetesGroups.*": "String",
+      "principalArn": "String",
+      "username": "String"
+    },
     "eks:CreateCluster": {
       "accessConfig.authenticationMode": "AuthenticationMode",
       "accessConfig.bootstrapClusterCreatorAdminPermissions": "BoxedBoolean",
@@ -156,6 +246,16 @@
       "accessConfig.authenticationMode": "AuthenticationMode",
       "resourcesVpcConfig.endpointPrivateAccess": "BoxedBoolean",
       "resourcesVpcConfig.endpointPublicAccess": "BoxedBoolean"
+    },
+    "events:PutRule": {
+      "EventPattern#detail-type.*": "EventPattern",
+      "EventPattern#detail.eventTypeCode.*": "EventPattern",
+      "EventPattern#detail.service.*": "EventPattern",
+      "EventPattern#detail.userIdentity.principalId.*": "EventPattern",
+      "EventPattern#source.*": "EventPattern"
+    },
+    "events:PutTargets": {
+      "Targets.*.Arn": "TargetArn"
     },
     "lambda:CreateWebFunction": {
       "endpointConfig.authType": "AuthType"
@@ -184,6 +284,7 @@
   },
   "protocols": {
     "eks": "rest-json",
+    "events": "json",
     "lambda": "rest-json",
     "redshift": "query",
     "route53": "rest-xml",

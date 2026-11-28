@@ -6,11 +6,13 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Instance;
+import io.floci.aws.services.ec2.model.InstanceOperator;
 import io.floci.aws.services.ec2.model.Reservation;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.ec2.model.Tag;
@@ -86,6 +88,8 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
     static final String NODECLAIM_TAG = "karpenter.sh/nodeclaim";
     static final String MANAGED_LAUNCH_TAG = "aws:ec2:managed-launch";
     static final String MANAGED_LAUNCH = "eks-auto";
+    /** The principal that manages Auto Mode's instances (measured). */
+    static final String MANAGED_BY = ServicePrincipals.of("eks");
     /** How long a launched node may take to register before its pool may get another. */
     static final Duration REGISTRATION_WAIT = Duration.ofMinutes(3);
     /** How long a deleted cluster waits for its Auto Mode instances to finish terminating, which EC2 does after. */
@@ -444,6 +448,8 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
                 Base64.getEncoder().encodeToString(userData.getBytes(StandardCharsets.UTF_8)), false, null, null,
                 null, false, null, null);
         String instanceId = reservation.getInstances().getFirst().getInstanceId();
+        // As on AWS, Auto Mode's node is a managed instance, hidden from list and filter calls by default.
+        ec2.setInstanceOperator(region, instanceId, new InstanceOperator(true, MANAGED_BY, true));
         if (!stillRunning(cluster)) {
             // Deleted while this launch ran: what the deletion missed goes now. Its security group is gone already,
             // so nothing waits for the instance to end.
@@ -505,8 +511,9 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
      * Keeps the NodeClaims in step with the instances: one whose node has joined is marked registered, initialized
      * and ready, as its node is; one whose instance is gone loses Karpenter's finalizer and is deleted, as Karpenter's
      * termination ends it. Only the claims Auto Mode manages ({@code app.kubernetes.io/managed-by: eks}) are touched.
-     * With the cluster's pods ({@code podList}, {@code null} for none), a pending or running instance of a pool whose
-     * claim is missing, as when making it failed, gets it again. Returns the names of the claims being deleted whose
+     * With the cluster's pods ({@code podList}, {@code null} for none, as with compute off), a claim that has lived its
+     * {@code expireAfter} is deleted, and a pending or running instance of a pool whose claim is missing, as when
+     * making it failed, gets it again. Returns the names of the claims being deleted whose
      * instance still runs, whose nodes the pass then removes.
      */
     private Set<String> syncNodeClaims(Cluster cluster, String region, Map<String, JsonNode> nodesByName,
@@ -538,6 +545,16 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
                 }
                 if (claim.path("metadata").has("deletionTimestamp")) {
                     // Karpenter's finalizer holds it while its node is drained and its instance ends.
+                    deleted.add(name);
+                    continue;
+                }
+                if (podList != null && EksAutoModeNodeClaims.expired(claim, clock.instant())) {
+                    // As Karpenter expires a claim: deleted, its pool's disruption budgets aside, so its node goes
+                    // this pass as a deleted claim's does and its pods get a node again.
+                    exec(cluster, List.of("kubectl", "delete", "nodeclaim", name, "--wait=false"),
+                            "delete nodeclaim " + name);
+                    LOG.infov("EKS Auto Mode NodeClaim {0} of cluster {1} expired after {2}", name, cluster.getName(),
+                            claim.path("spec").path("expireAfter").asText());
                     deleted.add(name);
                     continue;
                 }
@@ -694,12 +711,31 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
     }
 
     /**
+     * Whether {@code node} is {@code instance}'s, by its provider ID ({@code aws:///<zone>/<instance>}, as a kubelet
+     * and Floci's own Ready node set it); {@code false} for no node.
+     */
+    private static boolean isNodeOf(JsonNode node, Instance instance) {
+        return node != null && node.path("spec").path("providerID").asText("")
+                .endsWith("/" + instance.getInstanceId());
+    }
+
+    /** Adds {@code name} to {@code stray} when the node of that name is {@code instance}'s. */
+    private static void addIfNodeOf(Set<String> stray, Map<String, JsonNode> nodesByName, String name,
+                                    Instance instance) {
+        if (name != null && isNodeOf(nodesByName.get(name), instance)) {
+            stray.add(name);
+        }
+    }
+
+    /**
      * Deletes the nodes of the cluster's Auto Mode instances that are shutting down or terminated: one that
      * registered after a pass read the nodes, while that pass terminated its instance, or whose deletion failed
      * after it. Only a node named after such an instance and whose provider ID is that instance's is touched, and
      * not one a live Auto Mode instance's node shares the name of, so the cluster's own node and other workers stay
      * whatever their labels, a worker that joined later under the same name included. A pass retries
-     * while EC2 keeps the terminated instance, an hour as on AWS.
+     * while EC2 keeps the terminated instance, an hour as on AWS. A node left under an instance's private DNS name
+     * from before Auto Mode nodes took their instance IDs, one a cluster kept from before this change has, is
+     * deleted the same way, each pass until it is gone, whether the instance is live or terminated.
      */
     private void removeStrayNodes(Cluster cluster, String region, Map<String, JsonNode> nodesByName) {
         if (nodesByName.isEmpty()) {
@@ -707,19 +743,21 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
         }
         Set<String> stray = new LinkedHashSet<>();
         for (Instance instance : instancesOf(cluster, region, "shutting-down", "terminated")) {
-            String name = clusterManager.deriveInstanceNodeName(instance, region);
-            JsonNode node = nodesByName.get(name);
-            // Only the node that is this instance's, by its provider ID (aws:///<zone>/<instance>, as a kubelet and
-            // Floci's own Ready node set it): another worker may have joined since under the same name.
-            if (node != null && node.path("spec").path("providerID").asText("")
-                    .endsWith("/" + instance.getInstanceId())) {
-                stray.add(name);
+            // Only a node that is this instance's: another worker may have joined since under the same name.
+            addIfNodeOf(stray, nodesByName, clusterManager.deriveInstanceNodeName(instance, region), instance);
+            addIfNodeOf(stray, nodesByName, clusterManager.deriveInstanceDnsName(instance, region), instance);
+        }
+        List<Instance> live = instancesOf(cluster, region, "pending", "running", "stopping", "stopped");
+        for (Instance instance : live) {
+            String legacy = clusterManager.deriveInstanceDnsName(instance, region);
+            if (legacy != null && !legacy.equals(clusterManager.deriveInstanceNodeName(instance, region))) {
+                addIfNodeOf(stray, nodesByName, legacy, instance);
             }
         }
         if (stray.isEmpty()) {
             return;
         }
-        for (Instance instance : instancesOf(cluster, region, "pending", "running", "stopping", "stopped")) {
+        for (Instance instance : live) {
             stray.remove(clusterManager.deriveInstanceNodeName(instance, region));
         }
         for (String name : stray) {
@@ -727,11 +765,11 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
                 exec(cluster, List.of("kubectl", "delete", "node", name, "--ignore-not-found=true", "--wait=false"),
                         "delete node " + name);
                 nodesByName.remove(name);
-                LOG.infov("EKS Auto Mode deleted node {0} of cluster {1}, whose instance is gone", name,
+                LOG.infov("EKS Auto Mode deleted node {0} of cluster {1}, no live instance''s node", name,
                         cluster.getName());
             } catch (RuntimeException e) {
-                LOG.warnv("EKS Auto Mode node {0} of cluster {1}, whose instance is gone, wasn''t deleted: {2}", name,
-                        cluster.getName(), e.getMessage());
+                LOG.warnv("EKS Auto Mode node {0} of cluster {1}, no live instance''s node, wasn''t deleted: {2}",
+                        name, cluster.getName(), e.getMessage());
             }
         }
     }

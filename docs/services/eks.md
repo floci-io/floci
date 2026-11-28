@@ -496,7 +496,10 @@ launches nodes on AWS. Floci checks every 10 seconds.
   labels and taints, so no pod the taints keep off lands there first; Floci's own Ready node for a joined instance
   honours those flags too. The labels are: `karpenter.sh/nodepool`,
   `eks.amazonaws.com/compute-type: auto`, `node.kubernetes.io/instance-type`, `karpenter.sh/capacity-type`, and the
-  `eks.amazonaws.com/instance-*` category, generation, family, size, CPU and memory labels.
+  `eks.amazonaws.com/instance-*` category, generation, family, size, CPU and memory labels. The node is named by its
+  instance ID (`i-0123456789abcdef0`), as are its `kubernetes.io/hostname` label, as AWS names Auto Mode's nodes; its
+  `InternalDNS` and `Hostname` addresses keep the private DNS name (`ip-10-0-1-10.ec2.internal`). An image whose own
+  kubelet registers the node keeps the name that kubelet gives it.
 - **Empty nodes.** A node that runs no workload (DaemonSet and static pods aside) and that no pending pod is counting
   on is removed once it has been empty for its pool's `disruption.consolidateAfter`, as Auto Mode's consolidation
   removes it: it is tainted `karpenter.sh/disrupted:NoSchedule`, as Karpenter marks a node it removes, and unless
@@ -525,7 +528,11 @@ launches nodes on AWS. Floci checks every 10 seconds.
   say, as on AWS). Its status says `Launched` once the instance is up, then, once the node joins, `Registered`,
   `Initialized` and `Ready`
   (as the node's own Ready), with the node's name, capacity and allocatable, kept in step as they change. It goes
-  with its instance, Karpenter's finalizer taken off (other finalizers stay). A claim that couldn't be made is made
+  with its instance, Karpenter's finalizer taken off (other finalizers stay). Once it has lived its `expireAfter`,
+  counted from its creation, it is deleted, whatever the pool's disruption budgets, as AWS expired a `5m` pool's
+  claims five minutes in, a `nodes: "0"` budget aside; its node then goes as a deleted claim's does, and its pods get
+  another. No claim lives more than 21 days, Auto Mode's documented maximum node lifetime, which `expireAfter` can
+  only shorten: a pool's `Never`, or an `expireAfter` longer than that, still has its claims go at 21 days. A claim that couldn't be made is made
   on a later pass. Floci touches only the claims labelled `app.kubernetes.io/managed-by: eks`. `kubectl get
   nodeclaims` shows the type, capacity type, zone, node and readiness, as Karpenter's columns do.
 - **Pool status.** Each pool's `status.resources` (`cpu`, `memory`, `pods`, `nodes`) and `status.nodes` say what its
@@ -535,8 +542,9 @@ launches nodes on AWS. Floci checks every 10 seconds.
   cluster security group deleted next (one that doesn't fails the delete, which can be retried), and deletes the
   instance profiles made for it.
 
-On AWS, a node is named after its instance ID and is a managed instance a plain `DescribeInstances` doesn't list.
-In Floci it is named as other joined instances are, after its private DNS name, and `DescribeInstances` lists it.
+Each node is a managed instance, as on AWS: its `Operator` names `eks.amazonaws.com`, and a plain
+`DescribeInstances` or `DescribeInstanceStatus` leaves it out (see [EC2](ec2.md#managed-instances)).
+An image whose own kubelet registers its node keeps the name that kubelet gives it, not the instance ID.
 Floci doesn't replace underutilized nodes with smaller ones, and a NodeClaim's requirements name only the instance
 type chosen, where AWS lists every type that would do.
 

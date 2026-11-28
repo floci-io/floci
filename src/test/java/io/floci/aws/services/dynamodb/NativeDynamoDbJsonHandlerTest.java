@@ -3026,6 +3026,109 @@ class NativeDynamoDbJsonHandlerTest {
         assertNull(service.getItem("Users", key, "eu-west-1"));
     }
 
+    private ObjectNode overlapRequest(String expression) {
+        ObjectNode request = updateUserRequest();
+        request.put("UpdateExpression", expression);
+        request.set("ExpressionAttributeValues", valuesFor(expression));
+        Map<String, String> aliases = Map.of("#m", "parent", "#k", "child", "#d", "parent.child");
+        ObjectNode names = mapper.createObjectNode();
+        aliases.forEach((alias, name) -> {
+            if (expression.contains(alias)) {
+                names.put(alias, name);
+            }
+        });
+        if (!names.isEmpty()) {
+            request.set("ExpressionAttributeNames", names);
+        }
+        return request;
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            SET a = :v, a = :v             | [a]         | [a]
+            SET #m = :m, #m.#k = :v        | [parent]    | [parent, child]
+            SET a = :v REMOVE a            | [a]         | [a]
+            SET l[0] = :v REMOVE l         | [l, [0]]    | [l]
+            ADD s :ss DELETE s :ss         | [s]         | [s]
+            SET l[1] = :v, l[1] = :v       | [l, [1]]    | [l, [1]]
+            """)
+    void updateItemOverlappingPaths_rejected(String expression, String pathOne, String pathTwo) throws Exception {
+        seedUpdateReturnValuesItem();
+        ObjectNode key = item("userId", "u1");
+        JsonNode before = service.getItem("Users", key, "eu-west-1").deepCopy();
+
+        AwsException ex = expectValidationException("UpdateItem", overlapRequest(expression));
+        assertEquals(400, ex.getHttpStatus());
+        assertEquals("1 validation error detected: Invalid UpdateExpression: Two document paths overlap with each "
+                + "other; must remove or rewrite one of these paths; path one: " + pathOne
+                + ", path two: " + pathTwo, ex.getMessage());
+        assertEquals(before, service.getItem("Users", key, "eu-west-1"));
+    }
+
+    @Test
+    void updateItemOverlappingPaths_rejectedBeforeTheTableLookup() {
+        ObjectNode request = overlapRequest("SET a = :v, a = :v");
+        request.put("TableName", "Missing");
+
+        AwsException ex = expectValidationException("UpdateItem", request);
+        assertTrue(ex.getMessage().contains("Two document paths overlap with each other"), ex.getMessage());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"SET l[0] = :v, l[1] = :v", "SET parent.a = :v, parent.b = :v", "REMOVE l[0], l[2]",
+            "SET #d = :v, a = :v", "SET #d = :v, parent.child = :v", "SET #d = :v, parent = :m"})
+    void updateItemDisjointPaths_accepted(String expression) throws Exception {
+        seedUpdateReturnValuesItem();
+
+        Response response = handler.handle("UpdateItem", overlapRequest(expression), "eu-west-1");
+        assertEquals(200, response.getStatus());
+    }
+
+    @Test
+    void updateItemAliasWithDot_isOneTopLevelAttribute() throws Exception {
+        seedUpdateReturnValuesItem();
+        ObjectNode request = overlapRequest("SET #d = :v, parent.child = :v");
+        request.put("ReturnValues", "ALL_NEW");
+
+        JsonNode body = mapper.convertValue(handler.handle("UpdateItem", request, "eu-west-1").getEntity(),
+                JsonNode.class);
+        JsonNode attributes = body.get("Attributes");
+        assertEquals("x", attributes.get("parent.child").get("S").asText());
+        assertEquals("x", attributes.get("parent").get("M").get("child").get("S").asText());
+    }
+
+    @Test
+    void transactWriteItemsOverlappingUpdatePaths_rejected() throws Exception {
+        seedUpdateReturnValuesItem();
+        ObjectNode key = item("userId", "u1");
+        JsonNode before = service.getItem("Users", key, "eu-west-1").deepCopy();
+        ObjectNode update = mapper.createObjectNode();
+        update.set("Key", key);
+        update.put("UpdateExpression", "SET parent = :m, parent.child = :v");
+        update.set("ExpressionAttributeValues", valuesFor("SET parent = :m, parent.child = :v"));
+
+        AwsException ex = expectValidationException("TransactWriteItems", transactWrite("Update", update));
+        assertEquals(400, ex.getHttpStatus());
+        assertEquals("Invalid UpdateExpression: Two document paths overlap with each other; must remove or "
+                + "rewrite one of these paths; path one: [parent], path two: [parent, child]", ex.getMessage());
+        assertEquals(before, service.getItem("Users", key, "eu-west-1"));
+    }
+
+    @Test
+    void updateItemRepeatedSection_reportsTheSectionErrorNotAnOverlap() {
+        AwsException ex = expectValidationException("UpdateItem", overlapRequest("SET a = :v SET a = :v"));
+        assertTrue(ex.getMessage().contains("The \"SET\" section can only be used once"), ex.getMessage());
+    }
+
+    @Test
+    void updateItemOutOfRangeListIndex_reportsTheRangeErrorNotAnOverlap() throws Exception {
+        seedUpdateReturnValuesItem();
+
+        AwsException ex = expectValidationException("UpdateItem",
+                overlapRequest("SET l[99999999999] = :v, l[99999999998] = :v"));
+        assertTrue(ex.getMessage().contains("List index is not within the allowable range"), ex.getMessage());
+    }
+
     private ObjectNode valueAndSet() {
         ObjectNode values = singleValue(":v");
         values.putObject(":s").putArray("SS").add("x");

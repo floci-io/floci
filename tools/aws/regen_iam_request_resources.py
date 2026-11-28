@@ -27,7 +27,8 @@ strings, or, for an ARN, a member of a structure or of each element of a list of
 (`SetRulePriorities`' `RulePriorities[].RuleArn`), and:
 
 - holds the resource's ARN: its name ends in `Arn` or `Arns`, or it is an Identifier whose modeled
-  pattern only accepts an ARN. Any of the action's types may be the
+  pattern only accepts an ARN, or, in a structure, its documentation says it is "The Amazon Resource Name (ARN) of
+  the" resource (a Batch job queue's `computeEnvironmentOrder[].computeEnvironment`). Any of the action's types may be the
   one it holds (`ResourceArn` holds whatever the action acts on, `RuleArn` a `listener-rule/app`),
   and a value names a resource of a type when it matches the type's ARN format, so an ARN of
   something the action does not act on is not checked.
@@ -162,12 +163,18 @@ Beyond the members' names, botocore's shapes and documentation say what a member
   request is), and every other row names every client's;
 - a variable no member fills is `fixed` to the one value of an enum named after it that the operation's name gives
   (CodePipeline's `CreateCustomActionType` makes an action type whose `ActionOwner` is `Custom`);
+- a variable whose stem no member's matches is filled by the one path label a REST route puts after the literal
+  segment the type's format puts before that variable, or after that segment qualified by the variable's first word
+  (AppSync's `apiId` in `/v1/apis/{apiId}` fills `apis/${GraphQLAPIId}`, and `sourceApiIdentifier` in
+  `/v1/sourceApis/{sourceApiIdentifier}` a merged API association's `apis/${SourceGraphQLAPIId}`);
 - a type named only by an optional member documented as holding what the operation is about ("the cluster to which
   the instance group belongs") is named, when the request leaves that member out, through each member naming what
   the operation is about (`ModifyInstanceGroups`' `InstanceGroups[].InstanceGroupId`);
-- a type of two variables no member fills is named by the member whose documentation spells it as its format does
-  ("The family and revision (family:revision) or full ARN of the task definition to run"), which its service finds
-  as its handler resolves it (`find`), each element of a list; such a member, "or full ARN" coming after something
+- a type of two variables is named by the member whose documentation spells it as its format does ("The family and
+  revision (family:revision) or full ARN of the task definition to run"), or lists it among the forms it takes
+  ("definition-name, definition-name:revision, or the Amazon Resource Name (ARN)"), which its service finds as its
+  handler resolves it (`find`), each element of a list, rather than the type of one variable its name alone fills
+  (a Batch job definition, whose revision's format extends it); such a member, "or full ARN" coming after something
   else, holds no ARN alone;
 - a member documented as a name or an ARN of another type than the one whose variable it fills ("The short name or
   full Amazon Resource Name (ARN) of the cluster", "The Amazon Resource Name (ARN) or short name of the cluster",
@@ -383,7 +390,7 @@ NAMESPACES = ("access-analyzer", "account", "acm", "appconfig", "application-aut
               "sqs", "sns", "kinesis", "pipes", "dsql", "sts", "eks", "resource-groups", "logs", "ses", "cloudwatch",
               "comprehend", "config", "dms", "elasticache", "identitystore", "memorydb", "route53resolver",
               "sagemaker", "transcribe", "transfer", "ec2-instance-connect", "s3", "bedrock", "apigateway", "kms",
-              "dynamodb", "iam", "rds-data")
+              "dynamodb", "iam", "rds-data", "batch", "appsync", "backup")
 
 # ---------------------------------------------------------------------------------------------------------------------
 # MEASURED: what AWS was measured to check where neither botocore nor the Service Reference says it.
@@ -644,13 +651,10 @@ _REST = ("REST: its requests name their resources in the path, which RequestReso
 NOT_COVERED: dict[str, str] = {
     "airflow": _REST,
     "app-integrations": _REST,
-    "appsync": _REST,
     "autoscaling": "not read yet: AWS's group and launch configuration ARNs carry an id the service mints, "
                    "`autoScalingGroup:<id>:autoScalingGroupName/<name>`, while Floci mints `autoScalingGroup:<name>`, "
                    "which other services (ECS capacity providers) read back; the mint is fixed first",
     "aws-marketplace": _LATER,
-    "backup": _REST,
-    "batch": _REST,
     "bedrock-agentcore": _REST,
     "cloudhsm": "not read yet: its ARN formats end in ${CloudHsmClusterInstanceName} and "
                 "${CloudHsmBackupInstanceName}, names, while its requests give ClusterId and BackupId, ids, which the "
@@ -1066,16 +1070,27 @@ def doc_kind(lead: str) -> str | None:
     return None
 
 
+CAMEL_WORD_RE = re.compile(r"[A-Z][a-z0-9]*")
+
+
 def spelled(kind: str, arn: str) -> str | None:
     """How documentation spells a resource of two variables joined by a colon after its type's word, each variable
-    without the type's own words and its kind: `(family:revision)` for a task definition,
-    `task-definition/${TaskDefinitionFamilyName}:${TaskDefinitionRevisionNumber}`; None for any other format."""
+    without the words it shares with its type's name and then its kind, or its kind alone where nothing else is left:
+    `(family:revision)` for a task definition, `task-definition/${TaskDefinitionFamilyName}:${TaskDefinitionRevision
+    Number}`, and `(name:revision)` for a Batch job definition revision, `job-definition/${JobDefinitionName}:${Revision}`;
+    None for any other format."""
     match = re.fullmatch(r"[A-Za-z][A-Za-z0-9-]*/\$\{(\w+)}:\$\{(\w+)}", _resource(arn))
     if not match:
         return None
-    own = "".join(part.capitalize() for part in kind.split("-"))
-    words = [re.sub(r"(?:Name|Number|Id|Identifier)$", "", variable.removeprefix(own)).lower()
-             for variable in match.groups()]
+    own = CAMEL_WORD_RE.findall("".join(part.capitalize() for part in kind.split("-")))
+    words = []
+    for variable in match.groups():
+        parts = CAMEL_WORD_RE.findall(variable)
+        shared = 0
+        while shared < min(len(parts), len(own)) and parts[shared] == own[shared]:
+            shared += 1
+        rest = "".join(parts[shared:])
+        words.append((re.sub(r"(?:Name|Number|Id|Identifier)$", "", rest) or rest).lower())
     return f"({words[0]}:{words[1]})" if all(words) else None
 
 
@@ -1139,6 +1154,8 @@ def documented_members(models: dict[str, dict], operation: str) -> dict[str, dic
                 found.setdefault(path, {"path": path + strings, "nested": "." in path,
                                         "lead": _without_service_name(_lead(item.get("documentation")
                                                                             or item_shape.get("documentation")), model),
+                                        "text": _lead_text(item.get("documentation")
+                                                           or item_shape.get("documentation")),
                                         "arnValue": bool(re.search(
                                             r"(?:^|\. )this value is an amazon resource name \(arn\)\.",
                                             _lead_text(item.get("documentation") or item_shape.get("documentation")))),
@@ -1339,18 +1356,31 @@ def with_documented(operation: str, types: list[str], formats: dict[str, str], m
             current["fill"] = dict(sorted(fill.items()))
         else:
             resources.append({"type": kind, "fill": dict(sorted(fill.items()))})
-    # A type of two variables no member fills is named by the one member whose documentation spells it as its format
-    # does, which its service finds as its handler resolves it, each element of a list: ECS's `taskDefinition`, "The
-    # family and revision (family:revision) or full ARN of the task definition to run".
+    # A type of two variables is named by the one member whose documentation spells it as its format does, which its
+    # service finds as its handler resolves it, each element of a list: ECS's `taskDefinition`, "The family and revision
+    # (family:revision) or full ARN of the task definition to run", Batch's DeregisterJobDefinition `jobDefinition`,
+    # "The name and revision (name:revision) or full Amazon Resource Name (ARN) of the job definition to deregister",
+    # and its SubmitJob `jobDefinition`, "one of definition-name, definition-name:revision, or the Amazon Resource Name
+    # (ARN) for the job definition, with or without the revision". Such a member names that type whole, not the type
+    # of one variable its name alone names (Batch's job-definition, whose format the revision's extends: "the request
+    # ARN includes the revision"); a member of another name filling the type keeps it.
     for kind in kinds:
         form = spelled(kind, formats[kind])
-        if form is None or any(resource.get("type") == kind and (resource.get("fill") or "find" in resource)
-                               for resource in resources):
+        if form is None:
             continue
-        spelling = [fact["path"] for path, fact in sorted(facts.items()) if not fact["nested"] and form in fact["lead"]]
-        if len(spelling) == 1:
-            resources = [resource for resource in resources if resource.get("type") != kind]
-            resources.append({"type": kind, "fill": {}, "find": spelling})
+        listed = re.compile(r"(?<![a-z0-9-])(?:[a-z0-9]+-)?" + re.escape(form[1:-1]).replace(":", r":(?:[a-z0-9]+-)?")
+                            + r"(?![a-z0-9])")
+        spelling = [fact["path"] for path, fact in sorted(facts.items())
+                    if not fact["nested"] and (form in fact["lead"] or listed.search(fact.get("text", "")))]
+        if len(spelling) != 1 or any(resource.get("type") == kind and (
+                "find" in resource or set(resource.get("fill", {}).values()) - set(spelling))
+                for resource in resources):
+            continue
+        base = formats[kind].rsplit(":", 1)[0]
+        resources = [resource for resource in resources if resource.get("type") != kind and not (
+            formats.get(resource.get("type", "")) == base and resource.get("fill")
+            and set(resource["fill"].values()) <= set(spelling) and not {"when", "unless"} & set(resource))]
+        resources.append({"type": kind, "fill": {}, "find": spelling})
     # A nested field filling a variable an optional top-level member of its name fills too is read when that member
     # is absent.
     optional = optional_members(models, name)
@@ -1439,6 +1469,51 @@ def with_documented(operation: str, types: list[str], formats: dict[str, str], m
         if len(bare) == 1:
             resources.append({"types": kinds, "through": bare[0]})
     return resources
+
+
+def route_segments(models: dict[str, dict], operation: str) -> dict[str, str]:
+    """The members the operation's REST request carries as a path label, each with the literal segment its route puts
+    before it: AppSync's `apiId` in `/v1/apis/{apiId}/datasources` follows `apis`."""
+    found: dict[str, str] = {}
+    for model in models.values():
+        spec = model["operations"].get(operation)
+        if spec is None or "input" not in spec or "http" not in spec:
+            continue
+        segments = spec["http"]["requestUri"].split("?", 1)[0].strip("/").split("/")
+        before = {match.group(1): segments[index - 1] for index, segment in enumerate(segments)
+                  if index and "{" not in segments[index - 1] and (match := re.fullmatch(r"\{(\w+)\+?}", segment))}
+        for name, member in model["shapes"][spec["input"]["shape"]].get("members", {}).items():
+            label = member.get("locationName", name)
+            if member.get("location") == "uri" and label in before:
+                found[name] = before[label]
+    return found
+
+
+def _aligned_label(variable: str, arn_format: str, eligible: dict[str, str],
+                   routed: dict[str, str] | None) -> str | None:
+    """The one path label that fills a variable its stem alone does not reach, its route putting before it the literal
+    segment the type's ARN format puts before the variable, and its stem ending the variable's: AppSync's `apiId`,
+    after `apis` in `/v1/apis/{apiId}`, fills `apis/${GraphQLAPIId}`, where `api` is too short a stem to match
+    `graphqlapi` alone. The route's segment may qualify the format's with the variable's first word, the label then
+    named as that qualified segment is: `sourceApiIdentifier`, after `sourceApis` in
+    `/v1/sourceApis/{sourceApiIdentifier}/mergedApiAssociations/{associationId}`, fills
+    `apis/${SourceGraphQLAPIId}/mergedApiAssociations/${Associationid}`."""
+    segment = re.search(r"(?:^|[:/])([A-Za-z0-9_-]+)/\$\{" + re.escape(variable) + r"}", arn_format)
+    if segment is None or not routed:
+        return None
+    word = segment.group(1)
+
+    def aligns(member: str) -> bool:
+        before = routed.get(member)
+        if before is None or not stem(member):
+            return False
+        if before == word:
+            return stem(variable).endswith(stem(member))
+        qualifier = before[:-len(word)].lower() if before.lower().endswith(word.lower()) else ""
+        return bool(qualifier) and stem(variable).startswith(qualifier) and stem(member) == stem(before) \
+            and stem(variable).endswith(stem(word))
+    aligned = [member for member in eligible if aligns(member)]
+    return aligned[0] if len(aligned) == 1 else None
 
 
 def path_labels(models: dict[str, dict], operation: str) -> dict[str, str]:
@@ -1747,11 +1822,20 @@ def _strings(model: dict, shape: dict) -> str | None:
     return None
 
 
+DOCUMENTED_ARN_RE = re.compile(r"^the (?:amazon resource name \(arn\)|arn) of (?:the|a|an) ")
+
+
+def _documented_arn(member: dict, shape: dict) -> bool:
+    """Whether a member's documentation says it holds an ARN: "The Amazon Resource Name (ARN) of the compute
+    environment" (a Batch job queue's `computeEnvironmentOrder[].computeEnvironment`)."""
+    return bool(DOCUMENTED_ARN_RE.match(_lead(member.get("documentation") or shape.get("documentation"))))
+
+
 def _nested_arns(model: dict, name: str, shape: dict) -> list[str]:
-    """The members ending in `Arn` or `Arns` of a structure, or of a list's structures, holding a string or a list
-    of strings, as `Name.Field` or `Name[].Field`; and those of the structures of each value of a map, or of a
-    structure inside them, as `Name{}.Field` or `Name{}.Structure.Field` (a QuickSight data set's
-    `PhysicalTableMap{}.S3Source.DataSourceArn`)."""
+    """The members ending in `Arn` or `Arns`, or documented as holding an ARN (`_documented_arn`), of a structure, or of
+    a list's structures, holding a string or a list of strings, as `Name.Field` or `Name[].Field`; and those ending in
+    `Arn` or `Arns` of the structures of each value of a map, or of a structure inside them, as `Name{}.Field` or
+    `Name{}.Structure.Field` (a QuickSight data set's `PhysicalTableMap{}.S3Source.DataSourceArn`)."""
     if shape["type"] == "map":
         value = model["shapes"][shape["value"]["shape"]]
         if value["type"] != "structure":
@@ -1771,7 +1855,8 @@ def _nested_arns(model: dict, name: str, shape: dict) -> list[str]:
     prefix = name + ("[]." if shape["type"] == "list" else ".")
     return [prefix + field + _strings(model, model["shapes"][member["shape"]])
             for field, member in element.get("members", {}).items()
-            if re.search(r"arns?$", field, re.IGNORECASE) and _strings(model, model["shapes"][member["shape"]]) is not None]
+            if (re.search(r"arns?$", field, re.IGNORECASE) or _documented_arn(member, model["shapes"][member["shape"]]))
+            and _strings(model, model["shapes"][member["shape"]]) is not None]
 
 
 def account_members(models: dict[str, dict], operation: str) -> list[str]:
@@ -2370,11 +2455,12 @@ def compatible(member: str, variable: str) -> bool:
 def resources_for(operation: str, types: list[str], formats: dict[str, str], members: dict[str, str],
                   arn_members: set[str] | None = None, labels: dict[str, str] | None = None,
                   shapes: dict[str, str] | None = None, aliased: set[str] | None = None,
-                  foreign: set[str] | None = None) -> list[dict]:
+                  foreign: set[str] | None = None, routed: dict[str, str] | None = None) -> list[dict]:
     """The resources the rule finds the operation's request naming, as vendored entries. `labels` gives the path
     segment before each bare member a REST request carries as a path label, stemmed (`path_labels`), `shapes` the
-    botocore shape each member holds (`member_shapes`), and `foreign` the members holding another service's ARN
-    (`foreign_arn_members`), which name nothing of the namespace."""
+    botocore shape each member holds (`member_shapes`), `foreign` the members holding another service's ARN
+    (`foreign_arn_members`), which name nothing of the namespace, and `routed` the literal segment a REST route puts
+    before each path label (`route_segments`)."""
     members = {member: path for member, path in members.items() if member not in (foreign or set())}
     name = operation.split(":", 1)[1]
     created = stem(CREATING_RE.sub("", name)) if CREATING_RE.match(name) else None
@@ -2436,6 +2522,8 @@ def resources_for(operation: str, types: list[str], formats: dict[str, str], mem
             choice = _filling(variable, kind_stem, len(variables), eligible,
                               bare=bare, aliased=aliased, word_stem=word_stem,
                               shapes=shapes if not held else None)
+            if choice is None:
+                choice = _aligned_label(variable, formats[kind], eligible, routed)
             if choice is not None:
                 fill[variable] = choice
                 used[kind] = choice
@@ -4227,7 +4315,8 @@ def read_resources(operation: str, types: list[str], formats: dict[str, str], mo
                                                                           arn_members, labels,
                                                                           member_shapes(models, name),
                                                                           alias_members(models, name),
-                                                                          foreign_arn_members(models, name, formats)),
+                                                                          foreign_arn_members(models, name, formats),
+                                                                          route_segments(models, name)),
                                                             formats, types, members),
                                             types, formats, members, found_keys(models, formats),
                                             requested_members(models)),

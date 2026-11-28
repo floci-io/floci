@@ -107,7 +107,8 @@ OUTPUT = REPO_ROOT / "src/main/resources/aws/iam-tag-on-create.json"
 # The IAM namespaces whose operations this file reads: those Floci serves over the JSON and Query
 # protocols and Smithy RPC v2 CBOR, and the REST ones whose routes Floci authorizes by operation.
 NAMESPACES = (
-    "access-analyzer", "acm", "appconfig", "application-autoscaling", "aps", "athena", "autoscaling",
+    "access-analyzer", "acm", "appconfig", "application-autoscaling", "aps", "appsync", "athena", "autoscaling",
+    "backup",
     "bcm-data-exports", "bcm-pricing-calculator", "bedrock", "budgets", "ce", "cloudformation", "cloudhsm",
     "cloudtrail", "cloudwatch", "codedeploy", "codeguru-reviewer", "codepipeline", "cognito-identity", "cognito-idp",
     "comprehend", "config", "controltower", "cur",
@@ -127,9 +128,11 @@ _NO_ROUTES = "REST routes no rule maps yet"
 # Namespaces Floci serves whose operations list a tagging action but are not read here yet, each with
 # why. `TagOnCreateNamespacesIntegrationTest` fails for a namespace Floci serves that is in neither list.
 NOT_COVERED = {
-    "airflow": _NO_ROUTES, "app-integrations": _NO_ROUTES, "appsync": _NO_ROUTES,
-    "aws-marketplace": _NO_ROUTES, "backup": _NO_ROUTES,
-    "batch": _NO_ROUTES, "bedrock-agentcore": _NO_ROUTES,
+    "airflow": _NO_ROUTES, "app-integrations": _NO_ROUTES,
+    "aws-marketplace": _NO_ROUTES,
+    "batch": "CreateComputeEnvironment is checked as batch:TagResource or batch:SetCapacityTags, and nothing says "
+             "which of its tag members each is for",
+    "bedrock-agentcore": _NO_ROUTES,
     "cloudfront": "its creation tags are a Tags structure holding Items, which this file does not read yet",
     "connect": _NO_ROUTES,
     "detective": _NO_ROUTES, "dlm": _NO_ROUTES,

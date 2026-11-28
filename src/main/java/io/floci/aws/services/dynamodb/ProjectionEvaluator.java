@@ -105,15 +105,53 @@ final class ProjectionEvaluator {
         List<List<PathSegment>> paths = new ArrayList<>();
         for (List<Token> path : readPaths(expression)) {
             List<PathSegment> segments = resolvePath(path, exprAttrNames, true);
-            for (List<PathSegment> earlier : paths) {
-                if (covers(earlier, segments) || covers(segments, earlier)) {
-                    throw new AwsException("ValidationException",
-                            "Invalid ProjectionExpression: Two document paths overlap with each other; "
-                            + "must remove or rewrite one of these paths; path one: " + render(earlier)
-                            + ", path two: " + render(segments), 400);
-                }
-            }
+            requireNoOverlap("ProjectionExpression", paths, segments);
             paths.add(segments);
+        }
+    }
+
+    /**
+     * Rejects a path that equals, contains or sits inside an earlier one, for the target paths of
+     * an UpdateExpression in written order. Names are resolved per segment and never split. A path
+     * with an out-of-range list index is skipped, so the update reports the range error instead.
+     */
+    static void requireDisjointPaths(String expressionType, List<List<Token>> paths, JsonNode exprAttrNames) {
+        List<List<PathSegment>> resolved = new ArrayList<>();
+        for (List<Token> path : paths) {
+            List<PathSegment> segments = targetSegments(path, exprAttrNames);
+            if (segments == null) {
+                continue;
+            }
+            requireNoOverlap(expressionType, resolved, segments);
+            resolved.add(segments);
+        }
+    }
+
+    private static List<PathSegment> targetSegments(List<Token> path, JsonNode exprAttrNames) {
+        List<PathSegment> segments = new ArrayList<>();
+        for (Token token : path) {
+            if (token.type() == TokenType.NUMBER) {
+                String digits = token.value().replaceFirst("^0+(?=.)", "");
+                if (digits.length() > 10 || Long.parseLong(digits) > DynamoDbService.MAX_DYNAMODB_LIST_INDEX) {
+                    return null;
+                }
+                segments.add(PathSegment.index(Long.parseLong(digits)));
+            } else {
+                segments.add(PathSegment.name(resolveSegment(token.value(), exprAttrNames, false)));
+            }
+        }
+        return segments;
+    }
+
+    private static void requireNoOverlap(String expressionType, List<List<PathSegment>> earlierPaths,
+                                         List<PathSegment> segments) {
+        for (List<PathSegment> earlier : earlierPaths) {
+            if (covers(earlier, segments) || covers(segments, earlier)) {
+                throw new AwsException("ValidationException",
+                        "Invalid " + expressionType + ": Two document paths overlap with each other; "
+                        + "must remove or rewrite one of these paths; path one: " + render(earlier)
+                        + ", path two: " + render(segments), 400);
+            }
         }
     }
 

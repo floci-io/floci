@@ -181,6 +181,76 @@ class IamPassRoleEnforcementIntegrationTest {
     }
 
     @Test
+    void aBatchComputeEnvironmentNeedsPassRoleOnEachOfItsRolesForTheServiceItIsFor() {
+        // serviceRole goes to Batch, the role of the instance profile instanceRole names to EC2 and spotIamFleetRole to
+        // Spot Fleet, as the Batch API reference and user guide give them; each is needed.
+        String service = role("batch-service");
+        String instance = role("batch-instance");
+        String fleet = role("batch-fleet");
+        String profile = instanceProfile(instance.substring(instance.lastIndexOf('/') + 1));
+        User user = user("passrole-batch");
+        String name = "passrole-batch-" + suffix();
+        String body = """
+                {"computeEnvironmentName":"%s","type":"MANAGED","serviceRole":"%s","computeResources":{"type":"SPOT",
+                 "minvCpus":0,"maxvCpus":4,"instanceTypes":["optimal"],"subnets":["subnet-1"],"instanceRole":"%s",
+                 "spotIamFleetRole":"%s"}}""".formatted(name, service, profile, fleet);
+        String create = allow("batch:CreateComputeEnvironment", "*");
+        String serviceRole = passRole(service, "batch.amazonaws.com");
+        String instanceRole = passRole(instance, "ec2.amazonaws.com");
+        String fleetRole = passRole(fleet, "spotfleet.amazonaws.com");
+
+        user.policy(create + "," + instanceRole + "," + fleetRole);
+        denied(user.rest("batch").body(body).post("/v1/createcomputeenvironment").then());
+        user.policy(create + "," + serviceRole + "," + fleetRole);
+        denied(user.rest("batch").body(body).post("/v1/createcomputeenvironment").then());
+        user.policy(create + "," + serviceRole + "," + instanceRole);
+        denied(user.rest("batch").body(body).post("/v1/createcomputeenvironment").then());
+        // A role passed to another of the services the Service Reference names does not cover it.
+        user.policy(create + "," + passRole(service, "ecs.amazonaws.com") + "," + instanceRole + "," + fleetRole);
+        denied(user.rest("batch").body(body).post("/v1/createcomputeenvironment").then());
+
+        user.policy(create + "," + serviceRole + "," + instanceRole + "," + fleetRole);
+        user.rest("batch").body(body).post("/v1/createcomputeenvironment").then().statusCode(200);
+        cleanup.register(() -> admin("batch").contentType("application/json")
+                .body("{\"computeEnvironment\":\"" + name + "\"}").post("/v1/deletecomputeenvironment"));
+
+        // "If a role with the name bar has a path of /foo/, specify /foo/bar as the role name": that is the role IAM
+        // holds under the name and path.
+        String pathed = role("/team/", "batch-pathed");
+        String prefixed = pathed.substring(pathed.indexOf(":role") + ":role".length());
+        String unmanaged = "{\"computeEnvironmentName\":\"passrole-batch-pathed-" + suffix() + "\",\"type\":"
+                + "\"UNMANAGED\",\"serviceRole\":\"" + prefixed + "\"}";
+        user.policy(create + "," + passRole(service, "batch.amazonaws.com"));
+        denied(user.rest("batch").body(unmanaged).post("/v1/createcomputeenvironment").then());
+        user.policy(create + "," + passRole(pathed, "batch.amazonaws.com"));
+        String created = user.rest("batch").body(unmanaged).post("/v1/createcomputeenvironment").then().statusCode(200)
+                .extract().path("computeEnvironmentName");
+        cleanup.register(() -> admin("batch").contentType("application/json")
+                .body("{\"computeEnvironment\":\"" + created + "\"}").post("/v1/deletecomputeenvironment"));
+    }
+
+    @Test
+    void aBackupJobNeedsPassRoleOnItsRoleForBackup() {
+        // The Service Reference passes StartBackupJob's role to Backup alone.
+        String role = role("backup-service");
+        User user = user("passrole-backup");
+        String vault = "passrole-vault-" + suffix();
+        admin("backup").contentType("application/json").body("{}").put("/backup-vaults/" + vault).then()
+                .statusCode(200);
+        cleanup.register(() -> admin("backup").delete("/backup-vaults/" + vault));
+        String job = "{\"BackupVaultName\":\"" + vault + "\",\"ResourceArn\":\"arn:aws:dynamodb:us-east-1:" + ACCOUNT
+                + ":table/passrole-backup\",\"IamRoleArn\":\"" + role + "\"}";
+        String start = allow("backup:StartBackupJob", "*");
+
+        user.policy(start);
+        denied(user.rest("backup").body(job).put("/backup-jobs").then());
+        user.policy(start + "," + passRole(role, "ec2.amazonaws.com"));
+        denied(user.rest("backup").body(job).put("/backup-jobs").then());
+        user.policy(start + "," + passRole(role, "backup.amazonaws.com"));
+        user.rest("backup").body(job).put("/backup-jobs").then().statusCode(200);
+    }
+
+    @Test
     void apiGatewayNeedsPassRoleOnTheRolesAnIntegrationAnUpdateOrAnImportNames() {
         // API Gateway is authorized by HTTP method, and its roles are checked for the operation its route resolves:
         // PutIntegration's credentials, the role an UpdateIntegration's patch operation sets, and an imported
@@ -1707,6 +1777,38 @@ class IamPassRoleEnforcementIntegrationTest {
         return """
                 {"ScheduleExpression":"rate(1 hour)","FlexibleTimeWindow":{"Mode":"OFF"},
                  "Target":{"Arn":"%s","RoleArn":"%s"}}""".formatted(QUEUE_ARN, role);
+    }
+
+    @Test
+    void anAppSyncDataSourceOrApiNeedsPassRoleOnTheRoleItGivesAppSync() {
+        // The Service Reference passes each role an AppSync request names to AppSync, which assumes it: a data source's
+        // service role and a GraphQL API's CloudWatch Logs role.
+        String role = role("appsync-service");
+        User user = user("passrole-appsync");
+        String api = admin("appsync").contentType("application/json")
+                .body("{\"name\":\"passrole-api-" + suffix() + "\",\"authenticationType\":\"API_KEY\"}")
+                .post("/v1/apis").then().statusCode(200).extract().path("graphqlApi.apiId");
+        cleanup.register(() -> admin("appsync").delete("/v1/apis/" + api));
+        String dataSource = "{\"name\":\"passrole_source\",\"type\":\"AMAZON_DYNAMODB\",\"serviceRoleArn\":\""
+                + role + "\",\"dynamodbConfig\":{\"tableName\":\"t\",\"awsRegion\":\"us-east-1\"}}";
+        String create = allow("appsync:CreateDataSource", "*");
+
+        user.policy(create);
+        denied(user.rest("appsync").body(dataSource).post("/v1/apis/" + api + "/datasources").then());
+        user.policy(create + "," + passRole(role, "lambda.amazonaws.com"));
+        denied(user.rest("appsync").body(dataSource).post("/v1/apis/" + api + "/datasources").then());
+        user.policy(create + "," + passRole(role, "appsync.amazonaws.com"));
+        user.rest("appsync").body(dataSource).post("/v1/apis/" + api + "/datasources").then().statusCode(200);
+
+        String logged = "{\"name\":\"passrole-api-" + suffix() + "\",\"authenticationType\":\"API_KEY\","
+                + "\"logConfig\":{\"fieldLogLevel\":\"ERROR\",\"cloudWatchLogsRoleArn\":\"" + role + "\"}}";
+        String createApi = allow("appsync:CreateGraphqlApi", "*");
+        user.policy(createApi);
+        denied(user.rest("appsync").body(logged).post("/v1/apis").then());
+        user.policy(createApi + "," + passRole(role, "appsync.amazonaws.com"));
+        String made = user.rest("appsync").body(logged).post("/v1/apis").then().statusCode(200)
+                .extract().path("graphqlApi.apiId");
+        cleanup.register(() -> admin("appsync").delete("/v1/apis/" + made));
     }
 
     private static void denied(ValidatableResponse response) {

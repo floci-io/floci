@@ -7,8 +7,11 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.services.eks.EksAutoModeNodes.Launch;
 import io.floci.aws.services.eks.EksAutoModeNodes.PendingPod;
+import org.jboss.logging.Logger;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.Map;
 import java.util.Objects;
 
@@ -29,8 +32,14 @@ final class EksAutoModeNodeClaims {
     static final String DEFAULT_EXPIRE_AFTER = "336h";
     /** What Auto Mode puts in {@code terminationGracePeriod} when the pool doesn't say: 24 hours. */
     static final String DEFAULT_TERMINATION_GRACE_PERIOD = "24h0m0s";
+    /**
+     * The longest an Auto Mode node lives, as AWS documents it: 21 days, whatever the pool's {@code expireAfter}, which
+     * can only shorten it.
+     */
+    static final Duration MAX_NODE_LIFETIME = Duration.ofDays(21);
     static final String MANAGED_BY = "app.kubernetes.io/managed-by";
     static final String MANAGED_BY_VALUE = "eks";
+    private static final Logger LOG = Logger.getLogger(EksAutoModeNodeClaims.class);
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final String SUFFIX_ALPHABET = "bcdfghjklmnpqrstvwxz2456789";
 
@@ -180,6 +189,41 @@ final class EksAutoModeNodeClaims {
             return false;
         }
         return nodeReady(node).equals(EksAutoModeNodes.conditionStatus(claim, "Ready"));
+    }
+
+    /**
+     * Whether a NodeClaim has lived its {@code expireAfter}, counted from its creation, as Karpenter expires a claim
+     * (deleting it, whatever the pool's disruption budgets), or Auto Mode's {@link #MAX_NODE_LIFETIME}, which an
+     * {@code expireAfter} can only shorten: one that is {@code Never}, longer, missing or unreadable expires then. One
+     * whose creation can't be read doesn't expire.
+     */
+    static boolean expired(JsonNode claim, Instant now) {
+        String after = claim.path("spec").path("expireAfter").asText("");
+        String created = claim.path("metadata").path("creationTimestamp").asText("");
+        if (created.isEmpty()) {
+            return false;
+        }
+        try {
+            return !Instant.parse(created).plus(lifetime(claim, after)).isAfter(now);
+        } catch (RuntimeException unreadable) {
+            LOG.warnv("EKS Auto Mode NodeClaim {0} has a creationTimestamp ({1}) that can''t be read; it doesn''t "
+                    + "expire: {2}", claim.path("metadata").path("name").asText(), created, unreadable.getMessage());
+            return false;
+        }
+    }
+
+    /** How long a claim lives: its {@code expireAfter}, held to {@link #MAX_NODE_LIFETIME}. */
+    private static Duration lifetime(JsonNode claim, String after) {
+        Duration life = null;
+        if (!after.isEmpty()) {
+            try {
+                life = EksAutoModeNodes.duration(after);
+            } catch (IllegalArgumentException unreadable) {
+                LOG.warnv("EKS Auto Mode NodeClaim {0} has an expireAfter ({1}) that can''t be read; it expires after "
+                        + "Auto Mode''s maximum node lifetime", claim.path("metadata").path("name").asText(), after);
+            }
+        }
+        return life == null || life.compareTo(MAX_NODE_LIFETIME) > 0 ? MAX_NODE_LIFETIME : life;
     }
 
     /** Whether Auto Mode manages a NodeClaim, as its {@code app.kubernetes.io/managed-by: eks} label says. */

@@ -79,6 +79,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import fetch_apigateway_roles
+import fetch_backup_roles
+import fetch_batch_roles
 import fetch_eks_roles
 import fetch_emr_roles
 from regen_iam_authorized_actions import fetch_references
@@ -94,7 +96,8 @@ SERVICE_SUFFIX = ".amazonaws.com"
 # The IAM namespaces whose operations this file reads: those Floci serves over the JSON and Query
 # protocols and Smithy RPC v2 CBOR, and the REST ones whose routes Floci authorizes by operation.
 NAMESPACES = (
-    "apigateway", "application-autoscaling", "aps", "athena", "autoscaling", "budgets", "cloudformation", "cloudtrail",
+    "apigateway", "application-autoscaling", "aps", "appsync", "athena", "autoscaling", "backup", "batch",
+    "budgets", "cloudformation", "cloudtrail",
     "cloudwatch", "codebuild", "codedeploy", "codepipeline", "cognito-identity", "cognito-idp",
     "comprehend", "config", "datasync", "dms", "dsql", "ec2", "ecr", "ecs", "eks",
     "elasticfilesystem", "elasticloadbalancing", "elasticmapreduce",
@@ -112,10 +115,7 @@ NOT_COVERED = {
     "airflow": "REST routes no rule maps yet",
     "appconfig": "CreateExtension and UpdateExtension pass a role in Actions{}[].RoleArn, a map of lists, which this file "
                  "does not read yet",
-    "appsync": "REST routes no rule maps yet",
     "aws-marketplace": "REST routes no rule maps yet",
-    "backup": "REST routes no rule maps yet",
-    "batch": "REST routes no rule maps yet",
     "bedrock": "REST routes no rule maps yet",
     "bedrock-agentcore": "REST routes no rule maps yet",
     "cloudfront": "REST routes no rule maps yet",
@@ -163,10 +163,8 @@ BY_HAND = {
                                           "service-linked and lifecycle hook roles",
     "autoscaling:CreateLaunchConfiguration": "the roles of the instance profile it names or takes from an "
                                              "instance",
-    "autoscaling:PutLifecycleHook": "the hook's role",
     "autoscaling:UpdateAutoScalingGroup": "the roles of each launch template's instance profile, and the "
                                           "service-linked and lifecycle hook roles",
-    "application-autoscaling:RegisterScalableTarget": "the scalable target's role",
     "cloudformation:ContinueUpdateRollback": "the stack's service role",
     "cloudformation:CreateChangeSet": "the stack's service role",
     "cloudformation:CreateStack": "the stack's service role",
@@ -196,18 +194,10 @@ BY_HAND = {
     "eks:CreateAccessEntry": "the principal, for the node types alone",
     "eks:CreatePodIdentityAssociation": "the association's role, not its target role",
     "eks:UpdatePodIdentityAssociation": "the association's role, not its target role",
-    "events:PutRule": "the rule's role",
     "events:PutTargets": "each target's role",
     "iam:AddRoleToInstanceProfile": "the role it adds, on the ARN IAM holds it under",
-    "lambda:CreateFunction": "the execution role",
-    "lambda:CreateMicrovmImage": "the build role",
-    "lambda:CreateNetworkConnector": "the operator role",
     "lambda:CreateWebFunction": "the execution role",
     "lambda:CreateWebFunctionRevision": "the execution role",
-    "lambda:RunMicrovm": "the execution role",
-    "lambda:UpdateFunctionConfiguration": "the execution role",
-    "lambda:UpdateMicrovmImage": "the build role",
-    "lambda:UpdateNetworkConnector": "the operator role",
     "pipes:CreatePipe": "the pipe's role",
     "pipes:UpdatePipe": "the pipe's role",
     "rds:AddRoleToDBCluster": "the role it adds",
@@ -236,8 +226,6 @@ BY_HAND = {
     "redshift-serverless:UpdateScheduledAction": "the scheduled action's role",
     "scheduler:CreateSchedule": "the target's role",
     "scheduler:UpdateSchedule": "the target's role",
-    "states:CreateStateMachine": "the state machine's role",
-    "states:UpdateStateMachine": "the state machine's role",
 }
 
 BY_HAND.update({
@@ -266,9 +254,11 @@ NOT_IN_BOTOCORE = "the pinned botocore does not have the operation yet, so its r
 # member in, and entry_for reads it.
 MEMBER_NOT_IN_BOTOCORE = "the pinned botocore does not have the member naming the role yet, so it cannot be read"
 RUNBOOK_PARAMETER = "the role is a parameter of the runbook it runs, not a member of the request"
+QUEUED_REQUEST = "the role is a member of the request of the service the job queues, which the request holds as a string"
 
 # Operations whose request names no role this file can read.
 NOT_READ = {
+    "batch:SubmitServiceJob": QUEUED_REQUEST,
     "config:PutConformancePack": NO_ROLE_MEMBER,
     "config:PutOrganizationConformancePack": NO_ROLE_MEMBER,
     "config:PutRemediationConfigurations": RUNBOOK_PARAMETER,
@@ -432,16 +422,31 @@ MEMBER_SERVICES = {
 # property is /name"), that an import's body is an OpenAPI definition, and its developer guide which of that
 # definition's extensions name a role and where each sits ("an extended property of the OpenAPI Operation object");
 # tools/aws/fetch_apigateway_roles.py vendors those pages and `vendored_role_names`, `patch_role_members` and
-# `document_members` read them. Each file is written by its own script from the pages, unchanged, and nothing about an
-# operation is stated here.
+# `document_members` read them. And granted for Batch: its API reference describes CreateComputeEnvironment's and
+# UpdateComputeEnvironment's serviceRole as the role "that allows AWS Batch to make calls to other AWS services on your
+# behalf", a compute resource's instanceRole as "the Amazon ECS instance profile applied to Amazon EC2 instances" and its
+# spotIamFleetRole as "the Amazon EC2 Spot Fleet IAM role", each linking the user guide's page of the role, whose trust
+# policies, or the service-linked role's "trusts the following services", name "batch.amazonaws.com",
+# "ec2.amazonaws.com" and "spotfleet.amazonaws.com", and a managed instances provider's infrastructureRoleArn as needing
+# "the iam:PassRole permission for this role with the condition iam:PassedToService: ecs.amazonaws.com";
+# tools/aws/fetch_batch_roles.py vendors those pages and `vendored_service` reads them. And granted for Backup: its
+# developer guide's malware protection page names the two roles StartScanJob takes, the scanner role, which "trusts
+# malware-protection.guardduty.amazonaws.com", and the backup role, "the same role found in ... the BackupSelection
+# API", linking CreateBackupSelection, whose role the reference passes to backup alone;
+# tools/aws/fetch_backup_roles.py vendors that page and `vendored_service` reads it. Each file is written by its own
+# script from the pages, unchanged, and nothing about an operation is stated here.
 ROLE_SOURCES: dict[str, Path] = {
     "apigateway": REPO_ROOT / "tools/aws/sources/apigateway-roles.json",
+    "backup": REPO_ROOT / "tools/aws/sources/backup-roles.json",
+    "batch": REPO_ROOT / "tools/aws/sources/batch-roles.json",
     "eks": REPO_ROOT / "tools/aws/sources/eks-roles.json",
     "elasticmapreduce": REPO_ROOT / "tools/aws/sources/emr-roles.json",
 }
 # The script that writes each namespace's role source, whose pages `verify_role_sources` reads it against.
 ROLE_FETCHERS = {
     "apigateway": fetch_apigateway_roles,
+    "backup": fetch_backup_roles,
+    "batch": fetch_batch_roles,
     "eks": fetch_eks_roles,
     "elasticmapreduce": fetch_emr_roles,
 }
@@ -739,15 +744,24 @@ def vendored_role(operation: str, path: str, models: dict[str, dict]) -> dict | 
     return None
 
 
-def vendored_service(operation: str, path: str, passed_to: list[str], models: dict[str, dict]) -> str | None:
+def vendored_service(operation: str, path: str, passed_to: list[str], models: dict[str, dict],
+                     passed: dict[str, list[str]] | None = None) -> str | None:
     """The one of `passed_to` the role at `path` is for, by the namespace's vendored role source (`ROLE_SOURCES`):
     the service its documentation passes the role its member names to, or else the service a trust policy of that
-    role is for. None for a member the source does not give."""
+    role is for, or else, where the source says the role is the one another operation of the namespace takes
+    (`sameRoleAs`), the one service the reference passes that operation's roles to (`passed`, by operation). None for a
+    member the source does not give."""
     entry = vendored_role(operation, path, models)
     if entry is None:
         return None
-    services = [service.removesuffix(SERVICE_SUFFIX)
-                for service in entry.get("passedToService", entry.get("trustedBy", []))]
+    named = entry.get("passedToService", entry.get("trustedBy"))
+    same = f"{namespace_of(operation)}:{entry['sameRoleAs']['operation']}" \
+        if named is None and "operation" in entry.get("sameRoleAs", {}) else None
+    if same is not None and len((passed or {}).get(same, [])) != 1:
+        raise ValueError(f"{operation}: the role at {path} is {same}'s by {entry.get('rolePage')}, which the reference "
+                         f"passes to {(passed or {}).get(same)}, not one service")
+    services = (passed or {})[same] if same is not None else [service.removesuffix(SERVICE_SUFFIX)
+                                                              for service in named or []]
     chosen = [service for service in services if service in passed_to]
     if len(chosen) != 1:
         raise ValueError(f"{operation}: the role at {path} is for {services} by {entry.get('rolePage')}, which "
@@ -806,8 +820,10 @@ def _overrides_for(table: dict, operation: str) -> dict:
     return merged
 
 
-def entry_for(operation: str, passed_to: list[str], models: dict[str, dict]) -> dict:
-    """What the file says for one operation, from its services and the models of its namespace."""
+def entry_for(operation: str, passed_to: list[str], models: dict[str, dict],
+              passed: dict[str, list[str]] | None = None) -> dict:
+    """What the file says for one operation, from its services, the models of its namespace and the services the
+    reference passes each operation's roles to (`passed`)."""
     if operation in BY_HAND:
         return {"passedTo": passed_to, "byHand": BY_HAND[operation]}
     name = operation.split(":", 1)[1]
@@ -849,7 +865,7 @@ def entry_for(operation: str, passed_to: list[str], models: dict[str, dict]) -> 
         elif len(passed_to) == 1:
             role["passedTo"] = passed_to[0]
         elif passed_to:
-            vendored = vendored_service(operation, path, passed_to, models)
+            vendored = vendored_service(operation, path, passed_to, models, passed)
             if vendored is None:
                 raise ValueError(f"{operation}: the role at {path} can go to any of {passed_to}; "
                                  f"say which in MEMBER_SERVICES or a vendored role source (ROLE_SOURCES)")
@@ -876,10 +892,11 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
         namespaces[namespace] = clients
     operations = {}
     unread = []
+    passed = {operation: value["passedTo"] for operation, value in covered.items()}
     for operation, value in covered.items():
         models = load_models(data, set(namespaces[namespace_of(operation)]))
         try:
-            operations[operation] = entry_for(operation, value["passedTo"], models)
+            operations[operation] = entry_for(operation, value["passedTo"], models, passed)
         except ValueError as e:
             unread.append(str(e))
     unread += _unmatched_corrections(covered, namespaces, data)
@@ -1039,10 +1056,11 @@ def validate(document: dict) -> list[str]:
 def derive(document: dict, data: Path) -> list[str]:
     """Where the members the file gives differ from what botocore gives for the models it names."""
     problems: list[str] = []
+    passed = {operation: entry["passedTo"] for operation, entry in document["operations"].items()}
     for operation, entry in document["operations"].items():
         models = load_models(data, set(document["namespaces"][namespace_of(operation)]))
         try:
-            expected = entry_for(operation, entry["passedTo"], models)
+            expected = entry_for(operation, entry["passedTo"], models, passed)
         except ValueError as e:
             problems.append(str(e))
             continue
