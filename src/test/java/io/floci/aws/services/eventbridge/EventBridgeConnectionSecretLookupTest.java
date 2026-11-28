@@ -56,6 +56,6 @@ class EventBridgeConnectionSecretLookupTest {
         return new EventBridgeService(new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), connections,
                 new InMemoryStorage<>(), new RegionResolver(REGION, ACCOUNT), new ObjectMapper(), null, null, null, null,
-                null);
+                null, null);
     }
 }
