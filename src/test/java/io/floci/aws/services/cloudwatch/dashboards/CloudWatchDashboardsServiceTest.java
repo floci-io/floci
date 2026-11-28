@@ -258,6 +258,52 @@ class CloudWatchDashboardsServiceTest {
         assertTrue(store.getForAccount("111111111111", "eu-west-1::ops").isEmpty());
     }
 
+    /**
+     * A dashboard saved before stores kept accounts apart sits under a bare {@code region::name} key of the default
+     * account. Folding it must remove that exact key, or a later delete of the dashboard is undone by the next load.
+     */
+    @Test
+    void aDeletedDashboardFoldedFromABareLegacyKeyStaysDeletedAfterReload() {
+        InMemoryStorage<String, Dashboard> raw = new InMemoryStorage<>();
+        raw.put("us-east-1::ops", legacyDashboard("ops", "us-east-1", BODY, 100));
+        AccountAwareStorageBackend<Dashboard> store = new AccountAwareStorageBackend<>(raw, null, "000000000000");
+        CloudWatchDashboardsService first = new CloudWatchDashboardsService(store,
+                new RegionResolver(REGION, "000000000000"));
+
+        assertEquals(Set.of("000000000000/ops"), raw.keys());
+        first.deleteDashboards(List.of("ops"), REGION);
+        new CloudWatchDashboardsService(store, new RegionResolver(REGION, "000000000000"));
+
+        assertEquals(Set.of(), raw.keys());
+    }
+
+    /** As recorded against AWS: a name outside alphanumerics, dash and underscore is refused. */
+    @Test
+    void aNameWithACharacterOutsideTheAllowedSetIsRefused() {
+        for (String name : List.of("prod::copy", "with space", "dot.ted")) {
+            AwsException refused = assertThrows(AwsException.class, () -> service.putDashboard(name, BODY, REGION));
+            assertEquals("InvalidParameterValue", refused.getErrorCode());
+            assertEquals("The value for field DashboardName contains invalid characters. It can only contain "
+                    + "alphanumerics, dash (-) and underscore (_).\n", refused.getMessage());
+        }
+        assertTrue(service.listDashboards(null, REGION).isEmpty());
+    }
+
+    /**
+     * Only a key whose part before the separator is a Region was stored per Region. A name an older Floci accepted
+     * with the separator in it, once folded, is a name and stays where it is on the next load.
+     */
+    @Test
+    void aFoldedNameHoldingTheSeparatorIsNotFoldedAgain() {
+        InMemoryStorage<String, Dashboard> store = new InMemoryStorage<>();
+        store.put("prod::copy", new Dashboard("prod::copy",
+                "arn:aws:cloudwatch::000000000000:dashboard/prod::copy", BODY));
+
+        new CloudWatchDashboardsService(store, new RegionResolver(REGION, "000000000000"));
+
+        assertEquals(Set.of("prod::copy"), store.keys());
+    }
+
     private static Dashboard legacyDashboard(String name, String region, String body, long lastModified) {
         Dashboard dashboard = new Dashboard(name,
                 "arn:aws:cloudwatch:" + region + ":000000000000:dashboard/" + name, body);

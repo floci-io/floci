@@ -32,6 +32,7 @@ import java.util.TreeMap;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.regex.Pattern;
 
 /**
  * CloudWatch dashboards. Dashboards are pure metadata: the DashboardBody is an opaque JSON
@@ -54,6 +55,8 @@ public class CloudWatchDashboardsService {
 
     /** Separates the Region from the name in the keys dashboards were stored under before. */
     private static final String LEGACY_SEPARATOR = "::";
+    // PutDashboard's DashboardName documentation: valid characters are A-Z, a-z, 0-9, "-", and "_".
+    private static final Pattern DASHBOARD_NAME = Pattern.compile("[A-Za-z0-9_-]+");
 
     /**
      * Orders the legacy copies of one name so the last is the one kept: the most recently
@@ -89,8 +92,9 @@ public class CloudWatchDashboardsService {
 
     /**
      * Moves dashboards stored under the old {@code region::name} keys onto their name, in every
-     * account that holds one. Dashboard names allow only letters, digits, dashes and underscores,
-     * so a key holding the separator is always a legacy one. When one account stored the same
+     * account that holds one: a key whose part before the separator is a published Region, which
+     * no dashboard name can be since names allow only letters, digits, dashes and underscores. A
+     * folded source is deleted where it was stored. When one account stored the same
      * name in several Regions, only one dashboard can survive: the most recently modified copy is
      * kept, a tie going to the Region that sorts first, and the other copies are dropped.
      */
@@ -104,7 +108,7 @@ public class CloudWatchDashboardsService {
             legacyByAccount.forEach((accountId, legacy) -> foldLegacyEntries(legacy,
                     key -> accounts.getForAccount(accountId, key),
                     (key, dashboard) -> accounts.putForAccount(accountId, key, dashboard),
-                    key -> accounts.deleteForAccount(accountId, key)));
+                    key -> deleteLegacySource(accounts, accountId, key)));
             return;
         }
         Map<String, Dashboard> legacy = new LinkedHashMap<>();
@@ -138,8 +142,25 @@ public class CloudWatchDashboardsService {
                 legacy.size(), winners.size());
     }
 
+    /**
+     * Deletes a folded legacy key where it was stored: under the account's prefix, or, for the default account, also
+     * under the bare key a dashboard saved before stores kept accounts apart sits under.
+     */
+    private static void deleteLegacySource(AccountAwareStorageBackend<Dashboard> accounts, String accountId,
+                                           String key) {
+        accounts.deleteForAccount(accountId, key);
+        if (accountId.equals(accounts.defaultAccountId())) {
+            accounts.deleteRaw(key);
+        }
+    }
+
+    /**
+     * A key of the old {@code region::name} form: a published Region before the separator. A name an older Floci
+     * accepted with the separator in it is not one, so a folded name is not folded again.
+     */
     private static boolean isLegacyKey(String key) {
-        return key.contains(LEGACY_SEPARATOR);
+        int separator = key.indexOf(LEGACY_SEPARATOR);
+        return separator > 0 && AwsRegions.isRegionId(key.substring(0, separator));
     }
 
     /** Creates the dashboard, or replaces it wholesale when the name is already taken. */
@@ -158,6 +179,10 @@ public class CloudWatchDashboardsService {
                                   Map<String, String> tags, String region) {
         if (dashboardName == null || dashboardName.isBlank()) {
             throw new AwsException("InvalidParameterValue", "DashboardName is required.", 400);
+        }
+        if (!DASHBOARD_NAME.matcher(dashboardName).matches()) {
+            throw new AwsException("InvalidParameterValue", "The value for field DashboardName contains invalid "
+                    + "characters. It can only contain alphanumerics, dash (-) and underscore (_).\n", 400);
         }
         if (dashboardBody == null) {
             throw new AwsException("InvalidParameterValue", "DashboardBody is required.", 400);
