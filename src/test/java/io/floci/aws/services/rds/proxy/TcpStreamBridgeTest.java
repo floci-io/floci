@@ -20,7 +20,7 @@ class TcpStreamBridgeTest {
     @Test
     void relaysBytesInBothDirections() throws Exception {
         try (ServerSocket listener = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
-             Socket client = new Socket("127.0.0.1", listener.getLocalPort());
+             Socket client = new Socket(listener.getInetAddress(), listener.getLocalPort());
              Socket backend = listener.accept()) {
             Thread relay = Thread.ofVirtual().start(() -> TcpStreamBridge.relay(client, backend));
             OutputStream clientOutput = client.getOutputStream();

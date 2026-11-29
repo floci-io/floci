@@ -321,8 +321,8 @@ class RedshiftCopyTransactionTest {
 
     private static void withBridgeSockets(BridgeSocketTest test) throws Exception {
         try (ServerSocket clients = new ServerSocket(0, 50, InetAddress.getLoopbackAddress()); ServerSocket backends = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
-                Socket client = new Socket("127.0.0.1", clients.getLocalPort()); Socket bridgeClient = clients.accept();
-                Socket bridgeBackend = new Socket("127.0.0.1", backends.getLocalPort()); Socket backend = backends.accept()) {
+                Socket client = new Socket(clients.getInetAddress(), clients.getLocalPort()); Socket bridgeClient = clients.accept();
+                Socket bridgeBackend = new Socket(backends.getInetAddress(), backends.getLocalPort()); Socket backend = backends.accept()) {
             client.setSoTimeout(5000);
             backend.setSoTimeout(5000);
             test.run(client, bridgeClient, bridgeBackend, backend);

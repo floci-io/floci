@@ -51,7 +51,9 @@ class ParallelLocksInventoryTest {
             "@ResourceLock\\(\\s*(?:value\\s*=\\s*)?ParallelLocks\\.PORTS\\b");
     private static final Pattern SHARED_PORTS_LOCK = Pattern.compile(
             "@ResourceLock\\(\\s*value\\s*=\\s*ParallelLocks\\.PORTS\\s*,\\s*mode\\s*=\\s*ResourceAccessMode\\.READ\\b");
-    private static final Pattern WILDCARD_LISTENER = Pattern.compile("new ServerSocket\\(\\s*0\\s*\\)");
+    /** A port-0 listener with no address: a ServerSocket, a JDK HttpServer's address, or a Vert.x server. */
+    private static final Pattern WILDCARD_LISTENER = Pattern.compile(
+            "new ServerSocket\\(\\s*0\\s*\\)|new InetSocketAddress\\(\\s*0\\s*\\)|\\.listen\\(\\s*0\\s*\\)");
     private static final Pattern BUILDS_THE_CONFIG_MAPPING = Pattern.compile("withMapping\\(\\s*EmulatorConfig\\.class");
     private static final Pattern CONFIG_MAPPING_LOCK = Pattern.compile(
             "@ResourceLock\\(\\s*(?:value\\s*=\\s*)?ParallelLocks\\.CONFIG_MAPPING\\b");
@@ -112,7 +114,7 @@ class ParallelLocksInventoryTest {
             }
         });
         assertTrue(wildcard.isEmpty(), "Plain test classes on the shared ports lock with a listener on the wildcard "
-                + "address: " + wildcard + ". Bind it with new ServerSocket(0, 50, InetAddress.getLoopbackAddress()).");
+                + "address: " + wildcard + ". Bind it to InetAddress.getLoopbackAddress().");
     }
 
     @Test

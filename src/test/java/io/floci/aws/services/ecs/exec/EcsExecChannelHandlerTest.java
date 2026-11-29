@@ -20,6 +20,7 @@ import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.io.InputStream;
+import java.net.InetAddress;
 import java.net.URI;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -88,7 +89,7 @@ class EcsExecChannelHandlerTest {
         Router router = Router.router(vertx);
         EcsExecChannelHandler handler = new EcsExecChannelHandler(sessions, lifecycleManager, new ObjectMapper(), vertx);
         new DataChannelRouter(List.of(handler)).init(router);
-        HttpServer server = vertx.createHttpServer().requestHandler(router).listen(0)
+        HttpServer server = vertx.createHttpServer().requestHandler(router).listen(0, InetAddress.getLoopbackAddress().getHostAddress())
                 .toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS);
 
         PluginClient client = new PluginClient(vertx, session, URI.create("http://localhost:" + server.actualPort()

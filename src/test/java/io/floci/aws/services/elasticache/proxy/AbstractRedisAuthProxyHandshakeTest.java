@@ -299,8 +299,8 @@ class AbstractRedisAuthProxyHandshakeTest {
                                         String username, String password,
                                         int handshakeTimeoutMillis) throws IOException {
         int proxyPort = 0;
-        TestProxy proxy = new TestProxy("127.0.0.1", backendServer.getLocalPort(), proxyPort,
-                authRequired, username, password, handshakeTimeoutMillis);
+        TestProxy proxy = new TestProxy(backendServer.getInetAddress().getHostAddress(), backendServer.getLocalPort(),
+                proxyPort, authRequired, username, password, handshakeTimeoutMillis);
         proxy.start(proxyPort);
         return proxy;
     }
