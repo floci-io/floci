@@ -162,6 +162,11 @@ public final class TestTime {
         return new TimelineScheduler();
     }
 
+    /** Deadline callbacks must fail the advancing test, unlike ordinary scheduled work. */
+    ScheduledExecutorService newDeadlineScheduler() {
+        return new TimelineScheduler(true);
+    }
+
     /**
      * Parks the calling thread until the timeline has moved {@code duration} on, the way
      * {@code Thread.sleep} would on a real clock. Returns at once for a zero or negative duration.
@@ -704,6 +709,16 @@ public final class TestTime {
             } catch (Throwable failure) {
                 // What a real scheduler does: the failure goes to the future and a periodic task stops.
                 result.completeExceptionally(failure);
+                if (owner.propagateFailures) {
+                    owner.finished(this);
+                    if (failure instanceof Error error) {
+                        throw error;
+                    }
+                    if (failure instanceof RuntimeException exception) {
+                        throw exception;
+                    }
+                    throw new AssertionError("deadline callback failed", failure);
+                }
             }
             lock.lock();
             try {
@@ -777,6 +792,15 @@ public final class TestTime {
         /** Tasks queued or running; guarded by {@link TestTime#lock}. */
         private final Set<Task<?>> tasks = new HashSet<>();
         private volatile boolean shutdown;
+        private final boolean propagateFailures;
+
+        TimelineScheduler() {
+            this(false);
+        }
+
+        TimelineScheduler(boolean propagateFailures) {
+            this.propagateFailures = propagateFailures;
+        }
 
         @Override
         public ScheduledFuture<?> schedule(Runnable command, long delay, TimeUnit unit) {

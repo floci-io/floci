@@ -7,7 +7,9 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -22,6 +24,81 @@ class TimelineDeadlineWaitsTest {
 
     private final TestTime time = TestTime.create();
     private final TimelineDeadlineWaits waits = new TimelineDeadlineWaits(time);
+
+    @Test
+    void advanceFailsWhenAWaiterIgnoresItsTimeoutInterrupt() throws Exception {
+        CountDownLatch release = new CountDownLatch(1);
+        CompletableFuture<Void> finished = new CompletableFuture<>();
+        Thread waiter = Thread.ofPlatform().daemon().name("ignores-timeout").start(() -> {
+            try {
+                waits.bounded(Duration.ofSeconds(1).toNanos(), () -> {
+                    boolean released = false;
+                    while (!released) {
+                        try {
+                            release.await();
+                            released = true;
+                        } catch (InterruptedException ignored) {
+                            // Deliberately ignore expiry to exercise failure propagation to advance.
+                        }
+                    }
+                    return null;
+                });
+                finished.complete(null);
+            } catch (Exception failure) {
+                finished.completeExceptionally(failure);
+            }
+        });
+        try {
+            waits.awaitWaiting(1);
+            assertExpiryFailureStopsAdvance("ignores-timeout");
+        } finally {
+            release.countDown();
+            waiter.join(5000);
+            assertFalse(waiter.isAlive());
+            finished.get(5, TimeUnit.SECONDS);
+        }
+        assertEquals(0, waits.waiting());
+    }
+
+    @Test
+    void advanceFailsWhenATimedOutWaiterKeepsRunning() throws Exception {
+        AtomicBoolean running = new AtomicBoolean(true);
+        CompletableFuture<Void> finished = new CompletableFuture<>();
+        Thread waiter = Thread.ofPlatform().daemon().name("runs-after-timeout").start(() -> {
+            try {
+                waits.get(new CompletableFuture<>(), Duration.ofSeconds(1).toNanos());
+                finished.completeExceptionally(new AssertionError("wait did not time out"));
+            } catch (TimeoutException expected) {
+                while (running.get()) {
+                    Thread.onSpinWait();
+                }
+                finished.complete(null);
+            } catch (InterruptedException | ExecutionException failure) {
+                finished.completeExceptionally(failure);
+            }
+        });
+        try {
+            waits.awaitWaiting(1);
+            assertExpiryFailureStopsAdvance("runs-after-timeout");
+        } finally {
+            running.set(false);
+            waiter.join(5000);
+            assertFalse(waiter.isAlive());
+            finished.get(5, TimeUnit.SECONDS);
+        }
+        assertEquals(0, waits.waiting());
+    }
+
+    private void assertExpiryFailureStopsAdvance(String waiterName) {
+        AtomicBoolean laterTaskRan = new AtomicBoolean();
+        time.scheduler().schedule(() -> laterTaskRan.set(true), 2, TimeUnit.SECONDS);
+        long before = time.nanoTime();
+        AssertionError failure = assertThrows(AssertionError.class, () -> time.advance(Duration.ofSeconds(2)));
+        assertTrue(failure.getMessage().contains(waiterName + " was still running"), failure.getMessage());
+        assertEquals(Duration.ofSeconds(1).toNanos(), time.nanoTime() - before);
+        assertFalse(laterTaskRan.get());
+        assertEquals(1, time.pendingTasks());
+    }
 
     @Test
     void nanoTimeIsTheTimelines() {

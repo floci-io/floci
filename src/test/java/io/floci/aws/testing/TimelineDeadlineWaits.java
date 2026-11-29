@@ -37,7 +37,7 @@ public final class TimelineDeadlineWaits implements DeadlineWaits {
 
     public TimelineDeadlineWaits(TestTime time) {
         this.time = time;
-        this.timers = time.newScheduler();
+        this.timers = time.newDeadlineScheduler();
     }
 
     @Override
