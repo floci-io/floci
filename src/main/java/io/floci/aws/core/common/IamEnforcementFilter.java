@@ -612,12 +612,14 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         // An operation AWS authorizes by actions its request's parts each take (KMS's ReEncrypt, kms:ReEncryptFrom on
         // the key it decrypts with and kms:ReEncryptTo on the one it encrypts with; each of a DynamoDB transaction's
         // items and each PartiQL statement, by its own) is checked as each on what the table gives it, with that
-        // part's condition keys, not as the operation's own; one naming nothing of any is checked as its own on *.
+        // part's condition keys, not as the operation's own; one naming nothing of any is checked as its own on *,
+        // with each action the table checks on the same resources as its own (RequestResources#checkedWith).
         if (RequestResources.checkedByParts(resolvedOperation.operation())) {
             List<RequestResources.Target> targets = arnBuilder.targets(credentialScope, resolvedOperation.operation(),
                     ctx, region, accountId, requestPartition());
             if (targets.isEmpty()) {
-                targets = List.of(new RequestResources.Target(action, List.of("*"), null));
+                targets = RequestResources.checkedWith(resolvedOperation.operation(), action).stream()
+                        .map(checked -> new RequestResources.Target(checked, List.of("*"), null)).toList();
             }
             for (RequestResources.Target target : targets) {
                 Map<String, List<String>> resolved = conditionContextResolver.resolvePart(credentialScope,
@@ -665,7 +667,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 continue;
             }
             boolean sets = IamConditionContextResolver.namesMember(ctx, companion.member())
-                    || (conditionContext != null && conditionContext.containsKey(companion.carried()));
+                    || (conditionContext != null && companion.carried() != null
+                    && conditionContext.containsKey(companion.carried()));
             if (sets && roleSession && companion.callerPolicyWhenChained()
                     && abortIfOwnPolicyDenies(ctx, caller, companion.action(), credentialScope, resources,
                     targetContexts, akid)) {
@@ -1180,7 +1183,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                                                                Map<String, List<String>> context) {
         Map<String, List<String>> carried = context;
         for (Companion companion : companions) {
-            List<String> value = carried == null || companion.member() == null ? null
+            List<String> value = carried == null || companion.member() == null || companion.carried() == null ? null
                     : carried.get(companion.carried());
             if (value != null && !value.isEmpty()
                     && !IamConditionContextResolver.namesMember(ctx, companion.member())) {

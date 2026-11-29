@@ -1803,6 +1803,22 @@
     }
   },
   "companions": {
+    "secretsmanager": {
+      "BatchGetSecretValue": [
+        {
+          "action": "secretsmanager:ListSecrets",
+          "member": "Filters",
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "CreateSecret": [
+        {
+          "action": "secretsmanager:ReplicateSecretToRegions",
+          "member": "AddReplicaRegions",
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
     "sts": {
       "AssumeRole": [
         {

@@ -354,6 +354,7 @@ import fetch_ec2_id_examples
 import fetch_iam_identifiers
 import fetch_kms_api_permissions
 import fetch_required_resource_types
+import fetch_secretsmanager_required_permissions
 import fetch_sqs_redrive_permissions
 import fetch_ssm_session_permissions
 from regen_iam_authorized_actions import (ROUTES as ROUTES_FILE, authorized_actions, fetch_references,
@@ -587,8 +588,12 @@ PATH_SOURCES: dict[str, Path] = {
 # redrive's minimum permissions, the actions of each queue ("Permissions for the DLQ (source queue):
 # sqs:StartMessageMoveTask, ..., sqs:ReceiveMessage, sqs:DeleteMessage, sqs:GetQueueAttributes", "Permissions for
 # destination queue: sqs:SendMessage"), which place the actions the Service Reference lists an operation as authorized
-# by; tools/aws/fetch_sqs_redrive_permissions.py vendors the page and `group_permission_resources` reads it. Each file
-# is written by its own script from the pages, unchanged, and the generator only reads it:
+# by; tools/aws/fetch_sqs_redrive_permissions.py vendors the page and `group_permission_resources` reads it. AWS
+# Secrets Manager's API reference gives each operation's required permissions ("Required permissions:
+# secretsmanager:ValidateResourcePolicy and secretsmanager:PutResourcePolicy");
+# tools/aws/fetch_secretsmanager_required_permissions.py vendors the page of each operation the Service Reference lists
+# as authorized by another of its actions, and `required_permission_resources` reads what each always needs. Each
+# file is written by its own script from the pages, unchanged, and the generator only reads it:
 # nothing about an operation is stated here.
 # ---------------------------------------------------------------------------------------------------------------------
 PERMISSION_SOURCES: dict[str, Path] = {
@@ -598,6 +603,7 @@ PERMISSION_SOURCES: dict[str, Path] = {
     "iam": REPO_ROOT / "tools/aws/sources/iam-identifiers.json",
     "ssm": REPO_ROOT / "tools/aws/sources/ssm-session-permissions.json",
     "sqs": REPO_ROOT / "tools/aws/sources/sqs-redrive-permissions.json",
+    "secretsmanager": REPO_ROOT / "tools/aws/sources/secretsmanager-required-permissions.json",
 }
 # The script that writes each namespace's permission source, whose pages `verify_sources` reads it against.
 PERMISSION_FETCHERS = {
@@ -607,6 +613,7 @@ PERMISSION_FETCHERS = {
     "iam": fetch_iam_identifiers,
     "ssm": fetch_ssm_session_permissions,
     "sqs": fetch_sqs_redrive_permissions,
+    "secretsmanager": fetch_secretsmanager_required_permissions,
 }
 
 # Fetched API response examples supplement the identifier prefixes in botocore.
@@ -3200,6 +3207,11 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
             authorized = set(upstream.get("authorized") or known)
             resources, actions = group_permission_resources(operation, upstream["action"], resources, source, known,
                                                             authorized)
+        if source is not None and "required" in source:
+            # --check, which reads no Service Reference, takes the actions the file records for the operation.
+            authorized = set(upstream.get("authorized") or known)
+            resources, actions = required_permission_resources(operation, upstream["action"], resources, source,
+                                                               known, authorized)
         if source is not None and "arnExamples" in source:
             resources = with_empty_variables(resources, source["arnExamples"], formats)
         if source is not None and "partiql" in source:
@@ -3896,6 +3908,33 @@ def group_permission_resources(operation: str, checked_as: str, resources: list[
         based.append((action, base))
     rows = [{**resource, "action": action} for action, base in based for resource in base]
     return rows, {action: known[action] for action in order}
+
+
+def required_permission_resources(operation: str, checked_as: str, resources: list[dict], source: dict,
+                                  known: dict[str, list[str]],
+                                  authorized: set[str]) -> tuple[list[dict], dict | None]:
+    """The resources of an operation whose namespace's vendored API reference says it always needs actions beside the
+    one it is checked as (`required`: "Required permissions: secretsmanager:ValidateResourcePolicy and
+    secretsmanager:PutResourcePolicy"), and those actions, each with the types the Service Reference gives it
+    (`known`): each action on the resources the rules read for the operation, its own first, every one of them an
+    action the reference lists the operation as authorized by (`authorized`). A clause saying what an action is needed
+    for or on ("for each secret", "on the primary secret") is not one of these. The resources as they are and none for
+    an operation the page gives nothing beside its own action, or whose request the rules read no resource of."""
+    name = operation.split(":", 1)[1]
+    entry = next((found for found in source["required"] if found["operation"] == name), None)
+    always = [] if entry is None else [found["action"] for found in entry["permissions"] if set(found) == {"action"}]
+    if checked_as not in always or set(always) == {checked_as} or not resources:
+        return resources, None
+    if not set(always) <= authorized:
+        raise ValueError(f"{operation}: the vendored required permissions give {sorted(set(always) - authorized)}, "
+                         f"which the Service Reference does not list the operation as authorized by")
+    order = [checked_as] + [action for action in always if action != checked_as]
+    for action in order:
+        if action not in known or not all(set(_kinds(resource)) & set(known[action]) for resource in resources):
+            raise ValueError(f"{operation}: the vendored required permissions check {action}, which the Service "
+                             f"Reference does not give the types of what the request names")
+    return ([{**resource, "action": action} for action in order for resource in resources],
+            {action: known[action] for action in order})
 
 
 def verify_group_actions(vendored: dict, documents: list[dict]) -> list[str]:

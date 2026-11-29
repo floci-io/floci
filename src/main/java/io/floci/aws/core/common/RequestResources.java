@@ -89,6 +89,31 @@ public final class RequestResources {
         return readable(table, operation) && table.checkedAs().containsKey(operation);
     }
 
+    /**
+     * The actions an operation checked by parts is checked as on the same resources as {@code action}, the one it is
+     * checked as otherwise, that one first: what a request naming none of what any of its actions is checked on is
+     * checked as on {@code *}, as an operation checked as its own action alone is. Secrets Manager's
+     * ValidateResourcePolicy needs secretsmanager:PutResourcePolicy where it needs its own action, as its required
+     * permissions say, so on {@code *} too where it names no secret. {@code action} alone for an operation the table
+     * does not check by parts, or does not check as {@code action} on anything.
+     */
+    public static List<String> checkedWith(String operation, String action) {
+        RequestResourceMembers.Table table = RequestResourceMembers.table();
+        Map<String, List<RequestResourceMembers.Resource>> actions = !readable(table, operation) ? null
+                : table.checkedAs().get(operation);
+        List<RequestResourceMembers.Resource> own = actions == null ? null : actions.get(action);
+        if (own == null || own.isEmpty()) {
+            return List.of(action);
+        }
+        List<String> found = new ArrayList<>(List.of(action));
+        actions.forEach((other, resources) -> {
+            if (!other.equals(action) && resources.equals(own)) {
+                found.add(other);
+            }
+        });
+        return List.copyOf(found);
+    }
+
     /** Whether {@code table} reads the operation's requests: it has an entry for it, and not an unread one. */
     static boolean readable(RequestResourceMembers.Table table, String operation) {
         return operation != null && table.operations().containsKey(operation) && !table.unread().contains(operation);

@@ -778,6 +778,58 @@ def test_a_malformed_companion_is_rejected(companion):
     assert any("companions sts:AssumeRole" in problem for problem in r.validate(document, []))
 
 
+REQUIRED = {"required": [
+    {"operation": "BatchGetSecretValue", "permissions": [
+        {"action": "secretsmanager:BatchGetSecretValue"},
+        {"action": "secretsmanager:GetSecretValue", "each": "secret"},
+        {"action": "secretsmanager:ListSecrets", "when": "filters"}]},
+    {"operation": "CreateSecret", "permissions": [
+        {"action": "secretsmanager:CreateSecret"},
+        {"action": "secretsmanager:TagResource", "when": "tags"},
+        {"action": "secretsmanager:ReplicateSecretToRegions", "when": "add replica Regions"},
+        {"action": "secretsmanager:PutResourcePolicy", "when": "create a cross-account replica secret"}]}]}
+SECRETS = service("secretsmanager", {
+    "BatchGetSecretValue": ["secretsmanager:BatchGetSecretValue", "secretsmanager:GetSecretValue",
+                            "secretsmanager:ListSecrets"],
+    "CreateSecret": ["secretsmanager:CreateSecret", "secretsmanager:PutResourcePolicy",
+                     "secretsmanager:ReplicateSecretToRegions", "secretsmanager:TagResource"]},
+    ["BatchGetSecretValue", "CreateSecret", "GetSecretValue", "ListSecrets", "PutResourcePolicy",
+     "ReplicateSecretToRegions"])
+SECRETS["Actions"].append({"Name": "TagResource", "Annotations": {"Properties": {"IsTaggingOnly": True}}})
+SECRET_REQUESTS = {"secretsmanager": {"BatchGetSecretValue": {"Filters", "SecretIdList"},
+                                      "CreateSecret": {"AddReplicaRegions", "CrossAccountPrimaryARN", "Name", "Tags"}}}
+
+
+def test_a_required_permission_needed_when_the_request_does_something_is_a_companion_of_the_member_named():
+    # The words name the member as the generators' names go: filters is Filters, add replica Regions
+    # AddReplicaRegions. Tagging is the tag-on-create table's, and words naming no member give none.
+    assert r.companions([SECRETS], None, SECRET_REQUESTS, required=REQUIRED) == {"secretsmanager": {
+        "BatchGetSecretValue": [{"action": "secretsmanager:ListSecrets", "member": "Filters",
+                                 "callerPolicyWhenChained": False}],
+        "CreateSecret": [{"action": "secretsmanager:ReplicateSecretToRegions", "member": "AddReplicaRegions",
+                          "callerPolicyWhenChained": False}]}}
+    document = r.build([SECRETS, *ANCHOR_SERVICES], "a test", [], requests=SECRET_REQUESTS)
+    document["companions"] = r.companions([SECRETS], None, SECRET_REQUESTS, required=REQUIRED)
+    assert r.validate(document, []) == []
+
+
+def test_an_action_the_reference_does_not_list_the_operation_as_authorized_by_is_no_companion():
+    unlisted = service("secretsmanager", {"BatchGetSecretValue": ["secretsmanager:BatchGetSecretValue"]},
+                       ["BatchGetSecretValue", "ListSecrets"])
+    assert r.companions([unlisted], None, SECRET_REQUESTS, required=REQUIRED) == {}
+
+
+def test_a_member_companion_carrying_no_key_is_valid_and_a_provider_one_is_not():
+    document = anchored()
+    document["companions"] = {"secretsmanager": {"BatchGetSecretValue": [
+        {"action": "secretsmanager:ListSecrets", "member": "Filters", "callerPolicyWhenChained": False}]}}
+    assert not any("companions" in problem for problem in r.validate(document, []))
+    document["companions"] = {"sts": {"AssumeRoleWithSAML": [
+        {"action": "sts:SetSourceIdentity", "attribute": "https://aws.amazon.com/SAML/Attributes/SourceIdentity",
+         "key": "sts:SourceIdentity", "callerPolicyWhenChained": False}]}}
+    assert any("companions sts:AssumeRoleWithSAML" in problem for problem in r.validate(document, []))
+
+
 FEDERATED_PAGE = {**SOURCE_IDENTITY,
                   "federated": [{"operation": "AssumeRoleWithSAML", "key": "sts:SourceIdentity",
                                  "attribute": "https://aws.amazon.com/SAML/Attributes/SourceIdentity"},
