@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -459,6 +460,33 @@ class EventBridgeV2TaggingTest {
                 () -> service.createSubscriber(subscriber("new", busArn, "{\"AWS:y\":\"v\"}", null), REGION));
 
         assertEquals(1, subscribers.scan(key -> true).size());
+    }
+
+    @Test
+    void createSubscriberAnswersABadClientTokenBeforeAReservedKey() {
+        assertError("InvalidInputException", 400, "ClientToken must be 1-64 printable ASCII characters.",
+                () -> service.createSubscriber(subscriber("new", busArn, "{\"aws:x\":\"v\"}", ""), REGION));
+    }
+
+    @Test
+    void aCloudFormationUpdateRefusesAReservedKeyAndMoreThanFiftyTagsAndChangesNothing() {
+        Map<String, String> busTags = service.storedTags(busArn);
+        Map<String, String> subscriberTags = service.storedTags(subscriberArn);
+
+        assertError("AccessDeniedException", 403, RESERVED, () -> service.replaceEventBusSettings(busArn,
+                json("{\"Description\":\"changed\",\"Tags\":{\"aws:x\":\"v\"}}"), REGION));
+        assertError("LimitExceededException", 400, TAG_LIMIT, () -> service.replaceEventBusSettings(busArn,
+                json("{\"Description\":\"changed\",\"Tags\":" + tagsOf(51) + "}"), REGION));
+        assertError("AccessDeniedException", 403, RESERVED, () -> service.replaceSubscriberSettings(subscriberArn,
+                json("{\"Description\":\"changed\",\"Tags\":{\"AWS:y\":\"v\"}}"), REGION));
+        assertError("LimitExceededException", 400, TAG_LIMIT, () -> service.replaceSubscriberSettings(subscriberArn,
+                json("{\"Description\":\"changed\",\"Tags\":" + tagsOf(51) + "}"), REGION));
+
+        assertEquals(busTags, service.storedTags(busArn));
+        assertEquals(subscriberTags, service.storedTags(subscriberArn));
+        assertNull(service.describeEventBus(json("{\"EventBusArn\":\"" + busArn + "\"}"), REGION).getDescription());
+        assertNull(service.describeSubscriber(json("{\"SubscriberArn\":\"" + subscriberArn + "\"}"), REGION)
+                .getDescription());
     }
 
     @Test

@@ -187,6 +187,8 @@ public class EventBridgeV2Service implements Resettable {
         String kmsKeyIdentifier = optionalKmsKeyIdentifier(request);
         Integer retentionPeriodInDays = optionalRetentionPeriodInDays(request);
         Map<String, String> tags = readTags(request.get("Tags"));
+        refuseReservedTagKeys(tags.keySet());
+        requireStoredTagLimit(tags.size());
         bus.setDescription(description);
         bus.setKmsKeyIdentifier(kmsKeyIdentifier);
         bus.setRetentionPeriodInDays(retentionPeriodInDays);
@@ -274,12 +276,12 @@ public class EventBridgeV2Service implements Resettable {
         String name = requireName(request);
         String eventBusArn = requireText(request, "EventBusArn");
         Map<String, String> tags = readTags(request.get("Tags"));
+        String clientToken = optionalClientToken(request);
         refuseReservedTagKeys(tags.keySet());
         JsonNode filterConfiguration = optionalStructure(request, "FilterConfiguration");
         if (filterConfiguration != null) {
             SubscriberFilters.validate(filterConfiguration);
         }
-        String clientToken = optionalClientToken(request);
         String createRequest = withoutClientToken(request);
         List<SubscriberV2> inRegion = clientToken == null ? List.of()
                 : subscribers.scan(key -> key.startsWith(region + "::"));
@@ -324,6 +326,9 @@ public class EventBridgeV2Service implements Resettable {
      */
     public synchronized SubscriberV2 replaceSubscriberSettings(String subscriberArn, JsonNode request, String region) {
         SubscriberV2 subscriber = requireSubscriber(subscriberArn, region);
+        Map<String, String> tags = readTags(request.get("Tags"));
+        refuseReservedTagKeys(tags.keySet());
+        requireStoredTagLimit(tags.size());
         return changeSettings(subscriber, request, region);
     }
 
