@@ -1657,6 +1657,78 @@ class EksServiceTest {
     }
 
     @Test
+    void readinessPollerSetsUpAndFinalizesANodeStartedAgainAfterItExited() {
+        EksClusterManager clusterManager = capacitySwapManager(true);
+        EksService service = newService(clusterManager, false);
+        Cluster cluster = activeClusterWithRunningNode(service, "restarted-node");
+        when(clusterManager.nodeRestart(cluster)).thenReturn(7L);
+
+        // Its API server not answering yet, isReady (which starts the node's setup once it does) is asked again.
+        service.pollClusterReadiness();
+        verify(clusterManager).isReady(cluster);
+        verify(clusterManager, never()).finalizeCluster(cluster);
+
+        when(clusterManager.isReady(cluster)).thenReturn(true);
+        service.pollClusterReadiness();
+        verify(clusterManager).finalizeCluster(cluster);
+        // Only the restart read before the finalize is marked done.
+        verify(clusterManager).restartedNodeFinalized(cluster, 7L);
+        assertEquals(ClusterStatus.ACTIVE, service.describeCluster("restarted-node").getStatus());
+
+        when(clusterManager.nodeRestart(cluster)).thenReturn(0L);
+        service.pollClusterReadiness();
+        verify(clusterManager).finalizeCluster(cluster);
+    }
+
+    @Test
+    void aNodeExitOfAnActiveClusterStartsItsNodeAgain() {
+        EksClusterManager clusterManager = capacitySwapManager(true);
+        EksService service = newService(clusterManager, false);
+        Cluster cluster = activeClusterWithRunningNode(service, "exited-node");
+        EksClusterManager.NodeExit exit = new EksClusterManager.NodeExit(cluster, "existing-container", 1);
+
+        service.onNodeExit(exit);
+
+        verify(clusterManager).restartExitedNode(exit);
+    }
+
+    /**
+     * A node exit seen while its cluster is deleted waits for the delete, which holds the cluster's capacity lock,
+     * and then finds the cluster gone: the node the delete removed isn't started again.
+     */
+    @Test
+    void aNodeExitDuringADeleteWaitsAndLeavesTheNodeStopped() throws Exception {
+        EksClusterManager clusterManager = capacitySwapManager(true);
+        EksService service = newService(clusterManager, false);
+        Cluster cluster = activeClusterWithRunningNode(service, "exit-during-delete");
+        CountDownLatch stopping = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            stopping.countDown();
+            assertTrue(release.await(10, TimeUnit.SECONDS));
+            return null;
+        }).when(clusterManager).stopCluster(cluster);
+        AtomicReference<Throwable> deleteError = new AtomicReference<>();
+        Thread deleter = deleteThread(service, "exit-during-delete", deleteError);
+        Thread exiting = Thread.ofPlatform().unstarted(() -> service.onNodeExit(
+                new EksClusterManager.NodeExit(cluster, "existing-container", 1)));
+        try {
+            deleter.start();
+            assertTrue(stopping.await(10, TimeUnit.SECONDS));
+            exiting.start();
+
+            assertEquals(Thread.State.BLOCKED, awaitBlockedOrTerminated(exiting, "the exit waits for the delete"));
+        } finally {
+            release.countDown();
+            deleter.join(10_000);
+            exiting.join(10_000);
+        }
+
+        assertNull(deleteError.get());
+        verify(clusterManager, never()).restartExitedNode(any());
+    }
+
+    @Test
     void failedNodeReplacementStillHasThePreviousNodeVerified() {
         EksClusterManager clusterManager = capacitySwapManager(false);
         EksService service = newService(clusterManager, false);

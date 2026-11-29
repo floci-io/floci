@@ -34,6 +34,7 @@ import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
+import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.core.common.docker.ContainerSpec;
@@ -136,6 +137,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doReturn;
@@ -882,6 +884,134 @@ class EksClusterManagerTest {
             manager.restoreCluster(cluster);
 
             verify(lifecycleManager).adopt("cid-1", List.of(6443), Optional.of("eks-net"));
+        }
+
+        /** An adopted node whose container exited without Floci stopping it is adopted again, k3s crashing say. */
+        @Test
+        void aNodeThatExitedByItselfIsStartedAgain() {
+            Ec2Service ec2 = Mockito.mock(Ec2Service.class);
+            manager.setEc2Service(ec2);
+            Cluster cluster = adoptedNode("cid-1");
+            when(lifecycleManager.probeContainer("cid-1")).thenReturn(ContainerLiveness.NOT_RUNNING);
+
+            manager.onNodeContainerExit(cluster, "cid-1", 1);
+
+            verify(lifecycleManager, times(2)).adopt("cid-1", List.of(6443), Optional.empty());
+            assertEquals("cid-1", cluster.getContainerId());
+            // Its attached volumes' devices are made again in the started container.
+            verify(ec2).restoreAttachedVolumesForInstance(anyString(),
+                    argThat(node -> "cid-1".equals(node.getDockerContainerId())));
+            // Its setup waits for its API server again, and the readiness poller is to finalize it.
+            assertTrue(manager.awaitingGuestSetup("cid-1"));
+            assertTrue(manager.nodeRestarted(cluster));
+            long first = manager.nodeRestart(cluster);
+            // Exiting again while the poller finalizes the first restart is a restart of its own, which stays.
+            manager.onNodeContainerExit(cluster, "cid-1", 1);
+            long second = manager.nodeRestart(cluster);
+            assertNotEquals(first, second);
+            manager.restartedNodeFinalized(cluster, first);
+            assertEquals(second, manager.nodeRestart(cluster));
+            manager.restartedNodeFinalized(cluster, second);
+            assertFalse(manager.nodeRestarted(cluster));
+        }
+
+        /** A node running again by the time its exit is seen, started outside Floci, isn't adopted again. */
+        @Test
+        void aNodeRunningAgainIsNotAdoptedAgain() {
+            Ec2Service ec2 = Mockito.mock(Ec2Service.class);
+            manager.setEc2Service(ec2);
+            Cluster cluster = adoptedNode("cid-1");
+            when(lifecycleManager.probeContainer("cid-1")).thenReturn(ContainerLiveness.RUNNING);
+
+            manager.onNodeContainerExit(cluster, "cid-1", 1);
+
+            verify(lifecycleManager, times(1)).adopt("cid-1", List.of(6443), Optional.empty());
+            // Started outside Floci, it still lost its volumes' devices and the setup executed in it.
+            verify(ec2).restoreAttachedVolumesForInstance(anyString(),
+                    argThat(node -> "cid-1".equals(node.getDockerContainerId())));
+            assertTrue(manager.awaitingGuestSetup("cid-1"));
+            assertTrue(manager.nodeRestarted(cluster));
+            // A cluster deleted meanwhile has nothing left to finalize.
+            manager.stopCluster(cluster);
+            assertFalse(manager.nodeRestarted(cluster));
+        }
+
+        /** The node of a cluster Floci stopped, deleted or replaced, isn't started again; nor one Docker can't see. */
+        @Test
+        void aNodeFlociStoppedIsNotStartedAgain() {
+            Cluster cluster = adoptedNode("cid-1");
+            when(lifecycleManager.probeContainer("cid-1")).thenReturn(ContainerLiveness.NOT_RUNNING);
+            manager.stopCluster(cluster);
+
+            manager.onNodeContainerExit(cluster, "cid-1", 137);
+
+            verify(lifecycleManager, times(1)).adopt("cid-1", List.of(6443), Optional.empty());
+            assertFalse(manager.nodeRestarted(cluster));
+
+            Cluster other = adoptedNode("cid-1");
+            when(lifecycleManager.probeContainer("cid-1")).thenReturn(ContainerLiveness.UNKNOWN);
+            manager.onNodeContainerExit(other, "cid-1", 1);
+            verify(lifecycleManager, times(2)).adopt("cid-1", List.of(6443), Optional.empty());
+        }
+
+        /** A node Floci let go of, as at a shutdown that leaves it running, isn't started again when it exits. */
+        @Test
+        void aDetachedNodeIsNotStartedAgain() {
+            Cluster cluster = adoptedNode("cid-1");
+            when(lifecycleManager.probeContainer("cid-1")).thenReturn(ContainerLiveness.NOT_RUNNING);
+            manager.detachCluster(cluster);
+
+            manager.onNodeContainerExit(cluster, "cid-1", 0);
+
+            verify(lifecycleManager, times(1)).adopt("cid-1", List.of(6443), Optional.empty());
+            assertFalse(manager.nodeRestarted(cluster));
+        }
+
+        /** A cluster made again under a deleted one's name doesn't inherit the deleted one's restarts. */
+        @Test
+        void aClusterMadeAgainUnderTheNameHasItsOwnRestarts() {
+            Cluster cluster = adoptedNode("cid-1");
+            when(lifecycleManager.probeContainer("cid-1")).thenReturn(ContainerLiveness.NOT_RUNNING);
+            for (int i = 0; i <= EksClusterManager.MAX_NODE_RESTARTS; i++) {
+                manager.onNodeContainerExit(cluster, "cid-1", 1);
+            }
+            manager.stopCluster(cluster);
+
+            // Its own node container, which is started again on its first exit.
+            Cluster again = adoptedNode("cid-2");
+            when(lifecycleManager.probeContainer("cid-2")).thenReturn(ContainerLiveness.NOT_RUNNING);
+            manager.onNodeContainerExit(again, "cid-2", 1);
+
+            verify(lifecycleManager, times(1 + EksClusterManager.MAX_NODE_RESTARTS))
+                    .adopt("cid-1", List.of(6443), Optional.empty());
+            verify(lifecycleManager, times(2)).adopt("cid-2", List.of(6443), Optional.empty());
+        }
+
+        /** A node that keeps exiting is started again three times within ten minutes, then left stopped. */
+        @Test
+        void aNodeThatKeepsExitingIsLeftStoppedAfterThreeRestarts() {
+            Cluster cluster = adoptedNode("cid-1");
+            when(lifecycleManager.probeContainer("cid-1")).thenReturn(ContainerLiveness.NOT_RUNNING);
+
+            for (int i = 0; i < 5; i++) {
+                manager.onNodeContainerExit(cluster, "cid-1", 1);
+            }
+
+            verify(lifecycleManager, times(1 + EksClusterManager.MAX_NODE_RESTARTS))
+                    .adopt("cid-1", List.of(6443), Optional.empty());
+        }
+
+        private Cluster adoptedNode(String containerId) {
+            when(lifecycleManager.findByName("floci-eks-demo"))
+                    .thenReturn(Optional.of(survivingContainer(containerId)));
+            when(lifecycleManager.adopt(containerId, List.of(6443), Optional.empty()))
+                    .thenReturn(new ContainerInfo(containerId, Map.of(), Map.of(6443, 6512)));
+            Cluster cluster = cluster();
+            manager.restoreCluster(cluster);
+            // Its setup ran once its API server answered, as a restart's adoption has it run.
+            manager.setUpGuest(cluster);
+            assertFalse(manager.awaitingGuestSetup(containerId));
+            return cluster;
         }
 
         @Test
