@@ -342,6 +342,50 @@ class PrincipalTagEnforcementIntegrationTest {
     }
 
     /**
+     * The guide's own chain: "the inherited Star = 1 session tag overrides the role Star = 3 tag. In role chaining,
+     * the value of a transitive tag overrides the role matching the ResourceTag value after the evaluation of the role
+     * trust policy". The role's trust policy is read with the role's own tag, {@code aws:ResourceTag/Star} of
+     * {@code 3}, and the session it mints then carries the inherited {@code 1} as {@code aws:PrincipalTag/Star}, the
+     * role's tag of that key shadowed.
+     */
+    @Test
+    void aTransitiveTagOverridesTheChainedRolesTagAfterItsTrustPolicy() {
+        String first = "principal-star-one-" + suffix();
+        String third = "principal-star-three-" + suffix();
+        String source = "principal-star-caller-" + suffix();
+        UserCredentials keys = user(ACCOUNT, source, ALLOW_ASSUME);
+        policy(source, "tagging", ALLOW_TAGGING);
+        String readsTheRolesOwnTag = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["sts:AssumeRole","sts:TagSession"],
+                "Principal":{"AWS":"arn:aws:iam::%s:root"},
+                "Condition":{"StringEquals":{"aws:ResourceTag/Star":"3"}}}]}""".formatted(ACCOUNT);
+        String decidedByTheSessionsStar = """
+                {"Version":"2012-10-17","Statement":[
+                {"Effect":"Allow","Action":"iam:ListUsers","Resource":"*",
+                 "Condition":{"StringEquals":{"aws:PrincipalTag/Star":"1"}}},
+                {"Effect":"Deny","Action":"iam:ListUsers","Resource":"*",
+                 "Condition":{"StringEquals":{"aws:PrincipalTag/Star":"3"}}}]}""";
+        try (IamClient admin = admin(ACCOUNT);
+             StsClient sts = AwsTestClients.create(StsClient.builder(), keys.accessKeyId(), keys.secretAccessKey(),
+                     Region.US_EAST_1)) {
+            String one = role(admin, ACCOUNT, first, trustAllowingTags(), CHAINED_POLICY);
+            String three = role(admin, ACCOUNT, third, readsTheRolesOwnTag, decidedByTheSessionsStar);
+            admin.tagRole(r -> r.roleName(third).tags(tag("Star", "3")));
+
+            Credentials starred = sts.assumeRole(r -> r.roleArn(one).roleSessionName("star-one")
+                    .tags(sessionTag("Star", "1")).transitiveTagKeys("Star")).credentials();
+            try (StsClient chained = AwsTestClients.create(StsClient.builder(), sessionCredentials(starred),
+                    Region.US_EAST_1, baseUri)) {
+                Credentials session = chained.assumeRole(r -> r.roleArn(three).roleSessionName("star-three"))
+                        .credentials();
+                try (IamClient caller = sessionClient(session)) {
+                    caller.listUsers();
+                }
+            }
+        }
+    }
+
+    /**
      * A chained assume is held to the role's tagging permission for the tags it inherits, not only
      * for the tags its own request passes. The guide lists "incoming transitive session tags" among
      * the tags a principal carries, and where a base role's own tags are passed on by STS "the

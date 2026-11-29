@@ -647,12 +647,14 @@ attached tags". So does the trust policy read when a service assumes the role on
 Step Functions execution role, the role an EventBridge target or an AppSync data source runs as, a Lambda
 web adapter's execution role), beside the service's own principal and source keys.
 
-One rule of the chain is not implemented. Transitive tags "replace matching ResourceTag values after
-the evaluation of the role trust policy", so a chained session's tag shadows the assumed role's tag
-of that key; Floci evaluates the role's own tag. The guide's example also says a session tag naming
-the role tag of an earlier link fails, which does not follow from the published rule, that tag
-being nothing the earlier session passed down, so what is built here is the rule the API Reference
-states.
+Transitive tags "replace matching ResourceTag values after the evaluation of the role trust policy",
+which the guide's chain spells out: "the inherited Star = 1 session tag overrides the role Star = 3
+tag". The role's trust policy is read with the role's own tag, `aws:ResourceTag/Star` of `3`, and the
+session it mints carries the inherited `1` as `aws:PrincipalTag/Star`, a session tag of a key
+shadowing the role's tag of that key as any session tag does. The guide's example also says a
+session tag naming the role tag of an earlier link fails ("if you try to pass the Sun = 2 session
+tag, the operation fails"), which does not follow from the published rule, that tag being nothing
+the earlier session passed down, so it is not refused here.
 
 #### Source identity
 
