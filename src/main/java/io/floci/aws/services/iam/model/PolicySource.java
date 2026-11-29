@@ -1,7 +1,7 @@
 package io.floci.aws.services.iam.model;
 
 /**
- * Where one of a caller's identity policy documents came from, which is what a simulation reports
+ * Where a simulator's identity or resource policy document came from, which is what it reports
  * for the statement that decided it.
  *
  * <p>The {@code Statement} type a result carries names the policy twice over: {@code SourcePolicyId}
@@ -11,6 +11,7 @@ package io.floci.aws.services.iam.model;
  * optional, and AWS's own example for a supplied document carries the first without the second:
  * {@code <SourcePolicyId>PolicyInputList.1</SourcePolicyId>} and no type at all. Its example for an
  * attached policy names the policy itself, {@code AmazonS3ReadOnlyAccess}.
+ * Floci names the supplied resource policy after its request parameter, {@code ResourcePolicy}.
  *
  * <p>A document no identifier names carries neither, which is what {@link #unnamed()} is: a grant
  * the account applies to an identity without attaching anything to it has no policy to name, and
@@ -31,6 +32,8 @@ public record PolicySource(String policyId, String policyType) {
     public static final String TYPE_AWS_MANAGED = "aws-managed";
     /** A managed policy the customer owns. */
     public static final String TYPE_USER_MANAGED = "user-managed";
+    /** A policy attached to a resource. */
+    public static final String TYPE_RESOURCE = "resource";
 
     /**
      * A document the request supplied, named by the position it arrived under in
@@ -40,6 +43,11 @@ public record PolicySource(String policyId, String policyType) {
      */
     public static PolicySource input(String position) {
         return new PolicySource("PolicyInputList." + position, null);
+    }
+
+    /** The supplied resource policy, named by its request parameter and the resource policy type. */
+    public static PolicySource resource() {
+        return new PolicySource("ResourcePolicy", TYPE_RESOURCE);
     }
 
     /**
