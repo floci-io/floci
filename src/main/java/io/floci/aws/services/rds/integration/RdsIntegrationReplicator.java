@@ -248,7 +248,7 @@ public class RdsIntegrationReplicator implements Resettable {
             return Poll.STOPPED;
         }
         if (lastCommitLsn[0] == null) {
-            // Un peek không tiêu thụ slot: coi là APPLIED sẽ peek lại đúng batch này ngay lập tức, vô hạn.
+            // A peek does not consume the slot, so returning APPLIED would re-peek the same batch in a tight loop.
             LOG.warnv("Integration {0} read changes of {1} that hold no committed transaction; trying again",
                     integration.getIntegrationArn(), replication.sourceDatabase);
             return Poll.RETRY;

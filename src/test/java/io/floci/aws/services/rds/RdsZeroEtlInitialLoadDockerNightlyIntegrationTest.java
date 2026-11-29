@@ -6,7 +6,9 @@ import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 
 import java.sql.SQLException;
 
@@ -22,7 +24,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  * workgroup's PostgreSQL endpoint with {@code CREATE DATABASE ... FROM INTEGRATION}. Needs Docker.
  */
 @QuarkusTest
-class RdsZeroEtlInitialLoadIntegrationTest {
+@Tag("docker")
+@EnabledIfSystemProperty(named = "nightly.checks.enabled", matches = "true")
+class RdsZeroEtlInitialLoadDockerNightlyIntegrationTest {
 
     @Inject
     RedshiftServerlessService serverless;
