@@ -48,6 +48,7 @@ public class PerKeyContainerPool {
      * nothing left able to ever stop it again.
      */
     private final AtomicLong generation = new AtomicLong();
+    private volatile boolean refusingStarts;
     private final ConcurrentHashMap<String, Integer> activeUses = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, List<StartedContainer>> retiredContainers = new ConcurrentHashMap<>();
 
@@ -121,6 +122,15 @@ public class PerKeyContainerPool {
     }
 
     /**
+     * Makes every later {@link #ensureReady} that would start a container fail instead. For process
+     * shutdown: a container started after the final stop would have nothing left to stop it. A start
+     * already past the check is still caught by the generation bump of that final stop.
+     */
+    public void refuseNewStarts() {
+        refusingStarts = true;
+    }
+
+    /**
      * Base URL of a ready container for {@code key}, starting one via {@code starter} if this is
      * the first use or the previous container is no longer healthy. Concurrent calls for
      * different keys never block on each other; concurrent calls for the same key serialize so
@@ -155,7 +165,13 @@ public class PerKeyContainerPool {
                     lifecycleManager.stopAndRemove(existing.containerId(), null);
                 }
             }
+            // The generation is read before the refusal check, so a start that passes the check just
+            // before a shutdown sets the flag always sees that shutdown's later generation bump.
             long startedGeneration = generation.get();
+            if (refusingStarts) {
+                throw new IllegalStateException("Sidecar pool is shutting down; not starting a container for key "
+                        + key);
+            }
             StartedContainer started = starter.start();
             // Registered before checking the generation, not after: checking first and only then
             // registering leaves a gap between the two where a concurrent stopAll() can run and

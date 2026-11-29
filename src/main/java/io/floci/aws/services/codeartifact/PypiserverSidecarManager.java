@@ -180,6 +180,11 @@ public class PypiserverSidecarManager implements ContainerTeardown {
     }
 
     @Override
+    public void beginShutdown() {
+        lease.beginShutdown();
+    }
+
+    @Override
     public void stopManagedContainers() {
         lease.stopManagedContainers();
     }

@@ -29,6 +29,18 @@ public final class ContainerTeardowns {
         stopPrepared(prepareAll(teardowns, log), log);
     }
 
+    /** Calls {@link ContainerTeardown#beginShutdown()} on every teardown, tolerating a failure in one. */
+    public static void beginShutdown(Instance<ContainerTeardown> teardowns, Logger log) {
+        for (ContainerTeardown teardown : teardowns) {
+            try {
+                teardown.beginShutdown();
+            } catch (Exception e) {
+                log.warnv(e, "Marking the shutdown failed for {0}; its teardown may wait for uses still active",
+                        teardown.getClass().getSimpleName());
+            }
+        }
+    }
+
     public static List<ContainerTeardown> prepareAll(Instance<ContainerTeardown> teardowns, Logger log) {
         List<ContainerTeardown> ordered = new ArrayList<>();
         for (ContainerTeardown teardown : teardowns) {

@@ -22,6 +22,7 @@ import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
@@ -34,6 +35,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static io.floci.aws.testing.CodeArtifactRequests.npmPublishEnvelope;
 import static io.floci.aws.testing.CodeArtifactRequests.putPackageOriginConfiguration;
 import static io.restassured.RestAssured.given;
+import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.anyOf;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -88,6 +90,31 @@ class CodeArtifactNpmDockerNightlyIntegrationTest {
         JsonNode fixture = mapper.readTree(publishFixture);
         String base64Tarball = fixture.path("_attachments").path(PACKAGE_NAME + "-1.0.0.tgz").path("data").asText();
         expectedTarballBytes = Base64.getDecoder().decode(base64Tarball);
+    }
+
+    @Test
+    @Order(Integer.MAX_VALUE)
+    void deleteDomainsAndRepositories() {
+        String westAuth = "AWS4-HMAC-SHA256 Credential=AKID/20260904/us-west-2/codeartifact/aws4_request";
+        String otherAccountAuth = "AWS4-HMAC-SHA256 Credential=111122223333/20260904/us-east-1/codeartifact/aws4_request";
+        deleteDomain(AUTH, DOMAIN);
+        deleteDomain(AUTH, "other-npm-token-domain");
+        deleteDomain(westAuth, "npm-sidecar-non-default-region-domain");
+        deleteDomain(otherAccountAuth, "npm-sidecar-cross-account-domain");
+    }
+
+    private static void deleteDomain(String auth, String domain) {
+        List<String> repositories = given().contentType("application/json").header("Authorization", auth)
+                .body("{}")
+                .post("/v1/domain/repositories?domain=" + domain)
+                .then().statusCode(200)
+                .extract().jsonPath().getList("repositories.name", String.class);
+        for (String repository : repositories) {
+            given().header("Authorization", auth)
+                    .delete("/v1/repository?domain=" + domain + "&repository=" + repository)
+                    .then().statusCode(200);
+        }
+        given().header("Authorization", auth).delete("/v1/domain?domain=" + domain).then().statusCode(200);
     }
 
     @Test
@@ -266,7 +293,8 @@ class CodeArtifactNpmDockerNightlyIntegrationTest {
 
     @Test
     @Order(7)
-    void recreatingASameNamedRepositoryDoesNotInheritThePreviousOnesPackages() {
+    void recreatingASameNamedRepositoryDoesNotInheritThePreviousOnesPackages() throws Exception {
+        int baseline = runningVerdaccioTestContainerCount();
         given().contentType("application/json").header("Authorization", AUTH).body("{}")
                 .post("/v1/repository?domain=" + DOMAIN + "&repository=reused-name")
                 .then().statusCode(200);
@@ -274,10 +302,15 @@ class CodeArtifactNpmDockerNightlyIntegrationTest {
                 .body(publishFixture)
                 .put("/codeartifact/npm/" + DOMAIN + "/reused-name/" + PACKAGE_NAME)
                 .then().statusCode(anyOf201Or200());
+        assertEquals(baseline + 1, runningVerdaccioTestContainerCount());
 
         given().header("Authorization", AUTH)
                 .delete("/v1/repository?domain=" + DOMAIN + "&repository=reused-name")
                 .then().statusCode(200);
+        // A forwarded publish once left its sidecar use open, so the deleted repository's
+        // container kept running through reset and shutdown.
+        await().atMost(Duration.ofSeconds(10))
+                .until(() -> runningVerdaccioTestContainerCount() == baseline);
         given().contentType("application/json").header("Authorization", AUTH).body("{}")
                 .post("/v1/repository?domain=" + DOMAIN + "&repository=reused-name")
                 .then().statusCode(200);
