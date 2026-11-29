@@ -33,6 +33,7 @@ import java.util.stream.Collectors;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
 /**
  * EKS Auto Mode compute on a real k3s node: a pod that asks for the {@code general-purpose} pool's nodes, which the
@@ -296,12 +297,10 @@ class EksAutoModeNodesDockerNightlyIntegrationTest {
                 nodeName, "-o", lease));
         String renewed = node.kubectlOutput("get", "lease", "-n", "kube-node-lease", nodeName, "-o",
                 "jsonpath={.spec.renewTime}");
-        await("the Lease renewed again").atMost(Duration.ofSeconds(30)).pollInterval(Duration.ofSeconds(1))
-                .until(() -> {
-                    RequestScopes.runAs(ACCOUNT, REGION, () -> eksClusterManager.renewRegisteredNodes(cluster));
-                    return !renewed.equals(node.kubectlOutput("get", "lease", "-n", "kube-node-lease", nodeName,
-                            "-o", "jsonpath={.spec.renewTime}"));
-                });
+        // Each renewal writes a renewTime of its own, to the microsecond.
+        RequestScopes.runAs(ACCOUNT, REGION, () -> eksClusterManager.renewRegisteredNodes(cluster));
+        assertNotEquals(renewed, node.kubectlOutput("get", "lease", "-n", "kube-node-lease", nodeName, "-o",
+                "jsonpath={.spec.renewTime}"));
         assertEquals("True", node.kubectlOutput("get", "node", nodeName, "-o",
                 "jsonpath={.status.conditions[?(@.type==\"Ready\")].status}"));
         node.kubectl("patch", "nodepool", "general-purpose", "--type=merge",
