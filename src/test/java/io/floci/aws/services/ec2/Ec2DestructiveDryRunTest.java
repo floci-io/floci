@@ -1,7 +1,5 @@
 package io.floci.aws.services.ec2;
 
-import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.core.common.RegionResolver;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
@@ -45,10 +43,7 @@ class Ec2DestructiveDryRunTest {
             validationCalls.incrementAndGet();
             throw Ec2Service.dryRunOperation();
         });
-        Ec2QueryHandler handler = new Ec2QueryHandler(service, mock(EmulatorConfig.class),
-                mock(FlowLogService.class), mock(Ec2EbsEncryptionService.class),
-                mock(Ec2BlockPublicAccessService.class), mock(Ec2IpamService.class),
-                new RegionResolver(REGION, "000000000000"));
+        Ec2QueryHandler handler = queryHandler(service);
         MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
         params.putSingle("DryRun", "true");
         params.putSingle("InstanceId.1", "i-0123456789abcdef0");
