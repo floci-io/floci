@@ -101,6 +101,7 @@ A matcher Floci does not evaluate, such as `cidr` or `anything-but` with `numeri
   `SqsParameters` do, and are resolved for each event. A batch ends where either changes. Both are passed
   to Invoke. `InvocationType` `EVENT` invokes the function asynchronously. `REQUEST_RESPONSE`, the
   default, invokes it synchronously. A subscriber's invocations run in order and never hold up `PutEvents`.
+  A subscriber holds at most 1,000 invocations waiting for its function, and more are logged and dropped.
   `TenantId` and `InvocationTimeoutSeconds` are stored but not applied.
 - A `STOPPED` subscriber receives nothing. `StartingPosition` `POINT_IN_TIME` is stored but delivers
   from the latest event, since events are not retained.

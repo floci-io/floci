@@ -25,11 +25,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.Queue;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ConcurrentLinkedQueue;
-import java.util.concurrent.ConcurrentMap;
-import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * Delivers the events a subscriber's filters matched to its target. An Amazon SQS queue gets one message per event,
@@ -45,18 +40,13 @@ public class EventBridgeV2Delivery {
 
     private static final int DEFAULT_MAX_BATCH_SIZE = 10;
 
-    /** A subscriber's invocations waiting to be made, in order, and the lock held while making them. */
-    private record OrderedInvocations(Queue<LambdaBatch> pending, ReentrantLock invoking) {
-    }
-
-    private record LambdaBatch(SubscriberV2 subscriber, String qualifier, String durableExecutionName,
+    record LambdaBatch(SubscriberV2 subscriber, String qualifier, String durableExecutionName,
                                ArrayNode events) {
     }
 
     private final SqsService sqsService;
     private final LambdaService lambdaService;
     private final String baseUrl;
-    private final ConcurrentMap<String, OrderedInvocations> invocationsBySubscriber = new ConcurrentHashMap<>();
 
     @Inject
     public EventBridgeV2Delivery(SqsService sqsService, LambdaService lambdaService, EmulatorConfig config) {
@@ -67,28 +57,17 @@ public class EventBridgeV2Delivery {
 
     /**
      * Delivers the events one publish matched to the subscriber, in sequence order. A queue is sent each at once.
-     * A function's batches are queued for a thread that invokes them in order, so a slow function holds up
+     * A function's batches are returned for the caller to queue and invoke in order, so a slow function holds up
      * neither the publisher nor the bus. A delivery that fails is logged and its events dropped.
      */
-    public void deliver(SubscriberV2 subscriber, List<PublishedEvent> events) {
+    List<LambdaBatch> deliver(SubscriberV2 subscriber, List<PublishedEvent> events) {
         if (AwsArnUtils.isArnFor(subscriber.getInvokeConfiguration().path("TargetArn").asText(), "lambda")) {
-            deliverToFunction(subscriber, events);
-            return;
+            return batches(subscriber, events);
         }
         for (PublishedEvent event : events) {
             deliverToQueue(subscriber, event);
         }
-    }
-
-    private void deliverToFunction(SubscriberV2 subscriber, List<PublishedEvent> events) {
-        List<LambdaBatch> batches = batches(subscriber, events);
-        if (batches.isEmpty()) {
-            return;
-        }
-        OrderedInvocations ordered = invocationsBySubscriber.computeIfAbsent(subscriber.getArn(),
-                arn -> new OrderedInvocations(new ConcurrentLinkedQueue<>(), new ReentrantLock()));
-        ordered.pending().addAll(batches);
-        Thread.ofVirtual().name("eventbridgev2-lambda-delivery").start(() -> invoke(ordered));
+        return List.of();
     }
 
     private List<LambdaBatch> batches(SubscriberV2 subscriber, List<PublishedEvent> events) {
@@ -121,19 +100,7 @@ public class EventBridgeV2Delivery {
         return batches;
     }
 
-    private void invoke(OrderedInvocations ordered) {
-        ordered.invoking().lock();
-        try {
-            LambdaBatch next;
-            while ((next = ordered.pending().poll()) != null) {
-                invoke(next);
-            }
-        } finally {
-            ordered.invoking().unlock();
-        }
-    }
-
-    private void invoke(LambdaBatch batch) {
+    void invoke(LambdaBatch batch) {
         SubscriberV2 subscriber = batch.subscriber();
         JsonNode configuration = subscriber.getInvokeConfiguration();
         String functionArn = configuration.path("TargetArn").asText();

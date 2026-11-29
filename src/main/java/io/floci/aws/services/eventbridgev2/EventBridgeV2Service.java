@@ -40,13 +40,10 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Queue;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ConcurrentMap;
-import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -87,6 +84,7 @@ public class EventBridgeV2Service implements Resettable {
     static final int MAX_LIST_RESULTS = 100;
     private static final List<String> UPDATABLE_SETTINGS = List.of("Description", "State", "FilterConfiguration",
             "BatchConfiguration", "Transformer", "RetryPolicy", "OnFailureConfiguration", "LogConfiguration");
+    private static final int MAX_WAITING_INVOCATIONS = 1000;
     private static final String PUT_EVENTS_CONTENT_TYPE = "application/eventbridge+json";
 
     private final AccountAwareStorageBackend<EventBusV2> buses;
@@ -97,7 +95,10 @@ public class EventBridgeV2Service implements Resettable {
     private final Clock clock;
     private final boolean enabled;
     private final SecureRandom random = new SecureRandom();
-    private final ConcurrentMap<String, OrderedDeliveries> deliveriesByBus = new ConcurrentHashMap<>();
+    private final ConcurrentMap<String, OrderedQueue<Map.Entry<SubscriberV2, List<PublishedEvent>>>> deliveriesByBus =
+            new ConcurrentHashMap<>();
+    private final ConcurrentMap<String, OrderedQueue<EventBridgeV2Delivery.LambdaBatch>> invocationsBySubscriber =
+            new ConcurrentHashMap<>();
     private final WebhookDeduplication serviceEventDeduplication;
 
     @Inject
@@ -427,6 +428,10 @@ public class EventBridgeV2Service implements Resettable {
     public synchronized void deleteSubscriber(String subscriberArn, String region) {
         SubscriberV2 subscriber = requireSubscriber(subscriberArn, region);
         subscribers.delete(keyOf(subscriber, region));
+        OrderedQueue<EventBridgeV2Delivery.LambdaBatch> invocations = invocationsBySubscriber.remove(subscriberArn);
+        if (invocations != null) {
+            invocations.clear();
+        }
     }
 
     public Optional<SubscriberV2> findSubscriber(String subscriberArn, String region) {
@@ -704,11 +709,6 @@ public class EventBridgeV2Service implements Resettable {
 
     // ──────────────────────────── Events ────────────────────────────
 
-    /** A bus's deliveries waiting to be sent, in sequence order, and the lock held while sending them. */
-    private record OrderedDeliveries(Queue<Map.Entry<SubscriberV2, List<PublishedEvent>>> pending,
-                                     ReentrantLock sending) {
-    }
-
     /** The outcome of one {@code PutEvents} entry: its id and sequence number, or why it was refused. */
     public record PutEventsResult(String eventId, String sequenceNumber, String errorCode, String errorMessage) {
     }
@@ -731,7 +731,7 @@ public class EventBridgeV2Service implements Resettable {
         }
         List<PutEventsResult> results = new ArrayList<>();
         List<Map.Entry<SubscriberV2, PublishedEvent>> deliveries = new ArrayList<>();
-        OrderedDeliveries ordered;
+        OrderedQueue<Map.Entry<SubscriberV2, List<PublishedEvent>>> ordered;
         synchronized (this) {
             EventBusV2 bus = requireEventBus(eventBusArn, region);
             List<SubscriberV2> running = subscribersOf(bus, region).stream()
@@ -764,7 +764,7 @@ public class EventBridgeV2Service implements Resettable {
     PublishedEvent publishWebhookEvent(String eventBusArn, String region, Function<String, PublishedEvent> build) {
         List<Map.Entry<SubscriberV2, PublishedEvent>> deliveries = new ArrayList<>();
         PublishedEvent event;
-        OrderedDeliveries ordered;
+        OrderedQueue<Map.Entry<SubscriberV2, List<PublishedEvent>>> ordered;
         synchronized (this) {
             EventBusV2 bus = requireEventBus(eventBusArn, region);
             List<SubscriberV2> running = subscribersOf(bus, region).stream()
@@ -839,17 +839,17 @@ public class EventBridgeV2Service implements Resettable {
         return event;
     }
 
-    private OrderedDeliveries enqueue(EventBusV2 bus, String region,
-                                      List<Map.Entry<SubscriberV2, PublishedEvent>> deliveries) {
+    private OrderedQueue<Map.Entry<SubscriberV2, List<PublishedEvent>>> enqueue(EventBusV2 bus, String region,
+            List<Map.Entry<SubscriberV2, PublishedEvent>> deliveries) {
         buses.put(storageKey(region, bus.getName()), bus);
-        OrderedDeliveries ordered = deliveriesByBus.computeIfAbsent(bus.getArn(),
-                arn -> new OrderedDeliveries(new ConcurrentLinkedQueue<>(), new ReentrantLock()));
+        OrderedQueue<Map.Entry<SubscriberV2, List<PublishedEvent>>> ordered = deliveriesByBus.computeIfAbsent(
+                bus.getArn(), arn -> new OrderedQueue<>());
         Map<String, Map.Entry<SubscriberV2, List<PublishedEvent>>> perSubscriber = new LinkedHashMap<>();
         for (Map.Entry<SubscriberV2, PublishedEvent> delivered : deliveries) {
             perSubscriber.computeIfAbsent(delivered.getKey().getArn(),
                     arn -> Map.entry(delivered.getKey(), new ArrayList<>())).getValue().add(delivered.getValue());
         }
-        ordered.pending().addAll(perSubscriber.values());
+        ordered.addAll(perSubscriber.values());
         return ordered;
     }
 
@@ -860,21 +860,35 @@ public class EventBridgeV2Service implements Resettable {
      * caller drains after queueing its own deliveries, so none is left queued, and a caller returns only once its own
      * have been sent, by itself or by the caller that held the lock before it.
      */
-    private void send(OrderedDeliveries ordered) {
-        ordered.sending().lock();
-        try {
-            Map.Entry<SubscriberV2, List<PublishedEvent>> next;
-            while ((next = ordered.pending().poll()) != null) {
-                try {
-                    delivery.deliver(next.getKey(), next.getValue());
-                } catch (RuntimeException e) {
-                    LOG.warnv(e, "EventBridge V2 subscriber {0} failed to deliver {1} events", next.getKey().getArn(),
-                            next.getValue().size());
-                }
+    private void send(OrderedQueue<Map.Entry<SubscriberV2, List<PublishedEvent>>> ordered) {
+        ordered.drain(next -> {
+            try {
+                queueInvocations(next.getKey(), delivery.deliver(next.getKey(), next.getValue()));
+            } catch (RuntimeException e) {
+                LOG.warnv(e, "EventBridge V2 subscriber {0} failed to deliver {1} events", next.getKey().getArn(),
+                        next.getValue().size());
             }
-        } finally {
-            ordered.sending().unlock();
+        });
+    }
+
+    private void queueInvocations(SubscriberV2 subscriber, List<EventBridgeV2Delivery.LambdaBatch> batches) {
+        if (batches.isEmpty()) {
+            return;
         }
+        OrderedQueue<EventBridgeV2Delivery.LambdaBatch> invocations = invocationsBySubscriber.computeIfAbsent(
+                subscriber.getArn(), arn -> new OrderedQueue<>());
+        List<EventBridgeV2Delivery.LambdaBatch> accepted = new ArrayList<>();
+        int waiting = invocations.size();
+        for (EventBridgeV2Delivery.LambdaBatch batch : batches) {
+            if (waiting + accepted.size() < MAX_WAITING_INVOCATIONS) {
+                accepted.add(batch);
+            } else {
+                LOG.warnv("EventBridge V2 subscriber {0} has {1} invocations waiting for its function, dropped {2} events",
+                        subscriber.getArn(), MAX_WAITING_INVOCATIONS, batch.events().size());
+            }
+        }
+        invocations.addAll(accepted);
+        invocations.drainInBackground(delivery::invoke, "eventbridgev2-lambda-delivery");
     }
 
     private PublishedEvent envelope(EventBusV2 bus, JsonNode entry, Instant time, JsonNode detail,
@@ -932,7 +946,10 @@ public class EventBridgeV2Service implements Resettable {
     public void clear() {
         buses.clear();
         subscribers.clear();
+        deliveriesByBus.values().forEach(OrderedQueue::clear);
         deliveriesByBus.clear();
+        invocationsBySubscriber.values().forEach(OrderedQueue::clear);
+        invocationsBySubscriber.clear();
         serviceEventDeduplication.clear();
     }
 

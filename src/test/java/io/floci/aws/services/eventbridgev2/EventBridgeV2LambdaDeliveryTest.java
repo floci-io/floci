@@ -31,6 +31,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.LockSupport;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -39,6 +41,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -221,35 +224,35 @@ class EventBridgeV2LambdaDeliveryTest {
     }
 
     @Test
-    void deliver_raw_sendsAnArrayOfTheEventData() {
+    void deliver_raw_batchesAnArrayOfTheEventData() {
         SubscriberV2 subscriber = lambdaSubscriber("", null);
-        PublishedEvent first = event("1", "{\"detail\":{\"n\":1}}");
 
-        delivery.deliver(subscriber, List.of(first));
+        List<EventBridgeV2Delivery.LambdaBatch> batches = delivery.deliver(subscriber,
+                List.of(event("1", "{\"detail\":{\"n\":1}}")));
 
-        assertEquals("[{\"detail\":{\"n\":1}}]", payloads(1).getFirst());
-        verify(lambdaService).invoke(eq(REGION), eq(FUNCTION), any(), any(), eq(InvocationType.RequestResponse),
-                any(), any());
+        assertEquals(List.of("[{\"detail\":{\"n\":1}}]"), eventsOf(batches));
+        verify(lambdaService, never()).invoke(any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test
-    void deliver_withMetadata_sendsDataMetadataAndSystemMetadata() {
+    void deliver_withMetadata_batchesDataMetadataAndSystemMetadata() {
         SubscriberV2 subscriber = lambdaSubscriber("", "WITH_METADATA");
-        PublishedEvent first = event("1", "{\"detail\":{\"n\":1}}");
 
-        delivery.deliver(subscriber, List.of(first));
+        List<EventBridgeV2Delivery.LambdaBatch> batches = delivery.deliver(subscriber,
+                List.of(event("1", "{\"detail\":{\"n\":1}}")));
 
-        assertEquals("[{\"Data\":{\"detail\":{\"n\":1}},\"Metadata\":{},\"SystemMetadata\":{\"aws:SequenceNumber\":"
-                + "\"1\"}}]", payloads(1).getFirst());
+        assertEquals(List.of("[{\"Data\":{\"detail\":{\"n\":1}},\"Metadata\":{},\"SystemMetadata\":"
+                + "{\"aws:SequenceNumber\":\"1\"}}]"), eventsOf(batches));
     }
 
     @Test
-    void deliver_threeEventsOfOnePublish_oneInvocationInSequenceOrder() {
+    void deliver_threeEventsOfOnePublish_oneBatchInSequenceOrder() {
         SubscriberV2 subscriber = lambdaSubscriber("", null);
 
-        delivery.deliver(subscriber, List.of(event("1", "{\"n\":1}"), event("2", "{\"n\":2}"), event("3", "{\"n\":3}")));
+        List<EventBridgeV2Delivery.LambdaBatch> batches = delivery.deliver(subscriber,
+                List.of(event("1", "{\"n\":1}"), event("2", "{\"n\":2}"), event("3", "{\"n\":3}")));
 
-        assertEquals("[{\"n\":1},{\"n\":2},{\"n\":3}]", payloads(1).getFirst());
+        assertEquals(List.of("[{\"n\":1},{\"n\":2},{\"n\":3}]"), eventsOf(batches));
     }
 
     @Test
@@ -257,37 +260,26 @@ class EventBridgeV2LambdaDeliveryTest {
         SubscriberV2 subscriber = lambdaSubscriber("", null);
         subscriber.setBatchConfiguration(json("{\"MaxBatchSize\":2,\"MaxBatchWindowInSeconds\":5}"));
 
-        delivery.deliver(subscriber, List.of(event("1", "{\"n\":1}"), event("2", "{\"n\":2}"), event("3", "{\"n\":3}"),
-                event("4", "{\"n\":4}"), event("5", "{\"n\":5}")));
+        List<EventBridgeV2Delivery.LambdaBatch> batches = delivery.deliver(subscriber,
+                List.of(event("1", "{\"n\":1}"), event("2", "{\"n\":2}"), event("3", "{\"n\":3}"),
+                        event("4", "{\"n\":4}"), event("5", "{\"n\":5}")));
 
-        assertEquals(List.of("[{\"n\":1},{\"n\":2}]", "[{\"n\":3},{\"n\":4}]", "[{\"n\":5}]"), payloads(3));
+        assertEquals(List.of("[{\"n\":1},{\"n\":2}]", "[{\"n\":3},{\"n\":4}]", "[{\"n\":5}]"), eventsOf(batches));
     }
 
     @Test
-    void deliver_noBatchConfiguration_tenEventsToAnInvocation() {
+    void deliver_noBatchConfiguration_tenEventsToABatch() {
         SubscriberV2 subscriber = lambdaSubscriber("", null);
         List<PublishedEvent> events = new ArrayList<>();
         for (int i = 1; i <= 11; i++) {
             events.add(event(Integer.toString(i), "{\"n\":" + i + "}"));
         }
 
-        delivery.deliver(subscriber, events);
+        List<EventBridgeV2Delivery.LambdaBatch> batches = delivery.deliver(subscriber, events);
 
-        List<String> payloads = payloads(2);
-        assertEquals(10, json(payloads.get(0)).size());
-        assertEquals(1, json(payloads.get(1)).size());
-    }
-
-    @Test
-    void deliver_literalQualifier_isPassedToInvoke() {
-        SubscriberV2 subscriber = lambdaSubscriber(",\"LambdaParameters\":{\"Qualifier\":\"live\"}", null);
-
-        delivery.deliver(subscriber, List.of(event("1", "{\"n\":1}")));
-
-        ArgumentCaptor<String> qualifier = ArgumentCaptor.forClass(String.class);
-        await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> verify(lambdaService).invoke(any(), any(),
-                qualifier.capture(), any(), any(), any(), any()));
-        assertEquals("live", qualifier.getValue());
+        assertEquals(2, batches.size());
+        assertEquals(10, batches.get(0).events().size());
+        assertEquals(1, batches.get(1).events().size());
     }
 
     @Test
@@ -295,73 +287,106 @@ class EventBridgeV2LambdaDeliveryTest {
         SubscriberV2 subscriber = lambdaSubscriber(
                 ",\"LambdaParameters\":{\"Qualifier\":\"{% $events.Data.q %}\"}", null);
 
-        delivery.deliver(subscriber, List.of(event("1", "{\"q\":\"a\"}"), event("2", "{\"q\":\"a\"}"),
-                event("3", "{\"q\":\"b\"}"), event("4", "{\"q\":\"a\"}")));
+        List<EventBridgeV2Delivery.LambdaBatch> batches = delivery.deliver(subscriber,
+                List.of(event("1", "{\"q\":\"a\"}"), event("2", "{\"q\":\"a\"}"), event("3", "{\"q\":\"b\"}"),
+                        event("4", "{\"q\":\"a\"}")));
 
-        ArgumentCaptor<String> qualifier = ArgumentCaptor.forClass(String.class);
-        ArgumentCaptor<byte[]> payload = ArgumentCaptor.forClass(byte[].class);
-        await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> verify(lambdaService, times(3)).invoke(any(), any(),
-                qualifier.capture(), payload.capture(), any(), any(), any()));
-        assertEquals(List.of("a", "b", "a"), qualifier.getAllValues());
-        assertEquals(List.of(2, 1, 1), payload.getAllValues().stream().map(this::size).toList());
+        assertEquals(List.of("a", "b", "a"), batches.stream().map(EventBridgeV2Delivery.LambdaBatch::qualifier).toList());
+        assertEquals(List.of(2, 1, 1), batches.stream().map(batch -> batch.events().size()).toList());
     }
 
     @Test
-    void deliver_eventWhoseQualifierExpressionHasNoValue_isDroppedAndTheRestSent() {
+    void deliver_eventWhoseQualifierExpressionHasNoValue_isDroppedAndTheRestBatched() {
         SubscriberV2 subscriber = lambdaSubscriber(
                 ",\"LambdaParameters\":{\"Qualifier\":\"{% $events.Data.q %}\"}", null);
 
-        delivery.deliver(subscriber, List.of(event("1", "{\"n\":1}"), event("2", "{\"q\":\"a\",\"n\":2}")));
+        List<EventBridgeV2Delivery.LambdaBatch> batches = delivery.deliver(subscriber,
+                List.of(event("1", "{\"n\":1}"), event("2", "{\"q\":\"a\",\"n\":2}")));
 
-        assertEquals(List.of("[{\"q\":\"a\",\"n\":2}]"), payloads(1));
+        assertEquals(List.of("[{\"q\":\"a\",\"n\":2}]"), eventsOf(batches));
     }
 
     @Test
-    void deliver_durableExecutionName_isPassedToInvoke() {
+    void invoke_rawBatch_sendsTheArrayAsRequestResponse() {
+        SubscriberV2 subscriber = lambdaSubscriber("", null);
+
+        invokeAll(delivery.deliver(subscriber, List.of(event("1", "{\"detail\":{\"n\":1}}"))));
+
+        assertEquals("[{\"detail\":{\"n\":1}}]", payloads(1).getFirst());
+        verify(lambdaService).invoke(eq(REGION), eq(FUNCTION), any(), any(), eq(InvocationType.RequestResponse),
+                any(), any());
+    }
+
+    @Test
+    void invoke_literalQualifier_isPassedToInvoke() {
+        SubscriberV2 subscriber = lambdaSubscriber(",\"LambdaParameters\":{\"Qualifier\":\"live\"}", null);
+
+        invokeAll(delivery.deliver(subscriber, List.of(event("1", "{\"n\":1}"))));
+
+        ArgumentCaptor<String> qualifier = ArgumentCaptor.forClass(String.class);
+        verify(lambdaService).invoke(any(), any(), qualifier.capture(), any(), any(), any(), any());
+        assertEquals("live", qualifier.getValue());
+    }
+
+    @Test
+    void invoke_qualifierExpression_passesEachBatchItsQualifier() {
+        SubscriberV2 subscriber = lambdaSubscriber(
+                ",\"LambdaParameters\":{\"Qualifier\":\"{% $events.Data.q %}\"}", null);
+
+        invokeAll(delivery.deliver(subscriber, List.of(event("1", "{\"q\":\"a\"}"), event("2", "{\"q\":\"b\"}"))));
+
+        ArgumentCaptor<String> qualifier = ArgumentCaptor.forClass(String.class);
+        verify(lambdaService, times(2)).invoke(any(), any(), qualifier.capture(), any(), any(), any(), any());
+        assertEquals(List.of("a", "b"), qualifier.getAllValues());
+    }
+
+    @Test
+    void invoke_durableExecutionName_isPassedToInvoke() {
         SubscriberV2 subscriber = lambdaSubscriber(",\"LambdaParameters\":{\"DurableExecutionName\":\"run-1\"}", null);
 
-        delivery.deliver(subscriber, List.of(event("1", "{\"n\":1}")));
+        invokeAll(delivery.deliver(subscriber, List.of(event("1", "{\"n\":1}"))));
 
-        await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> verify(lambdaService).invoke(eq(REGION), eq(FUNCTION),
-                any(), any(), any(), any(), eq("run-1")));
+        verify(lambdaService).invoke(eq(REGION), eq(FUNCTION), any(), any(), any(), any(), eq("run-1"));
     }
 
     @Test
-    void deliver_invocationType_eventIsAsynchronousAndTheDefaultAndRequestResponseAreSynchronous() {
-        delivery.deliver(lambdaSubscriber(",\"LambdaParameters\":{\"InvocationType\":\"EVENT\"}", null),
-                List.of(event("1", "{}")));
-        delivery.deliver(lambdaSubscriber(",\"LambdaParameters\":{\"InvocationType\":\"REQUEST_RESPONSE\"}", null),
-                List.of(event("1", "{}")));
-        delivery.deliver(lambdaSubscriber("", null), List.of(event("1", "{}")));
+    void invoke_invocationType_eventIsAsynchronousAndTheDefaultAndRequestResponseAreSynchronous() {
+        invokeAll(delivery.deliver(lambdaSubscriber(",\"LambdaParameters\":{\"InvocationType\":\"EVENT\"}", null),
+                List.of(event("1", "{}"))));
+        invokeAll(delivery.deliver(
+                lambdaSubscriber(",\"LambdaParameters\":{\"InvocationType\":\"REQUEST_RESPONSE\"}", null),
+                List.of(event("1", "{}"))));
+        invokeAll(delivery.deliver(lambdaSubscriber("", null), List.of(event("1", "{}"))));
 
-        await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> verify(lambdaService, times(3)).invoke(any(), any(),
-                any(), any(), any(), any(), any()));
         verify(lambdaService, times(1)).invoke(any(), any(), any(), any(), eq(InvocationType.Event), any(), any());
         verify(lambdaService, times(2)).invoke(any(), any(), any(), any(), eq(InvocationType.RequestResponse), any(),
                 any());
     }
 
     @Test
-    void deliver_failedInvoke_isLoggedAndTheNextBatchStillSent() {
+    void invoke_failedInvoke_isLoggedAndTheNextBatchStillSent() {
         SubscriberV2 subscriber = lambdaSubscriber("", null);
         subscriber.setBatchConfiguration(json("{\"MaxBatchSize\":1}"));
         when(lambdaService.invoke(any(), any(), any(), any(), any(), any(), any()))
                 .thenThrow(new AwsException("ResourceNotFoundException", "Function not found", 404))
                 .thenReturn(new InvokeResult(200, "Unhandled", new byte[0], null, "request"));
 
-        delivery.deliver(subscriber, List.of(event("1", "{\"n\":1}"), event("2", "{\"n\":2}"), event("3", "{\"n\":3}")));
+        invokeAll(delivery.deliver(subscriber,
+                List.of(event("1", "{\"n\":1}"), event("2", "{\"n\":2}"), event("3", "{\"n\":3}"))));
 
         assertEquals(List.of("[{\"n\":1}]", "[{\"n\":2}]", "[{\"n\":3}]"), payloads(3));
     }
 
     @Test
-    void deliver_queueTarget_stillSendsOneMessagePerEventAndNeverInvokesLambda() {
+    void deliver_queueTarget_sendsOneMessagePerEventAndReturnsNoBatches() {
         SubscriberV2 subscriber = new SubscriberV2();
         subscriber.setArn("arn:aws:events:us-east-1:000000000000:subscriber/q/abc");
         subscriber.setInvokeConfiguration(json("{\"TargetArn\":\"" + QUEUE + "\",\"RoleArn\":\"" + ROLE + "\"}"));
 
-        delivery.deliver(subscriber, List.of(event("1", "{\"n\":1}"), event("2", "{\"n\":2}")));
+        List<EventBridgeV2Delivery.LambdaBatch> batches = delivery.deliver(subscriber,
+                List.of(event("1", "{\"n\":1}"), event("2", "{\"n\":2}")));
 
+        assertTrue(batches.isEmpty());
         verify(sqsService, times(2)).sendMessage(any(), any(), any(), any(), any(), any(), any());
         verify(lambdaService, never()).invoke(any(), any(), any(), any(), any(), any(), any());
     }
@@ -402,6 +427,102 @@ class EventBridgeV2LambdaDeliveryTest {
         await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> verify(lambdaService).invoke(any(), any(), any(),
                 payload.capture(), any(), any(), any()));
         assertEquals(3, size(payload.getValue()));
+    }
+
+    @Test
+    void clear_whileASlowInvocationRuns_invokesNothingAfterIt() {
+        service.createSubscriber(json(request("s", invoke(FUNCTION, ""))), REGION);
+        CountDownLatch release = blockInvocations();
+        putOneEvent();
+        awaitInvocations(1);
+        putOneEvent();
+        putOneEvent();
+
+        service.clear();
+        release.countDown();
+
+        await().during(300, TimeUnit.MILLISECONDS).atMost(5, TimeUnit.SECONDS).untilAsserted(
+                () -> verify(lambdaService, times(1)).invoke(any(), any(), any(), any(), any(), any(), any()));
+    }
+
+    @Test
+    void deleteSubscriber_whileASlowInvocationRuns_invokesNothingAfterIt() {
+        SubscriberV2 subscriber = service.createSubscriber(json(request("s", invoke(FUNCTION, ""))), REGION);
+        CountDownLatch release = blockInvocations();
+        putOneEvent();
+        awaitInvocations(1);
+        putOneEvent();
+        putOneEvent();
+
+        service.deleteSubscriber(subscriber.getArn(), REGION);
+        release.countDown();
+
+        await().during(300, TimeUnit.MILLISECONDS).atMost(5, TimeUnit.SECONDS).untilAsserted(
+                () -> verify(lambdaService, times(1)).invoke(any(), any(), any(), any(), any(), any(), any()));
+    }
+
+    @Test
+    void putEvents_moreThanAThousandWaitingInvocations_dropsTheOnesPastTheCap() {
+        service.createSubscriber(json(request("s", invoke(FUNCTION, ""))), REGION);
+        CountDownLatch release = blockInvocations();
+        putOneEvent();
+        awaitInvocations(1);
+
+        for (int i = 0; i < 1001; i++) {
+            putOneEvent();
+        }
+        release.countDown();
+
+        awaitInvocations(1001);
+        await().during(300, TimeUnit.MILLISECONDS).atMost(5, TimeUnit.SECONDS).untilAsserted(
+                () -> verify(lambdaService, times(1001)).invoke(any(), any(), any(), any(), any(), any(), any()));
+    }
+
+    @Test
+    void putEvents_manyPublishesBehindASlowFunction_neverRunTwoInvocationsAtOnce() {
+        service.createSubscriber(json(request("s", invoke(FUNCTION, ""))), REGION);
+        AtomicInteger running = new AtomicInteger();
+        AtomicInteger highest = new AtomicInteger();
+        when(lambdaService.invoke(any(), any(), any(), any(), any(), any(), any())).thenAnswer(call -> {
+            highest.accumulateAndGet(running.incrementAndGet(), Math::max);
+            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(2));
+            running.decrementAndGet();
+            return new InvokeResult(200, null, new byte[0], null, "request");
+        });
+
+        for (int i = 0; i < 40; i++) {
+            putOneEvent();
+        }
+
+        awaitInvocations(40);
+        assertEquals(1, highest.get());
+    }
+
+    private CountDownLatch blockInvocations() {
+        CountDownLatch release = new CountDownLatch(1);
+        when(lambdaService.invoke(any(), any(), any(), any(), any(), any(), any())).thenAnswer(call -> {
+            release.await(30, TimeUnit.SECONDS);
+            return new InvokeResult(200, null, new byte[0], null, "request");
+        });
+        return release;
+    }
+
+    private void putOneEvent() {
+        service.putEvents(json("{\"EventBusArn\":\"" + bus + "\",\"Entries\":[{\"Source\":\"a\",\"DetailType\":\"t\"}]}"),
+                REGION);
+    }
+
+    private void awaitInvocations(int count) {
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> verify(lambdaService, atLeast(count)).invoke(any(),
+                any(), any(), any(), any(), any(), any()));
+    }
+
+    private void invokeAll(List<EventBridgeV2Delivery.LambdaBatch> batches) {
+        batches.forEach(delivery::invoke);
+    }
+
+    private static List<String> eventsOf(List<EventBridgeV2Delivery.LambdaBatch> batches) {
+        return batches.stream().map(batch -> batch.events().toString()).toList();
     }
 
     private int size(byte[] payload) {
