@@ -66,6 +66,16 @@ is the namesake client's (`namesake_by_model`: S3's GetBucketLifecycleConfigurat
 `MEASURED_VERSIONED` give what the Service Authorization Reference's actions table does, quoted
 with its link.
 
+Where the reference lists, among an operation's actions, one the operation needs only when its request sets a value,
+the IAM user guide's page on source identity says when, copied unchanged into tools/aws/sources/sts-source-identity.json
+by tools/aws/fetch_sts_source_identity.py (`companions`). AssumeRole lists `sts:SetSourceIdentity`, which "to specify a
+source identity, principals (IAM users and roles) must have permissions to": the value passed in the request member the
+page names for the operation, `SourceIdentity`, a member of its request in botocore, or carried by a chained caller as
+the key its session's later requests carry, `aws:SourceIdentity`. And "when you assume a role with another role, called
+role chaining, permissions for sts:SetSourceIdentity are required in both the permissions policy of the principal who is
+assuming the role and in the role trust policy of the target role", so a chained caller's own permissions must allow it
+whatever the target's trust policy grants (`callerPolicyWhenChained`).
+
 The file also lists, for each credential scope whose REST routes `rest-routes.json` reads, the actions
 of that namespace the reference gives no resource type, from its `Actions`. A REST request
 `IamActionRegistry` maps is checked as the operation whose route it matches only when that operation's
@@ -130,6 +140,9 @@ OUTPUT = REPO_ROOT / "src/main/resources/aws/iam-authorized-actions.json"
 ROUTES = REPO_ROOT / "src/main/resources/aws/rest-routes.json"
 # The S3 user guide's required actions of each S3 operation, as tools/aws/fetch_s3_required_actions.py copies them.
 S3_REQUIRED = REPO_ROOT / "tools/aws/sources/s3-required-actions.json"
+# The IAM user guide's page on source identity, as tools/aws/fetch_sts_source_identity.py copies it.
+SOURCE_IDENTITY = REPO_ROOT / "tools/aws/sources/sts-source-identity.json"
+CARRIED_KEY_RE = re.compile(r"^aws:[A-Za-z]+$")
 LEVEL_RE = re.compile(r"^([A-Z][A-Za-z0-9]+)(?: \((Bucket|Account)-level\))?$")
 SPECIFYING_RE = re.compile(r"\bspecifying (\w+) in the request")
 _S3_ACTIONS_TABLE = "https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazons3.html"
@@ -551,6 +564,53 @@ def authorized_by_method(documents: list[dict], methods: dict[str, dict[str, lis
     return found
 
 
+def load_source_identity(source: Path = SOURCE_IDENTITY) -> dict | None:
+    """The vendored IAM user guide page on source identity, none when the file is missing."""
+    return json.loads(source.read_text(encoding="utf-8")) if source.exists() else None
+
+
+def request_members(namespace: str) -> dict[str, set[str]]:
+    """The members of each operation's request in botocore's model of the namespace."""
+    data, _ = resolve_botocore_data(None)
+    model = load_model(latest_model_dir(data, namespace))
+    return {name: set(model["shapes"][operation["input"]["shape"]].get("members", {}))
+            for name, operation in model["operations"].items() if "input" in operation}
+
+
+def companions(documents: list[dict], page: dict | None,
+               requests: dict[str, dict[str, set[str]]] | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The actions an operation needs beside its own only when it sets a value, from the IAM user guide's page on source
+    identity (`page`, `load_source_identity`): for each operation the page names the request member passing the value
+    in, the action the page says setting one needs, where the reference lists it among the operation's actions, with
+    the member and the key a chained caller carries the value as, and whether a chained caller's own permissions must
+    allow it, which the page's sentence on role chaining says. The member must be one of the operation's request in
+    botocore (`requests` by namespace, `request_members` unless given)."""
+    if not page:
+        return {}
+    action = page["permission"]["action"]
+    namespace = action.split(":", 1)[0]
+    found = {}
+    for document in documents:
+        if document.get("Name") != namespace:
+            continue
+        operations = {operation.get("Name"): operation for operation in document.get("Operations") or []}
+        for entry in page["keys"]:
+            operation = operations.get(entry["operation"])
+            if operation is None or action not in {f"{service}:{name}" for service, name
+                                                   in _authorized_actions(namespace, operation)}:
+                continue
+            members = (requests or {}).get(namespace)
+            if members is None:
+                members = request_members(namespace)
+            if entry["member"] not in members.get(entry["operation"], set()):
+                raise ValueError(f"botocore gives {namespace}:{entry['operation']} no request member "
+                                 f"{entry['member']}, which the source identity page passes the value in")
+            found.setdefault(namespace, {})[entry["operation"]] = [
+                {"action": action, "member": entry["member"], "carried": page["sessionKey"]["key"],
+                 "callerPolicyWhenChained": bool(page["permission"].get("chaining"))}]
+    return {namespace: dict(sorted(operations.items())) for namespace, operations in sorted(found.items())}
+
+
 def vendored_sections(documents: list[dict], page: dict | None, models: dict | None,
                       query: dict[str, list[str]] | None, renamed: dict[str, dict[str, str]]) -> dict[str, dict]:
     """The `authorizedByModel`, `versioned` and `spellings` sections, given the operations `authorized_actions` renames
@@ -567,9 +627,12 @@ def vendored_sections(documents: list[dict], page: dict | None, models: dict | N
 
 def build(documents: list[dict], provenance: str, routed: list[str],
           methods: dict[str, dict[str, list[str]]] | None = None, page: dict | None = None,
-          models: dict | None = None, query: dict[str, list[str]] | None = None) -> dict:
+          models: dict | None = None, query: dict[str, list[str]] | None = None,
+          source_identity: dict | None = None, requests: dict[str, dict[str, set[str]]] | None = None) -> dict:
     """The vendored document; `page` is the S3 user guide's operations (`load_s3_required`), `models` the vendored
-    routes' models, `query` botocore's S3 query parameters (`s3_query_parameters`, unless given)."""
+    routes' models, `query` botocore's S3 query parameters (`s3_query_parameters`, unless given), `source_identity`
+    the IAM user guide's page on source identity (`load_source_identity`) and `requests` botocore's request members
+    (`request_members`, unless given)."""
     if query is None and any(document.get("Name") == "s3" for document in documents):
         query = s3_query_parameters()
     renamed = authorized_actions(documents, page, models, query)
@@ -584,6 +647,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         "actionsWithoutResourceTypes": actions_without_resource_types(documents, routed),
         "authorizedByMethod": authorized_by_method(documents, methods or {}, renamed),
         **vendored_sections(documents, page, models, query, renamed),
+        "companions": companions(documents, source_identity, requests),
     }
 
 
@@ -628,7 +692,7 @@ def validate(document: dict, routed: list[str], methods: dict[str, dict[str, lis
 
 
 def _section_problems(document: dict) -> list[str]:
-    """Problems with the shape of `authorizedByModel`, `versioned` and `spellings`."""
+    """Problems with the shape of `authorizedByModel`, `versioned`, `spellings` and `companions`."""
     problems = []
     def action_of(namespace: str, action: object) -> bool:
         prefix, _, name = action.partition(":") if isinstance(action, str) else ("", "", "")
@@ -650,6 +714,17 @@ def _section_problems(document: dict) -> list[str]:
             if not action_of(namespace, action) or action.split(":", 1)[1].lower() != operation.lower() \
                     or action.split(":", 1)[1] == operation:
                 problems.append(f"spellings {namespace}:{operation} gives {action!r}, not its name spelled otherwise")
+    for namespace, operations in (document.get("companions") or {}).items():
+        for operation, needed in (operations.items() if isinstance(operations, dict) else []):
+            for companion in (needed if isinstance(needed, list) else [None]):
+                if not isinstance(companion, dict) \
+                        or set(companion) != {"action", "member", "carried", "callerPolicyWhenChained"} \
+                        or not action_of(namespace, companion.get("action")) \
+                        or not NAME_RE.match(str(companion.get("member"))) \
+                        or not CARRIED_KEY_RE.match(str(companion.get("carried"))) \
+                        or not isinstance(companion.get("callerPolicyWhenChained"), bool):
+                    problems.append(f"companions {namespace}:{operation} is not an action of {namespace}, a request "
+                                    f"member, a global key and whether a chained caller's policy must allow it")
     return problems
 
 
@@ -830,6 +905,15 @@ def main(argv: list[str] | None = None) -> int:
                           f"{fetch_s3_required_actions.PAGE} does (run tools/aws/fetch_s3_required_actions.py)",
                           file=sys.stderr)
                     return 1
+            source_identity = load_source_identity()
+            if args.source_dir is None and source_identity is not None:
+                import fetch_sts_source_identity
+                if fetch_sts_source_identity.stale(source_identity, fetch_sts_source_identity.fetch_url(
+                        fetch_sts_source_identity.PAGE)):
+                    print(f"error: {SOURCE_IDENTITY.relative_to(REPO_ROOT)} no longer says what "
+                          f"{fetch_sts_source_identity.PAGE} does (run tools/aws/fetch_sts_source_identity.py)",
+                          file=sys.stderr)
+                    return 1
             models = _routes(args.routes)["models"]
             query = s3_query_parameters()
             upstream = authorized_actions(documents, page, models, query)
@@ -843,7 +927,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"error: could not read the Service Reference ({e})", file=sys.stderr)
             return 2
         untrue, added = verify_against(vendored, upstream)
-        for section, value in vendored_sections(documents, page, models, query, upstream).items():
+        sections = {**vendored_sections(documents, page, models, query, upstream),
+                    "companions": companions(documents, source_identity)}
+        for section, value in sections.items():
             if vendored_document.get(section, {}) != value:
                 untrue.append(f"{section} differs from what AWS gives: expected {json.dumps(value)}")
         untrue_unscoped, added_unscoped = verify_unscoped_against(unscoped, upstream_unscoped)
@@ -872,7 +958,8 @@ def main(argv: list[str] | None = None) -> int:
         routes = _routes(args.routes)
         routed = routed_namespaces(routes)
         methods = route_methods(routes)
-        document = build(documents, provenance, routed, methods, load_s3_required(), routes["models"])
+        document = build(documents, provenance, routed, methods, load_s3_required(), routes["models"],
+                         source_identity=load_source_identity())
     except (OSError, ValueError) as e:
         print(f"error: could not read the Service Reference ({e})", file=sys.stderr)
         return 2

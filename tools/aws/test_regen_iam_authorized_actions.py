@@ -724,3 +724,55 @@ def test_the_new_sections_are_built_only_for_references_with_s3_and_validated():
     assert any("authorizedByModel" in problem for problem in problems)
     assert any("versioned" in problem for problem in problems)
     assert any("spellings" in problem for problem in problems)
+
+
+# --------------------------------------------------------------------------- #
+# companions: an action an operation needs only when it sets a value
+# --------------------------------------------------------------------------- #
+SOURCE_IDENTITY = {
+    "keys": [{"operation": "AssumeRole", "member": "SourceIdentity", "key": "sts:SourceIdentity"}],
+    "permission": {"action": "sts:SetSourceIdentity", "chaining": "When you assume a role with another role, ..."},
+    "sessionKey": {"key": "aws:SourceIdentity"},
+}
+STS = service("sts", {"AssumeRole": ["sts:AssumeRole", "sts:SetContext", "sts:SetSourceIdentity", "sts:TagSession"],
+                      "AssumeRoleWithSAML": []},
+              ["AssumeRole", "SetSourceIdentity", "TagSession"])
+STS_REQUESTS = {"sts": {"AssumeRole": {"RoleArn", "RoleSessionName", "SourceIdentity"}}}
+
+
+def test_the_action_the_page_names_and_the_reference_lists_is_the_operations_companion():
+    assert r.companions([STS], SOURCE_IDENTITY, STS_REQUESTS) == {"sts": {"AssumeRole": [
+        {"action": "sts:SetSourceIdentity", "member": "SourceIdentity", "carried": "aws:SourceIdentity",
+         "callerPolicyWhenChained": True}]}}
+    document = r.build([STS, *ANCHOR_SERVICES], "a test", [], source_identity=SOURCE_IDENTITY,
+                       requests=STS_REQUESTS)
+    assert document["companions"]["sts"]["AssumeRole"][0]["action"] == "sts:SetSourceIdentity"
+    assert r.validate(document, []) == []
+
+
+def test_no_page_or_an_action_the_reference_does_not_list_gives_no_companion():
+    assert r.companions([STS], None) == {}
+    unlisted = service("sts", {"AssumeRole": ["sts:AssumeRole", "sts:TagSession"]}, ["AssumeRole"])
+    assert r.companions([unlisted], SOURCE_IDENTITY, STS_REQUESTS) == {}
+
+
+def test_a_member_botocore_does_not_give_the_operation_is_refused():
+    with pytest.raises(ValueError, match="no request member SourceIdentity"):
+        r.companions([STS], SOURCE_IDENTITY, {"sts": {"AssumeRole": {"RoleArn"}}})
+
+
+@pytest.mark.parametrize("companion", [
+    {"action": "iam:PassRole", "member": "SourceIdentity", "carried": "aws:SourceIdentity",
+     "callerPolicyWhenChained": True},
+    {"action": "sts:SetSourceIdentity", "member": "Source.Identity", "carried": "aws:SourceIdentity",
+     "callerPolicyWhenChained": True},
+    {"action": "sts:SetSourceIdentity", "member": "SourceIdentity", "carried": "sts:SourceIdentity",
+     "callerPolicyWhenChained": True},
+    {"action": "sts:SetSourceIdentity", "member": "SourceIdentity", "carried": "aws:SourceIdentity",
+     "callerPolicyWhenChained": "yes"},
+    {"action": "sts:SetSourceIdentity", "member": "SourceIdentity", "carried": "aws:SourceIdentity"},
+])
+def test_a_malformed_companion_is_rejected(companion):
+    document = anchored()
+    document["companions"] = {"sts": {"AssumeRole": [companion]}}
+    assert any("companions sts:AssumeRole" in problem for problem in r.validate(document, []))

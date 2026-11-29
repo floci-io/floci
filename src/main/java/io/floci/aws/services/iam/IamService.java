@@ -5292,6 +5292,33 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     }
 
     /**
+     * Records the values {@code sessionAccessKeyId} was minted with that its requests carry, under the global keys
+     * they are carried as ({@link SessionCredential#getCarriedKeys}): its source identity as
+     * {@code aws:SourceIdentity}.
+     */
+    public void recordCarriedKeys(String sessionAccessKeyId, Map<String, String> keys) {
+        if (sessionAccessKeyId == null || keys == null || keys.isEmpty()) {
+            return;
+        }
+        sessions.get(sessionAccessKeyId).ifPresent(session -> {
+            session.setCarriedKeys(keys);
+            sessions.put(sessionAccessKeyId, session);
+        });
+    }
+
+    /**
+     * The values the credentials {@code accessKeyId} carry under the global keys they are carried as, which a session
+     * assumed from them carries on: a source identity "persists when a role is used to assume another role". A
+     * long-term key carries none, there being no session behind it.
+     */
+    public Map<String, String> callerCarriedKeys(String accessKeyId) {
+        return findSessionForCallerContext(accessKeyId)
+                .map(SessionCredential::getCarriedKeys)
+                .map(Map::copyOf)
+                .orElseGet(Map::of);
+    }
+
+    /**
      * The transitive session tags the credentials {@code accessKeyId} carry, which a session
      * assumed from them inherits: "if you used temporary credentials to perform this operation,
      * the new session inherits any transitive session tags from the calling session".
@@ -6699,10 +6726,20 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
                              String userId, String userName, boolean permissionsBoundary,
                              Map<String, String> principalTags, SessionMfa sessionMfa,
                              PrincipalOrganization.OrganizationContext organization,
-                             Instant tokenIssueTime) {
+                             Instant tokenIssueTime, Map<String, String> carriedKeys) {
 
         public CallerArns {
             principalTags = Map.copyOf(principalTags);
+            carriedKeys = carriedKeys == null ? Map.of() : Map.copyOf(carriedKeys);
+        }
+
+        /** A caller carrying no value a session was minted with, which every caller but a session's is. */
+        public CallerArns(String callerArn, String principalArn, String principalType,
+                          String userId, String userName, boolean permissionsBoundary,
+                          Map<String, String> principalTags, SessionMfa sessionMfa,
+                          PrincipalOrganization.OrganizationContext organization, Instant tokenIssueTime) {
+            this(callerArn, principalArn, principalType, userId, userName, permissionsBoundary, principalTags,
+                    sessionMfa, organization, tokenIssueTime, Map.of());
         }
 
         /** A caller whose account's organization has not been read, which every unresolved site gives. */
@@ -6739,7 +6776,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         /** Copy of this caller with what the session it signed with says about MFA. */
         public CallerArns withSessionMfa(SessionMfa mfa) {
             return new CallerArns(callerArn, principalArn, principalType, userId, userName,
-                    permissionsBoundary, principalTags, mfa, organization, tokenIssueTime);
+                    permissionsBoundary, principalTags, mfa, organization, tokenIssueTime, carriedKeys);
         }
 
         /**
@@ -6750,13 +6787,22 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         public CallerArns withOrganization(PrincipalOrganization.OrganizationContext context) {
             return context == null ? this : new CallerArns(callerArn, principalArn, principalType,
                     userId, userName, permissionsBoundary, principalTags, sessionMfa, context,
-                    tokenIssueTime);
+                    tokenIssueTime, carriedKeys);
         }
 
         /** The same caller, signing with temporary credentials issued at {@code issuedAt}. */
         public CallerArns withTokenIssueTime(Instant issuedAt) {
             return new CallerArns(callerArn, principalArn, principalType, userId, userName,
-                    permissionsBoundary, principalTags, sessionMfa, organization, issuedAt);
+                    permissionsBoundary, principalTags, sessionMfa, organization, issuedAt, carriedKeys);
+        }
+
+        /**
+         * The same caller, carrying the values its session was minted with under the global keys they are carried as
+         * ({@link SessionCredential#getCarriedKeys}).
+         */
+        public CallerArns withCarriedKeys(Map<String, String> keys) {
+            return new CallerArns(callerArn, principalArn, principalType, userId, userName,
+                    permissionsBoundary, principalTags, sessionMfa, organization, tokenIssueTime, keys);
         }
 
         /** A caller without stored principal tags, including account-root and federated identities. */
@@ -6823,6 +6869,10 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
          * <p>{@code aws:TokenIssueTime} follows the same rule: it is "included in the request
          * context only when the principal uses temporary credentials to make the request" and "is
          * not present in AWS CLI, AWS API, or AWS SDK requests that are made using access keys".
+         *
+         * <p>So do the keys a session carries a value it was minted with as, {@code aws:SourceIdentity} for its
+         * source identity: "after a source identity is set, the aws:SourceIdentity key is present in all subsequent
+         * requests made during the role session".
          */
         public void putPrincipalKeys(Map<String, List<String>> context) {
             context.put("aws:PrincipalArn", List.of(principalArn));
@@ -6843,6 +6893,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             if (tokenIssueTime != null) {
                 context.put("aws:TokenIssueTime", List.of(tokenIssueTime.toString()));
             }
+            carriedKeys.forEach((key, value) -> context.put(key, List.of(value)));
         }
 
         /**
@@ -6964,7 +7015,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             // instead of at each of the identities below.
             CallerArns.SessionMfa mfa = sessionMfa(session);
             return callerForSession(session)
-                    .map(caller -> caller.withSessionMfa(mfa).withTokenIssueTime(session.getIssuedAt()));
+                    .map(caller -> caller.withSessionMfa(mfa).withTokenIssueTime(session.getIssuedAt())
+                            .withCarriedKeys(session.getCarriedKeys()));
         }
 
         return Optional.empty();

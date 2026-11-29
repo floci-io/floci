@@ -38,9 +38,10 @@ it. `SERVICES` names, for each namespace, the keys read and where:
 - `sts`: an AssumeRole request is checked with the session name and external ID it passes as
   `sts:RoleSessionName` and `sts:ExternalId`, so the caller's identity-based policy can require them as a
   trust policy can; an AssumeRole without `ExternalId` names none. AssumeRoleWithWebIdentity carries
-  `RoleSessionName` too, but is not signed, so no identity-based policy is evaluated for it.
-  `sts:SourceIdentity`, `sts:TransitiveTagKeys` and the session tags are not read: Floci does not model source
-  identity or session tags.
+  `RoleSessionName` too, but is not signed, so no identity-based policy is evaluated for it. An AssumeRole
+  request is checked with the source identity it passes as `sts:SourceIdentity`, as the IAM user guide gives it
+  (`CONDITION_SOURCES`). `sts:TransitiveTagKeys` and the session tags are not read here; the tags are the
+  tag-on-create table's.
 
 The table comes from two sources:
 
@@ -87,6 +88,7 @@ from pathlib import Path
 import fetch_eks_conditions
 import fetch_eventbridge_conditions
 import fetch_route53_conditions
+import fetch_sts_source_identity
 from regen_dynamodb_condition_keys import member_paths
 from regen_iam_tag_on_create import _condition_keys, _resource_keys
 from regen_partitions import resolve_botocore_data
@@ -172,8 +174,11 @@ SERVICES = {
 # page and `vendored_service` reads it. And granted for Route 53: its developer guide's table of condition keys gives
 # `route53:VPCs` as "a list of VPCs in the request of" the six VPC association operations, "in the format of
 # VPCId=<vpc-id>,VPCRegion=<region>"; tools/aws/fetch_route53_conditions.py vendors that page and `vendored_service`
-# reads it. Each file is written by its own script from the page, unchanged, and nothing about an operation is stated
-# here.
+# reads it. And granted for STS: the IAM user guide's page on source identity says "to pass source identity while
+# assuming a role, use the -–source-identity AWS CLI option or the SourceIdentity AWS API parameter", and "when an
+# identity sets a source identity, the sts:SourceIdentity key is present in the request";
+# tools/aws/fetch_sts_source_identity.py vendors that page and `vendored_service` reads it. Each file is written by its
+# own script from the page, unchanged, and nothing about an operation is stated here.
 CONDITION_SOURCES: dict[str, dict] = {
     "eks": {"model": "eks", "source": REPO_ROOT / "tools/aws/sources/eks-condition-keys.json",
             "fetcher": fetch_eks_conditions},
@@ -181,6 +186,8 @@ CONDITION_SOURCES: dict[str, dict] = {
                "fetcher": fetch_eventbridge_conditions},
     "route53": {"model": "route53", "source": REPO_ROOT / "tools/aws/sources/route53-condition-keys.json",
                 "fetcher": fetch_route53_conditions},
+    "sts": {"model": "sts", "source": REPO_ROOT / "tools/aws/sources/sts-source-identity.json",
+            "fetcher": fetch_sts_source_identity},
 }
 
 

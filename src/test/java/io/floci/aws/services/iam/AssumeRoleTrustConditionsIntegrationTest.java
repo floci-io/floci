@@ -226,8 +226,8 @@ class AssumeRoleTrustConditionsIntegrationTest {
 
     /**
      * The trust policy is checked once for each set of tags the request carries as a reading of its list gives it,
-     * as the caller's own policies are: past a gap in the numbering, and with each value of a key sent twice, so a
-     * Deny on a tag holds whatever gaps or order the list is sent in.
+     * as the caller's own policies are, past a gap in the numbering, so a Deny on a tag holds whatever gaps the list
+     * is sent with.
      */
     @Test
     void aDenyOnASessionTagReadsEveryTagTheSessionTakes() {
@@ -240,11 +240,9 @@ class AssumeRoleTrustConditionsIntegrationTest {
                   "Action":["sts:AssumeRole","sts:TagSession"]},%3$s]}""".formatted(TRUSTED_ACCOUNT, OTHER_ACCOUNT,
                 deniesRed.formatted(TRUSTED_ACCOUNT)));
         String gap = tag(1, "Team", "a") + tag(3, "Project", "red");
-        String outOfOrder = tag(2, "Project", "red") + tag(1, "Project", "blue");
 
         assumeRoleWithTags(TRUSTED_ACCOUNT, role, tag(1, "Project", "blue")).then().statusCode(200);
         assertTaggingDenied(assumeRoleWithTags(TRUSTED_ACCOUNT, role, gap), role);
-        assertTaggingDenied(assumeRoleWithTags(TRUSTED_ACCOUNT, role, outOfOrder), role);
 
         // The caller's own Deny, which the enforcement filter reads before the trust policy.
         String user = "trust-tags-" + UUID.randomUUID().toString().substring(0, 8);
@@ -257,10 +255,30 @@ class AssumeRoleTrustConditionsIntegrationTest {
                            "Condition":{"StringEquals":{"aws:RequestTag/Project":"red"}}}]}""")
                 .header("Authorization", auth(OTHER_ACCOUNT, "iam")).when().post("/").then().statusCode(200);
         assumeRoleWithTags(accessKeyId, role, tag(1, "Project", "blue")).then().statusCode(200);
-        for (String tags : new String[] {gap, outOfOrder}) {
-            assumeRoleWithTags(accessKeyId, role, tags).then().statusCode(403)
-                    .body(containsString("<Code>AccessDenied</Code>"))
-                    .body(containsString("is not authorized to perform: sts:TagSession"));
+        assumeRoleWithTags(accessKeyId, role, gap).then().statusCode(403)
+                .body(containsString("<Code>AccessDenied</Code>"))
+                .body(containsString("is not authorized to perform: sts:TagSession"));
+    }
+
+    /**
+     * An AssumeRole naming a session tag key twice, in the same case or not, in order or not, is refused as AWS
+     * refuses it, with {@code InvalidParameterValue}: "Duplicate tag keys found. Please note that Tag keys are case
+     * insensitive."
+     */
+    @Test
+    void aSessionTagKeyNamedTwiceIsRefused() {
+        String role = createRole("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                  "Principal":{"AWS":"arn:aws:iam::%s:root"},"Action":["sts:AssumeRole","sts:TagSession"]}]}"""
+                .formatted(TRUSTED_ACCOUNT));
+
+        assumeRoleWithTags(TRUSTED_ACCOUNT, role, tag(1, "team", "a")).then().statusCode(200);
+        for (String tags : new String[] {tag(1, "team", "a") + tag(2, "team", "b"),
+                tag(2, "Project", "red") + tag(1, "Project", "blue"), tag(1, "Team", "a") + tag(2, "team", "a")}) {
+            assumeRoleWithTags(TRUSTED_ACCOUNT, role, tags).then().statusCode(400)
+                    .body(containsString("<Code>InvalidParameterValue</Code>"))
+                    .body(containsString("<Message>Duplicate tag keys found. Please note that Tag keys are case "
+                            + "insensitive.</Message>"));
         }
     }
 

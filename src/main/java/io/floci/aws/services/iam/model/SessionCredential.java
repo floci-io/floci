@@ -98,6 +98,15 @@ public class SessionCredential {
      * transitive tag key, then no tags are passed from this session to any subsequent sessions".
      */
     private List<String> transitiveTagKeys = new ArrayList<>();
+    /**
+     * The global keys this session's requests carry a value it was minted with as, each with the value: a session
+     * minted with a source identity carries it as {@code aws:SourceIdentity}, the key the generated
+     * {@code iam-authorized-actions.json} gives the value its operation set. "After a source identity is set, the
+     * aws:SourceIdentity key is present in all subsequent requests made during the role session", and the value
+     * "persists when a role is used to assume another role", so a session assumed from this one carries it too. Empty
+     * for a session minted with none and for one stored before Floci recorded them.
+     */
+    private Map<String, String> carriedKeys = new LinkedHashMap<>();
 
     public SessionCredential() {}
 
@@ -237,5 +246,13 @@ public class SessionCredential {
     public void setTransitiveTagKeys(List<String> transitiveTagKeys) {
         this.transitiveTagKeys = transitiveTagKeys == null
                 ? new ArrayList<>() : new ArrayList<>(transitiveTagKeys);
+    }
+
+    public Map<String, String> getCarriedKeys() {
+        return carriedKeys;
+    }
+
+    public void setCarriedKeys(Map<String, String> carriedKeys) {
+        this.carriedKeys = carriedKeys == null ? new LinkedHashMap<>() : new LinkedHashMap<>(carriedKeys);
     }
 }
