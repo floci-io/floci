@@ -156,6 +156,9 @@ SESSION_TAGS = REPO_ROOT / "tools/aws/sources/sts-session-tags.json"
 # The AWS Secrets Manager API reference's required permissions of each operation the Service Reference lists as
 # authorized by another of its actions, as tools/aws/fetch_secretsmanager_required_permissions.py copies them.
 REQUIRED_PERMISSIONS = REPO_ROOT / "tools/aws/sources/secretsmanager-required-permissions.json"
+# The response elements the AWS Lambda API reference says an operation returns only with a permission, as
+# tools/aws/fetch_lambda_response_permissions.py copies them.
+RESPONSE_PERMISSIONS = REPO_ROOT / "tools/aws/sources/lambda-response-permissions.json"
 CARRIED_KEY_RE = re.compile(r"^aws:[A-Za-z]+(?:/\$\{TagKey\})?$")
 LEVEL_RE = re.compile(r"^([A-Z][A-Za-z0-9]+)(?: \((Bucket|Account)-level\))?$")
 SPECIFYING_RE = re.compile(r"\bspecifying (\w+) in the request")
@@ -593,6 +596,51 @@ def load_required_permissions(source: Path = REQUIRED_PERMISSIONS) -> dict | Non
     return json.loads(source.read_text(encoding="utf-8")) if source.exists() else None
 
 
+def load_response_permissions(source: Path = RESPONSE_PERMISSIONS) -> dict | None:
+    """The vendored API reference's response elements returned only with a permission, none when the file is
+    missing."""
+    return json.loads(source.read_text(encoding="utf-8")) if source.exists() else None
+
+
+def response_members(namespace: str) -> dict[str, set[str]]:
+    """The members of each operation's response in botocore's model of the namespace."""
+    data, _ = resolve_botocore_data(None)
+    model = load_model(latest_model_dir(data, namespace))
+    return {name: set(model["shapes"][operation["output"]["shape"]].get("members", {}))
+            for name, operation in model["operations"].items() if "output" in operation}
+
+
+def returned_only_if(documents: list[dict], source: dict | None,
+                     responses: dict[str, dict[str, set[str]]] | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The members an operation's response carries only when its caller is allowed an action beside its own, from an
+    API reference's response elements (`source`, `load_response_permissions`): "Lambda returns tag data only if you
+    have explicit allow permissions for lambda:ListTags" (GetFunction's Tags). Each is the element, where botocore's
+    response of the operation has a member of that name (`responses` by namespace, `response_members` unless given),
+    and the action, where the Service Reference lists it among the operation's actions; the operation's handler
+    leaves the member out of a response to a caller not allowed the action on what the operation reads."""
+    if not source:
+        return {}
+    found: dict[str, dict[str, list[dict]]] = {}
+    for document in documents:
+        namespace = document.get("Name")
+        operations = {operation.get("Name"): operation for operation in document.get("Operations") or []}
+        entries = [entry for entry in source["returnedOnlyIf"] if entry["action"].split(":", 1)[0] == namespace]
+        if not entries:
+            continue
+        members = (responses or {}).get(namespace)
+        if members is None:
+            members = response_members(namespace)
+        for entry in entries:
+            operation = operations.get(entry["operation"])
+            authorized = set() if operation is None else {
+                f"{service}:{name}" for service, name in _authorized_actions(namespace, operation)}
+            if entry["action"] not in authorized or entry["element"] not in members.get(entry["operation"], set()):
+                continue
+            found.setdefault(namespace, {}).setdefault(entry["operation"], []).append(
+                {"member": entry["element"], "action": entry["action"]})
+    return {namespace: dict(sorted(operations.items())) for namespace, operations in sorted(found.items())}
+
+
 def request_members(namespace: str) -> dict[str, set[str]]:
     """The members of each operation's request in botocore's model of the namespace."""
     data, _ = resolve_botocore_data(None)
@@ -805,6 +853,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         **vendored_sections(documents, page, models, query, renamed),
         "companions": companions(documents, source_identity, requests, session_tags, load_required_permissions()),
         "perEntry": per_entry_actions(documents, load_required_permissions()),
+        "returnedOnlyIf": returned_only_if(documents, load_response_permissions()),
     }
 
 
@@ -890,6 +939,13 @@ def _section_problems(document: dict) -> list[str]:
                         or not action_of(namespace, each.get("action")) or not NAME_RE.match(str(each.get("type"))):
                     problems.append(f"perEntry {namespace}:{operation} is not an action of {namespace} and a "
                                     f"resource type")
+    for namespace, operations in (document.get("returnedOnlyIf") or {}).items():
+        for operation, gated in (operations.items() if isinstance(operations, dict) else []):
+            for gate in (gated if isinstance(gated, list) else [None]):
+                if not isinstance(gate, dict) or set(gate) != {"member", "action"} \
+                        or not action_of(namespace, gate.get("action")) or not NAME_RE.match(str(gate.get("member"))):
+                    problems.append(f"returnedOnlyIf {namespace}:{operation} is not a response member and an "
+                                    f"action of {namespace}")
     return problems
 
 
@@ -1092,6 +1148,14 @@ def main(argv: list[str] | None = None) -> int:
                           f"{fetch_sts_session_tags.PAGE} does (run tools/aws/fetch_sts_session_tags.py)",
                           file=sys.stderr)
                     return 1
+            response_permissions = load_response_permissions()
+            if args.source_dir is None and response_permissions is not None:
+                import fetch_lambda_response_permissions
+                if fetch_lambda_response_permissions.stale(response_permissions,
+                                                           *fetch_lambda_response_permissions.fetch_all()):
+                    print(f"error: {RESPONSE_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what the AWS Lambda "
+                          f"API reference does (run tools/aws/fetch_lambda_response_permissions.py)", file=sys.stderr)
+                    return 1
             if args.source_dir is None and source_identity is not None:
                 import fetch_sts_source_identity
                 if fetch_sts_source_identity.stale(source_identity, fetch_sts_source_identity.fetch_url(
@@ -1116,7 +1180,8 @@ def main(argv: list[str] | None = None) -> int:
         sections = {**vendored_sections(documents, page, models, query, upstream),
                     "companions": companions(documents, source_identity, None, session_tags,
                                              load_required_permissions()),
-                    "perEntry": per_entry_actions(documents, load_required_permissions())}
+                    "perEntry": per_entry_actions(documents, load_required_permissions()),
+                    "returnedOnlyIf": returned_only_if(documents, load_response_permissions())}
         for section, value in sections.items():
             if vendored_document.get(section, {}) != value:
                 untrue.append(f"{section} differs from what AWS gives: expected {json.dumps(value)}")

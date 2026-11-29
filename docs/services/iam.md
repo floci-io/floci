@@ -2977,7 +2977,12 @@ you must also have secretsmanager:ListSecrets") when it carries the member the w
 always needs ("secretsmanager:ValidateResourcePolicy and secretsmanager:PutResourcePolicy") on what it names; one it
 needs for each thing ("you must have secretsmanager:GetSecretValue for each secret") is an action the authorized-actions
 table gives the operation on each entry of the type the words name (`perEntry`), which its handler checks on each
-secret it reads, answering a denied one in the response's `Errors`. A Lambda
+secret it reads, answering a denied one in the response's `Errors`. A response member an operation's API reference
+page says is returned only with a permission ("Lambda returns tag data only if you have explicit allow permissions
+for lambda:ListTags"), which its own script vendors (`tools/aws/fetch_lambda_response_permissions.py`), is in the
+authorized-actions table's `returnedOnlyIf`, where botocore's response has a member of that name and the Service
+Reference lists the action among the operation's; the handler leaves it out for a caller not allowed the action on
+what the operation reads, as `GetFunction` does with `Tags`. A Lambda
 operation the Service Reference lists as authorized by an action is also checked as it on the resource the Lambda
 developer guide asks permission to call that action's API on, which its own script vendors
 (`tools/aws/fetch_lambda_layer_permissions.py`): "Make sure that you have permission to call the GetLayerVersion API

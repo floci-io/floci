@@ -8,8 +8,10 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.lambda.model.EventSourceMapping;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
@@ -59,14 +61,16 @@ public class LambdaController {
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
     private final PreSignedUrlGenerator presignGenerator;
+    private final IamEnforcementFilter iamEnforcementFilter;
 
     @Inject
     public LambdaController(LambdaService lambdaService, RegionResolver regionResolver, ObjectMapper objectMapper,
-                            PreSignedUrlGenerator presignGenerator) {
+                            PreSignedUrlGenerator presignGenerator, IamEnforcementFilter iamEnforcementFilter) {
         this.lambdaService = lambdaService;
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
         this.presignGenerator = presignGenerator;
+        this.iamEnforcementFilter = iamEnforcementFilter;
     }
 
     // ──────────────────────────── CreateFunction ────────────────────────────
@@ -139,7 +143,37 @@ public class LambdaController {
             root.putObject("Concurrency").put("ReservedConcurrentExecutions", reservedConcurrency);
         }
 
+        withoutUnallowedMembers(root, "lambda:GetFunction", fn.getFunctionArn(),
+                IamEnforcementFilter.requestAuthorization(headers.getHeaderString(HttpHeaders.AUTHORIZATION),
+                        uriInfo.getQueryParameters()));
         return Response.ok(root).build();
+    }
+
+    /**
+     * Leaves out of {@code response} each member the authorized-actions table says {@code operation} returns only to
+     * a caller allowed an action ({@link IamAuthorizedActions#returnedOnlyIf}), where the caller is not allowed it on
+     * {@code resource}: "Lambda returns tag data only if you have explicit allow permissions for lambda:ListTags", so a
+     * GetFunction by a caller not allowed {@code lambda:ListTags} on the function carries no {@code Tags}. Nothing is
+     * left out with IAM enforcement off or for a request carrying no caller credential.
+     */
+    private void withoutUnallowedMembers(ObjectNode response, String operation, String resource,
+                                         String authorization) {
+        if (iamEnforcementFilter == null) {
+            return;
+        }
+        for (IamAuthorizedActions.ReturnedOnlyIf gate : IamAuthorizedActions.returnedOnlyIf(operation)) {
+            if (!response.has(gate.member())) {
+                continue;
+            }
+            try {
+                iamEnforcementFilter.authorizeEntryResource(authorization, gate.action(), resource);
+            } catch (AwsException e) {
+                if (!"AccessDenied".equals(e.getErrorCode())) {
+                    throw e;
+                }
+                response.remove(gate.member());
+            }
+        }
     }
 
     // ──────────────────────────── ListFunctions ────────────────────────────

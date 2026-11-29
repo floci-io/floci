@@ -1,0 +1,31 @@
+{
+  "_source": {
+    "pages": [
+      "https://servicereference.us-east-1.amazonaws.com/v1/lambda/lambda.json",
+      "https://docs.aws.amazon.com/lambda/latest/api/API_Operations.html",
+      "https://docs.aws.amazon.com/lambda/latest/api/API_CreateCapacityProvider.html",
+      "https://docs.aws.amazon.com/lambda/latest/api/API_CreateCodeSigningConfig.html",
+      "https://docs.aws.amazon.com/lambda/latest/api/API_CreateEventSourceMapping.html",
+      "https://docs.aws.amazon.com/lambda/latest/api/API_CreateFunction.html",
+      "https://docs.aws.amazon.com/lambda/latest/api/API_DeleteResourcePolicy.html",
+      "https://docs.aws.amazon.com/lambda/latest/api/API_GetFunction.html",
+      "https://docs.aws.amazon.com/lambda/latest/api/API_GetLayerVersionByArn.html",
+      "https://docs.aws.amazon.com/lambda/latest/api/API_GetResourcePolicy.html",
+      "https://docs.aws.amazon.com/lambda/latest/api/API_Invoke.html",
+      "https://docs.aws.amazon.com/lambda/latest/api/API_InvokeWithResponseStream.html",
+      "https://docs.aws.amazon.com/lambda/latest/api/API_PutResourcePolicy.html",
+      "https://docs.aws.amazon.com/lambda/latest/api/API_UpdateFunctionConfiguration.html"
+    ],
+    "fetcher": "tools/aws/fetch_lambda_response_permissions.py",
+    "retrieved": "2026-11-29",
+    "note": "Each response element the API reference page of an operation the Service Reference lists as authorized by an action beside its own says is returned only with a permission, with the sentence that says so and the action."
+  },
+  "returnedOnlyIf": [
+    {
+      "operation": "GetFunction",
+      "element": "Tags",
+      "sentence": "Lambda returns tag data only if you have explicit allow permissions for lambda:ListTags.",
+      "action": "lambda:ListTags"
+    }
+  ]
+}

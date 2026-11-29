@@ -1885,12 +1885,13 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      * {@link #authorizeAdditionalResource} hands it the same caller this filter evaluated, whichever
      * way the request was signed.
      *
-     * @return the {@code Authorization} header, else a {@code Credential=...} string built from
-     *         {@code X-Amz-Credential}, else {@code null}
+     * @return the {@code Authorization} header when it is not blank, else a {@code Credential=...} string built
+     *         from {@code X-Amz-Credential}, else {@code null}
      */
     public static String requestAuthorization(String authorizationHeader,
                                               MultivaluedMap<String, String> queryParameters) {
-        if (authorizationHeader != null) {
+        // A blank header is no credential, as filter() reads it, so a handler checks the caller the filter evaluated.
+        if (authorizationHeader != null && !authorizationHeader.isBlank()) {
             return authorizationHeader;
         }
         String credential = queryParameters == null ? null : queryParameters.getFirst("X-Amz-Credential");
