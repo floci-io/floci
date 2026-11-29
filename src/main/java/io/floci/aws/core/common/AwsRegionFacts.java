@@ -13,9 +13,9 @@ import java.util.Set;
 /**
  * The per-region and per-partition constants AWS publishes only as prose tables, vendored in
  * {@code aws/region-facts.json} by {@code tools/aws/regen_region_facts.py} from the Terraform
- * provider, the CDK, the botocore models, the API Gateway General Reference page and the China and
- * GovCloud user guides: load balancer, S3 website and API Gateway regional hosted zone ids, the CloudFront hosted zone and distribution
- * domain suffix per partition, the SAML sign-on URL and the management console host per partition
+ * provider, the CDK, the botocore models, the API Gateway General Reference page and the China, GovCloud
+ * and EUSC user guides: load balancer, S3 website and API Gateway regional hosted zone ids, the CloudFront hosted zone and distribution
+ * domain suffix per partition, the SAML sign-on URL or regional SAML endpoint and the management console host per partition
  * and the VPC endpoint service-name prefixes. Every accessor is {@link Optional}: the ISO and EUSC partitions have no published
  * hosted zones, and a service that needs one there has nothing faithful to answer.
  */
@@ -82,8 +82,19 @@ public final class AwsRegionFacts {
     }
 
     /**
+     * The regional sign-in endpoint a SAML assertion is addressed to where the partition publishes
+     * no single sign-on URL, with {@code {region}} and {@code {id}} (the SAML provider's id)
+     * placeholders: {@code https://{region}.signin.amazonaws-eusc.eu/saml/acs/{id}} for
+     * {@code aws-eusc}, as its IAM guide gives it, and absent everywhere else.
+     */
+    public static Optional<String> samlRegionalAcsUrl(String partition) {
+        return partitionText(partition, "samlRegionalAcsUrl");
+    }
+
+    /**
      * The management console host, without a scheme. Stated by the user guides for {@code aws},
-     * {@code aws-cn} and {@code aws-us-gov}; absent for the ISO partitions and {@code aws-eusc}.
+     * {@code aws-cn}, {@code aws-us-gov} and {@code aws-eusc} (whose guide names the regional
+     * {@code eusc-de-east-1.console.amazonaws-eusc.eu}); absent for the ISO partitions.
      */
     public static Optional<String> consoleHost(String partition) {
         return partitionText(partition, "consoleHost");

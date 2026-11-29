@@ -57,14 +57,24 @@ class AwsRegionFactsTest {
         assertTrue(AwsRegionFacts.samlSignOnUrl(null).isEmpty());
     }
 
-    /** The hosts the China and GovCloud user guides state; no guide covers the ISO or EUSC partitions. */
+    /** EUSC's IAM guide addresses an assertion to the Region's sign-in endpoint; no other partition does. */
+    @Test
+    void theRegionalSamlEndpointIsEuscsAlone() {
+        assertEquals(Optional.of("https://{region}.signin.amazonaws-eusc.eu/saml/acs/{id}"),
+                AwsRegionFacts.samlRegionalAcsUrl("aws-eusc"));
+        assertTrue(AwsRegionFacts.samlRegionalAcsUrl("aws").isEmpty());
+        assertTrue(AwsRegionFacts.samlRegionalAcsUrl("aws-iso-e").isEmpty());
+        assertTrue(AwsRegionFacts.samlRegionalAcsUrl(null).isEmpty());
+    }
+
+    /** The hosts the China, GovCloud and EUSC user guides state; no guide covers the ISO partitions. */
     @Test
     void consoleHostIsPerPartitionWhereAGuideStatesIt() {
         assertEquals(Optional.of("console.aws.amazon.com"), AwsRegionFacts.consoleHost("aws"));
         assertEquals(Optional.of("console.amazonaws.cn"), AwsRegionFacts.consoleHost("aws-cn"));
         assertEquals(Optional.of("console.amazonaws-us-gov.com"), AwsRegionFacts.consoleHost("aws-us-gov"));
         assertTrue(AwsRegionFacts.consoleHost("aws-iso").isEmpty());
-        assertTrue(AwsRegionFacts.consoleHost("aws-eusc").isEmpty());
+        assertEquals(Optional.of("eusc-de-east-1.console.amazonaws-eusc.eu"), AwsRegionFacts.consoleHost("aws-eusc"));
         assertTrue(AwsRegionFacts.consoleHost(null).isEmpty());
     }
 

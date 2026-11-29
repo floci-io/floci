@@ -84,6 +84,8 @@ class AssumeRoleWithSamlValidationIntegrationTest {
     private static final String PROVIDER = "arn:aws:iam::" + ACCOUNT + ":saml-provider/" + PROVIDER_NAME;
     private static final String AUDIENCE = "urn:amazon:webservices";
     private static final String SAML_NS = "urn:oasis:names:tc:SAML:2.0:assertion";
+    private static final String COMMERCIAL_RECIPIENT = "https://signin.aws.amazon.com/saml";
+    private static final String EUSC_REGION = "eusc-de-east-1";
     @TestHTTPResource
     URI endpoint;
 
@@ -139,6 +141,86 @@ class AssumeRoleWithSamlValidationIntegrationTest {
         String role = createRole(true);
         assume(role, assertion(role, PROVIDER, Instant.now().plusSeconds(300), "wrong-audience", ISSUER, true), PROVIDER)
                 .statusCode(400).body(containsString("InvalidIdentityToken"));
+    }
+
+    /**
+     * The EUSC IAM guide addresses the assertion to the Region's sign-in endpoint, a trust policy
+     * there testing {@code "saml:aud": "https://region-code.signin.amazonaws-eusc.eu/saml/acs/SAMLSP4SHN3UIS2D558H46"}
+     * (docs.aws.eu/IAM/latest/UserGuide/id_roles_providers_enable-console-saml.html); the commercial
+     * sign-in URL appears nowhere in it.
+     */
+    @Test
+    void anEuscAssertionAddressedToTheRegionalEuscSignInEndpointIsAccepted() {
+        EuscFixture eusc = new EuscFixture();
+        try {
+            eusc.assume(assertionAddressedTo(eusc.role, eusc.provider,
+                            "https://" + EUSC_REGION + ".signin.amazonaws-eusc.eu/saml/acs/SAMLSP4SHN3UIS2D558H46"))
+                    .statusCode(200)
+                    .body("AssumeRoleWithSAMLResponse.AssumeRoleWithSAMLResult.AssumedRoleUser.Arn",
+                            startsWith("arn:aws-eusc:sts::" + ACCOUNT + ":assumed-role/"));
+        } finally {
+            eusc.delete();
+        }
+    }
+
+    @Test
+    void anEuscAssertionAddressedToTheCommercialSignInOrAnotherHostIsRejected() {
+        EuscFixture eusc = new EuscFixture();
+        try {
+            for (String recipient : List.of(COMMERCIAL_RECIPIENT,
+                    "https://" + EUSC_REGION + ".signin.amazonaws-eusc.eu/saml",
+                    "https://us-east-1.signin.amazonaws-eusc.eu/saml/acs/SAMLSP4SHN3UIS2D558H46",
+                    "https://" + EUSC_REGION + ".signin.example.test/saml/acs/SAMLSP4SHN3UIS2D558H46")) {
+                eusc.assume(assertionAddressedTo(eusc.role, eusc.provider, recipient))
+                        .statusCode(400).body("ErrorResponse.Error.Code", equalTo("InvalidIdentityToken"));
+            }
+        } finally {
+            eusc.delete();
+        }
+    }
+
+    /** A SAML provider and a role trusting it, both created by requests signed for the EUSC Region. */
+    private static final class EuscFixture {
+        private final String providerName = "eusc-saml-" + UUID.randomUUID().toString().substring(0, 8);
+        private final String roleName = "eusc-saml-role-" + UUID.randomUUID().toString().substring(0, 8);
+        final String provider;
+        final String role;
+
+        private EuscFixture() {
+            provider = given().contentType("application/x-www-form-urlencoded")
+                    .formParam("Action", "CreateSAMLProvider").formParam("Name", providerName)
+                    .formParam("SAMLMetadataDocument", SamlMetadata.forEntity(ISSUER, certificateBase64))
+                    .header("Authorization", auth("iam", EUSC_REGION)).when().post("/")
+                    .then().statusCode(200)
+                    .extract().xmlPath().getString("CreateSAMLProviderResponse.CreateSAMLProviderResult.SAMLProviderArn");
+            role = given().contentType("application/x-www-form-urlencoded")
+                    .formParam("Action", "CreateRole").formParam("RoleName", roleName)
+                    .formParam("AssumeRolePolicyDocument", "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":"
+                            + "\"Allow\",\"Principal\":{\"Federated\":\"" + provider + "\"},"
+                            + "\"Action\":\"sts:AssumeRoleWithSAML\"}]}")
+                    .header("Authorization", auth("iam", EUSC_REGION)).when().post("/")
+                    .then().statusCode(200)
+                    .extract().xmlPath().getString("CreateRoleResponse.CreateRoleResult.Role.Arn");
+        }
+
+        ValidatableResponse assume(String assertion) {
+            return given().contentType("application/x-www-form-urlencoded")
+                    .formParam("Action", "AssumeRoleWithSAML")
+                    .formParam("RoleArn", role)
+                    .formParam("PrincipalArn", provider)
+                    .formParam("SAMLAssertion", assertion)
+                    .header("Authorization", auth("sts", EUSC_REGION))
+                    .when().post("/").then();
+        }
+
+        void delete() {
+            given().contentType("application/x-www-form-urlencoded").formParam("Action", "DeleteRole")
+                    .formParam("RoleName", roleName).header("Authorization", auth("iam", EUSC_REGION))
+                    .when().post("/").then().statusCode(200);
+            given().contentType("application/x-www-form-urlencoded").formParam("Action", "DeleteSAMLProvider")
+                    .formParam("SAMLProviderArn", provider).header("Authorization", auth("iam", EUSC_REGION))
+                    .when().post("/").then().statusCode(200);
+        }
     }
 
     @Test
@@ -788,7 +870,11 @@ class AssumeRoleWithSamlValidationIntegrationTest {
     }
 
     private static String auth(String service) {
-        return "AWS4-HMAC-SHA256 Credential=" + ACCOUNT + "/20260907/us-east-1/" + service
+        return auth(service, "us-east-1");
+    }
+
+    private static String auth(String service, String region) {
+        return "AWS4-HMAC-SHA256 Credential=" + ACCOUNT + "/20260907/" + region + "/" + service
                 + "/aws4_request, SignedHeaders=host, Signature=test";
     }
 
@@ -849,6 +935,21 @@ class AssumeRoleWithSamlValidationIntegrationTest {
                                     Function<XMLSignatureFactory, List<Transform>> transforms,
                                     String roleSessionName, Map<String, List<String>> principalTags,
                                     List<String> transitiveTagKeys) {
+        return assertion(role, provider, expiry, audience, issuer, sign, unrelatedConfirmation, transforms,
+                roleSessionName, principalTags, transitiveTagKeys, COMMERCIAL_RECIPIENT);
+    }
+
+    /** A valid signed assertion for {@code role} whose bearer confirmation names {@code recipient}. */
+    private static String assertionAddressedTo(String role, String provider, String recipient) {
+        return assertion(role, provider, Instant.now().plusSeconds(300), AUDIENCE, ISSUER, true, false,
+                factory -> List.of(enveloped(factory)), null, Map.of(), List.of(), recipient);
+    }
+
+    private static String assertion(String role, String provider, Instant expiry, String audience,
+                                    String issuer, boolean sign, boolean unrelatedConfirmation,
+                                    Function<XMLSignatureFactory, List<Transform>> transforms,
+                                    String roleSessionName, Map<String, List<String>> principalTags,
+                                    List<String> transitiveTagKeys, String recipient) {
         String sessionNameAttribute = roleSessionName == null ? ""
                 : "<saml:Attribute Name=\"https://aws.amazon.com/SAML/Attributes/RoleSessionName\"><saml:AttributeValue>"
                         + roleSessionName + "</saml:AttributeValue></saml:Attribute>";
@@ -876,7 +977,7 @@ class AssumeRoleWithSamlValidationIntegrationTest {
                 : "";
         String xml = "<saml:Assertion xmlns:saml=\"" + SAML_NS + "\" ID=\"" + id + "\" Version=\"2.0\" IssueInstant=\""
                 + Instant.now() + "\"><saml:Issuer>" + issuer + "</saml:Issuer><saml:Subject><saml:NameID Format=\"persistent\">saml-subject</saml:NameID>"
-                + extraConfirmation + "<saml:SubjectConfirmation Method=\"urn:oasis:names:tc:SAML:2.0:cm:bearer\"><saml:SubjectConfirmationData Recipient=\"https://signin.aws.amazon.com/saml\" NotOnOrAfter=\"" + expiry + "\"/></saml:SubjectConfirmation></saml:Subject>"
+                + extraConfirmation + "<saml:SubjectConfirmation Method=\"urn:oasis:names:tc:SAML:2.0:cm:bearer\"><saml:SubjectConfirmationData Recipient=\"" + recipient + "\" NotOnOrAfter=\"" + expiry + "\"/></saml:SubjectConfirmation></saml:Subject>"
                 + "<saml:Conditions NotBefore=\"" + Instant.now().minusSeconds(30) + "\" NotOnOrAfter=\"" + expiry + "\"><saml:AudienceRestriction><saml:Audience>" + audience + "</saml:Audience></saml:AudienceRestriction></saml:Conditions>"
                 + "<saml:AttributeStatement><saml:Attribute Name=\"https://aws.amazon.com/SAML/Attributes/Role\"><saml:AttributeValue>" + role + "," + provider + "</saml:AttributeValue></saml:Attribute>" + sessionNameAttribute
                 + tagAttributes + "</saml:AttributeStatement></saml:Assertion>";
