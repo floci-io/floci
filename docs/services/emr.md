@@ -602,8 +602,8 @@ holding the driver and its executors, or a command or a script. The cluster itse
   container mounts the cluster's two Docker volumes, one at `/home/hadoop` and one at `/mnt`, so what a step leaves
   there is there for the steps after it, and for steps running at the same time. What the bootstrap actions left in
   `/home/hadoop` or `/mnt` comes with the image the steps run in, and Docker copies it into the volumes when the
-  first step starts. Every cluster runs HDFS, "best used for caching the results produced by intermediate job-flow
-  steps", as the Management Guide puts it: a NameNode and a DataNode on its primary node, which Floci runs in a
+  first step starts. Every cluster runs HDFS but one with Trino alone from `emr-7.14.0` on (see **Trino**), "best used
+  for caching the results produced by intermediate job-flow steps", as the Management Guide puts it: a NameNode and a DataNode on its primary node, which Floci runs in a
   container of their own, `emr-<cluster-id>-hdfs`, from the image the cluster's steps run in where it runs YARN (see
   **YARN**), else from the release's EMR Serverless Hive image, which has HDFS
   where the release's image has only its client (`hive-image-template` names another), or, for an `emr-spark-*`
@@ -657,8 +657,9 @@ holding the driver and its executors, or a command or a script. The cluster itse
   cluster"), on a state reset, and, for clusters that are gone or have ended, when the EMR service starts, unless
   `reconcile-containers-on-startup` is off. A shutdown of Floci removes the HDFS containers of the clusters that are
   still up, and their next step starts them again, on the data their volume keeps. `/tmp` is each container's own.
-* **YARN**: on a Docker network of the cluster's own, the default, "the primary node runs the YARN ResourceManager
-  service", as the Management Guide puts it, in the primary node's container, with a NodeManager beside it on a cluster
+* **YARN**: on a Docker network of the cluster's own, the default, but for a cluster with Trino alone from
+  `emr-7.14.0` on (see **Trino**), "the primary node runs the YARN ResourceManager service", as the Management Guide
+  puts it, in the primary node's container, with a NodeManager beside it on a cluster
   created with no core node, which keeps it, and its DataNode, as core nodes are added, the blocks it holds staying in
   reach, and the cluster's Spark, MapReduce (see **Hadoop streaming and MapReduce**) and Hive's Tez (see **Hive steps**)
   run on them. Beside them runs the MapReduce JobHistory server EMR's primary node runs too (a release's `mapred-site`
@@ -839,7 +840,14 @@ holding the driver and its executors, or a command or a script. The cluster itse
   `trino-config`, which changes "Trino's config.properties file": its properties go there after Floci's, a coordinator
   that runs the queries too. EMR installs `hive-client` and `hcatalog-server` with Trino, so the cluster's image has
   Hive and its primary node runs Hive's metastore service, as on a cluster with HCatalog (see **Storage**), and Trino's
-  `hive` catalog is that metastore, its warehouse in the cluster's HDFS and its tables' S3 locations on Floci's S3. With
+  `hive` catalog is that metastore, its warehouse in the cluster's HDFS and its tables' S3 locations on Floci's S3.
+  From `emr-7.14.0` on, "When you select Trino as the only application at launch, Amazon EMR no longer starts YARN and
+  HDFS. To add Hadoop and HDFS to a Trino cluster, these applications will need to be explicitly added to the list of
+  applications at cluster launch": a cluster whose `Applications` name Trino alone runs neither, its primary node the
+  metastore EMR still installs with Trino, and Trino, and its core and task nodes nothing, as Floci runs no Trino
+  workers. Its metastore's warehouse is still in HDFS, so a schema there needs a location of its own, in S3: a
+  `CREATE SCHEMA` without one fails, "Call From ... failed on connection exception" (measured on Hive 3.1.3). A bare
+  `trino-exchange-manager` spools in HDFS too, so on such a cluster its `exchange.base-directories` names S3. With
   `trino-connector-hive` setting `hive.metastore` to `glue`, as the Release Guide's "Launch an Amazon EMR cluster with
   Trino" does, the catalog is Floci's Glue Data Catalog instead. Each `trino-connector-<catalog>` classification, which
   changes "Trino's `<catalog>.properties` file", adds that catalog, of the connector of its name, Trino's `delta_lake`
@@ -1129,10 +1137,7 @@ holding the driver and its executors, or a command or a script. The cluster itse
   EMR serves it over HTTPS on port 8446 with a security configuration's in-transit encryption, which its LDAP guide
   has password authentication need and which Floci does not apply, so Trino takes a password only through Floci with
   its TLS on, and a step's `trino-cli`, over plain HTTP, gets Trino's `403` once Trino takes passwords. With
-  `docker-network` set
-  to `host`, `container:<id>` or `none` it does not run, as the metastore service does not. From `emr-7.14.0` on, "When
-  you select Trino as the only application at launch, Amazon EMR no longer starts YARN and HDFS"; Floci's primary node
-  still runs the HDFS, beside the metastore.
+  `docker-network` set to `host`, `container:<id>` or `none` it does not run, as the metastore service does not.
 - **Tez's intermediate data is not compressed on YARN.** The images name the LZO codec for it, whose native library they
   lack, so Floci turns that compression off, which a `tez-site` classification can turn back on with a codec they have.
 - **No Hive metastore service in a network namespace the steps share.** With `docker-network` set to `host` or

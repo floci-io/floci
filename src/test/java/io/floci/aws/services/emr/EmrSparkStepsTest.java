@@ -250,6 +250,25 @@ class EmrSparkStepsTest {
     }
 
     @Test
+    void aClusterWithTrinoAloneFromEmr714RunsNoHdfsOrYarn() {
+        // "When you select Trino as the only application at launch, Amazon EMR no longer starts YARN and HDFS."
+        assertTrue(EmrSparkSteps.trinoAlone("emr-7.14.0", "[{\"Name\": \"Trino\"}]", objectMapper));
+        assertTrue(EmrSparkSteps.trinoAlone("emr-7.15.0", "[{\"Name\": \"trino\"}]", objectMapper));
+        // "To add Hadoop and HDFS to a Trino cluster, these applications will need to be explicitly added".
+        assertFalse(EmrSparkSteps.trinoAlone("emr-7.14.0", "[{\"Name\": \"Trino\"}, {\"Name\": \"Hadoop\"}]",
+                objectMapper));
+        assertFalse(EmrSparkSteps.trinoAlone("emr-7.14.0", "[{\"Name\": \"Trino\"}, {\"Name\": \"Spark\"}]",
+                objectMapper));
+        // Before emr-7.14.0, a cluster with Trino alone runs both, as one with no Trino does.
+        assertFalse(EmrSparkSteps.trinoAlone("emr-7.13.0", "[{\"Name\": \"Trino\"}]", objectMapper));
+        assertFalse(EmrSparkSteps.trinoAlone("emr-7.14.0", "[{\"Name\": \"Spark\"}]", objectMapper));
+        assertFalse(EmrSparkSteps.trinoAlone("emr-7.14.0", "[]", objectMapper));
+        assertFalse(EmrSparkSteps.trinoAlone(null, "[{\"Name\": \"Trino\"}]", objectMapper));
+        // The AWS runtime for Apache Spark installs no Trino.
+        assertFalse(EmrSparkSteps.trinoAlone("emr-spark-8.1.0", "[{\"Name\": \"Trino\"}]", objectMapper));
+    }
+
+    @Test
     void trinosNodeLogAndEnvironmentAreTheClustersTrinoNodeLogAndEnvExports() {
         String configurations = """
                 [{"Classification": "trino-node", "Properties": {"node.environment": "production"}},

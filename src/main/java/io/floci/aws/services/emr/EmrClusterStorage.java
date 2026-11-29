@@ -66,7 +66,7 @@ import java.util.zip.GZIPOutputStream;
  * has at the path it is first mounted on, owner included, so the steps, which run as that user, can write to both,
  * and what the cluster's bootstrap left there comes with them. Its HDFS, which every EMR cluster runs (from
  * emr-7.14.0 on, "When you select Trino as the only application at launch, Amazon EMR no longer starts YARN and
- * HDFS", a cluster Floci does not run), is a NameNode and a DataNode in a container of their own, the cluster's
+ * HDFS", which Floci follows), is a NameNode and a DataNode in a container of their own, the cluster's
  * primary node's, with their data in a third volume, so that the first container to mount the {@code /mnt} one is a
  * step's, which fills it from the step's image. On a cluster with Hive or HCatalog the same container runs Hive's
  * metastore service, as EMR's primary node does, with its database in that third volume, reaching S3 with a session
@@ -131,6 +131,9 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     // Set on a primary node whose cluster was created with core nodes, which hold its DataNodes and NodeManagers in its
     // place.
     private static final String NODE_WORKERS_VARIABLE = "FLOCI_NODE_WORKERS";
+    // Set on a primary node that runs no HDFS, as on a cluster with Trino alone from emr-7.14.0, which runs its
+    // metastore without it.
+    private static final String NO_HDFS_VARIABLE = "FLOCI_NO_HDFS";
     private static final String REPLICATION_VARIABLE = "FLOCI_HDFS_REPLICATION";
     // The nodes being decommissioned, one host name to a line, as HDFS and YARN read them on the primary node.
     private static final String DFS_EXCLUDE = HDFS_CONF + "/dfs.exclude";
@@ -351,7 +354,11 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     // does. HDFS_READY then says the node is ready, once the metastore takes connections, the NodeManager has
     // registered, and the JobHistory server and the Spark History Server answer. A daemon that exits, before or after,
     // the metastore among them, ends the container, its readiness gone, so the next step starts it again on its data.
-    // With HADOOP_FOLDER_VARIABLE set, every daemon runs from the Hadoop in that folder.
+    // With HADOOP_FOLDER_VARIABLE set, every daemon runs from the Hadoop in that folder. With NO_HDFS_VARIABLE set, as on
+    // a cluster with Trino alone from emr-7.14.0, no NameNode or DataNode runs, and nothing waits for them or puts
+    // anything in the HDFS: the node is ready once the metastore takes connections. The metastore's warehouse stays in
+    // that HDFS, which Hive 3 starts without, so a schema made without a location of its own fails, "Call From ...
+    // failed on connection exception" (measured on emr-7.5.0's Hive image).
     // Where a node's daemons listen: FLOCI_HDFS_BIND, or, with SUBNET_VARIABLE set, the node's own address in that subnet,
     // its cluster's network, alone, so another network it joins does not reach its HDFS or its YARN; written to
     // BIND_FILE. Hive 3's metastore has no setting for the address it listens on, so it takes every one.
@@ -376,11 +383,13 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             "echo \"$address $FLOCI_HDFS_HOST\" >> /etc/hosts || exit",
             NODE_SETUP,
             "exec setpriv --reuid=hadoop --regid=hadoop --clear-groups bash -c '"
+                    + "n=0; if [ -z \"$" + NO_HDFS_VARIABLE + "\" ]; then "
                     + "[ -d /mnt/namenode/current ] || hdfs namenode -format -nonInteractive || exit; "
                     + "cid=$(sed -n \"s/^clusterID=//p\" /mnt/namenode/current/VERSION); "
                     + "hdfs namenode & n=1; "
                     + "if [ -z \"$" + NODE_WORKERS_VARIABLE + "\" ] || [ -d /mnt/datanode/current ]; then "
                     + "hdfs datanode & n=2; fi; "
+                    + "fi; "
                     + "dirs=\"/tmp /user/hadoop\"; "
                     + "[ -z \"$" + YARN_MEMORY_VARIABLE + "\" ] || dirs=\"$dirs "
                     + EmrServerlessSparkRunner.SPARK_EVENT_LOGS + "\"; "
@@ -414,6 +423,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                     + "JDK_JAVA_OPTIONS=\"" + yarnOpens() + "\" yarn nodemanager & n=$((n + 1)); fi; "
                     + "JDK_JAVA_OPTIONS=\"" + yarnOpens() + "\" mapred historyserver & n=$((n + 1)); "
                     + "fi; "
+                    + "if [ -z \"$" + NO_HDFS_VARIABLE + "\" ]; then "
                     + untilReady("curl -sf -m 5 \"" + NAMENODE_JMX + "NameNodeInfo\""
                             + " | grep -q \"\\\"ClusterId\\\" : \\\"$cid\\\"\"")
                     + untilReady("curl -sf -m 5 \"" + NAMENODE_JMX + "FSNamesystemState\""
@@ -421,6 +431,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                     + untilReady("curl -sf -m 5 \"" + NAMENODE_JMX + "NameNodeInfo\""
                             + " | grep -q \"\\\"Safemode\\\" : \\\"\\\"\"")
                     + "hdfs dfs -mkdir -p $dirs || exit 1; "
+                    + "fi; "
                     + "if [ -n \"$" + SPARK_HISTORY_VARIABLE + "\" ]; then "
                     + "SPARK_LOCAL_IP=$FLOCI_HDFS_BIND SPARK_HISTORY_OPTS=\"-Dspark.history.fs.logDirectory="
                     + "hdfs://$FLOCI_HDFS_HOST:8020" + EmrServerlessSparkRunner.SPARK_EVENT_LOGS
@@ -428,9 +439,10 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                     + " /usr/lib/spark/bin/spark-class org.apache.spark.deploy.history.HistoryServer & n=$((n + 1)); "
                     + "fi; "
                     + "if [ -n \"$" + HIVE_METASTORE_VARIABLE + "\" ]; then "
+                    + "if [ -z \"$" + NO_HDFS_VARIABLE + "\" ]; then "
                     + "jar=$(ls /usr/lib/hive/lib/hive-exec-[0-9]*.jar | head -1); "
                     + "hdfs dfs -put -f \"$jar\" " + HIVE_JARS
-                    + "/$(basename \"$jar\" .jar)-$(sha256sum \"$jar\" | cut -d\" \" -f1).jar || exit 1; "
+                    + "/$(basename \"$jar\" .jar)-$(sha256sum \"$jar\" | cut -d\" \" -f1).jar || exit 1; fi; "
                     + untilReady("(exec 3<>/dev/tcp/127.0.0.1/" + HIVE_METASTORE_PORT + ") 2>/dev/null")
                     + "fi; "
                     + "if [ -n \"$" + YARN_MEMORY_VARIABLE + "\" ]; then "
@@ -851,6 +863,10 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         String network = network(dockerNetwork);
         if (NO_NETWORK.equals(network)) {
             // Its steps have no network, so no HDFS reaches them: they run as without one.
+            return volumes(clusterId);
+        }
+        if (hiveMetastore != null && !hiveMetastore.hdfs() && sharesNamespace(network)) {
+            // It runs no HDFS, and its metastore does not run in a namespace the steps share: nothing does.
             return volumes(clusterId);
         }
         long teardown = teardowns.get();
@@ -1550,6 +1566,9 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             if (yarn.tezUi()) {
                 spec.withEnv(TEZ_UI_VARIABLE, "1");
             }
+        }
+        if (hiveMetastore != null && !hiveMetastore.hdfs()) {
+            spec.withEnv(NO_HDFS_VARIABLE, "1");
         }
         // The metastore and the executors YARN runs reach Floci, Floci on the host by its address, Floci's own
         // certificate trusted when it serves TLS.

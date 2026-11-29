@@ -1187,6 +1187,90 @@ class EmrServiceContainerStepsTest {
     }
 
     @Test
+    void aClusterWithTrinoAloneFromEmr714RunsItsMetastoreAndTrinoWithoutHdfsOrYarn() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withTrino = fixture.withTrino();
+        EmrCluster requested = cluster("trino", true);
+        requested.setReleaseLabel("emr-7.14.0");
+        requested.setApplications(TRINO);
+
+        withTrino.runJobFlow(requested, REGION);
+        fixture.runStepThread();
+        fixture.runStepThread();
+
+        // "When you select Trino as the only application at launch, Amazon EMR no longer starts YARN and HDFS"; the
+        // metastore EMR installs with Trino runs, and the release's Trino, 479.
+        ClusterStorage.HiveMetastore metastore = fixture.clusterStorage.metastores.get(0);
+        assertFalse(metastore.hdfs());
+        assertEquals("trinodb/trino:479", metastore.trino().image());
+        assertEquals(List.of(), fixture.clusterStorage.yarns);
+        // In the release's Hive image, as on a cluster without YARN.
+        assertEquals("public.ecr.aws/emr-serverless/hive/emr-7.14.0:latest", fixture.clusterStorage.hdfs.get(0).get(2));
+    }
+
+    @Test
+    void aClusterThatAddsHadoopToTrinoOrIsOfAnEarlierReleaseRunsHdfsAndYarnAsBefore() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withTrino = fixture.withTrino();
+        // "To add Hadoop and HDFS to a Trino cluster, these applications will need to be explicitly added to the list
+        // of applications at cluster launch."
+        EmrCluster withHadoop = cluster("trino-hadoop", true);
+        withHadoop.setReleaseLabel("emr-7.14.0");
+        withHadoop.setApplications("[{\"Name\": \"Trino\"}, {\"Name\": \"Hadoop\"}]");
+        EmrCluster earlier = cluster("trino-7.13", true);
+        earlier.setReleaseLabel("emr-7.13.0");
+        earlier.setApplications(TRINO);
+
+        withTrino.runJobFlow(withHadoop, REGION);
+        withTrino.runJobFlow(earlier, REGION);
+        while (fixture.stepThreadsWaiting() > 0) {
+            fixture.runStepThread();
+        }
+
+        assertEquals(List.of(true, true), fixture.clusterStorage.metastores.stream()
+                .map(ClusterStorage.HiveMetastore::hdfs).toList());
+        assertEquals(2, fixture.clusterStorage.yarns.size());
+    }
+
+    @Test
+    void aStepOnAClusterWithTrinoAloneWhereFlociRunsNoTrinoGetsTheClustersVolumesAlone() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrStep step = sparkStep("ls", "CONTINUE");
+        step.setArgs(List.of("bash", "-c", "ls"));
+        EmrCluster requested = cluster("trino", true, step);
+        requested.setReleaseLabel("emr-7.14.0");
+        requested.setApplications(TRINO);
+        EmrCluster cluster = service.runJobFlow(requested, REGION);
+
+        fixture.runStepThread();
+
+        // No HDFS, and no metastore, which Floci runs for its Trino.
+        assertEquals(List.of(), fixture.clusterStorage.hdfs);
+        assertEquals(new SparkJobRunner.Storage(cluster.getId() + "-home", cluster.getId() + "-mnt"),
+                runner.jobs.get(0).storage());
+    }
+
+    @Test
+    void aStepOnAClusterWithTrinoAloneWhereFlociRunsNoTrinoStillJoinsTheNetworkOfItsInstanceMetadata() {
+        fixture.clusterStorage.ownNetwork = true;
+        fixture.clusterStorage.metadata = true;
+        EmrStep step = sparkStep("ls", "CONTINUE");
+        step.setArgs(List.of("bash", "-c", "ls"));
+        EmrCluster requested = cluster("trino", true, step);
+        requested.setReleaseLabel("emr-7.14.0");
+        requested.setApplications(TRINO);
+        EmrCluster cluster = service.runJobFlow(requested, REGION);
+
+        fixture.runStepThread();
+
+        // No HDFS, but the cluster's network, where the step reads its primary node's metadata, as on any cluster.
+        assertEquals(List.of(), fixture.clusterStorage.hdfs);
+        assertEquals(new SparkJobRunner.Storage(cluster.getId() + "-home", cluster.getId() + "-mnt")
+                .withMetadata(EmrServiceFixture.RecordingStorage.HDFS_NETWORK, "169.254.0.1"),
+                runner.jobs.get(0).storage());
+    }
+
+    @Test
     void aClusterWithoutFlocisTrinoStartsNothingAsItBecomesReady() {
         fixture.clusterStorage.ownNetwork = true;
         EmrCluster trino = cluster("trino", true);
