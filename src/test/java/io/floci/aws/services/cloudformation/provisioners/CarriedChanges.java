@@ -36,7 +36,7 @@ final class CarriedChanges {
                 withSettings().mockMaker(MockMakers.INLINE).defaultAnswer(invocation -> {
                     int argumentCount = invocation.getMethod().getParameterCount();
                     if ("record".equals(invocation.getMethod().getName())
-                            && (argumentCount == 3 || argumentCount == 4)) {
+                            && argumentCount >= 3) {
                         recorded.set(invocation.getArgument(1));
                     }
                     return invocation.callRealMethod();
