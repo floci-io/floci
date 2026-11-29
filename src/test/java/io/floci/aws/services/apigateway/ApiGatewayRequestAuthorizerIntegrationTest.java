@@ -857,7 +857,7 @@ class ApiGatewayRequestAuthorizerIntegrationTest {
                 .then().statusCode(201);
 
         apiKeyKeyId = given()
-                .when().get("/apikeys")
+                .when().get("/apikeys?limit=500")
                 .then().statusCode(200)
                 .extract().path("item.find { it.name == 'test-key' }.id");
 
@@ -871,7 +871,7 @@ class ApiGatewayRequestAuthorizerIntegrationTest {
                 .then().statusCode(201);
 
         apiKeyDistinctKeyId = given()
-                .when().get("/apikeys")
+                .when().get("/apikeys?limit=500")
                 .then().statusCode(200)
                 .extract().path("item.find { it.name == 'test-key-distinct' }.id");
         assertNotEquals("my-distinct-api-key", apiKeyDistinctKeyId,
