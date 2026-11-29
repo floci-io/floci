@@ -954,6 +954,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         Stage stage = stageStore.get(key).orElse(null);
         if (stage == null) {
             stage = new Stage();
+            stage.setIncarnation(UUID.randomUUID().toString());
             stage.setStageName(stageName);
             stage.setCreatedDate(now);
             stage.setDescription((String) request.get("stageDescription"));
@@ -1097,6 +1098,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         }
 
         Stage stage = new Stage();
+        stage.setIncarnation(UUID.randomUUID().toString());
         stage.setStageName(stageName);
         stage.setDeploymentId(deploymentId);
         stage.setDescription((String) request.get("description"));
@@ -1185,16 +1187,25 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         return stage;
     }
 
-    /**
-     * Writes back the deployment id and description of a stage as a stack update's snapshot held
-     * them, a null description included, which a patch cannot express. For the stack rollback only.
-     */
-    public void restoreStage(String region, String apiId, Stage snapshot) {
-        Stage stage = getStage(region, apiId, snapshot.getStageName());
-        stage.setDeploymentId(snapshot.getDeploymentId());
-        stage.setDescription(snapshot.getDescription());
+    /** Applies only the access-log members named by a stack update or its undo. Null clears a member. */
+    public boolean writeStackStage(String region, String apiId, Stage desired, Map<String, String> accessLogChanges,
+                                    String expectedIncarnation) {
+        Stage stage = getStage(region, apiId, desired.getStageName()).copy();
+        stage.setDeploymentId(desired.getDeploymentId());
+        stage.setDescription(desired.getDescription());
+        boolean applyLogs = !accessLogChanges.isEmpty() && desired.incarnation() != null
+                && Objects.equals(expectedIncarnation, stage.incarnation());
+        if (applyLogs) {
+            stage.setIncarnation(desired.incarnation());
+            Stage.AccessLogSettings logs = stage.getAccessLogSettings();
+            String destination = accessLogChanges.getOrDefault("destinationArn", logs == null ? null : logs.destinationArn());
+            String format = accessLogChanges.getOrDefault("format", logs == null ? null : logs.format());
+            stage.setAccessLogSettings(destination == null && format == null ? null
+                    : new Stage.AccessLogSettings(destination, format));
+        }
         stage.setLastUpdatedDate(System.currentTimeMillis() / 1000L);
-        stageStore.put(stageKey(region, apiId, snapshot.getStageName()), stage);
+        stageStore.put(stageKey(region, apiId, stage.getStageName()), stage);
+        return applyLogs;
     }
 
     private static final List<String> METHOD_SETTING_KEYS = List.of(

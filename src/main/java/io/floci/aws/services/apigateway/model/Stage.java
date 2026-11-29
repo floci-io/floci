@@ -1,6 +1,7 @@
 package io.floci.aws.services.apigateway.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.util.HashMap;
@@ -13,6 +14,9 @@ public class Stage {
     private String stageName;
     private String deploymentId;
     private String description;
+    // Storage only. The REST controller renders Stage fields explicitly.
+    @JsonProperty("incarnation")
+    private String incarnation;
     private Map<String, String> variables = new HashMap<>();
     private Map<String, MethodSetting> methodSettings = new HashMap<>();
     /** Stage-level cache switch; a method's own cachingEnabled only applies when this is on. */
@@ -25,6 +29,34 @@ public class Stage {
 
     @RegisterForReflection
     public record AccessLogSettings(String destinationArn, String format) {}
+
+    public String incarnation() {
+        return incarnation;
+    }
+
+    public void setIncarnation(String incarnation) {
+        this.incarnation = incarnation;
+    }
+
+    /** A detached stage for updating scalar fields without mutating the stored value first. */
+    public Stage copy() {
+        Stage copy = new Stage();
+        copy.incarnation = incarnation;
+        copy.stageName = stageName;
+        copy.deploymentId = deploymentId;
+        copy.description = description;
+        copy.variables = new HashMap<>(variables);
+        copy.methodSettings = new HashMap<>(methodSettings);
+        copy.cacheClusterEnabled = cacheClusterEnabled;
+        copy.cacheClusterSize = cacheClusterSize;
+        copy.cacheClusterStatus = cacheClusterStatus;
+        copy.accessLogSettings = accessLogSettings;
+        copy.tracingEnabled = tracingEnabled;
+        copy.tags = new HashMap<>(tags);
+        copy.createdDate = createdDate;
+        copy.lastUpdatedDate = lastUpdatedDate;
+        return copy;
+    }
 
     public AccessLogSettings getAccessLogSettings() {
         return accessLogSettings;
