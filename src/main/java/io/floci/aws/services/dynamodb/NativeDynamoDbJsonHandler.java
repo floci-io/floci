@@ -42,7 +42,6 @@ import jakarta.ws.rs.core.Response;
 import java.net.URI;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -1834,13 +1833,8 @@ public class NativeDynamoDbJsonHandler {
                     JsonNode keyNode = writeReq.has("PutRequest")
                             ? writeReq.get("PutRequest").get("Item")
                             : writeReq.get("DeleteRequest").get("Key");
-                    ObjectNode lookupKey = objectMapper.createObjectNode();
-                    for (String keyName : Arrays.asList(costTable.getPartitionKeyName(), costTable.getSortKeyName())) {
-                        if (keyName != null && keyNode.has(keyName)) {
-                            lookupKey.set(keyName, keyNode.get(keyName));
-                        }
-                    }
-                    JsonNode previous = dynamoDbService.getItem(entry.getKey(), lookupKey, region);
+                    JsonNode previous = dynamoDbService.getItem(entry.getKey(),
+                            DynamoDbKeyAttributes.of(keyNode, costTable), region);
                     cost = cost.plus(DynamoDbWriteCapacity.forWrite(costTable, previous, newItem));
                 }
                 costs.put(entry.getKey(), cost);
