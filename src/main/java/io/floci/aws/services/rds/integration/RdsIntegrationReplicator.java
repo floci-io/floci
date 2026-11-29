@@ -224,9 +224,6 @@ public class RdsIntegrationReplicator implements Resettable {
                 replication.tables = replicatedTables(source, integration, replication.sourceDatabase);
             }
             changes = sources.peekChanges(source, replication.sourceDatabase, replication.name, BATCH_CHANGES);
-        } catch (RdsIntegrationSource.StagedBatchTooLargeException e) {
-            fail(replication, source, message(e));
-            return Poll.STOPPED;
         } catch (RuntimeException e) {
             LOG.warnv(e, "Integration {0} could not read the changes of {1}; trying again",
                     integration.getIntegrationArn(), replication.sourceDatabase);
@@ -250,15 +247,19 @@ public class RdsIntegrationReplicator implements Resettable {
             fail(replication, source, message(e));
             return Poll.STOPPED;
         }
-        if (lastCommitLsn[0] != null) {
-            try {
-                sources.advance(source, replication.sourceDatabase, replication.name, lastCommitLsn[0]);
-            } catch (RuntimeException e) {
-                // The changes are applied again from the slot's old position, which leaves the same rows.
-                LOG.warnv(e, "Integration {0} could not advance replication slot {1}; trying again",
-                        integration.getIntegrationArn(), replication.name);
-                return Poll.RETRY;
-            }
+        if (lastCommitLsn[0] == null) {
+            // Un peek không tiêu thụ slot: coi là APPLIED sẽ peek lại đúng batch này ngay lập tức, vô hạn.
+            LOG.warnv("Integration {0} read changes of {1} that hold no committed transaction; trying again",
+                    integration.getIntegrationArn(), replication.sourceDatabase);
+            return Poll.RETRY;
+        }
+        try {
+            sources.advance(source, replication.sourceDatabase, replication.name, lastCommitLsn[0]);
+        } catch (RuntimeException e) {
+            // The changes are applied again from the slot's old position, which leaves the same rows.
+            LOG.warnv(e, "Integration {0} could not advance replication slot {1}; trying again",
+                    integration.getIntegrationArn(), replication.name);
+            return Poll.RETRY;
         }
         return Poll.APPLIED;
     }
