@@ -90,23 +90,11 @@ class ApiGatewayDomainNameIntegrationTest {
         // aws-cli examples/apigateway/create-domain-name.rst, Example 1: an edge-optimized domain
         // reports only the distribution name and zone, nothing regional.
         String domain = "edge-only.apigw-domain-it.example.com";
-        createDomain("""
+        ValidatableResponse created = createDomain("""
                 {"domainName":"%s","certificateArn":"%s"}
                 """.formatted(domain, CERTIFICATE_ARN))
-            .body("endpointConfiguration.types[0]", equalTo("EDGE"))
-            .body("$", not(hasKey("regionalDomainName")))
-            .body("$", not(hasKey("regionalHostedZoneId")));
-
-        given().when().get("/domainnames/" + domain).then()
-            .statusCode(200)
-            .body("$", not(hasKey("regionalDomainName")))
-            .body("$", not(hasKey("regionalHostedZoneId")));
-
-        given().when().get("/domainnames").then()
-            .statusCode(200)
-            .body("item.find { it.domainName == '" + domain + "' }", notNullValue())
-            .body("item.find { it.domainName == '" + domain + "' }", not(hasKey("regionalDomainName")))
-            .body("item.find { it.domainName == '" + domain + "' }", not(hasKey("regionalHostedZoneId")));
+            .body("endpointConfiguration.types[0]", equalTo("EDGE"));
+        assertAbsentEverywhere(domain, created, "regionalDomainName", "regionalHostedZoneId");
 
         deleteDomain(domain);
     }
@@ -114,8 +102,6 @@ class ApiGatewayDomainNameIntegrationTest {
     @Test
     void edgeDomainLeavesOffTheRegionalCertificateItWasGiven() {
         String domain = "edge-regional-cert.apigw-domain-it.example.com";
-        String[] regionalKeys = {"regionalDomainName", "regionalHostedZoneId",
-            "regionalCertificateName", "regionalCertificateArn"};
         ValidatableResponse created = createDomain("""
                 {"domainName":"%s",
                  "certificateArn":"%s",
@@ -124,16 +110,23 @@ class ApiGatewayDomainNameIntegrationTest {
                  "endpointConfiguration":{"types":["EDGE"]}}
                 """.formatted(domain, CERTIFICATE_ARN, CERTIFICATE_ARN))
             .body("endpointConfiguration.types[0]", equalTo("EDGE"));
-        ValidatableResponse fetched = given().when().get("/domainnames/" + domain).then().statusCode(200);
-        ValidatableResponse listed = given().when().get("/domainnames").then().statusCode(200)
-            .body("item.find { it.domainName == '" + domain + "' }", notNullValue());
-        for (String key : regionalKeys) {
-            created.body("$", not(hasKey(key)));
-            fetched.body("$", not(hasKey(key)));
-            listed.body("item.find { it.domainName == '" + domain + "' }", not(hasKey(key)));
-        }
+        assertAbsentEverywhere(domain, created,
+            "regionalDomainName", "regionalHostedZoneId", "regionalCertificateName", "regionalCertificateArn");
 
         deleteDomain(domain);
+    }
+
+    /** None of {@code keys} is on the domain in its CreateDomainName, GetDomainName and GetDomainNames answers. */
+    private static void assertAbsentEverywhere(String domain, ValidatableResponse created, String... keys) {
+        ValidatableResponse fetched = given().when().get("/domainnames/" + domain).then().statusCode(200);
+        String listedItem = "item.find { it.domainName == '" + domain + "' }";
+        ValidatableResponse listed = given().when().get("/domainnames").then().statusCode(200)
+            .body(listedItem, notNullValue());
+        for (String key : keys) {
+            created.body("$", not(hasKey(key)));
+            fetched.body("$", not(hasKey(key)));
+            listed.body(listedItem, not(hasKey(key)));
+        }
     }
 
     @Test
