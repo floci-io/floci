@@ -491,17 +491,29 @@ Authorization Reference lists no authorized actions for, is the companion the ge
 companions name where the tags arrive, the assertion's
 `https://aws.amazon.com/SAML/Attributes/PrincipalTag:{TagKey}` attributes and the token's
 `https://aws.amazon.com/tags` claim, which is what the assertion and the token are read under.
+`AssumeRole` reads its trust policy under the enforcement this section describes, so the permission
+is read there too; the assertion and the token are read against their trust policy on every call, as
+they always have been.
 
 The tags an assertion or a token passes are request tags of its trust policy as well, as
 `aws:RequestTag/<key>` and `aws:TagKeys`, the keys the Service Authorization Reference gives both
 actions, written as an `AssumeRole`'s are. The IAM user guide's SAML ABAC tutorial has a trust
 policy reading them on the assume and the tagging alike, "aws:RequestTag/access-team" required to be
 `eng` or `qas`, so a statement requiring a tag allows an assertion passing one of its values and not
-one passing another or none. The federated trust policies read the `String` operators; a set
-operator such as `ForAllValues` is not read by them, so a statement using one does not allow the
-assume. `AssumeRole` reads its trust policy under the enforcement this section
-describes, so the permission is read there too; the assertion and the token are read against their
-trust policy on every call, as they always have been.
+one passing another or none.
+
+A federated trust policy's `Condition` is read by the condition engine every other policy is, as an
+`AssumeRole`'s is, so it takes every operator AWS gives, the set operators (`ForAllValues`,
+`ForAnyValue`), `...IfExists` and `Null` among them, with their usual reading of a key the request
+does not carry. Its context holds the assertion's claims under the Service Authorization Reference's
+`saml:` keys (`saml:aud`, `saml:sub`, `saml:iss`, `saml:namequalifier`), or the token's under its
+issuer's prefix (`<issuer>:sub`, `<issuer>:aud`), each read under that prefix alone,
+`sts:RoleSessionName`, the role's tags, the request tags and the source identity. `<issuer>:aud` is
+the one audience the token was accepted for, the one the response returns as `Audience`, wherever
+the token's list names it: the Service Authorization Reference types the key `String`, a single
+value. A key that is multivalued, as `aws:TagKeys` is, takes a set operator, as AWS says
+"multivalued context keys require a condition set operator", and a negated operator over an empty
+list of values holds, the NOR of no values.
 
 The caller's own policy is read for it as well, and that half was already here: the generated
 tagging table has `sts:AssumeRole` and `sts:GetFederationToken` requiring `sts:TagSession` of a

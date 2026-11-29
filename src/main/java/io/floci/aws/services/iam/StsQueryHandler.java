@@ -1056,9 +1056,15 @@ public class StsQueryHandler {
             return WebIdentityOutcome.deny(accessDenied(roleArn));
         }
 
+        // The audience the token was accepted for, which is the one value of the trust policy's aud key as it is of
+        // the response's Audience: the Service Authorization Reference types the key String, where "multivalued
+        // context keys ... use an ArrayOf prefix", and "AWS STS will use the value in the azp claim as the aud
+        // claim". verify() already required the audience list to hold one of the accepted audiences.
+        String audience = claims.audiences().stream().filter(acceptedAudiences::contains).findFirst()
+                .orElse(STS_AUDIENCE);
         Map<String, List<String>> conditionClaims = Map.of(
                 "sub", List.of(claims.subject()),
-                "aud", claims.audiences());
+                "aud", List.of(audience));
 
         // The source identity the token sets, which the generated table says it carries in a claim of its own:
         // "include source identity in the https://aws.amazon.com/source_identity namespace in the token". The trust
@@ -1098,9 +1104,6 @@ public class StsQueryHandler {
             return WebIdentityOutcome.deny(accessDenied(taggingKey.action(), roleArn));
         }
 
-        // verify() already required the audience list to hold one of the accepted audiences.
-        String audience = claims.audiences().stream().filter(acceptedAudiences::contains).findFirst()
-                .orElse(STS_AUDIENCE);
         return WebIdentityOutcome.allow(
                 new VerifiedWebIdentity(claims.issuer(), claims.subject(), audience,
                         claims.principalTags(), claims.transitiveTagKeys(), sourceIdentity), role.get());

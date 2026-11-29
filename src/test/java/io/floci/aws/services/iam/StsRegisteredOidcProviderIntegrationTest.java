@@ -319,6 +319,38 @@ class StsRegisteredOidcProviderIntegrationTest {
         }
     }
 
+    /**
+     * The trust policy's {@code aud} key holds the one audience the token was accepted for, whatever its place in the
+     * token's list: the Service Authorization Reference types the key {@code String}, a single value, and it is the
+     * audience the response returns. A statement requiring that audience allows a token naming another one first, and a
+     * statement excluding it refuses that token.
+     */
+    @Test
+    void theAudienceKeyIsTheAudienceTheTokenWasAcceptedFor() throws Exception {
+        String host = issuer.substring("https://".length());
+        ObjectNode audiences = objectMapper.createObjectNode();
+        audiences.putArray("aud").add("another-client").add("sts.amazonaws.com");
+        String token = token(issuer, "sts.amazonaws.com", privateKey, KEY_ID, audiences);
+        Role requiring = audienceRole(host, "StringEquals");
+        Role excluding = audienceRole(host, "StringNotEquals");
+        try {
+            assertEquals("sts.amazonaws.com", assume(requiring, token).audience());
+            StsException refused = assertThrows(StsException.class, () -> assume(excluding, token));
+            assertEquals(403, refused.statusCode());
+        } finally {
+            iam.deleteRole(b -> b.roleName(requiring.roleName()));
+            iam.deleteRole(b -> b.roleName(excluding.roleName()));
+        }
+    }
+
+    private Role audienceRole(String host, String operator) {
+        String trust = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{"
+                + "\"Federated\":\"" + providerArn + "\"},\"Action\":\"sts:AssumeRoleWithWebIdentity\","
+                + "\"Condition\":{\"" + operator + "\":{\"" + host + ":aud\":\"sts.amazonaws.com\"}}}]}";
+        return iam.createRole(b -> b.roleName("web-aud-" + UUID.randomUUID().toString().substring(0, 8))
+                .assumeRolePolicyDocument(trust)).role();
+    }
+
     /** The nested claim the IAM user guide gives a token's session tags in, passing Project as {@code value}. */
     private ObjectNode principalTag(String value) {
         ObjectNode claims = objectMapper.createObjectNode();

@@ -22,7 +22,9 @@ class SAMLTrustPolicyEvaluatorTest {
             "iss", List.of("https://idp.example.test/saml"),
             "sub", List.of("saml-subject"));
 
-    private final SAMLTrustPolicyEvaluator evaluator = new SAMLTrustPolicyEvaluator(new ObjectMapper());
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private final SAMLTrustPolicyEvaluator evaluator =
+            new SAMLTrustPolicyEvaluator(MAPPER, new IamPolicyEvaluator(MAPPER));
 
     private static String policy(String condition) {
         return """
@@ -51,6 +53,39 @@ class SAMLTrustPolicyEvaluatorTest {
                 "alice", roleTags));
         assertFalse(evaluator.allows(policy("{\"StringEquals\":{\"aws:ResourceTag/team\":\"data\"}}"), PROVIDER, CLAIMS,
                 "alice", Map.of()));
+    }
+
+    /**
+     * The trust policy is read by the condition engine every other policy is, so the set operators, {@code IfExists}
+     * and {@code Null} read as they do anywhere: {@code ForAllValues} on {@code aws:TagKeys} holds while every tag the
+     * assertion passes is one it names, and a negated operator matches a key the request does not carry.
+     */
+    @Test
+    void readsEveryOperatorTheConditionEngineDoes() {
+        Map<String, List<String>> oneTag = Map.of("aws:RequestTag/access-team", List.of("eng"),
+                "aws:TagKeys", List.of("access-team"));
+        Map<String, List<String>> twoTags = Map.of("aws:RequestTag/access-team", List.of("eng"),
+                "aws:RequestTag/cost-center", List.of("1"), "aws:TagKeys", List.of("access-team", "cost-center"));
+        String onlyTeam = policy("{\"ForAllValues:StringEquals\":{\"aws:TagKeys\":[\"access-team\"]}}");
+        assertTrue(evaluator.allows(onlyTeam, PROVIDER, CLAIMS, null, oneTag));
+        assertFalse(evaluator.allows(onlyTeam, PROVIDER, CLAIMS, null, twoTags));
+        assertTrue(allows(policy("{\"StringNotEquals\":{\"aws:RequestTag/access-team\":\"ops\"}}"), null));
+        assertTrue(allows(policy("{\"Null\":{\"aws:RequestTag/access-team\":\"true\"}}"), null));
+        assertFalse(evaluator.allows(policy("{\"Null\":{\"aws:RequestTag/access-team\":\"true\"}}"), PROVIDER,
+                CLAIMS, null, oneTag));
+        assertTrue(allows(policy("{\"StringEqualsIfExists\":{\"sts:RoleSessionName\":\"alice\"}}"), null));
+    }
+
+    /**
+     * An assertion's claims are read under the {@code saml:} keys the Service Authorization Reference gives them,
+     * whatever case the policy spells them in, and under no other prefix.
+     */
+    @Test
+    void readsTheAssertionsClaimsUnderTheirSamlKeys() {
+        assertTrue(allows(policy("{\"StringEquals\":{\"SAML:aud\":\"https://signin.aws.amazon.com/saml\"}}"),
+                null));
+        assertTrue(allows(policy("{\"StringEquals\":{\"saml:sub\":\"saml-subject\"}}"), null));
+        assertFalse(allows(policy("{\"StringEquals\":{\"other:sub\":\"saml-subject\"}}"), null));
     }
 
     @Test
