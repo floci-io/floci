@@ -326,6 +326,15 @@ public class AccountAwareStorageBackend<V> implements StorageBackend<String, V> 
     }
 
     /**
+     * Moves every entry saved before stores kept accounts apart, one under a key with no account prefix, into the
+     * default account, which owns all of them, under the same key. A service whose keys kept their shape calls this
+     * at load, so no later {@link #get} can move such an entry into whichever account happens to ask.
+     */
+    public synchronized void moveLegacyEntriesToTheDefaultAccount() {
+        migrateLegacyEntries(defaultAccountId, key -> true, (key, value) -> key, value -> true);
+    }
+
+    /**
      * {@link #migrateLegacyEntries(String, Predicate, Function, Predicate)} in every account that
      * holds an entry here, an unprefixed entry counting as the default account's, moving every legacy
      * entry. For a store moving every record onto new keys at startup, when no request names an account.
