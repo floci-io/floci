@@ -134,6 +134,8 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
     private final jakarta.enterprise.inject.Instance<EksAutoModeCleanup> autoModeCleanups;
     private final AutoScalingService autoScaling;
     private final ScheduledExecutorService poller = Executors.newSingleThreadScheduledExecutor();
+    /** How often the nodes Floci registered are renewed: a kubelet renews its node Lease every 10 seconds. */
+    static final long NODE_LEASE_RENEW_SECONDS = 10;
     private final Map<String, UserDataClaim> appliedClusterUserData = new ConcurrentHashMap<>();
     private final Map<String, Object> nodeGroupCapacityLocks = new ConcurrentHashMap<>();
     private final Map<String, CompletableFuture<Boolean>> pendingFirstNodeGroups = new ConcurrentHashMap<>();
@@ -3031,6 +3033,23 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
 
     private void startReadinessPoller() {
         poller.scheduleAtFixedRate(this::pollClusterReadiness, 2, 3, TimeUnit.SECONDS);
+        poller.scheduleAtFixedRate(this::renewRegisteredNodes, NODE_LEASE_RENEW_SECONDS, NODE_LEASE_RENEW_SECONDS,
+                TimeUnit.SECONDS);
+    }
+
+    /** Renews, every 10 seconds as a kubelet does, the nodes Floci registered in each active cluster. */
+    void renewRegisteredNodes() {
+        for (AccountAwareStorageBackend.AccountEntry<Cluster> entry : allClusterEntries()) {
+            Cluster cluster = entry.value();
+            if (cluster != null && cluster.getStatus() == ClusterStatus.ACTIVE && cluster.getContainerId() != null) {
+                try {
+                    clusterManager.renewRegisteredNodes(cluster);
+                } catch (RuntimeException e) {
+                    LOG.warnv("Could not renew the registered nodes of EKS cluster {0}: {1}", cluster.getName(),
+                            e.getMessage());
+                }
+            }
+        }
     }
 
     void pollClusterReadiness() {

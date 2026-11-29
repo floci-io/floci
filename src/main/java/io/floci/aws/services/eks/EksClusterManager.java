@@ -1,6 +1,7 @@
 package io.floci.aws.services.eks;
 
 import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.ExecCreateCmdResponse;
@@ -96,6 +97,9 @@ import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -138,6 +142,8 @@ public class EksClusterManager
 
     private static final Logger LOG = Logger.getLogger(EksClusterManager.class);
     private static final ObjectMapper NODE_MAPPER = new ObjectMapper();
+    /** A kubelet's node Lease duration, its {@code nodeLeaseDurationSeconds} default. */
+    static final int NODE_LEASE_DURATION_SECONDS = 40;
     private static final int K3S_API_SERVER_PORT = 6443;
     static final String DEFAULT_NODE_INSTANCE_TYPE = "m5.large";
     /** The tag naming the cluster, on the cluster's node and on its node groups' Auto Scaling groups. */
@@ -4633,6 +4639,106 @@ public class EksClusterManager
         }
     }
 
+    /**
+     * Keeps the nodes Floci registered for its running joined instances Ready, as their kubelet would: each one's
+     * Lease in {@code kube-node-lease} is renewed, as a kubelet renews it every 10 seconds, and one the node lifecycle
+     * controller marked not Ready (as while Floci was down) posts Ready again. Without it the controller marks such a
+     * node {@code Unknown} 40 seconds (its {@code node-monitor-grace-period}) after it was registered, taints it
+     * {@code node.kubernetes.io/unreachable} and evicts its pods 5 minutes later. A node whose instance isn't running
+     * isn't renewed, so it goes not Ready as a stopped instance's node does on EKS; one whose image runs its own
+     * kubelet is that kubelet's. A node not there (yet) is left to its registration.
+     */
+    void renewRegisteredNodes(Cluster cluster) {
+        String containerId = cluster.getContainerId();
+        if (containerId == null || containerId.isBlank() || !guestReachable(containerId)) {
+            return;
+        }
+        Map<String, Instance> renewed = new LinkedHashMap<>();
+        for (Instance instance : getJoinedInstances(cluster)) {
+            if (!kubeletRegistersNode(instance) && running(cluster, instance)) {
+                String region = instance.getRegion() != null ? instance.getRegion() : clusterRegion(cluster);
+                renewed.put(deriveInstanceNodeName(instance, region), instance);
+            }
+        }
+        if (renewed.isEmpty()) {
+            return;
+        }
+        try {
+            ContainerExec.Result nodes = execInContainerForResult(containerId,
+                    new String[]{"kubectl", "get", "nodes", "-o", "json"}, 15);
+            if (nodes.exitCode() != 0) {
+                throw new IllegalStateException("kubectl get nodes failed: " + nodes.summary());
+            }
+            Instant now = Instant.now();
+            String renewTime = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSSSSS'Z'", Locale.ROOT)
+                    .withZone(ZoneOffset.UTC).format(now);
+            List<Map<String, Object>> leases = new ArrayList<>();
+            List<String> notReady = new ArrayList<>();
+            for (JsonNode node : NODE_MAPPER.readTree(nodes.stdout()).path("items")) {
+                String name = node.path("metadata").path("name").asText();
+                if (!renewed.containsKey(name)) {
+                    continue;
+                }
+                // Owned by its node, as a kubelet's Lease is, so it goes with the node.
+                leases.add(Map.of("apiVersion", "coordination.k8s.io/v1", "kind", "Lease",
+                        "metadata", Map.of("name", name, "namespace", "kube-node-lease",
+                                "ownerReferences", List.of(Map.of("apiVersion", "v1", "kind", "Node", "name", name,
+                                        "uid", node.path("metadata").path("uid").asText()))),
+                        "spec", Map.of("holderIdentity", name, "leaseDurationSeconds", NODE_LEASE_DURATION_SECONDS,
+                                "renewTime", renewTime)));
+                boolean ready = false;
+                for (JsonNode condition : node.path("status").path("conditions")) {
+                    if ("Ready".equals(condition.path("type").asText())) {
+                        ready = "True".equals(condition.path("status").asText());
+                    }
+                }
+                if (!ready) {
+                    notReady.add(name);
+                }
+            }
+            if (leases.isEmpty()) {
+                return;
+            }
+            String list = NODE_MAPPER.writeValueAsString(Map.of("apiVersion", "v1", "kind", "List", "items", leases));
+            ContainerExec.Result applied = execInContainerForResult(containerId,
+                    new String[]{"sh", "-c", "echo '" + list.replace("'", "'\\''") + "' | kubectl apply -f -"}, 15);
+            if (applied.exitCode() != 0) {
+                throw new IllegalStateException("kubectl apply of the node leases failed: " + applied.summary());
+            }
+            for (String name : notReady) {
+                ContainerExec.Result patched = execInContainerForResult(containerId, new String[]{"kubectl", "patch",
+                        "node", name, "--subresource=status", "--type=strategic",
+                        "-p", "{\"status\":{\"conditions\":[" + readyCondition(now) + "]}}"}, 15);
+                if (patched.exitCode() != 0) {
+                    LOG.warnv("Could not post Ready again for node {0} of EKS cluster {1}: {2}", name,
+                            cluster.getName(), patched.summary());
+                } else {
+                    LOG.infov("Posted Ready again for node {0} of EKS cluster {1}", name, cluster.getName());
+                }
+            }
+        } catch (Exception e) {
+            LOG.warnv("Could not renew the registered nodes of EKS cluster {0}: {1}", cluster.getName(),
+                    e.getMessage());
+        }
+    }
+
+    /** The Ready condition a kubelet posts, heartbeat at {@code now}. */
+    private static String readyCondition(Instant now) {
+        String time = DateTimeFormatter.ISO_INSTANT.format(now.truncatedTo(ChronoUnit.SECONDS));
+        return "{\"type\":\"Ready\",\"status\":\"True\",\"reason\":\"KubeletReady\","
+                + "\"message\":\"kubelet is posting ready status\",\"lastHeartbeatTime\":\"" + time + "\","
+                + "\"lastTransitionTime\":\"" + time + "\"}";
+    }
+
+    /** Whether the joined instance is running, as EC2 has it now. */
+    private boolean running(Cluster cluster, Instance instance) {
+        Ec2Service ec2 = ec2Service();
+        String region = instance.getRegion() != null ? instance.getRegion() : clusterRegion(cluster);
+        Instance current = ec2 == null ? instance : ec2.findInstanceForAccount(resolveClusterAccountId(cluster),
+                region, instance.getInstanceId()).orElse(null);
+        return current != null && current.getState() != null && "running".equals(current.getState().getName());
+    }
+
     /** Whether EKS Auto Mode launched the instance, as its {@code aws:ec2:managed-launch} tag says. */
     static boolean autoModeInstance(Instance instance) {
         return instance != null && instance.getTags() != null && instance.getTags().stream().anyMatch(t ->
@@ -4697,12 +4803,11 @@ public class EksClusterManager
             String internalDns = autoModeInstance(instance)
                     ? "{\"type\":\"InternalDNS\",\"address\":\"" + dnsName + "\"}," : "";
             String statusPatch = String.format(Locale.ROOT,
-                    "{\"status\":{\"conditions\":[{\"type\":\"Ready\",\"status\":\"True\","
-                    + "\"reason\":\"KubeletReady\",\"message\":\"kubelet is posting ready status\"}],"
+                    "{\"status\":{\"conditions\":[%s],"
                     + "\"addresses\":[{\"type\":\"InternalIP\",\"address\":\"%s\"},%s{\"type\":\"Hostname\",\"address\":\"%s\"}],"
                     + "\"capacity\":{\"cpu\":\"%s\",\"memory\":\"%s\",\"pods\":\"110\"},"
                     + "\"allocatable\":{\"cpu\":\"%s\",\"memory\":\"%s\",\"pods\":\"110\"}}}",
-                    privateIp, internalDns, dnsName, cpu, memory, cpu, memory);
+                    readyCondition(Instant.now()), privateIp, internalDns, dnsName, cpu, memory, cpu, memory);
 
             ContainerExec.Result patchRes = execInContainerForResult(containerId,
                     new String[]{"kubectl", "patch", "node", nodeName, "--subresource=status", "--type=merge",

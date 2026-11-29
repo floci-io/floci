@@ -1729,6 +1729,24 @@ class EksServiceTest {
     }
 
     @Test
+    void registeredNodesAreRenewedInActiveClustersOnly() {
+        EksClusterManager clusterManager = capacitySwapManager(true);
+        EksService service = newService(clusterManager, false);
+        Cluster active = activeClusterWithRunningNode(service, "renewed");
+        Cluster failing = activeClusterWithRunningNode(service, "failing");
+        Cluster creating = activeClusterWithRunningNode(service, "creating");
+        creating.setStatus(ClusterStatus.CREATING);
+        doThrow(new IllegalStateException("boom")).when(clusterManager).renewRegisteredNodes(failing);
+
+        service.renewRegisteredNodes();
+
+        // One cluster's failure doesn't stop the others, nor the poller's next run.
+        verify(clusterManager).renewRegisteredNodes(active);
+        verify(clusterManager).renewRegisteredNodes(failing);
+        verify(clusterManager, never()).renewRegisteredNodes(creating);
+    }
+
+    @Test
     void failedNodeReplacementStillHasThePreviousNodeVerified() {
         EksClusterManager clusterManager = capacitySwapManager(false);
         EksService service = newService(clusterManager, false);
