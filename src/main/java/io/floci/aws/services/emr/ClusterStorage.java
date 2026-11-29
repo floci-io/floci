@@ -127,13 +127,17 @@ public interface ClusterStorage {
      * {@link EmrTrino#catalogs}), its {@code trino-config} properties, which its {@code config.properties} gets after
      * Floci's (see {@link EmrTrino#config}), its {@code trino-node} and {@code trino-log} properties, which its
      * {@code node.properties} and {@code log.properties} get after its image's own (see {@link EmrTrino#ENTRYPOINT}),
-     * the variables its {@code trino-env} exports, which its environment gets after Floci's own, and its
+     * the variables its {@code trino-env} exports, which its environment gets after Floci's own, its
      * {@code trino-exchange-manager} properties, null where it has none, which make its exchange manager (see
-     * {@link EmrTrino#exchangeManager}). It reaches S3 and Glue as the metastore does.
+     * {@link EmrTrino#exchangeManager}), its {@code trino-password-authenticator} properties, which make its password
+     * authenticator, and the image its bootstrap actions left, null where it has none, from which the files those
+     * properties name are copied into Trino's container ({@link EmrTrino#authenticatorFiles}), as EMR's Trino finds
+     * what they wrote on the primary node it runs on. It reaches S3 and Glue as the metastore does.
      */
     record Trino(String image, int memoryMb, Map<String, Map<String, String>> connectors, Map<String, String> config,
                  Map<String, String> node, Map<String, String> log, Map<String, String> environment,
-                 Map<String, String> exchangeManager) {
+                 Map<String, String> exchangeManager, Map<String, String> passwordAuthenticator,
+                 String bootstrapImage) {
     }
 
     /**

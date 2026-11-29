@@ -6,6 +6,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.ContainerExec;
+import io.floci.aws.core.common.docker.ContainerFiles;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
@@ -16,14 +17,12 @@ import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
-import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.jboss.logging.Logger;
 
 import java.io.Closeable;
 import java.io.IOException;
-import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.UncheckedIOException;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
@@ -425,20 +424,15 @@ public class ElastiCacheContainerManager {
             fileName = config.services().elasticache().shellLessBackendDbfilename();
         }
         String path = directory.endsWith("/") ? directory + fileName : directory + "/" + fileName;
-        try (InputStream tar = lifecycleManager.getDockerClient()
-                .copyArchiveFromContainerCmd(containerId, path).exec();
-             TarArchiveInputStream entries = new TarArchiveInputStream(tar)) {
-            TarArchiveEntry entry = entries.getNextEntry();
-            while (entry != null && !entry.isFile()) {
-                entry = entries.getNextEntry();
-            }
-            if (entry == null) {
-                throw new IllegalStateException("the snapshot file " + path + " is not in the backend");
-            }
-            return Base64.getEncoder().encodeToString(entries.readAllBytes());
-        } catch (IOException e) {
-            throw new IllegalStateException("could not read the snapshot file " + path + ": " + e.getMessage(), e);
+        byte[] snapshot;
+        try {
+            snapshot = ContainerFiles.read(lifecycleManager.getDockerClient(), containerId, path).orElseThrow(
+                    () -> new IllegalStateException("the snapshot file " + path + " is not in the backend"));
+        } catch (UncheckedIOException e) {
+            throw new IllegalStateException("could not read the snapshot file " + path + ": "
+                    + e.getCause().getMessage(), e.getCause());
         }
+        return Base64.getEncoder().encodeToString(snapshot);
     }
 
     public void stop(ElastiCacheContainerHandle handle) {

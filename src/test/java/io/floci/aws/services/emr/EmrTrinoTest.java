@@ -16,6 +16,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -29,6 +30,9 @@ class EmrTrinoTest {
 
     private static final String ENDPOINT = "http://floci:4566";
     private static final String SERVER = "http://ip-10-0-0-1.ec2.internal:8889";
+    // The line of a shared secret the entrypoint makes: 32 random bytes in Base64.
+    private static final Pattern SHARED_SECRET =
+            Pattern.compile("internal-communication\\.shared-secret=[A-Za-z0-9+/]{43}=\n");
 
     @Test
     void theImageIsOfTheTrinoTheReleaseShips() {
@@ -145,8 +149,24 @@ class EmrTrinoTest {
         assertEquals(8890, EmrTrino.port(moved));
         assertEquals(8889, EmrTrino.port(Map.of("http-server.http.port", "eighty")));
         assertEquals("http://ip-10-0-0-1.ec2.internal:8890", EmrTrino.server("ip-10-0-0-1.ec2.internal", 8890));
-        assertEquals(List.of("/usr/bin/trino", "--server", "localhost:8890", "--execute", "SELECT 1"),
-                EmrTrino.readyQuery(8890));
+        // Its image's own health check, which asks the port config.properties names, without credentials.
+        assertEquals(List.of("/usr/lib/trino/bin/health-check"), EmrTrino.READY_CHECK);
+    }
+
+    @Test
+    void theFilesAPasswordAuthenticatorNamesAreItsAbsolutePathsEachOnce() {
+        Map<String, String> ldap = new LinkedHashMap<>();
+        ldap.put("password-authenticator.name", "ldap");
+        ldap.put("ldap.url", "ldaps://ldap.example.com:636");
+        ldap.put("ldap.ssl.truststore.path", " /etc/trino/ldap-truststore.pem ");
+        ldap.put("ldap.ssl-trust-certificate", "/etc/trino/ldap-truststore.pem");
+        ldap.put("ldap.ssl.keystore.path", "keys/ldap-key.pem");
+
+        // The key store's path is relative, and the trust store named twice is one file.
+        assertEquals(List.of("/etc/trino/ldap-truststore.pem"), EmrTrino.authenticatorFiles(ldap));
+        assertEquals(List.of("/home/hadoop/password.db"), EmrTrino.authenticatorFiles(Map.of(
+                "password-authenticator.name", "file", "file.password-file", "/home/hadoop/password.db")));
+        assertEquals(List.of(), EmrTrino.authenticatorFiles(Map.of()));
     }
 
     @Test
@@ -203,7 +223,10 @@ class EmrTrinoTest {
 
         runEntrypoint(etc, environment);
 
-        assertEquals(config + "\n", Files.readString(etc.resolve("config.properties")));
+        // A shared secret for Trino's internal communication after Floci's configuration, which EMR configures too.
+        String written = Files.readString(etc.resolve("config.properties"));
+        assertTrue(written.startsWith(config + "\n"), written);
+        assertTrue(SHARED_SECRET.matcher(written.substring(config.length() + 1)).matches(), written);
         try (Stream<Path> catalogs = Files.list(etc.resolve("catalog"))) {
             assertEquals(List.of("hive.properties", "iceberg.properties"),
                     catalogs.map(path -> path.getFileName().toString()).sorted().toList());
@@ -226,8 +249,39 @@ class EmrTrinoTest {
 
         assertEquals("node.environment=docker\nnode.data-dir=/data/trino\n\nnode.id=coordinator-1\n",
                 Files.readString(etc.resolve("node.properties")));
-        // No trino-exchange-manager, no exchange manager.
+        // No trino-exchange-manager, no exchange manager, and no trino-password-authenticator, no password
+        // authenticator.
         assertFalse(Files.exists(etc.resolve("exchange-manager.properties")));
+        assertFalse(Files.exists(etc.resolve("password-authenticator.properties")));
+    }
+
+    @Test
+    void aSharedSecretTheClusterGivesIsTrinosOwnElseTrinoGetsANewOneEachStart(@TempDir Path first,
+                                                                              @TempDir Path second) throws Exception {
+        // "you can override the configuration with your own secret key"
+        Path own = first.resolve("own");
+        Files.createDirectories(own);
+        String config = EmrTrino.properties(EmrTrino.config(Map.of("internal-communication.shared-secret", "mine")));
+
+        runEntrypoint(own, Map.of(EmrTrino.CONFIG_VARIABLE, config));
+        runEntrypoint(first, Map.of(EmrTrino.CONFIG_VARIABLE, ""));
+        runEntrypoint(second, Map.of(EmrTrino.CONFIG_VARIABLE, ""));
+
+        assertEquals(config + "\n", Files.readString(own.resolve("config.properties")));
+        String once = Files.readString(first.resolve("config.properties"));
+        String again = Files.readString(second.resolve("config.properties"));
+        assertTrue(SHARED_SECRET.matcher(once.substring(1)).matches(), once);
+        assertTrue(SHARED_SECRET.matcher(again.substring(1)).matches(), again);
+        assertFalse(once.equals(again), once);
+    }
+
+    @Test
+    void theEntrypointWritesThePasswordAuthenticatorTheClusterGives(@TempDir Path etc) throws Exception {
+        String authenticator = "password-authenticator.name=file\nfile.password-file=/home/hadoop/password.db";
+
+        runEntrypoint(etc, Map.of(EmrTrino.PASSWORD_AUTHENTICATOR_VARIABLE, authenticator));
+
+        assertEquals(authenticator + "\n", Files.readString(etc.resolve("password-authenticator.properties")));
     }
 
     @Test
@@ -248,13 +302,17 @@ class EmrTrinoTest {
         // trino.image may name an image whose files differ from the Trino project's.
         Files.writeString(etc.resolve("node.properties"), "node.environment=staging\nnode.data-dir=/var/lib/trino");
         Files.writeString(etc.resolve("log.properties"), "io.trino=WARN\n");
+        Files.writeString(etc.resolve("password-authenticator.properties"), "password-authenticator.name=ldap\n");
 
-        runEntrypoint(etc, Map.of(EmrTrino.NODE_VARIABLE, "", EmrTrino.LOG_VARIABLE, ""));
+        runEntrypoint(etc, Map.of(EmrTrino.NODE_VARIABLE, "", EmrTrino.LOG_VARIABLE, "",
+                EmrTrino.PASSWORD_AUTHENTICATOR_VARIABLE, ""));
 
         // Its last line had no newline of its own.
         assertEquals("node.environment=staging\nnode.data-dir=/var/lib/trino\nnode.id=ip-10-0-0-1-ec2-internal\n",
                 Files.readString(etc.resolve("node.properties")));
         assertEquals("io.trino=WARN\n", Files.readString(etc.resolve("log.properties")));
+        assertEquals("password-authenticator.name=ldap\n",
+                Files.readString(etc.resolve("password-authenticator.properties")));
     }
 
     // Runs the Trino container's entrypoint with environment, over an /etc/trino here as the Trino project's image

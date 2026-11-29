@@ -18,11 +18,13 @@ import java.util.regex.Pattern;
 /**
  * A cluster's Trino as clients outside the cluster reach it, through Floci, on a host of the cluster's own,
  * {@code <cluster id>.}{@value EmrTrino#HOST_LABEL}{@code .<Floci's host and port>} ({@link EmrTrino#address}), as
- * EMR's clients reach Trino on the primary node: no AWS API gives an address for it. The host takes no credentials, as
- * Floci's Trino has no authentication, so whoever reaches Floci's port reaches the cluster's Trino. Trino names a
- * query's next pages by the host it was asked on, which the request keeps, and by the scheme it was reached over,
- * which goes on as {@code X-Forwarded-Proto}. A cluster whose Trino is not running yet has its primary node started,
- * as an application UI link does, and the request answered with a {@code 503}, which Trino's clients try again on.
+ * EMR's clients reach Trino on the primary node: no AWS API gives an address for it. The host asks for no credentials
+ * of its own: the cluster's Trino asks for those its {@code trino-config} and {@code trino-password-authenticator}
+ * configure, and where they configure none, whoever reaches Floci's port reaches the cluster's Trino. Trino names a
+ * query's next pages by the host it was asked on, which the request keeps, and by the scheme it was reached over, which
+ * goes on as {@code X-Forwarded-Proto}, and takes a password only where that scheme is HTTPS, through Floci with its
+ * TLS on. A cluster whose Trino is not running yet has its primary node started, as an application UI link does, and
+ * the request answered with a {@code 503}, which Trino's clients try again on.
  */
 @ApplicationScoped
 public class EmrTrinoRoutes implements AppUiRoutes {

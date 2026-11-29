@@ -321,6 +321,14 @@ final class EmrSparkSteps {
                 : properties(configurations, objectMapper, EmrTrino.EXCHANGE_CLASSIFICATION);
     }
 
+    /**
+     * The properties of a cluster's {@code trino-password-authenticator}, which make its Trino's
+     * {@code password-authenticator.properties}.
+     */
+    static Map<String, String> trinoPasswordAuthenticator(String configurations, ObjectMapper objectMapper) {
+        return properties(configurations, objectMapper, EmrTrino.PASSWORD_AUTHENTICATOR_CLASSIFICATION);
+    }
+
     /** The properties of a cluster's {@code trino-log}, which make its Trino's {@code log.properties}. */
     static Map<String, String> trinoLog(String configurations, ObjectMapper objectMapper) {
         return properties(configurations, objectMapper, EmrTrino.LOG_CLASSIFICATION);

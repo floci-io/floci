@@ -2,6 +2,9 @@ package io.floci.aws.services.emr;
 
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.CopyArchiveFromContainerCmd;
+import com.github.dockerjava.api.command.CopyArchiveToContainerCmd;
+import com.github.dockerjava.api.command.CreateContainerCmd;
+import com.github.dockerjava.api.command.CreateContainerResponse;
 import com.github.dockerjava.api.command.ExecCreateCmd;
 import com.github.dockerjava.api.command.InspectContainerCmd;
 import com.github.dockerjava.api.command.InspectContainerResponse;
@@ -12,6 +15,7 @@ import com.github.dockerjava.api.command.ListContainersCmd;
 import com.github.dockerjava.api.command.ListNetworksCmd;
 import com.github.dockerjava.api.command.ListVolumesCmd;
 import com.github.dockerjava.api.command.ListVolumesResponse;
+import com.github.dockerjava.api.command.RemoveContainerCmd;
 import com.github.dockerjava.api.exception.ConflictException;
 import com.github.dockerjava.api.exception.DockerException;
 import com.github.dockerjava.api.exception.NotFoundException;
@@ -43,6 +47,7 @@ import io.floci.aws.services.lambda.launcher.LambdaExecutionRoleCredentials;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.testing.ParallelLocks;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
+import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -76,6 +81,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.regex.Pattern;
 import java.util.zip.GZIPInputStream;
 
@@ -128,7 +134,7 @@ class EmrClusterStorageTest {
     private static final ClusterStorage.HiveMetastore TRINO_METASTORE =
             new ClusterStorage.HiveMetastore("arn:aws:iam::123456789012:role/r", Map.of(),
                     new ClusterStorage.Trino("trinodb/trino:446", 2048, Map.of(), Map.of(), Map.of(), Map.of(),
-                            Map.of(), null));
+                            Map.of(), null, Map.of(), null));
 
     private final EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
     private final DockerClient docker = mock(DockerClient.class);
@@ -2017,9 +2023,10 @@ class EmrClusterStorageTest {
         verify(trinoSpec).withJavaTrustStore();
         verify(trinoSpec).withLabels(argThat(labels ->
                 EmrTrino.COMPONENT.equals(labels.get(ContainerStorageHelper.COMPONENT_LABEL))));
-        // Waited for, until it has run a query for ten seconds: its first query fails, the next three answer.
-        List<String> query = List.of("/usr/bin/trino", "--server", "localhost:8889", "--execute", "SELECT 1");
-        assertEquals(List.of(query, query, query, query), asked);
+        // Waited for, until its image's health check has passed for ten seconds: the first fails, the next three
+        // pass.
+        assertEquals(List.of(EmrTrino.READY_CHECK, EmrTrino.READY_CHECK, EmrTrino.READY_CHECK, EmrTrino.READY_CHECK),
+                asked);
 
         ticking.remove("j-1");
 
@@ -2065,10 +2072,14 @@ class EmrClusterStorageTest {
         when(lifecycle.createAndStart(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo("c-6", Map.of()),
                 new ContainerLifecycleManager.ContainerInfo("t-1", Map.of()));
         ContainerBuilder.Builder trinoSpec = trinoStarts(trinoName).spec();
+        Map<String, String> authenticator = new LinkedHashMap<>();
+        authenticator.put("password-authenticator.name", "file");
+        authenticator.put("file.password-file", "/etc/trino/password.db");
         ClusterStorage.HiveMetastore metastore = new ClusterStorage.HiveMetastore("arn:aws:iam::123456789012:role/r",
                 Map.of(), new ClusterStorage.Trino("trinodb/trino:446", 2048, Map.of(), Map.of(),
                         Map.of("node.environment", "production"), Map.of("io.trino", "DEBUG"),
-                        Map.of("DB_PASSWORD", "s3cret"), Map.of("exchange.base-directories", "s3://spool/exchange")));
+                        Map.of("DB_PASSWORD", "s3cret"), Map.of("exchange.base-directories", "s3://spool/exchange"),
+                        authenticator, null));
 
         ticking.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", metastore, null, NOT_STOPPED);
 
@@ -2080,6 +2091,11 @@ class EmrClusterStorageTest {
         order.verify(trinoSpec).withEnv(EmrTrino.CONFIG_VARIABLE, EmrTrino.properties(EmrTrino.config(Map.of())));
         order.verify(trinoSpec).withEnv(EmrTrino.NODE_VARIABLE, "node.environment=production");
         order.verify(trinoSpec).withEnv(EmrTrino.LOG_VARIABLE, "io.trino=DEBUG");
+        order.verify(trinoSpec).withEnv(EmrTrino.PASSWORD_AUTHENTICATOR_VARIABLE,
+                "password-authenticator.name=file\nfile.password-file=/etc/trino/password.db");
+        // With no image the cluster's bootstrap actions left, nothing to copy its password file from: Trino's own
+        // image may hold it.
+        verify(lifecycle, never()).createAndStart(any(), any(Consumer.class));
         // Its exchange manager's spool in Floci's S3.
         verify(trinoSpec).withEnv(EmrTrino.EXCHANGE_VARIABLE, "exchange-manager.name=filesystem\n"
                 + "exchange.base-directories=s3://spool/exchange\n"
@@ -2088,7 +2104,65 @@ class EmrClusterStorageTest {
     }
 
     @Test
-    void trinoIsReadyOnceItHasRunAQueryForTenSecondsAFailureBetweenStartingThemAgain() {
+    void theFilesTrinosPasswordAuthenticatorNamesComeFromTheBootstrapImageBeforeItStarts() throws IOException {
+        String trinoName = ContainerStorageHelper.dockerName(config, "emr-j-1-trino");
+        when(lifecycle.createAndStart(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo("c-6", Map.of()));
+        List<String> copiedBeforeStart = new ArrayList<>();
+        when(lifecycle.createAndStart(any(), any(Consumer.class))).thenAnswer(starting -> {
+            starting.<Consumer<String>>getArgument(1).accept("t-1");
+            copiedBeforeStart.add("t-1");
+            return new ContainerLifecycleManager.ContainerInfo("t-1", Map.of());
+        });
+        trinoStarts(trinoName);
+        // The image the cluster's bootstrap actions left, read in a container made from it, which holds the trust
+        // store they wrote and no key store.
+        CreateContainerCmd create = mock(CreateContainerCmd.class, RETURNS_SELF);
+        CreateContainerResponse created = mock(CreateContainerResponse.class);
+        when(created.getId()).thenReturn("source-1");
+        when(create.exec()).thenReturn(created);
+        when(docker.createContainerCmd("sha256:bootstrapped")).thenReturn(create);
+        CopyArchiveFromContainerCmd truststore = mock(CopyArchiveFromContainerCmd.class);
+        when(truststore.exec()).thenAnswer(reading -> new ByteArrayInputStream(tar(Map.of("truststore.pem",
+                "-----BEGIN CERTIFICATE-----"))));
+        when(docker.copyArchiveFromContainerCmd("source-1", "/home/hadoop/ldap/truststore.pem")).thenReturn(truststore);
+        when(docker.copyArchiveFromContainerCmd("source-1", "/home/hadoop/ldap/keystore.pem"))
+                .thenThrow(new NotFoundException("none"));
+        CopyArchiveToContainerCmd copy = mock(CopyArchiveToContainerCmd.class, RETURNS_SELF);
+        ArgumentCaptor<InputStream> archive = ArgumentCaptor.forClass(InputStream.class);
+        when(docker.copyArchiveToContainerCmd("t-1")).thenReturn(copy);
+        RemoveContainerCmd remove = mock(RemoveContainerCmd.class, RETURNS_SELF);
+        when(docker.removeContainerCmd("source-1")).thenReturn(remove);
+        Map<String, String> ldap = new LinkedHashMap<>();
+        ldap.put("password-authenticator.name", "ldap");
+        ldap.put("ldap.url", "ldaps://ldap.example.com:636");
+        ldap.put("ldap.ssl.truststore.path", "/home/hadoop/ldap/truststore.pem");
+        ldap.put("ldap.ssl.keystore.path", "/home/hadoop/ldap/keystore.pem");
+        ClusterStorage.HiveMetastore metastore = new ClusterStorage.HiveMetastore("arn:aws:iam::123456789012:role/r",
+                Map.of(), new ClusterStorage.Trino("trinodb/trino:446", 2048, Map.of(), Map.of(), Map.of(), Map.of(),
+                        Map.of(), null, ldap, "sha256:bootstrapped"));
+
+        ticking.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", metastore, null, NOT_STOPPED);
+
+        assertEquals(List.of("t-1"), copiedBeforeStart);
+        // The cluster's Trino's labels, so that a sweep finds it with that Trino.
+        verify(create).withLabels(argThat(labels -> EmrTrino.COMPONENT.equals(
+                labels.get(ContainerStorageHelper.COMPONENT_LABEL))));
+        // At its path, readable by the user Trino runs as; the key store it does not hold is left to Trino's image.
+        verify(copy).withRemotePath("/");
+        verify(copy).withTarInputStream(archive.capture());
+        try (TarArchiveInputStream entries = new TarArchiveInputStream(archive.getValue())) {
+            TarArchiveEntry entry = entries.getNextEntry();
+            assertEquals("home/hadoop/ldap/truststore.pem", entry.getName());
+            assertEquals(0644, entry.getMode() & 0777);
+            assertEquals("-----BEGIN CERTIFICATE-----", new String(entries.readAllBytes(), UTF_8));
+            assertNull(entries.getNextEntry());
+        }
+        verify(docker, times(1)).copyArchiveToContainerCmd("t-1");
+        verify(remove).exec();
+    }
+
+    @Test
+    void trinoIsReadyOnceItsHealthCheckHasPassedForTenSecondsAFailureBetweenStartingThemAgain() {
         String trinoName = ContainerStorageHelper.dockerName(config, "emr-j-1-trino");
         when(lifecycle.createAndStart(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo("c-6", Map.of()),
                 new ContainerLifecycleManager.ContainerInfo("t-1", Map.of()));
@@ -2100,8 +2174,10 @@ class EmrClusterStorageTest {
         ticking.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", TRINO_METASTORE, null,
                 NOT_STOPPED);
 
-        // Five seconds between each: ten seconds of answers only from the third.
+        // Five seconds between each: ten seconds of answers only from the third. Each its image's health check,
+        // which takes no credentials.
         assertEquals(5, asked.size(), asked.toString());
+        assertEquals(EmrTrino.READY_CHECK, asked.get(0));
     }
 
     @Test

@@ -272,6 +272,24 @@ class EmrSparkStepsTest {
     }
 
     @Test
+    void trinosPasswordAuthenticatorIsTheClustersTrinoPasswordAuthenticator() {
+        // The Release Guide's LDAP example, its trino-config apart.
+        String configurations = """
+                [{"Classification": "trino-config", "Properties": {"http-server.authentication.type": "PASSWORD"}},
+                 {"Classification": "trino-password-authenticator",
+                  "Properties": {"password-authenticator.name": "ldap",
+                  "ldap.url": "ldaps://ip-xxx-xxx-xxx-xxx.ec2.internal:636",
+                  "ldap.user-bind-pattern": "uid=${USER},ou=admins,dc=ec2,dc=internal"}}]
+                """;
+
+        assertEquals(Map.of("password-authenticator.name", "ldap", "ldap.url",
+                "ldaps://ip-xxx-xxx-xxx-xxx.ec2.internal:636", "ldap.user-bind-pattern",
+                "uid=${USER},ou=admins,dc=ec2,dc=internal"),
+                EmrSparkSteps.trinoPasswordAuthenticator(configurations, objectMapper));
+        assertEquals(Map.of(), EmrSparkSteps.trinoPasswordAuthenticator("[]", objectMapper));
+    }
+
+    @Test
     void trinosCatalogsAreTheClustersTrinoConnectorsALaterConfigurationWinning() {
         String configurations = """
                 [{"Classification": "trino-connector-hive", "Properties": {"hive.metastore": "glue",
