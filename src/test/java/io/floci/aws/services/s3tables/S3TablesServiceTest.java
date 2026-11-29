@@ -273,6 +273,25 @@ class S3TablesServiceTest {
     }
 
     @Test
+    void aFailedSaveLeavesTheTagsTagResourceAndUntagResourceWouldHaveChanged() {
+        TableBucket bucket = service.createTableBucket(BUCKET, null, null, Map.of("team", "data"), REGION);
+        service.createNamespace(bucket.getArn(), List.of("analytics"), REGION);
+        S3Table table = service.createTable(bucket.getArn(), "analytics", "events", "ICEBERG", null, null, null,
+                Map.of("owner", "alice"), REGION);
+        Mockito.doThrow(new IllegalStateException("disk full")).when(store).put(Mockito.anyString(), Mockito.any());
+
+        assertThrows(IllegalStateException.class,
+                () -> service.tagResource(bucket.getArn(), Map.of("team", "platform", "env", "dev"), REGION));
+        assertThrows(IllegalStateException.class,
+                () -> service.untagResource(table.getArn(), List.of("owner"), REGION));
+
+        Mockito.doCallRealMethod().when(store).put(Mockito.anyString(), Mockito.any());
+        assertEquals(Map.of("team", "data"), service.listTagsForResource(bucket.getArn(), REGION));
+        assertEquals(Map.of("owner", "alice"), service.listTagsForResource(table.getArn(), REGION));
+        assertEquals(Map.of("owner", "alice"), service.storedTags(table.getArn()));
+    }
+
+    @Test
     void aRenamedTableKeepsItsTagsUnderItsArn() {
         String arn = createBucketWithNamespace("analytics");
         S3Table table = createTable(arn, "analytics", "events");

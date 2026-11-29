@@ -211,8 +211,7 @@ public class S3TablesService {
         Map<String, String> merged = new LinkedHashMap<>(current);
         merged.putAll(tags);
         requireTagCount(merged);
-        current.putAll(tags);
-        persist(bucket, region);
+        replaceTags(bucket, current, merged, region);
     }
 
     /** Removes the {@code tagKeys} the table bucket or the table {@code resourceArn} names has; others are ignored. */
@@ -226,8 +225,10 @@ public class S3TablesService {
                     "tagKeys", null, "Member must satisfy constraint: " + TAG_KEY_RULES));
         }
         TableBucket bucket = taggedBucket(resourceArn, region);
-        tagKeys.forEach(resourceTags(bucket, resourceArn)::remove);
-        persist(bucket, region);
+        Map<String, String> current = resourceTags(bucket, resourceArn);
+        Map<String, String> remaining = new LinkedHashMap<>(current);
+        tagKeys.forEach(remaining::remove);
+        replaceTags(bucket, current, remaining, region);
     }
 
     /**
@@ -557,6 +558,24 @@ public class S3TablesService {
             return bucket.getTags();
         }
         return tableByArn(bucket, resourceArn).orElseThrow(() -> notFound(TAGGED_TABLE_NOT_FOUND)).getTags();
+    }
+
+    /**
+     * Gives {@code current} the {@code replacement} tags and saves the bucket, putting the old tags back if the save
+     * fails, so a caller told the change failed never reads it.
+     */
+    private void replaceTags(TableBucket bucket, Map<String, String> current, Map<String, String> replacement,
+                             String region) {
+        Map<String, String> previous = new LinkedHashMap<>(current);
+        current.clear();
+        current.putAll(replacement);
+        try {
+            persist(bucket, region);
+        } catch (RuntimeException e) {
+            current.clear();
+            current.putAll(previous);
+            throw e;
+        }
     }
 
     private void validateCreateTags(Map<String, String> tags) {
