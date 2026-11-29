@@ -27,6 +27,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -82,6 +83,8 @@ public class LambdaLayerService {
             "arn:aws-us-gov:greengrass:::runtime/function/executable"); // partition-literal: the Runtime enum lists these three ids verbatim
 
     private final LambdaLayerStore layerStore;
+    /** The lock of each layer version, keyed by its ARN ({@link #versionLock}). */
+    private final Map<String, Object> versionLocks = new ConcurrentHashMap<>();
     private final ZipExtractor zipExtractor;
     private final EmulatorConfig config;
     private final RegionResolver regionResolver;
@@ -325,7 +328,16 @@ public class LambdaLayerService {
     }
 
     /**
-     * Deletes a specific layer version.
+     * The lock a layer version's deletion and the changes and reads of its resource-based policy
+     * ({@link LambdaLayerPolicyService}) share: a permission added while the version is deleted cannot save it back,
+     * and a policy is read with the revision it was written with.
+     */
+    public Object versionLock(String layerVersionArn) {
+        return versionLocks.computeIfAbsent(layerVersionArn, key -> new Object());
+    }
+
+    /**
+     * Deletes a specific layer version, holding its lock ({@link #versionLock}) while it goes.
      */
     public void deleteLayerVersion(String region, String layerName, long versionNumber) {
         LambdaLayerVersion lv = AwsArnUtils.looksLikeArn(layerName)
@@ -336,15 +348,16 @@ public class LambdaLayerService {
             return;
         }
         String layerRegion = AwsArnUtils.parse(lv.getLayerVersionArn()).region();
+        synchronized (versionLock(lv.getLayerVersionArn())) {
+            // Delete the extracted code from disk
+            if (lv.getCodeLocalPath() != null) {
+                Path codePath = Path.of(lv.getCodeLocalPath());
+                deleteDirectory(codePath);
+            }
 
-        // Delete the extracted code from disk
-        if (lv.getCodeLocalPath() != null) {
-            Path codePath = Path.of(lv.getCodeLocalPath());
-            deleteDirectory(codePath);
+            layerStore.delete(layerRegion, lv.getLayerName(), versionNumber);
+            deleteLayerArchive(layerRegion, lv);
         }
-
-        layerStore.delete(layerRegion, lv.getLayerName(), versionNumber);
-        deleteLayerArchive(layerRegion, lv);
         LOG.infov("Deleted layer version: {0} v{1} in region {2}", lv.getLayerName(), versionNumber, layerRegion);
     }
 

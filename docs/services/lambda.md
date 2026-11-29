@@ -53,6 +53,9 @@ Floci Lambda runs your function code locally inside real Docker containers - clo
 | `ListLayerVersions` | List the versions of a layer, optionally by runtime and architecture |
 | `ListLayers` | List layers with their newest version, optionally by runtime and architecture |
 | `DeleteLayerVersion` | Delete a layer version |
+| `AddLayerVersionPermission` | Grant an account, an organization or everyone `lambda:GetLayerVersion` on a layer version |
+| `GetLayerVersionPolicy` | Get a layer version's resource-based policy and its revision |
+| `RemoveLayerVersionPermission` | Remove a statement from a layer version's policy |
 | `ListTags` | List tags on a function or event source mapping |
 | `TagResource` | Tag a function or event source mapping |
 | `UntagResource` | Untag a function or event source mapping |
@@ -611,6 +614,23 @@ A layer ARN outside the caller's partition is refused whatever that setting says
 isolated, so no resource policy can ever make such a layer readable, and `GetLayerVersionByArn`
 rejects one outright with `InvalidParameterValueException: Invalid layer version ...`.
 
+**Layer permissions:** `AddLayerVersionPermission`, `GetLayerVersionPolicy` and
+`RemoveLayerVersionPermission` keep a layer version's resource-based policy, the statements granting
+`lambda:GetLayerVersion` to an account (written as its root ARN), to everyone (`*`), or to an
+organization (`*` with `OrganizationId`, as `aws:PrincipalOrgID`), each with a revision that a
+`RevisionId` must match. The answers are AWS's own: a statement id already in the policy is a
+`ResourceConflictException` that leaves the revision as it was, a stale `RevisionId` a
+`PreconditionFailedException`, an organization with an account principal an
+`InvalidParameterValueException`, a policy past 20480 characters a `PolicyLengthExceededException`,
+and a version that never had a policy and one whose every statement was removed answer
+`GetLayerVersionPolicy` differently ("No policy is associated with the given resource." and "Layer
+version ... does not have any resource policy."). The policy goes with the version when it is deleted.
+Under IAM enforcement it is the version's resource policy, owned by the account in its ARN, so a caller
+in another account is refused `lambda:GetLayerVersion` on it until the owner grants that account, as
+AWS's "the owner of that account must grant your account permission in a resource-based policy" says.
+Reading another account's layer version once granted is not served yet: `GetLayerVersionByArn` still
+resolves a layer only in the caller's own account.
+
 ## Provisioned concurrency
 
 Published versions with `SnapStart.ApplyOn=PublishedVersions` reject provisioned concurrency
@@ -698,10 +718,6 @@ drain budget. The CLI currently defaults to 10 seconds, including for `floci res
 For a longer drain, explicitly stop with the larger timeout and then start Floci.
 
 ## Not Implemented
-
-These AWS Lambda operations have no handler in Floci. Calls will return `404` or an error:
-
-- Layer permissions (`AddLayerVersionPermission`, `RemoveLayerVersionPermission`, `GetLayerVersionPolicy`)
 
 Code signing enforcement is not emulated: an attached configuration never gates a deployment.
 The attachment lifecycle is supported for `$LATEST`: `PutFunctionCodeSigningConfig` attaches or
