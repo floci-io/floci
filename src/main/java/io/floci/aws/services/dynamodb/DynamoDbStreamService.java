@@ -250,7 +250,7 @@ public class DynamoDbStreamService {
         }
 
         JsonNode sourceItem = newItem != null ? newItem : oldItem;
-        ObjectNode keys = buildKeys(sourceItem, table);
+        ObjectNode keys = DynamoDbKeyAttributes.of(sourceItem, table);
 
         String viewType = sd.getStreamViewType();
         JsonNode newImage = buildImage(newItem, viewType, true);
@@ -306,20 +306,6 @@ public class DynamoDbStreamService {
             }
         }
         return 0;
-    }
-
-    private ObjectNode buildKeys(JsonNode item, TableDefinition table) {
-        ObjectNode keys = objectMapper.createObjectNode();
-        if (item == null) {
-            return keys;
-        }
-        for (KeySchemaElement ks : table.getKeySchema()) {
-            String attrName = ks.getAttributeName();
-            if (item.has(attrName)) {
-                keys.set(attrName, item.get(attrName));
-            }
-        }
-        return keys;
     }
 
     private JsonNode buildImage(JsonNode item, String viewType, boolean isNewImage) {

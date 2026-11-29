@@ -1809,8 +1809,8 @@ public class NativeDynamoDbJsonHandler {
                 JsonNode keyNode = writeReq.has("PutRequest")
                         ? writeReq.get("PutRequest").get("Item")
                         : writeReq.get("DeleteRequest").get("Key");
-                String key = dynamoDbService.buildItemKey(bwTable, keyNode,
-                        DynamoDbService.KeySurface.BATCH_WRITE);
+                String key = dynamoDbService.buildItemKey(bwTable, keyNode, writeReq.has("PutRequest")
+                        ? DynamoDbService.KeySurface.BATCH_WRITE : DynamoDbService.KeySurface.BATCH_DELETE);
                 if (!seen.add(key)) {
                     throw new AwsException("ValidationException",
                             "Provided list of item keys contains duplicates", 400);
@@ -1833,7 +1833,8 @@ public class NativeDynamoDbJsonHandler {
                     JsonNode keyNode = writeReq.has("PutRequest")
                             ? writeReq.get("PutRequest").get("Item")
                             : writeReq.get("DeleteRequest").get("Key");
-                    JsonNode previous = dynamoDbService.getItem(entry.getKey(), keyNode, region);
+                    JsonNode previous = dynamoDbService.getItem(entry.getKey(),
+                            DynamoDbKeyAttributes.of(keyNode, costTable), region);
                     cost = cost.plus(DynamoDbWriteCapacity.forWrite(costTable, previous, newItem));
                 }
                 costs.put(entry.getKey(), cost);
@@ -1929,6 +1930,7 @@ public class NativeDynamoDbJsonHandler {
             Set<String> seen = new HashSet<>();
             for (JsonNode key : keys) {
                 String itemKey = dynamoDbService.buildItemKey(bgTable, key);
+                dynamoDbService.requireKeyElementsOnly(bgTable, key);
                 if (!seen.add(itemKey)) {
                     throw new AwsException("ValidationException",
                             "Provided list of item keys contains duplicates", 400);

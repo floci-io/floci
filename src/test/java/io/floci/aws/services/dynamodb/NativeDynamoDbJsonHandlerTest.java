@@ -4869,4 +4869,54 @@ class NativeDynamoDbJsonHandlerTest {
         assertEquals(type, ex.getErrorCode());
         assertEquals(message, ex.getMessage());
     }
+
+    @Test
+    void getItem_keyWithNonKeyAttribute_rejected() {
+        createUsersTable("eu-west-1");
+        ObjectNode request = mapper.createObjectNode();
+        request.put("TableName", "Users");
+        request.set("Key", item("userId", "u1", "name", "Alice"));
+
+        AwsException ex = assertThrows(AwsException.class, () -> handler.handle("GetItem", request, "eu-west-1"));
+        assertEquals("ValidationException", ex.getErrorCode());
+        assertEquals("The provided key element does not match the schema", ex.getMessage());
+    }
+
+    @Test
+    void batchGetItem_keyWithNonKeyAttribute_rejected() {
+        createUsersTable("eu-west-1");
+        ObjectNode request = mapper.createObjectNode();
+        request.set("RequestItems", mapper.createObjectNode().set("Users", mapper.createObjectNode()
+                .set("Keys", mapper.createArrayNode().add(item("userId", "u1", "name", "Alice")))));
+
+        AwsException ex = assertThrows(AwsException.class,
+                () -> handler.handle("BatchGetItem", request, "eu-west-1"));
+        assertEquals("ValidationException", ex.getErrorCode());
+        assertEquals("The provided key element does not match the schema", ex.getMessage());
+    }
+
+    @Test
+    void batchWriteItem_deleteRequestKeyWithNonKeyAttribute_rejected() {
+        createUsersTable("eu-west-1");
+        ObjectNode deleteRequest = mapper.createObjectNode();
+        deleteRequest.set("DeleteRequest", mapper.createObjectNode().set("Key", item("userId", "u1", "name", "Alice")));
+        ObjectNode request = mapper.createObjectNode();
+        request.set("RequestItems", mapper.createObjectNode().set("Users", mapper.createArrayNode().add(deleteRequest)));
+
+        AwsException ex = assertThrows(AwsException.class,
+                () -> handler.handle("BatchWriteItem", request, "eu-west-1"));
+        assertEquals("ValidationException", ex.getErrorCode());
+        assertEquals("The provided key element does not match the schema", ex.getMessage());
+    }
+
+    @Test
+    void batchWriteItem_putRequestFullItem_stillAccepted() {
+        createUsersTable("eu-west-1");
+        ObjectNode putRequest = mapper.createObjectNode();
+        putRequest.set("PutRequest", mapper.createObjectNode().set("Item", item("userId", "u1", "name", "Alice")));
+        ObjectNode request = mapper.createObjectNode();
+        request.set("RequestItems", mapper.createObjectNode().set("Users", mapper.createArrayNode().add(putRequest)));
+
+        assertDoesNotThrow(() -> handler.handle("BatchWriteItem", request, "eu-west-1"));
+    }
 }
