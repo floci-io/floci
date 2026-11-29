@@ -27,8 +27,9 @@ class TrustPolicyStatementsTest {
     private final ObjectMapper mapper = new ObjectMapper();
     private final AssumeRolePolicyEvaluator assumeRole =
             new AssumeRolePolicyEvaluator(mapper, new IamPolicyEvaluator(mapper));
-    private final WebIdentityTrustPolicyEvaluator webIdentity = new WebIdentityTrustPolicyEvaluator(mapper);
-    private final SAMLTrustPolicyEvaluator saml = new SAMLTrustPolicyEvaluator(mapper);
+    private final WebIdentityTrustPolicyEvaluator webIdentity =
+            new WebIdentityTrustPolicyEvaluator(mapper, new IamPolicyEvaluator(mapper));
+    private final SAMLTrustPolicyEvaluator saml = new SAMLTrustPolicyEvaluator(mapper, new IamPolicyEvaluator(mapper));
 
     /** A path that assumes a role, with the principal and action a statement names to reach it. */
     enum Path {
