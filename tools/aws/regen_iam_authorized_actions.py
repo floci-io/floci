@@ -74,7 +74,11 @@ page names for the operation, `SourceIdentity`, a member of its request in botoc
 the key its session's later requests carry, `aws:SourceIdentity`. And "when you assume a role with another role, called
 role chaining, permissions for sts:SetSourceIdentity are required in both the permissions policy of the principal who is
 assuming the role and in the role trust policy of the target role", so a chained caller's own permissions must allow it
-whatever the target's trust policy grants (`callerPolicyWhenChained`).
+whatever the target's trust policy grants (`callerPolicyWhenChained`). AssumeRoleWithSAML and AssumeRoleWithWebIdentity,
+which the reference lists with no authorized actions, take the value from the assertion's attribute or the token's
+claim the page names, and need the same action of a trust policy, "trust policies for all roles connected to an
+identity provider (IdP) must have the sts:SetSourceIdentity permission", where the reference's action of the
+operation's name takes the key the page says the value is present in the request as, `sts:SourceIdentity`.
 
 The file also lists, for each credential scope whose REST routes `rest-routes.json` reads, the actions
 of that namespace the reference gives no resource type, from its `Actions`. A REST request
@@ -584,7 +588,9 @@ def companions(documents: list[dict], page: dict | None,
     in, the action the page says setting one needs, where the reference lists it among the operation's actions, with
     the member and the key a chained caller carries the value as, and whether a chained caller's own permissions must
     allow it, which the page's sentence on role chaining says. The member must be one of the operation's request in
-    botocore (`requests` by namespace, `request_members` unless given)."""
+    botocore (`requests` by namespace, `request_members` unless given). For each operation the page names the SAML
+    attribute or the token claim carrying the value of, the same action, with the attribute or claim and the key the
+    value is present in the request as."""
     if not page:
         return {}
     action = page["permission"]["action"]
@@ -608,6 +614,20 @@ def companions(documents: list[dict], page: dict | None,
             found.setdefault(namespace, {})[entry["operation"]] = [
                 {"action": action, "member": entry["member"], "carried": page["sessionKey"]["key"],
                  "callerPolicyWhenChained": bool(page["permission"].get("chaining"))}]
+        # An operation taking the value from an identity provider's assertion or token rather than a request member
+        # lists no authorized actions in the reference, so the page's sentence on roles an identity provider is
+        # connected to says which it needs, where the reference's action of the operation's name takes the key the
+        # page says the value is present in the request as. Such a call carries no caller's credentials to chain.
+        actions = {reference.get("Name"): reference for reference in document.get("Actions") or []}
+        for entry in page.get("federated", []) if page["permission"].get("identityProvider") else []:
+            reference = actions.get(entry["operation"])
+            if reference is None or entry["key"] not in (reference.get("ActionConditionKeys") or []) \
+                    or action.split(":", 1)[1] not in actions:
+                continue
+            source = {"attribute": entry["attribute"]} if "attribute" in entry else {"claim": entry["claim"]}
+            found.setdefault(namespace, {})[entry["operation"]] = [
+                {"action": action, **source, "key": entry["key"], "carried": page["sessionKey"]["key"],
+                 "callerPolicyWhenChained": False}]
     return {namespace: dict(sorted(operations.items())) for namespace, operations in sorted(found.items())}
 
 
@@ -717,15 +737,25 @@ def _section_problems(document: dict) -> list[str]:
     for namespace, operations in (document.get("companions") or {}).items():
         for operation, needed in (operations.items() if isinstance(operations, dict) else []):
             for companion in (needed if isinstance(needed, list) else [None]):
-                if not isinstance(companion, dict) \
-                        or set(companion) != {"action", "member", "carried", "callerPolicyWhenChained"} \
+                if not isinstance(companion, dict) or not _companion_source_holds(namespace, companion) \
                         or not action_of(namespace, companion.get("action")) \
-                        or not NAME_RE.match(str(companion.get("member"))) \
                         or not CARRIED_KEY_RE.match(str(companion.get("carried"))) \
                         or not isinstance(companion.get("callerPolicyWhenChained"), bool):
                     problems.append(f"companions {namespace}:{operation} is not an action of {namespace}, a request "
                                     f"member, a global key and whether a chained caller's policy must allow it")
     return problems
+
+
+def _companion_source_holds(namespace: str, companion: dict) -> bool:
+    """Whether a companion names where its value comes from: a request member, or a SAML attribute or a token claim
+    with the namespace's key the value is present in the request as."""
+    fields = set(companion) - {"action", "carried", "callerPolicyWhenChained"}
+    if fields == {"member"}:
+        return bool(NAME_RE.match(str(companion["member"])))
+    source = fields - {"key"}
+    return "key" in fields and source in ({"attribute"}, {"claim"}) \
+        and str(companion[source.pop()]).startswith("https://") \
+        and str(companion["key"]).startswith(namespace + ":")
 
 
 def _unscoped_problems(unscoped: object, routed: list[str]) -> list[str]:

@@ -86,6 +86,8 @@ class AssumeRoleWithSamlValidationIntegrationTest {
     private static final String SAML_NS = "urn:oasis:names:tc:SAML:2.0:assertion";
     private static final String COMMERCIAL_RECIPIENT = "https://signin.aws.amazon.com/saml";
     private static final String EUSC_REGION = "eusc-de-east-1";
+    /** The attribute the IAM user guide names for an assertion's source identity. */
+    private static final String SOURCE_IDENTITY_ATTRIBUTE = "https://aws.amazon.com/SAML/Attributes/SourceIdentity";
     @TestHTTPResource
     URI endpoint;
 
@@ -795,6 +797,56 @@ class AssumeRoleWithSamlValidationIntegrationTest {
                         equalTo(SAMLAssertionVerifier.singleValueRequired("Teams")));
     }
 
+    /**
+     * The assertion's source identity is the session's: "to set a SAML attribute for source identity, include the
+     * Attribute element with the Name attribute set to https://aws.amazon.com/SAML/Attributes/SourceIdentity". The
+     * response returns it, the session's requests carry it as {@code aws:SourceIdentity}, and the trust policy reads
+     * it as {@code sts:SourceIdentity} and has to allow setting it: "trust policies for all roles connected to an
+     * identity provider (IdP) must have the sts:SetSourceIdentity permission". An assertion setting none needs no
+     * such permission.
+     */
+    @Test
+    void theAssertionsSourceIdentityIsTheSessionsWhereTheTrustPolicyAllowsSettingIt() {
+        String permitting = createRole("saml-source-", "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":"
+                + "\"Allow\",\"Principal\":{\"Federated\":\"" + PROVIDER + "\"},"
+                + "\"Action\":[\"sts:AssumeRoleWithSAML\",\"sts:SetSourceIdentity\"],"
+                + "\"Condition\":{\"StringLike\":{\"sts:SourceIdentity\":[\"Saanvi\",\"Diego\"]}}}]}");
+        String accessKeyId = assumeRequest(permitting, assertionCarryingAttributes(permitting,
+                Map.of(SOURCE_IDENTITY_ATTRIBUTE, List.of("Diego"))), PROVIDER)
+                .when().post("/").then().statusCode(200)
+                .body("AssumeRoleWithSAMLResponse.AssumeRoleWithSAMLResult.SourceIdentity", equalTo("Diego"))
+                .extract().path("AssumeRoleWithSAMLResponse.AssumeRoleWithSAMLResult.Credentials.AccessKeyId");
+        assertEquals(Map.of("aws:SourceIdentity", "Diego"), iamService.callerCarriedKeys(accessKeyId));
+        assume(permitting, assertionCarryingAttributes(permitting, Map.of(SOURCE_IDENTITY_ATTRIBUTE,
+                List.of("Mateo"))), PROVIDER).statusCode(403)
+                .body("ErrorResponse.Error.Message", containsString("sts:SetSourceIdentity"));
+
+        String assumeOnly = createRole(true);
+        assume(assumeOnly, assertionCarryingAttributes(assumeOnly, Map.of(SOURCE_IDENTITY_ATTRIBUTE,
+                List.of("Diego"))), PROVIDER).statusCode(403)
+                .body("ErrorResponse.Error.Code", equalTo("AccessDenied"))
+                .body("ErrorResponse.Error.Message", equalTo("Not authorized to perform sts:SetSourceIdentity on "
+                        + "resource: " + assumeOnly));
+        assume(assumeOnly, assertionCarryingAttributes(assumeOnly, Map.of()), PROVIDER).statusCode(200);
+    }
+
+    /**
+     * A session takes a single source identity of botocore's {@code sourceIdentityType}, so an attribute carrying
+     * several values, or one outside the type, is refused rather than read as one of them.
+     */
+    @Test
+    void aSourceIdentityAttributeWithoutOneValidValueIsRefused() {
+        String role = createRole("saml-source-", "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":"
+                + "\"Allow\",\"Principal\":{\"Federated\":\"" + PROVIDER + "\"},"
+                + "\"Action\":[\"sts:AssumeRoleWithSAML\",\"sts:SetSourceIdentity\"]}]}");
+        for (List<String> values : List.of(List.of("Diego", "Saanvi"), List.of("bad identity"))) {
+            assume(role, assertionCarryingAttributes(role, Map.of(SOURCE_IDENTITY_ATTRIBUTE, values)), PROVIDER)
+                    .statusCode(400)
+                    .body("ErrorResponse.Error.Code", equalTo("InvalidIdentityToken"))
+                    .body("ErrorResponse.Error.Message", containsString("SAML attribute " + SOURCE_IDENTITY_ATTRIBUTE));
+        }
+    }
+
     /** And an attribute whose name ends at the colon names no tag key at all. */
     @Test
     void aTagAttributeNamingNoKeyIsRefused() {
@@ -977,7 +1029,13 @@ class AssumeRoleWithSamlValidationIntegrationTest {
     private static String assertionCarryingTags(String role, Map<String, List<String>> tags,
                                                 List<String> transitiveTagKeys) {
         return assertion(role, PROVIDER, Instant.now().plusSeconds(300), AUDIENCE, ISSUER, true, false,
-                factory -> List.of(enveloped(factory)), null, tags, transitiveTagKeys);
+                factory -> List.of(enveloped(factory)), null, tags, transitiveTagKeys, Map.of());
+    }
+
+    /** A valid signed assertion for {@code role} carrying {@code attributes}, each value in its own AttributeValue. */
+    private static String assertionCarryingAttributes(String role, Map<String, List<String>> attributes) {
+        return assertion(role, PROVIDER, Instant.now().plusSeconds(300), AUDIENCE, ISSUER, true, false,
+                factory -> List.of(enveloped(factory)), null, Map.of(), List.of(), attributes);
     }
 
     /** One session tag, the shape every case that passes a well-formed one uses. */
@@ -990,29 +1048,30 @@ class AssumeRoleWithSamlValidationIntegrationTest {
                                     Function<XMLSignatureFactory, List<Transform>> transforms,
                                     String roleSessionName) {
         return assertion(role, provider, expiry, audience, issuer, sign, unrelatedConfirmation, transforms,
-                roleSessionName, Map.of(), List.of());
+                roleSessionName, Map.of(), List.of(), Map.of());
     }
 
     private static String assertion(String role, String provider, Instant expiry, String audience,
                                     String issuer, boolean sign, boolean unrelatedConfirmation,
                                     Function<XMLSignatureFactory, List<Transform>> transforms,
                                     String roleSessionName, Map<String, List<String>> principalTags,
-                                    List<String> transitiveTagKeys) {
+                                    List<String> transitiveTagKeys, Map<String, List<String>> otherAttributes) {
         return assertion(role, provider, expiry, audience, issuer, sign, unrelatedConfirmation, transforms,
-                roleSessionName, principalTags, transitiveTagKeys, COMMERCIAL_RECIPIENT);
+                roleSessionName, principalTags, transitiveTagKeys, otherAttributes, COMMERCIAL_RECIPIENT);
     }
 
     /** A valid signed assertion for {@code role} whose bearer confirmation names {@code recipient}. */
     private static String assertionAddressedTo(String role, String provider, String recipient) {
         return assertion(role, provider, Instant.now().plusSeconds(300), AUDIENCE, ISSUER, true, false,
-                factory -> List.of(enveloped(factory)), null, Map.of(), List.of(), recipient);
+                factory -> List.of(enveloped(factory)), null, Map.of(), List.of(), Map.of(), recipient);
     }
 
     private static String assertion(String role, String provider, Instant expiry, String audience,
                                     String issuer, boolean sign, boolean unrelatedConfirmation,
                                     Function<XMLSignatureFactory, List<Transform>> transforms,
                                     String roleSessionName, Map<String, List<String>> principalTags,
-                                    List<String> transitiveTagKeys, String recipient) {
+                                    List<String> transitiveTagKeys, Map<String, List<String>> otherAttributes,
+                                    String recipient) {
         String sessionNameAttribute = roleSessionName == null ? ""
                 : "<saml:Attribute Name=\"https://aws.amazon.com/SAML/Attributes/RoleSessionName\"><saml:AttributeValue>"
                         + roleSessionName + "</saml:AttributeValue></saml:Attribute>";
@@ -1034,6 +1093,12 @@ class AssumeRoleWithSamlValidationIntegrationTest {
                     .append("</saml:AttributeValue>"));
             tagAttributes.append("</saml:Attribute>");
         }
+        otherAttributes.forEach((name, values) -> {
+            tagAttributes.append("<saml:Attribute Name=\"").append(name).append("\">");
+            values.forEach(value -> tagAttributes.append("<saml:AttributeValue>").append(value)
+                    .append("</saml:AttributeValue>"));
+            tagAttributes.append("</saml:Attribute>");
+        });
         String id = "_" + UUID.randomUUID();
         String extraConfirmation = unrelatedConfirmation
                 ? "<saml:SubjectConfirmation Method=\"urn:oasis:names:tc:SAML:2.0:cm:sender-vouches\"><saml:SubjectConfirmationData Recipient=\"https://unrelated.example.test\" NotOnOrAfter=\"" + Instant.now().minusSeconds(1) + "\"/></saml:SubjectConfirmation>"

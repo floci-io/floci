@@ -92,8 +92,15 @@ public final class IamAuthorizedActions {
      * whatever the resource's policy grants: "when you assume a role with another role, called role chaining,
      * permissions for sts:SetSourceIdentity are required in both the permissions policy of the principal who is
      * assuming the role and in the role trust policy of the target role".
+     *
+     * <p>An operation taking the value from an identity provider names the SAML {@code attribute} or the token
+     * {@code claim} carrying it instead of a member, and the {@code key} the value is present in the request as:
+     * an AssumeRoleWithSAML whose assertion carries {@code https://aws.amazon.com/SAML/Attributes/SourceIdentity}
+     * needs {@code sts:SetSourceIdentity} of the role's trust policy, read with it as {@code sts:SourceIdentity}.
+     * Each of {@code member}, {@code attribute}, {@code claim} and {@code key} is null where the file names none.
      */
-    public record Companion(String action, String member, String carried, boolean callerPolicyWhenChained) {
+    public record Companion(String action, String member, String attribute, String claim, String key,
+                            String carried, boolean callerPolicyWhenChained) {
     }
 
     /**
@@ -208,14 +215,20 @@ public final class IamAuthorizedActions {
         namespaces.properties().forEach(namespace -> namespace.getValue().properties().forEach(operation -> {
             List<Companion> needed = new ArrayList<>();
             for (JsonNode companion : operation.getValue()) {
-                String member = companion.path("member").asText("");
+                String member = companion.path("member").asText(null);
+                String attribute = companion.path("attribute").asText(null);
+                String claim = companion.path("claim").asText(null);
+                String key = companion.path("key").asText(null);
                 String carried = companion.path("carried").asText("");
-                if (member.isEmpty() || !carried.startsWith("aws:")) {
+                boolean fromMember = member != null && attribute == null && claim == null;
+                boolean fromProvider = member == null && key != null && (attribute == null) != (claim == null);
+                if (!(fromMember || fromProvider) || !carried.startsWith("aws:")) {
                     throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
-                            + operation.getKey() + " a companion naming no member or no global key");
+                            + operation.getKey() + " a companion naming no source of its value or no global key");
                 }
                 needed.add(new Companion(actionOf(namespace.getKey(), operation.getKey(), companion.path("action")),
-                        member, carried, companion.path("callerPolicyWhenChained").asBoolean(false)));
+                        member, attribute, claim, key, carried,
+                        companion.path("callerPolicyWhenChained").asBoolean(false)));
             }
             found.put(namespace.getKey() + ":" + operation.getKey(), List.copyOf(needed));
         }));

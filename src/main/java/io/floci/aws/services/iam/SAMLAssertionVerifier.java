@@ -73,11 +73,15 @@ final class SAMLAssertionVerifier {
      * {@code principalTags} is empty when it carries no session tags, and
      * {@code transitiveTagKeys} is empty when it asks for none to be transitive, which is AWS's
      * default for a session. {@code recipient} is the sign-in endpoint the bearer confirmation was
-     * accepted for, the endpoint a trust policy tests as {@code saml:aud}.
+     * accepted for, the endpoint a trust policy tests as {@code saml:aud}. {@code attributes} holds
+     * every attribute of the assertion's statement, by its name, with the values it carries in order,
+     * for an attribute a caller names itself: the source identity the generated table says an
+     * assertion carries.
      */
     record Verified(String issuer, String subject, String subjectType, String nameQualifier,
                     Instant expiration, List<RolePair> roles, String roleSessionName,
-                    Map<String, String> principalTags, List<String> transitiveTagKeys, String recipient) {}
+                    Map<String, String> principalTags, List<String> transitiveTagKeys, String recipient,
+                    Map<String, List<String>> attributes) {}
     record RolePair(String roleArn, String principalArn) {}
 
     static Verified verify(String encoded, SAMLProvider provider, Instant now) throws InvalidAssertionException {
@@ -210,7 +214,8 @@ final class SAMLAssertionVerifier {
             String nameQualifier = Base64.getEncoder().encodeToString(
                     Digests.sha1((issuer + provider.getArn()).getBytes(StandardCharsets.UTF_8)));
             return new Verified(issuer, name, subjectType, nameQualifier, notOnOrAfter, roles,
-                    roleSessionName, principalTags(attributes), transitiveTagKeys(attributes), acceptedRecipient);
+                    roleSessionName, principalTags(attributes), transitiveTagKeys(attributes), acceptedRecipient,
+                    attributeValues(attributes));
         } catch (InvalidAssertionException e) {
             throw e;
         } catch (Exception e) {
@@ -297,6 +302,20 @@ final class SAMLAssertionVerifier {
             }
         }
         return keys;
+    }
+
+    /** Each attribute's values, by the attribute's name, in the order the assertion gives them. */
+    private static Map<String, List<String>> attributeValues(NodeList attributes) {
+        Map<String, List<String>> values = new LinkedHashMap<>();
+        for (int i = 0; i < attributes.getLength(); i++) {
+            Element attribute = (Element) attributes.item(i);
+            List<String> own = values.computeIfAbsent(attribute.getAttribute("Name"), ignored -> new ArrayList<>());
+            NodeList attributeValues = attribute.getElementsByTagNameNS(SAML, "AttributeValue");
+            for (int j = 0; j < attributeValues.getLength(); j++) {
+                own.add(attributeValues.item(j).getTextContent());
+            }
+        }
+        return values;
     }
 
     /** What an attribute carrying no single value for its tag is refused with, Floci's wording. */

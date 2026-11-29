@@ -1811,6 +1811,24 @@
           "carried": "aws:SourceIdentity",
           "callerPolicyWhenChained": true
         }
+      ],
+      "AssumeRoleWithSAML": [
+        {
+          "action": "sts:SetSourceIdentity",
+          "attribute": "https://aws.amazon.com/SAML/Attributes/SourceIdentity",
+          "key": "sts:SourceIdentity",
+          "carried": "aws:SourceIdentity",
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "AssumeRoleWithWebIdentity": [
+        {
+          "action": "sts:SetSourceIdentity",
+          "claim": "https://aws.amazon.com/source_identity",
+          "key": "sts:SourceIdentity",
+          "carried": "aws:SourceIdentity",
+          "callerPolicyWhenChained": false
+        }
       ]
     }
   }

@@ -155,7 +155,7 @@ public class WebIdentityTokenVerifier {
         }
 
         return new WebIdentityToken(issuer, subject, audiences, readPrincipalTags(claims),
-                readTransitiveTagKeys(claims));
+                readTransitiveTagKeys(claims), claims);
     }
 
     private void verifyValidityWindow(JsonNode claims) throws InvalidTokenException {

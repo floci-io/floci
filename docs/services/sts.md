@@ -666,6 +666,23 @@ sentence on role chaining. A chained request naming the value its session carrie
 and one naming another is refused, before the trust policy is read, with `ValidationError` and
 `The source identity is already set for this assume role session`, as AWS answers it.
 
+A federated assume sets the session's source identity from what its identity provider asserts, as
+the same vendored page gives it: "to set a SAML attribute for source identity, include the Attribute
+element with the Name attribute set to https://aws.amazon.com/SAML/Attributes/SourceIdentity", and
+"include source identity in the https://aws.amazon.com/source_identity namespace in the token when
+you submit the AssumeRoleWithWebIdentity request". The generated `iam-authorized-actions.json` gives
+each operation the attribute or the claim, the Service Authorization Reference giving both actions
+`sts:SourceIdentity`. The value is one of botocore's `sourceIdentityType`, the shape botocore gives
+the response's `SourceIdentity`, and the response returns it. The trust policy reads it as
+`sts:SourceIdentity` and has to allow setting it, "trust policies for all roles connected to an
+identity provider (IdP) must have the sts:SetSourceIdentity permission", read before the assume, as
+for `AssumeRole`, a refusal reading
+`Not authorized to perform sts:SetSourceIdentity on resource: <role>`. The session's requests carry
+it as `aws:SourceIdentity`, and a session assumed from it carries it on. A calling session's own
+source identity reaches neither operation, neither being a chained assume: "calling
+AssumeRoleWithSAML does not require the use of AWS security credentials", and so too for
+`AssumeRoleWithWebIdentity`.
+
 ### Known limitations
 
 - **The transitive tag key is read for the trust policy alone.** `sts:TransitiveTagKeys` is
@@ -676,13 +693,10 @@ and one naming another is refused, before the trust policy is read, with `Valida
   `sts:AssumeRole` and names whichever refuses. AWS's evaluation suite records that order where a
   statement granting both is conditioned on another `sts:SourceIdentity`, and records
   `sts:AssumeRole` where the chained session's target grants the assume alone.
-- **A federated assume's source identity is not read.** The
-  `https://aws.amazon.com/SAML/Attributes/SourceIdentity` attribute of an `AssumeRoleWithSAML`
-  assertion and the `https://aws.amazon.com/source_identity` claim of an
-  `AssumeRoleWithWebIdentity` token set no source identity yet. A calling session's source identity
-  does not reach either: neither is a chained assume, "calling AssumeRoleWithSAML does not require the
-  use of AWS security credentials", and so too for `AssumeRoleWithWebIdentity`, so theirs is the
-  assertion's or the token's.
+- **A federated assume's malformed source identity is refused in Floci's words.** An assertion's
+  `SourceIdentity` attribute carrying several values or one outside botocore's type, and a token's
+  `source_identity` claim that is not one such string, answer `InvalidIdentityToken` with a sentence
+  of Floci's own: nothing published says what AWS answers.
 - **A federated assume's tags are not request tags of its trust policy.** The trust policy of an
   `AssumeRoleWithSAML` or `AssumeRoleWithWebIdentity` does not see the tags the assertion or the
   token passes as `aws:RequestTag/<key>` and `aws:TagKeys`, which the Service Authorization Reference

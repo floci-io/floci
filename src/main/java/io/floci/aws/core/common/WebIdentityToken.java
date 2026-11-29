@@ -1,5 +1,8 @@
 package io.floci.aws.core.common;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.MissingNode;
+
 import java.util.List;
 import java.util.Map;
 
@@ -13,12 +16,19 @@ import java.util.Map;
  *                      AWS publishes for them, and empty when it passes none
  * @param transitiveTagKeys the keys among those tags the token asks to set as transitive, from
  *                          either format, and empty when it asks for none
+ * @param claims the token's whole payload, for a claim a caller names itself: the source identity the
+ *               generated table says a token carries
  */
 public record WebIdentityToken(String issuer, String subject, List<String> audiences,
                                Map<String, String> principalTags,
-                               List<String> transitiveTagKeys) {
+                               List<String> transitiveTagKeys, JsonNode claims) {
 
     public WebIdentityToken(String issuer, String subject, List<String> audiences) {
         this(issuer, subject, audiences, Map.of(), List.of());
+    }
+
+    public WebIdentityToken(String issuer, String subject, List<String> audiences,
+                            Map<String, String> principalTags, List<String> transitiveTagKeys) {
+        this(issuer, subject, audiences, principalTags, transitiveTagKeys, MissingNode.getInstance());
     }
 }
