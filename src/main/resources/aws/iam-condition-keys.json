@@ -172,6 +172,9 @@
     {"action": "iam:RejectDelegationRequest", "key": "iam:DelegationRequestOwner", "type": "delegation-request", "member": "OwnerId", "arn": "arn:${Partition}:iam::${Account}:delegation-request/${DelegationRequestId}"},
     {"action": "iam:SendDelegationToken", "key": "iam:DelegationRequestOwner", "type": "delegation-request", "member": "OwnerId", "arn": "arn:${Partition}:iam::${Account}:delegation-request/${DelegationRequestId}"}
   ],
+  "fromMapKeys": [
+    {"action": "iam:PutAccountProperties", "key": "iam:AccountPropertyNamespaces", "member": "Properties", "keyMember": "key", "format": "Namespace/PropertyName", "separator": "/", "part": "Namespace"}
+  ],
   "notRead": [
     {"action": "iam:AddClientIDToOpenIDConnectProvider", "key": "aws:ResourceTag/${TagKey}", "reason": "no member names a stored role or user whose resource tags can be read", "resources": ["oidc-provider"]},
     {"action": "iam:AddRoleToInstanceProfile", "key": "aws:ResourceTag/${TagKey}", "reason": "no member names a stored role or user whose resource tags can be read", "resources": ["instance-profile"]},
@@ -245,7 +248,6 @@
     {"action": "iam:PassRole", "key": "iam:AssociatedResourceArn", "reason": "no SDK operation of this name"},
     {"action": "iam:PassRole", "key": "iam:PassedToService", "reason": "no SDK operation of this name"},
     {"action": "iam:PassRole", "key": "iam:ResourceTag/${TagKey}", "reason": "AWS warns that ResourceTag conditions with PassRole do not have reliable results", "resources": ["role"]},
-    {"action": "iam:PutAccountProperties", "key": "iam:AccountPropertyNamespaces", "reason": "the value is the namespaces of the properties read or written"},
     {"action": "iam:PutRolePermissionsBoundary", "key": "iam:RoleTemplateARN", "reason": "the value is the role template a service acquires the role from"},
     {"action": "iam:PutRolePolicy", "key": "iam:RoleTemplateARN", "reason": "the value is the role template a service acquires the role from"},
     {"action": "iam:RemoveClientIDFromOpenIDConnectProvider", "key": "aws:ResourceTag/${TagKey}", "reason": "no member names a stored role or user whose resource tags can be read", "resources": ["oidc-provider"]},

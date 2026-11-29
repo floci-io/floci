@@ -3921,6 +3921,23 @@ floci populates:
   list member and, for tag structures, the key/value member names. The resolver reads
   those generated fields; creation continues through the existing tag-on-create path.
 
+  The `fromMapKeys` entries read a key from a part of each key a request's map carries, where
+  AWS's pages say so. `tools/aws/fetch_iam_account_property_namespaces.py` copies two sentences
+  into `tools/aws/sources/iam-account-property-namespaces.json`: the
+  [user guide's](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_iam-condition-keys.html)
+  `iam:AccountPropertyNamespaces` "Specifies the account property namespaces being read or
+  modified in the request", for `PutAccountProperties` and `GetAccountProperties`, and the
+  [API reference's](https://docs.aws.amazon.com/IAM/latest/APIReference/API_PutAccountProperties.html)
+  `Properties`: "Each key uses the format Namespace/PropertyName. The key must contain exactly
+  one / separating the namespace from the property name". The file names the key, the
+  operation, the parameter and the part, and the generator takes them as they stand, checking
+  that the Service Reference lists the pair and botocore models the parameter as a map of
+  strings. So the
+  [role manager guide's](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_create_role-manager_enable-use.html)
+  `DenyRoleManagerEnablement` statement, `ForAnyValue:StringEquals` on `RoleManager`, refuses a
+  call setting `RoleManager/Enabled`. `GetAccountProperties` names no properties, so it carries
+  no value for the key and stays in `notRead`.
+
   A request without the parameter carries no value for the key, and the target remains the
   authorized resource. Every other pair the reference lists is in the table's `notRead` with
   its reason. Regenerate with `make iam-condition-keys-sync`.

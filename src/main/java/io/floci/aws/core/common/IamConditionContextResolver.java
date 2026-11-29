@@ -371,7 +371,8 @@ public class IamConditionContextResolver {
         Map<String, String> members = IamConditionKeys.members(action);
         Map<String, String> targets = IamConditionKeys.targets(action);
         Map<String, IamConditionKeys.RequestTags> requestTags = IamConditionKeys.requestTags(action);
-        if (members.isEmpty() && targets.isEmpty() && requestTags.isEmpty()) {
+        Map<String, IamConditionKeys.MapKeyPart> mapKeyParts = IamConditionKeys.mapKeyParts(action);
+        if (members.isEmpty() && targets.isEmpty() && requestTags.isEmpty() && mapKeyParts.isEmpty()) {
             return null;
         }
         Map<String, String> form = formParameters(ctx);
@@ -406,13 +407,46 @@ public class IamConditionContextResolver {
         if (!requestTags.isEmpty()) {
             addIamRequestTags(conditions, form, requestTags);
         }
+        if (!mapKeyParts.isEmpty()) {
+            addIamMapKeyParts(conditions, form, mapKeyParts);
+        }
         return conditions.isEmpty() ? null : conditions;
+    }
+
+    /**
+     * The keys a request takes from a part of each key of a map it carries, as the table gives them from the format the
+     * API reference gives the map's keys: {@code iam:AccountPropertyNamespaces} is the {@code Namespace} of each
+     * {@code PutAccountProperties} {@code Properties} key, "each key uses the format Namespace/PropertyName". A key not
+     * in the format names nothing, and a part two keys share is named once.
+     */
+    private static void addIamMapKeyParts(Map<String, List<String>> conditions, Map<String, String> form,
+                                          Map<String, IamConditionKeys.MapKeyPart> mapKeyParts) {
+        MultivaluedMap<String, String> parameters = queryParameters(form);
+        mapKeyParts.forEach((key, part) -> {
+            List<String> values = new ArrayList<>();
+            for (AwsQueryLists.IndexedMember entry : AwsQueryLists.members(parameters, part.member(), "entry")) {
+                String mapKey = form.get(entry.prefix() + "." + part.keyMember());
+                String value = mapKey == null ? null : part.of(mapKey);
+                if (value != null && !values.contains(value)) {
+                    values.add(value);
+                }
+            }
+            if (!values.isEmpty()) {
+                conditions.put(key, values);
+            }
+        });
+    }
+
+    /** A Query request's flat form as the parameters the Query list readers take. */
+    private static MultivaluedMap<String, String> queryParameters(Map<String, String> form) {
+        MultivaluedMap<String, String> parameters = new MultivaluedHashMap<>();
+        form.forEach(parameters::putSingle);
+        return parameters;
     }
 
     private static void addIamRequestTags(Map<String, List<String>> conditions, Map<String, String> form,
                                           Map<String, IamConditionKeys.RequestTags> requestTags) {
-        MultivaluedMap<String, String> parameters = new MultivaluedHashMap<>();
-        form.forEach(parameters::putSingle);
+        MultivaluedMap<String, String> parameters = queryParameters(form);
         requestTags.forEach((key, fields) -> {
             List<String> keys = new ArrayList<>();
             for (AwsQueryLists.IndexedMember member : AwsQueryLists.members(parameters, fields.member(), null)) {
