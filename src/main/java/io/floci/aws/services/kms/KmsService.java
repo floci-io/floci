@@ -764,11 +764,12 @@ public class KmsService implements ResourceProvider {
                     "Either GrantToken or both KeyId and GrantId must be provided", 400);
         }
 
-        // Token-based retirement: scan all grants in the region for matching token
+        // Token-based retirement: scan all grants in the region for matching token. A token no grant of the region
+        // has is not one KMS gave, which AWS refuses as InvalidGrantTokenException with no message, a dry run
+        // included (measured).
         if (hasToken) {
             KmsGrant found = findGrantByToken(grantToken, region)
-                    .orElseThrow(() -> new AwsException("NotFoundException",
-                            "Grant not found for the given grant token", 400));
+                    .orElseThrow(() -> new AwsException("InvalidGrantTokenException", "", 400));
 
             // Cross-verify GrantId if provided
             if (grantId != null && !grantId.isBlank() && !grantId.equals(found.getGrantId())) {

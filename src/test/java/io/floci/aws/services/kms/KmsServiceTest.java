@@ -1000,11 +1000,12 @@ class KmsServiceTest {
     }
 
     @Test
-    void retireGrantUnknownTokenThrowsNotFound() {
+    void retireGrantUnknownTokenThrowsInvalidGrantToken() {
         AwsException ex = assertThrows(AwsException.class, () ->
                 kmsService.retireGrant("nonexistent-token-value", null, null, REGION));
 
-        assertEquals("NotFoundException", ex.getErrorCode());
+        // As AWS refuses a grant token KMS didn't give (measured).
+        assertEquals("InvalidGrantTokenException", ex.getErrorCode());
     }
 
     @Test
