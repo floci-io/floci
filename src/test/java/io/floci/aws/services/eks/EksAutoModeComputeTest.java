@@ -116,6 +116,25 @@ class EksAutoModeComputeTest {
                 anyString(), anyBoolean(), any(), any(), any(), anyBoolean(), any(), any())).thenReturn(reservation);
     }
 
+    /**
+     * The instance joins the API server at its address in the cluster's VPC, where the endpoint published on the
+     * host isn't reachable, as an EKS private endpoint answers inside the VPC.
+     */
+    @Test
+    void anInstanceJoinsTheApiServerAtItsVpcAddress() {
+        Cluster cluster = cluster("prod");
+        when(clusterManager.vpcApiServerEndpoint(cluster)).thenReturn(Optional.of("https://10.0.1.10:6443"));
+
+        compute.reconcile(cluster, REGION);
+
+        ArgumentCaptor<String> userData = ArgumentCaptor.forClass(String.class);
+        verify(ec2).runInstances(eq(REGION), anyString(), anyString(), anyInt(), anyInt(), any(), anyList(),
+                anyString(), anyString(), anyList(), userData.capture(), anyString(), any(), any(), anyInt(), any(),
+                any(), any(), anyString(), anyBoolean(), any(), any(), any(), anyBoolean(), any(), any());
+        assertEquals(List.of("    apiServerEndpoint: https://10.0.1.10:6443"), userData.getValue().lines()
+                .filter(line -> line.contains("apiServerEndpoint")).toList());
+    }
+
     @Test
     void anUnschedulablePodGetsAnInstanceOfItsPoolInTheNodeClassesSubnetWithItsProfileTagsAndBootstrap() {
         Cluster cluster = cluster("prod");

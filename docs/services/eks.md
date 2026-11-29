@@ -497,9 +497,12 @@ launches nodes on AWS. Floci checks every 10 seconds.
   every joined instance (see [Node metadata](#node-metadata-and-aws-outcome-alignment)), and pods are scheduled to
   it but don't start.
 - **Node.** The instance joins the cluster through its EKS bootstrap user data (a nodeadm `NodeConfig`), as any
-  instance does. Its kubelet flags (`--node-labels`, `--register-with-taints`) register the node with its pool's
-  labels and taints, so no pod the taints keep off lands there first; Floci's own Ready node for a joined instance
-  honours those flags too. The labels are: `karpenter.sh/nodepool`,
+  instance does. Its `apiServerEndpoint` is the API server's address in the cluster's VPC (the cluster node's
+  address in its subnet, port 6443), as an EKS private endpoint answers inside the VPC: the endpoint
+  `DescribeCluster` returns is the one Floci publishes for clients outside it, which the instance can't reach. Its
+  kubelet flags (`--node-labels`, `--register-with-taints`) register the node with its pool's labels and taints,
+  so no pod the taints keep off lands there first; Floci's own Ready node for a joined instance honours those flags
+  too. The labels are: `karpenter.sh/nodepool`,
   `eks.amazonaws.com/compute-type: auto`, `node.kubernetes.io/instance-type`, `karpenter.sh/capacity-type`, and the
   `eks.amazonaws.com/instance-*` category, generation, family, size, CPU and memory labels. The node is named by its
   instance ID (`i-0123456789abcdef0`), as are its `kubernetes.io/hostname` label, as AWS names Auto Mode's nodes; its
