@@ -1,5 +1,5 @@
 {
-  "_source": {"generator": "tools/aws/regen_rest_routes.py", "botocore": "botocore 1.44.9 (installed package)"},
+  "_source": {"generator": "tools/aws/regen_rest_routes.py", "botocore": "botocore 1.44.13 (local/aws/botocore)"},
   "models": {
     "accessanalyzer": {
       "credentialScope": "access-analyzer",

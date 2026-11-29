@@ -1,5 +1,5 @@
 {
-  "_source": {"generator": "tools/aws/regen_rpcv2_cbor_shapes.py", "botocore": "botocore 1.44.9 (installed package)", "ec2messages": "aws/amazon-ssm-agent agent/runcommand/mds/mdsservice.go blob f3e4d67147e5027ca2568d597077e56310921610"},
+  "_source": {"generator": "tools/aws/regen_rpcv2_cbor_shapes.py", "botocore": "botocore 1.44.13 (local/aws/botocore)", "ec2messages": "aws/amazon-ssm-agent agent/runcommand/mds/mdsservice.go blob f3e4d67147e5027ca2568d597077e56310921610"},
   "aliases": {
     "ACM": "acm",
     "AWS Marketplace Entitlement Service": "marketplace-entitlement",

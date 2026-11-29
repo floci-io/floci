@@ -1,7 +1,7 @@
 {
   "_source": {
     "generator": "tools/aws/regen_partitions.py",
-    "botocore": "botocore 1.44.9 (local/aws/botocore)",
+    "botocore": "botocore 1.44.13 (local/aws/botocore)",
     "partitionsJsonVersion": "1.1",
     "endpointsJsonVersion": 3,
     "regionFlags": "aws-cdk region-info/lib/aws-entities.ts rules"
@@ -68,6 +68,9 @@
     ],
     "ecr-public": [
       "api.ecr-public"
+    ],
+    "elasticloadbalancing": [
+      "elb-proxy"
     ],
     "events": [
       "eventsv2"
@@ -1135,6 +1138,7 @@
         "ce",
         "cloudcontrolapi",
         "cloudformation",
+        "cloudfront",
         "cloudtrail",
         "codebuild",
         "codedeploy",
@@ -1163,6 +1167,7 @@
         "elasticloadbalancing",
         "elasticmapreduce",
         "email",
+        "emr-containers",
         "emr-serverless",
         "entitlement.marketplace",
         "es",
@@ -1242,6 +1247,7 @@
       "servicesFromRulesets": [
         "budgets",
         "ce",
+        "cloudfront",
         "iam",
         "route53"
       ],
@@ -1353,6 +1359,7 @@
         "redshift",
         "resource-groups",
         "route53",
+        "route53profiles",
         "route53resolver",
         "runtime.sagemaker",
         "s3",
@@ -1521,6 +1528,7 @@
         "redshift",
         "resource-groups",
         "route53",
+        "route53profiles",
         "route53resolver",
         "runtime.sagemaker",
         "s3",
@@ -1755,6 +1763,7 @@
         "api.ecr",
         "api.pricing",
         "api.sagemaker",
+        "apigateway",
         "appconfig",
         "appconfigdata",
         "application-autoscaling",
