@@ -804,4 +804,32 @@ class AccountAwareStorageBackendTest {
             pool.shutdownNow();
         }
     }
+
+    @Test
+    void entriesInEveryAccountReadsEachAccountOfAnAccountAwareStore() {
+        AccountAwareStorageBackend<String> storage = AccountAwareStorageBackend.inMemory("111111111111");
+        storage.putForAccount("111111111111", "keep:a", "first");
+        storage.putForAccount("222222222222", "keep:b", "second");
+        storage.putForAccount("222222222222", "skip:c", "third");
+
+        List<AccountAwareStorageBackend.AccountEntry<String>> entries =
+                AccountAwareStorageBackend.entriesInEveryAccount(storage, "999999999999", key -> key.startsWith("keep:"));
+
+        assertEquals(Set.of(new AccountAwareStorageBackend.AccountEntry<>("111111111111", "keep:a", "first"),
+                new AccountAwareStorageBackend.AccountEntry<>("222222222222", "keep:b", "second")), Set.copyOf(entries));
+        assertEquals(Set.of("first", "second"), Set.copyOf(
+                AccountAwareStorageBackend.valuesInEveryAccount(storage, key -> key.startsWith("keep:"))));
+    }
+
+    @Test
+    void entriesInEveryAccountReportsAPlainStoreAsTheDefaultAccounts() {
+        InMemoryStorage<String, String> storage = new InMemoryStorage<>();
+        storage.put("keep:a", "first");
+        storage.put("skip:b", "second");
+
+        assertEquals(List.of(new AccountAwareStorageBackend.AccountEntry<>("111111111111", "keep:a", "first")),
+                AccountAwareStorageBackend.entriesInEveryAccount(storage, "111111111111", key -> key.startsWith("keep:")));
+        assertEquals(List.of("first"),
+                AccountAwareStorageBackend.valuesInEveryAccount(storage, key -> key.startsWith("keep:")));
+    }
 }

@@ -98,6 +98,33 @@ public class AccountAwareStorageBackend<V> implements StorageBackend<String, V> 
         return store.get(key);
     }
 
+    /**
+     * Every account's entries whose key {@code keyFilter} accepts, for a caller outside any request (a background
+     * worker, a cross-account index). A store that is not account-aware holds a single account's entries, which are
+     * reported as {@code defaultAccountId}'s.
+     */
+    public static <V> List<AccountEntry<V>> entriesInEveryAccount(StorageBackend<String, V> store,
+                                                                 String defaultAccountId, Predicate<String> keyFilter) {
+        if (store instanceof AccountAwareStorageBackend<V> aware) {
+            return aware.scanAllAccountEntries(keyFilter);
+        }
+        List<AccountEntry<V>> entries = new ArrayList<>();
+        for (String key : store.keys()) {
+            if (keyFilter.test(key)) {
+                store.get(key).ifPresent(value -> entries.add(new AccountEntry<>(defaultAccountId, key, value)));
+            }
+        }
+        return entries;
+    }
+
+    /** As {@link #entriesInEveryAccount}, the values only, for a caller that does not need their accounts. */
+    public static <V> List<V> valuesInEveryAccount(StorageBackend<String, V> store, Predicate<String> keyFilter) {
+        if (store instanceof AccountAwareStorageBackend<V> aware) {
+            return aware.scanAllAccountEntries(keyFilter).stream().map(AccountEntry::value).toList();
+        }
+        return store.scan(keyFilter);
+    }
+
     /** Writes {@code value} in {@code accountId}; the counterpart of {@link #getInAccount}. */
     public static <V> void putInAccount(StorageBackend<String, V> store, String accountId, String key, V value) {
         if (accountId != null && store instanceof AccountAwareStorageBackend<V> aware) {

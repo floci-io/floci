@@ -686,17 +686,11 @@ public class CloudWatchMetricsService implements Resettable {
      */
     public List<AccountAwareStorageBackend.AccountEntry<MetricAlarm>> metricAlarmsInEveryAccount() {
         List<AccountAwareStorageBackend.AccountEntry<MetricAlarm>> alarms = new ArrayList<>();
-        if (alarmStore instanceof AccountAwareStorageBackend<Alarm> aware) {
-            for (AccountAwareStorageBackend.AccountEntry<Alarm> entry : aware.scanAllAccountEntries(k -> true)) {
-                if (entry.value() instanceof MetricAlarm alarm) {
-                    alarms.add(new AccountAwareStorageBackend.AccountEntry<>(entry.accountId(), entry.key(), alarm));
-                }
+        for (AccountAwareStorageBackend.AccountEntry<Alarm> entry : AccountAwareStorageBackend.entriesInEveryAccount(
+                alarmStore, regionResolver.getDefaultAccountId(), k -> true)) {
+            if (entry.value() instanceof MetricAlarm alarm) {
+                alarms.add(new AccountAwareStorageBackend.AccountEntry<>(entry.accountId(), entry.key(), alarm));
             }
-            return alarms;
-        }
-        for (MetricAlarm alarm : allAlarms()) {
-            alarms.add(new AccountAwareStorageBackend.AccountEntry<>(regionResolver.getDefaultAccountId(),
-                    alarm.getRegion() + "::" + alarm.getAlarmName(), alarm));
         }
         return alarms;
     }
