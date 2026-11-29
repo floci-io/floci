@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.RequestPathLabels;
 import io.floci.aws.core.common.RequestResources;
+import io.floci.aws.core.common.ResteasyRequests;
 import io.floci.aws.core.common.StoredResourceArns;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
@@ -229,7 +230,7 @@ public class ResourceArnBuilder {
             return null;
         }
         try {
-            JsonNode node = RequestBodyReader.readTree(body, ctx.getMediaType(), objectMapper);
+            JsonNode node = RequestBodyReader.readTree(body, ResteasyRequests.mediaType(ctx), objectMapper);
             ctx.setProperty("floci.bufferedJsonBody", node);
             return node;
         } catch (Exception e) {

@@ -44,6 +44,7 @@ import io.vertx.ext.web.RoutingContext;
 import jakarta.enterprise.inject.Instance;
 import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.container.ContainerRequestContext;
+import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
@@ -2790,6 +2791,20 @@ class ResourceArnBuilderTest {
         assertNull(builder.taggedArn(ctx));
         when(uriInfo.getPath()).thenReturn("/v1/pipes/orders");
         assertNull(builder.taggedArn(ctx));
+    }
+
+    @Test
+    void taggedArnReadsTheJsonBodyWithABlankContentType() throws IOException {
+        String arn = "arn:aws:pipes:us-east-1:" + ACCOUNT + ":pipe/orders";
+        String json = "{\"resourceArn\":\"" + arn + "\"}";
+        setJsonBody(json);
+        when(uriInfo.getPath()).thenReturn("/tags");
+        when(ctx.getMethod()).thenReturn("POST");
+        when(ctx.getHeaderString(HttpHeaders.CONTENT_TYPE)).thenReturn(" ");
+
+        assertEquals(arn, builder.taggedArn(ctx));
+        assertEquals(json, new String(ctx.getEntityStream().readAllBytes(), StandardCharsets.UTF_8));
+        verify(ctx, never()).getMediaType();
     }
 
     /** A tag route names the resource by its ARN, which keeps its account and Region beside the caller's. */
