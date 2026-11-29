@@ -2,6 +2,7 @@ package io.floci.aws.services.autoscaling;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.services.autoscaling.model.AsgInstance;
 import io.floci.aws.services.autoscaling.model.AutoScalingGroup;
 import io.floci.aws.services.autoscaling.model.CapacityReservationSpecification;
@@ -420,7 +421,7 @@ public class AutoScalingReconciler {
     private boolean isStaleInstance(AutoScalingGroup asg, AsgInstance instance) {
         String lifecycleState = instance.getLifecycleState();
         if ("InService".equals(lifecycleState)) {
-            return !ec2Service.isInstanceContainerRunning(instance.getInstanceId());
+            return ec2Service.instanceContainerLiveness(instance.getInstanceId()) == ContainerLiveness.NOT_RUNNING;
         }
         if ("Pending".equals(lifecycleState)) {
             return isMissingOrTerminalEc2Instance(asg, instance.getInstanceId(), ABANDONED_LAUNCH_STATES);

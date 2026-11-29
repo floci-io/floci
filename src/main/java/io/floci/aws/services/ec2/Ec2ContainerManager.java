@@ -1404,8 +1404,15 @@ public class Ec2ContainerManager {
         }
     }
 
+    ContainerLiveness probeContainer(String containerId) {
+        if (containerId == null || containerId.isBlank()) {
+            return ContainerLiveness.NOT_RUNNING;
+        }
+        return lifecycleManager.probeContainer(containerId);
+    }
+
     boolean isContainerRunning(String containerId) {
-        return containerId != null && !containerId.isBlank() && lifecycleManager.isContainerRunning(containerId);
+        return probeContainer(containerId) == ContainerLiveness.RUNNING;
     }
 
     /**
@@ -1957,8 +1964,7 @@ public class Ec2ContainerManager {
     }
 
     public boolean isContainerRunning(Instance instance) {
-        String containerId = instance.getDockerContainerId();
-        return containerId != null && lifecycleManager.isContainerRunning(containerId);
+        return isContainerRunning(instance.getDockerContainerId());
     }
 
     /** Signals that an instance's file system could not be captured as a Docker image. */

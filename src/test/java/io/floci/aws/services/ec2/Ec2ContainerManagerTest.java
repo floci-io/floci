@@ -131,6 +131,22 @@ import static org.mockito.Mockito.withSettings;
 class Ec2ContainerManagerTest {
 
     @Test
+    void failedInspectPreservesUnknownContainerLiveness() {
+        LaunchHarness harness = launchHarness();
+        when(harness.lifecycleManager.probeContainer(TEST_CONTAINER_ID))
+                .thenReturn(ContainerLiveness.UNKNOWN, ContainerLiveness.RUNNING, ContainerLiveness.NOT_RUNNING);
+        try {
+            assertEquals(ContainerLiveness.UNKNOWN, harness.manager.probeContainer(TEST_CONTAINER_ID));
+            assertEquals(ContainerLiveness.RUNNING, harness.manager.probeContainer(TEST_CONTAINER_ID));
+            assertEquals(ContainerLiveness.NOT_RUNNING, harness.manager.probeContainer(TEST_CONTAINER_ID));
+            assertEquals(ContainerLiveness.NOT_RUNNING, harness.manager.probeContainer(null));
+            assertEquals(ContainerLiveness.NOT_RUNNING, harness.manager.probeContainer(" "));
+        } finally {
+            harness.manager.stop();
+        }
+    }
+
+    @Test
     void terminationRetainsFirewallIdentityAfterInterfacesAreReleased() throws Exception {
         DockerClient docker = mock(DockerClient.class);
         SecurityGroupFirewallManager firewall = mock(SecurityGroupFirewallManager.class);

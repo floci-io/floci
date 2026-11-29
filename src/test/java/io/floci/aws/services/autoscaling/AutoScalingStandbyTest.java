@@ -2,6 +2,7 @@ package io.floci.aws.services.autoscaling;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.services.autoscaling.model.AsgInstance;
 import io.floci.aws.services.autoscaling.model.AsgOptionalFields;
 import io.floci.aws.services.autoscaling.model.AutoScalingGroup;
@@ -95,9 +96,10 @@ class AutoScalingStandbyTest {
         service.ec2Service = ec2;
         handler = new AutoScalingQueryHandler(service);
         reconciler = new AutoScalingReconciler(service, ec2, elbV2, elbClassic, null);
-        when(ec2.isInstanceContainerRunning(anyString())).thenAnswer(invocation -> {
+        when(ec2.instanceContainerLiveness(anyString())).thenAnswer(invocation -> {
             InstanceState state = ec2States.get(invocation.<String>getArgument(0));
-            return state != null && "running".equals(state.getName());
+            return state != null && "running".equals(state.getName())
+                    ? ContainerLiveness.RUNNING : ContainerLiveness.NOT_RUNNING;
         });
         // As Ec2Service does, an id EC2 has no record of fails the whole call with InvalidInstanceID.NotFound.
         when(ec2.describeInstances(eq(REGION), anyList(), isNull())).thenAnswer(invocation -> {
