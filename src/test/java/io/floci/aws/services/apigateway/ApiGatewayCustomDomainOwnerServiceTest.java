@@ -12,6 +12,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.HashMap;
+import java.util.Locale;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -107,6 +108,29 @@ class ApiGatewayCustomDomainOwnerServiceTest {
     }
 
     @Test
+    void findsTheDomainAHostNamesWithAPortAndInAnyLetterCase() {
+        putDomain(OWNER, REGION);
+        ApiGatewayService.CustomDomainRoute route = new ApiGatewayService.CustomDomainRoute(OWNER, REGION, DOMAIN);
+
+        assertEquals(route, service.findDomainByHost(DOMAIN));
+        assertEquals(route, service.findDomainByHost(DOMAIN + ":4566"));
+        assertEquals(route, service.findDomainByHost(DOMAIN.toUpperCase(Locale.ROOT)));
+        assertEquals(route, service.findDomainByHost(DOMAIN + ".regional.local:443"));
+        assertNull(service.findDomainByHost("other.example.test:4566"));
+    }
+
+    @Test
+    void prefersTheDomainWhoseLetterCaseTheHostMatches() {
+        putDomain(OWNER, REGION, "Api.example.test");
+        putDomain(OWNER, REGION, "api.example.test");
+
+        assertEquals(new ApiGatewayService.CustomDomainRoute(OWNER, REGION, "Api.example.test"),
+                service.findDomainByHost("Api.example.test"));
+        assertEquals(new ApiGatewayService.CustomDomainRoute(OWNER, REGION, "api.example.test"),
+                service.findDomainByHost("api.example.test:4566"));
+    }
+
+    @Test
     void leavesUnknownHostsUnclaimed() {
         putDomain(OWNER, REGION);
 
@@ -125,9 +149,13 @@ class ApiGatewayCustomDomainOwnerServiceTest {
     }
 
     private void putDomain(String account, String region) {
+        putDomain(account, region, DOMAIN);
+    }
+
+    private void putDomain(String account, String region, String name) {
         CustomDomain domain = new CustomDomain();
-        domain.setDomainName(DOMAIN);
-        domains().putForAccount(account, region + "::" + DOMAIN, domain);
+        domain.setDomainName(name);
+        domains().putForAccount(account, region + "::" + name, domain);
     }
 
     @SuppressWarnings("unchecked")

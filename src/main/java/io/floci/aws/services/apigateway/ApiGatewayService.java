@@ -3803,6 +3803,33 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
     public record CustomDomainRoute(String accountId, String region, String domainName) {}
 
     /**
+     * The custom domain a request's {@code Host} names, by its regional hostname
+     * ({@code {domain}.regional.local}) or by its own name, a port and letter case ignored.
+     *
+     * @return the domain's routing scope if found, or null if no domain matches
+     */
+    public CustomDomainRoute findDomainByHost(String host) {
+        String hostname = stripPort(host);
+        String regionalSuffix = ".regional.local";
+        int nameLength = hostname.length() - regionalSuffix.length();
+        CustomDomainRoute domain = nameLength > 0
+                && hostname.regionMatches(true, nameLength, regionalSuffix, 0, regionalSuffix.length())
+                ? findDomainByName(hostname.substring(0, nameLength)) : null;
+        return domain != null ? domain : findDomainByName(hostname);
+    }
+
+    private static String stripPort(String host) {
+        int colonIndex = host.lastIndexOf(':');
+        if (colonIndex > 0) {
+            String maybePort = host.substring(colonIndex + 1);
+            if (!maybePort.isEmpty() && maybePort.chars().allMatch(Character::isDigit)) {
+                return host.substring(0, colonIndex);
+            }
+        }
+        return host;
+    }
+
+    /**
      * Resolves a custom domain by its regionalDomainName (e.g., "my-domain.regional.local").
      * Derives the domain name from the regionalDomainName and performs a key-based lookup.
      *
@@ -3815,14 +3842,21 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
 
     /**
      * Resolves data-plane ownership before the caller's account context is initialized.
-     * Management reads keep their account-scoped lookup.
+     * Management reads keep their account-scoped lookup. A host name is matched regardless of
+     * letter case, as DNS matches it, and the route carries the domain's name as stored.
      *
      * @return the domain's routing scope if found, or null if no domain matches
      */
     public CustomDomainRoute findDomainByName(String domainName) {
         String keySuffix = "::" + domainName;
-        List<AccountAwareStorageBackend.AccountEntry<CustomDomain>> matches =
-                domainEntries(key -> key.endsWith(keySuffix));
+        List<AccountAwareStorageBackend.AccountEntry<CustomDomain>> matches = domainEntries(key -> key.regionMatches(
+                true, key.length() - keySuffix.length(), keySuffix, 0, keySuffix.length()));
+        if (matches.size() > 1) {
+            // Names that differ only in letter case are distinct domains to the management API.
+            List<AccountAwareStorageBackend.AccountEntry<CustomDomain>> exact = matches.stream()
+                    .filter(entry -> entry.key().endsWith(keySuffix)).toList();
+            matches = exact.isEmpty() ? matches : exact;
+        }
         if (matches.size() > 1) {
             throw new AwsException("ConflictException",
                     "Custom domain '" + domainName + "' is ambiguous across accounts or regions", 409);
@@ -3835,7 +3869,8 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         if (delimiter <= 0) {
             throw new IllegalStateException("Invalid custom domain storage key: " + entry.key());
         }
-        return new CustomDomainRoute(entry.accountId(), entry.key().substring(0, delimiter), domainName);
+        return new CustomDomainRoute(entry.accountId(), entry.key().substring(0, delimiter),
+                entry.key().substring(delimiter + 2));
     }
 
     /**
@@ -3870,6 +3905,12 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         return domainStore.scanAllAccountEntries(matchesKey);
     }
 
+    /** Every API mapping of a custom domain, read in the domain owner's account. */
+    public List<BasePathMapping> domainMappings(CustomDomainRoute domain) {
+        String mappingPrefix = domainKey(domain.region(), domain.domainName()) + "::";
+        return basePathMappingStore.scanForAccount(domain.accountId(), key -> key.startsWith(mappingPrefix));
+    }
+
     /**
      * Resolves the base path mapping for a given domain and request path.
      * Uses longest-prefix matching on the base path.
@@ -3879,9 +3920,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
      * @return the matching BasePathMapping, or null if none matches
      */
     public BasePathMapping resolveBasePathMapping(CustomDomainRoute domain, String requestPath) {
-        String mappingPrefix = domainKey(domain.region(), domain.domainName()) + "::";
-        List<BasePathMapping> allMappings =
-                basePathMappingStore.scanForAccount(domain.accountId(), key -> key.startsWith(mappingPrefix));
+        List<BasePathMapping> allMappings = domainMappings(domain);
 
         if (allMappings.isEmpty()) {
             return null;
