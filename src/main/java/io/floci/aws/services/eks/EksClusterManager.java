@@ -4643,7 +4643,8 @@ public class EksClusterManager
      * Keeps the nodes Floci registered for its running joined instances Ready, as their kubelet would: each one's
      * Lease in {@code kube-node-lease} is renewed, as a kubelet renews it every 10 seconds, and one the node lifecycle
      * controller marked not Ready (as while Floci was down) posts Ready again. Without it the controller marks such a
-     * node {@code Unknown} 40 seconds (its {@code node-monitor-grace-period}) after it was registered, taints it
+     * node {@code Unknown} once its {@code node-monitor-grace-period} has passed since it was registered (40 seconds
+     * up to Kubernetes 1.31, 50 from 1.32), taints it
      * {@code node.kubernetes.io/unreachable} and evicts its pods 5 minutes later. A node whose instance isn't running
      * isn't renewed, so it goes not Ready as a stopped instance's node does on EKS; one whose image runs its own
      * kubelet is that kubelet's. A node not there (yet) is left to its registration.
@@ -4686,13 +4687,7 @@ public class EksClusterManager
                                         "uid", node.path("metadata").path("uid").asText()))),
                         "spec", Map.of("holderIdentity", name, "leaseDurationSeconds", NODE_LEASE_DURATION_SECONDS,
                                 "renewTime", renewTime)));
-                boolean ready = false;
-                for (JsonNode condition : node.path("status").path("conditions")) {
-                    if ("Ready".equals(condition.path("type").asText())) {
-                        ready = "True".equals(condition.path("status").asText());
-                    }
-                }
-                if (!ready) {
+                if (!"True".equals(EksAutoModeNodes.conditionStatus(node, "Ready"))) {
                     notReady.add(name);
                 }
             }
@@ -4700,8 +4695,7 @@ public class EksClusterManager
                 return;
             }
             String list = NODE_MAPPER.writeValueAsString(Map.of("apiVersion", "v1", "kind", "List", "items", leases));
-            ContainerExec.Result applied = execInContainerForResult(containerId,
-                    new String[]{"sh", "-c", "echo '" + list.replace("'", "'\\''") + "' | kubectl apply -f -"}, 15);
+            ContainerExec.Result applied = execInContainerForResult(containerId, kubectlApply(list), 15);
             if (applied.exitCode() != 0) {
                 throw new IllegalStateException("kubectl apply of the node leases failed: " + applied.summary());
             }
@@ -4720,6 +4714,11 @@ public class EksClusterManager
             LOG.warnv("Could not renew the registered nodes of EKS cluster {0}: {1}", cluster.getName(),
                     e.getMessage());
         }
+    }
+
+    /** The command, run in a node, that applies {@code json} (one object or a List) as {@code kubectl apply} does. */
+    static String[] kubectlApply(String json) {
+        return new String[]{"sh", "-c", "echo '" + json.replace("'", "'\\''") + "' | kubectl apply -f -"};
     }
 
     /** The Ready condition a kubelet posts, heartbeat at {@code now}. */
@@ -4791,8 +4790,7 @@ public class EksClusterManager
             String nodeJson = NODE_MAPPER.writeValueAsString(Map.of("apiVersion", "v1", "kind", "Node",
                     "metadata", Map.of("name", nodeName, "labels", labels), "spec", spec));
 
-            ContainerExec.Result applyRes = execInContainerForResult(containerId,
-                    new String[]{"sh", "-c", "echo '" + nodeJson.replace("'", "'\\''") + "' | kubectl apply -f -"}, 15);
+            ContainerExec.Result applyRes = execInContainerForResult(containerId, kubectlApply(nodeJson), 15);
             if (applyRes.exitCode() != 0) {
                 throw new IllegalStateException("Failed to apply node " + nodeName + " to cluster "
                         + cluster.getName() + ": " + applyRes.stderr());

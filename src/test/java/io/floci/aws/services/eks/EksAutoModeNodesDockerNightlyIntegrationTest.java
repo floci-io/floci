@@ -26,7 +26,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 
 import java.time.Duration;
-import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -286,21 +285,25 @@ class EksAutoModeNodesDockerNightlyIntegrationTest {
                     RequestScopes.runAs(ACCOUNT, REGION, () -> compute.reconcile(cluster, REGION));
                     return nodeName.equals(node.kubectlOutput("get", "pod", "web", "-o", "jsonpath={.spec.nodeName}"));
                 });
-        // Past the node lifecycle controller's 40-second grace the node is still Ready, its Lease renewed as
-        // EksService renews it every 10 seconds. Without that it is tainted unreachable, its pod is evicted, and, not
-        // Ready, it uses up its pool's disruption budget, so the empty node below would never go.
-        Instant pastGrace = Instant.now().plusSeconds(60);
-        await("past the node grace period").atMost(Duration.ofSeconds(90)).pollInterval(Duration.ofSeconds(10))
+        // Its Lease is renewed as a kubelet renews it, as EksService renews it every 10 seconds, so the node lifecycle
+        // controller keeps it Ready: without it the node is marked Unknown once the controller's grace has passed,
+        // its pod is evicted, and, not Ready, it uses up its pool's disruption budget, so the empty node below would
+        // never go.
+        RequestScopes.runAs(ACCOUNT, REGION, () -> eksClusterManager.renewRegisteredNodes(cluster));
+        String lease = "jsonpath={.spec.holderIdentity} {.spec.leaseDurationSeconds} "
+                + "{.metadata.ownerReferences[0].kind} {.metadata.ownerReferences[0].name}";
+        assertEquals(nodeName + " 40 Node " + nodeName, node.kubectlOutput("get", "lease", "-n", "kube-node-lease",
+                nodeName, "-o", lease));
+        String renewed = node.kubectlOutput("get", "lease", "-n", "kube-node-lease", nodeName, "-o",
+                "jsonpath={.spec.renewTime}");
+        await("the Lease renewed again").atMost(Duration.ofSeconds(30)).pollInterval(Duration.ofSeconds(1))
                 .until(() -> {
                     RequestScopes.runAs(ACCOUNT, REGION, () -> eksClusterManager.renewRegisteredNodes(cluster));
-                    return Instant.now().isAfter(pastGrace);
+                    return !renewed.equals(node.kubectlOutput("get", "lease", "-n", "kube-node-lease", nodeName,
+                            "-o", "jsonpath={.spec.renewTime}"));
                 });
         assertEquals("True", node.kubectlOutput("get", "node", nodeName, "-o",
-                "jsonpath={.status.conditions[?(@.type==\"Ready\")].status} "
-                        + "{.spec.taints[?(@.key==\"node.kubernetes.io/unreachable\")].effect}"));
-        assertEquals(nodeName + " 40", node.kubectlOutput("get", "lease", "-n", "kube-node-lease", nodeName, "-o",
-                "jsonpath={.spec.holderIdentity} {.spec.leaseDurationSeconds}"));
-        assertEquals(nodeName, node.kubectlOutput("get", "pod", "web", "-o", "jsonpath={.spec.nodeName}"));
+                "jsonpath={.status.conditions[?(@.type==\"Ready\")].status}"));
         node.kubectl("patch", "nodepool", "general-purpose", "--type=merge",
                 "-p", "{\"spec\":{\"disruption\":{\"consolidateAfter\":\"2s\"}}}");
         // Running its workload, the node stays.

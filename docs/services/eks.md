@@ -987,8 +987,9 @@ For simulated workers, Floci registers a Kubernetes `Node` matching AWS conventi
 - **Labels & Status**: Includes topology and instance-type labels, ready status, internal IP, and catalog capacity.
 - **Heartbeat**: Every 10 seconds, as a kubelet does, Floci renews the node's Lease in `kube-node-lease` (owned by
   the node, 40 seconds long) while its instance is running, and posts Ready again if the node lifecycle controller
-  marked it not Ready (as while Floci was down). Without it, the controller would mark the node `Unknown` 40 seconds
-  after it was registered, taint it `node.kubernetes.io/unreachable` and evict its pods 5 minutes later. A node whose
+  marked it not Ready (as while Floci was down). Without it, the controller would mark the node `Unknown` once its
+  `node-monitor-grace-period` had passed since it was registered (40 seconds up to Kubernetes 1.31, 50 from 1.32),
+  taint it `node.kubernetes.io/unreachable` and evict its pods 5 minutes later. A node whose
   instance is stopped isn't renewed, so it goes not Ready, as a stopped instance's node does on EKS.
 - **EC2 persistence**: The instance remains an authentic EC2 instance reported by `DescribeInstances`.
 
