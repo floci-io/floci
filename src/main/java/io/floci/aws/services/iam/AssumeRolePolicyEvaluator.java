@@ -48,13 +48,6 @@ public class AssumeRolePolicyEvaluator {
 
     private static final Logger LOG = Logger.getLogger(AssumeRolePolicyEvaluator.class);
     private static final String ASSUME_ROLE_ACTION = "sts:AssumeRole";
-    /**
-     * What a trust policy has to allow beside the assume for the request's session tags to be
-     * taken: "when using session tags, trust policies for all roles connected to the identity
-     * provider passing tags must have the sts:TagSession permission. For roles without this
-     * permission in the trust policy, the AssumeRole operation fails."
-     */
-    public static final String TAG_SESSION_ACTION = "sts:TagSession";
     private static final Pattern ACCOUNT_ROOT_ARN =
             Pattern.compile("^arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::(\\d{12}):root$");
 
@@ -104,22 +97,10 @@ public class AssumeRolePolicyEvaluator {
     }
 
     /**
-     * Whether the trust policy lets this caller tag the session it is assuming, which is the
-     * {@link #TAG_SESSION_ACTION} permission read on the same document, with the same principals
-     * and the same conditions as the assume itself.
-     */
-    public boolean allowsTagging(String trustPolicyDocument, IamService.CallerArns caller,
-                                 String callerAccount, Map<String, List<String>> requestContext) {
-        TrustDecision decision = decide(TAG_SESSION_ACTION, trustPolicyDocument, caller, callerAccount,
-                requestContext);
-        return decision == TrustDecision.ALLOW || decision == TrustDecision.ALLOW_ACCOUNT;
-    }
-
-    /**
-     * Whether the trust policy lets this caller perform {@code action} on the role beside the assume: an action the
-     * generated {@code iam-authorized-actions.json} gives the assume for a value it sets
-     * ({@code sts:SetSourceIdentity}), read on the same document, with the same principals and the same conditions
-     * as the assume itself.
+     * Whether the trust policy lets this caller perform {@code action} on the role beside the assume: an action a
+     * generated table gives the assume for a value it sets, {@code sts:SetSourceIdentity} from
+     * {@code iam-authorized-actions.json} or {@code sts:TagSession} from {@code iam-tag-on-create.json}, read on the
+     * same document, with the same principals and the same conditions as the assume itself.
      */
     public boolean allowsCompanion(String action, String trustPolicyDocument, IamService.CallerArns caller,
                                    String callerAccount, Map<String, List<String>> requestContext) {
@@ -447,7 +428,8 @@ public class AssumeRolePolicyEvaluator {
 
     /**
      * True if the statement's action element applies to {@code action}, which is the assume itself
-     * or the {@link #TAG_SESSION_ACTION} a tagged assume also needs. An {@code Action} element
+     * or an action a generated table gives the assume beside it ({@code sts:TagSession},
+     * {@code sts:SetSourceIdentity}). An {@code Action} element
      * applies when any of its patterns match; a {@code NotAction} element applies when none
      * of its patterns match (AWS semantics, mirroring {@link IamPolicyEvaluator}'s action handling).
      * A statement with neither key expresses no action constraint and does not apply.

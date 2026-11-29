@@ -830,3 +830,50 @@ def test_a_malformed_federated_companion_is_rejected(companion):
     document = anchored()
     document["companions"] = {"sts": {"AssumeRoleWithSAML": [companion]}}
     assert any("companions sts:AssumeRoleWithSAML" in problem for problem in r.validate(document, []))
+
+
+SESSION_TAGS_PAGE = {
+    "federated": [{"operation": "AssumeRoleWithSAML",
+                   "attribute": "https://aws.amazon.com/SAML/Attributes/PrincipalTag:{TagKey}"},
+                  {"operation": "AssumeRoleWithWebIdentity", "claim": "https://aws.amazon.com/tags"}],
+    "permission": {"action": "sts:TagSession", "identityProvider": "When using session tags, trust policies ..."},
+    "requestKey": {"key": "aws:RequestTag"},
+    "sessionKey": {"key": "aws:PrincipalTag"},
+}
+
+
+def tagged_sts(saml_keys: list[str], actions: list[str] | None = None) -> dict:
+    document = service("sts", {"AssumeRole": ["sts:AssumeRole"], "AssumeRoleWithSAML": [],
+                               "AssumeRoleWithWebIdentity": []},
+                       actions if actions is not None else ["AssumeRole", "TagSession"])
+    document["Actions"] += [{"Name": "AssumeRoleWithSAML", "ActionConditionKeys": saml_keys},
+                            {"Name": "AssumeRoleWithWebIdentity",
+                             "ActionConditionKeys": ["aws:RequestTag/${TagKey}", "aws:TagKeys"]}]
+    return document
+
+
+def test_a_federated_operation_passing_tags_needs_the_tagging_action_with_the_references_key():
+    found = r.companions([tagged_sts(["aws:RequestTag/${TagKey}", "aws:TagKeys"])], None, None,
+                         SESSION_TAGS_PAGE)["sts"]
+    assert found["AssumeRoleWithSAML"] == [{
+        "action": "sts:TagSession", "attribute": "https://aws.amazon.com/SAML/Attributes/PrincipalTag:{TagKey}",
+        "key": "aws:RequestTag/${TagKey}", "carried": "aws:PrincipalTag/${TagKey}", "callerPolicyWhenChained": False}]
+    assert found["AssumeRoleWithWebIdentity"][0]["claim"] == "https://aws.amazon.com/tags"
+    document = anchored()
+    document["companions"] = {"sts": found}
+    assert r.validate(document, []) == []
+
+
+def test_no_tagging_companion_where_the_reference_gives_no_such_key_or_no_tagging_action():
+    found = r.companions([tagged_sts(["sts:RoleSessionName"])], None, None, SESSION_TAGS_PAGE)["sts"]
+    assert "AssumeRoleWithSAML" not in found and "AssumeRoleWithWebIdentity" in found
+    assert r.companions([tagged_sts(["aws:RequestTag/${TagKey}"], ["AssumeRole"])], None, None,
+                        SESSION_TAGS_PAGE) == {}
+
+
+def test_both_pages_give_a_federated_operation_its_companions_source_identity_first():
+    document = federated_sts(["sts:SourceIdentity", "aws:RequestTag/${TagKey}"])
+    document["Actions"].append({"Name": "TagSession"})
+    found = r.companions([document], FEDERATED_PAGE, STS_REQUESTS, SESSION_TAGS_PAGE)["sts"]
+    assert [companion["action"] for companion in found["AssumeRoleWithSAML"]] == [
+        "sts:SetSourceIdentity", "sts:TagSession"]

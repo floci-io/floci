@@ -46,8 +46,14 @@ final class SAMLAssertionVerifier {
     static final String ASSERTION_INVALID = "The SAML assertion is invalid.";
     static final String SIGNATURE_INVALID = "Response signature invalid";
     private static final String ROLE_SESSION_NAME = "https://aws.amazon.com/SAML/Attributes/RoleSessionName";
-    /** What an attribute carrying a session tag is named, the tag's key following the colon. */
-    private static final String PRINCIPAL_TAG = "https://aws.amazon.com/SAML/Attributes/PrincipalTag:";
+    /**
+     * What an attribute carrying a session tag is named, the tag's key following it: the attribute the generated
+     * {@code iam-authorized-actions.json} gives AssumeRoleWithSAML's session tags, from the IAM user guide's "include
+     * the Attribute element with the Name attribute set to https://aws.amazon.com/SAML/Attributes/PrincipalTag:{TagKey}".
+     * None where the file gives no such companion, and then no attribute is a session tag.
+     */
+    private static final String PRINCIPAL_TAG = IamAuthorizedActions.sessionTags("sts:AssumeRoleWithSAML")
+            .map(IamAuthorizedActions.Companion::carrier).orElse(null);
     /** What a session tag attribute naming no key is refused with, this package's own wording. */
     static final String TAG_KEY_MISSING =
             "A PrincipalTag attribute must name the tag key after the colon.";
@@ -264,7 +270,7 @@ final class SAMLAssertionVerifier {
         for (int i = 0; i < attributes.getLength(); i++) {
             Element attribute = (Element) attributes.item(i);
             String name = attribute.getAttribute("Name");
-            if (name == null || !name.startsWith(PRINCIPAL_TAG)) {
+            if (PRINCIPAL_TAG == null || name == null || !name.startsWith(PRINCIPAL_TAG)) {
                 continue;
             }
             String key = name.substring(PRINCIPAL_TAG.length());

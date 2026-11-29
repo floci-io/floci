@@ -525,6 +525,13 @@ final class TagOnCreate {
         return contexts;
     }
 
+    /**
+     * {@code tags} as the keys a request passing them carries, {@code aws:RequestTag/<key>} and {@code aws:TagKeys}.
+     */
+    static Map<String, List<String>> requestTagContext(Map<String, String> tags) {
+        return requestTagContext(new TagSet(null, tags));
+    }
+
     private static Map<String, List<String>> requestTagContext(TagSet set) {
         Map<String, List<String>> context = new HashMap<>();
         set.tags().forEach((key, value) -> context.put("aws:RequestTag/" + key, List.of(value)));

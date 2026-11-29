@@ -731,6 +731,24 @@ class AssumeRoleWithSamlValidationIntegrationTest {
     }
 
     /**
+     * The assertion's tags are request tags of the trust policy, {@code aws:RequestTag/<key>} and {@code aws:TagKeys},
+     * as the IAM user guide's SAML ABAC tutorial's trust policy reads them: a statement requiring a tag allows the
+     * assertion passing one of its values, and not one passing another value or none.
+     */
+    @Test
+    void theAssertionsTagsAreRequestTagsOfTheTrustPolicy() {
+        String role = createRole("saml-request-tags-", "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":"
+                + "\"Allow\",\"Principal\":{\"Federated\":\"" + PROVIDER + "\"},"
+                + "\"Action\":[\"sts:AssumeRoleWithSAML\",\"sts:TagSession\"],"
+                + "\"Condition\":{\"StringLike\":{\"aws:RequestTag/access-team\":[\"eng\",\"qas\"]}}}]}");
+
+        assume(role, assertionCarryingTags(role, tag("access-team", "eng")), PROVIDER).statusCode(200);
+        assume(role, assertionCarryingTags(role, tag("access-team", "ops")), PROVIDER).statusCode(403)
+                .body("ErrorResponse.Error.Code", equalTo("AccessDenied"));
+        assume(role, assertionCarryingTags(role, Map.of()), PROVIDER).statusCode(403);
+    }
+
+    /**
      * The keys the assertion asks to set as transitive pass down to a session assumed from this
      * one: the attribute naming them "is an optional multivalued attribute that sets your session
      * tags as transitive", so several values are read rather than refused as a tag attribute's

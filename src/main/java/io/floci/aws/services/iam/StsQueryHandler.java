@@ -325,8 +325,19 @@ public class StsQueryHandler {
      */
     private static Optional<IamAuthorizedActions.Companion> federatedSourceIdentity(String operation) {
         return IamAuthorizedActions.companions(operation).stream()
-                .filter(companion -> companion.attribute() != null || companion.claim() != null)
+                .filter(companion -> (companion.attribute() != null || companion.claim() != null)
+                        && !companion.namesEachTag())
                 .findFirst();
+    }
+
+    /** The trust policy's keys given in full, with the tags an assertion or a token passes as its request tags. */
+    private static Map<String, List<String>> withRequestTags(Map<String, List<String>> keys, Map<String, String> tags) {
+        if (tags.isEmpty()) {
+            return keys;
+        }
+        Map<String, List<String>> withTags = new LinkedHashMap<>(keys);
+        withTags.putAll(IamConditionContextResolver.requestTagKeys(tags));
+        return withTags;
     }
 
     /**
@@ -730,15 +741,16 @@ public class StsQueryHandler {
         // mints: the guide lists "incoming transitive session tags" among the tags a principal
         // carries, and where a base role's tags are passed on by STS "the trust policy must also
         // allow sts:TagSession", the refusal naming that action as this one does.
-        if (requestTags(params).isEmpty() && inheritedTags.isEmpty()) {
+        String tagging = IamConditionContextResolver.taggingAction("sts:AssumeRole");
+        if (tagging == null || (requestTags(params).isEmpty() && inheritedTags.isEmpty())) {
             return null;
         }
         for (Map<String, List<String>> context : trustContexts) {
-            if (!trustPolicyEvaluator.allowsTagging(role.getAssumeRolePolicyDocument(), caller, callerAccount,
-                    context)) {
+            if (!trustPolicyEvaluator.allowsCompanion(tagging, role.getAssumeRolePolicyDocument(), caller,
+                    callerAccount, context)) {
                 return AwsQueryResponse.error("AccessDenied", "User: " + callerArn
-                        + " is not authorized to perform: " + AssumeRolePolicyEvaluator.TAG_SESSION_ACTION
-                        + " on resource: " + roleArn, AwsNamespaces.STS, 403);
+                        + " is not authorized to perform: " + tagging + " on resource: " + roleArn,
+                        AwsNamespaces.STS, 403);
             }
         }
         return null;
@@ -1056,8 +1068,14 @@ public class StsQueryHandler {
                 .orElse(null);
         String sourceIdentity = sourceIdentityKey == null ? null
                 : tokenSourceIdentity(claims.claims().path(sourceIdentityKey.claim()), sourceIdentityKey.claim());
-        Map<String, List<String>> roleTags = withSourceIdentity(roleTagKeys(role.get()), sourceIdentityKey,
-                sourceIdentity);
+        // The tags the token passes are request tags of the trust policy too, aws:RequestTag/<key> and aws:TagKeys,
+        // as the Service Authorization Reference gives the action, and passing them needs the action the generated
+        // table gives the token's tags: "trust policies for all roles connected to the identity provider (IdP)
+        // passing tags must have the sts:TagSession permission".
+        IamAuthorizedActions.Companion taggingKey = IamAuthorizedActions.sessionTags("sts:AssumeRoleWithWebIdentity")
+                .orElse(null);
+        Map<String, List<String>> roleTags = withRequestTags(withSourceIdentity(roleTagKeys(role.get()),
+                sourceIdentityKey, sourceIdentity), claims.principalTags());
         if (sourceIdentity != null && !webIdentityTrustEvaluator.allowsCompanion(sourceIdentityKey.action(),
                 role.get().getAssumeRolePolicyDocument(), oidcProviderArn, issuerKeyPrefix, conditionClaims,
                 sessionName, roleTags)) {
@@ -1071,13 +1089,13 @@ public class StsQueryHandler {
                     roleArn, claims.subject());
             return WebIdentityOutcome.deny(accessDenied("sts:AssumeRoleWithWebIdentity", roleArn));
         }
-        if (!claims.principalTags().isEmpty()
-                && !webIdentityTrustEvaluator.allowsTagging(role.get().getAssumeRolePolicyDocument(),
-                        oidcProviderArn, issuerKeyPrefix, conditionClaims, sessionName, roleTags)) {
+        if (!claims.principalTags().isEmpty() && taggingKey != null
+                && !webIdentityTrustEvaluator.allowsCompanion(taggingKey.action(),
+                        role.get().getAssumeRolePolicyDocument(), oidcProviderArn, issuerKeyPrefix, conditionClaims,
+                        sessionName, roleTags)) {
             LOG.debugv("Trust policy on role {0} does not permit tagging the session of subject {1}",
                     roleArn, claims.subject());
-            return WebIdentityOutcome.deny(
-                    accessDenied(AssumeRolePolicyEvaluator.TAG_SESSION_ACTION, roleArn));
+            return WebIdentityOutcome.deny(accessDenied(taggingKey.action(), roleArn));
         }
 
         // verify() already required the audience list to hold one of the accepted audiences.
@@ -1211,7 +1229,15 @@ public class StsQueryHandler {
         String sourceIdentity = sourceIdentityKey == null ? null : federatedSourceIdentityValue(
                 verified.attributes().getOrDefault(sourceIdentityKey.attribute(), List.of()),
                 "SAML attribute " + sourceIdentityKey.attribute());
-        Map<String, List<String>> roleTags = withSourceIdentity(roleTagKeys(role), sourceIdentityKey, sourceIdentity);
+        // The tags the assertion passes are request tags of the trust policy too, aws:RequestTag/<key> and
+        // aws:TagKeys, as the Service Authorization Reference gives the action and the IAM user guide's SAML ABAC
+        // tutorial's trust policy reads them, and passing them needs the action the generated table gives the
+        // assertion's tags: "trust policies for all roles connected to the identity provider (IdP) passing tags must
+        // have the sts:TagSession permission".
+        IamAuthorizedActions.Companion taggingKey = IamAuthorizedActions.sessionTags("sts:AssumeRoleWithSAML")
+                .orElse(null);
+        Map<String, List<String>> roleTags = withRequestTags(withSourceIdentity(roleTagKeys(role), sourceIdentityKey,
+                sourceIdentity), verified.principalTags());
         if (sourceIdentity != null && !samlTrustEvaluator.allowsCompanion(sourceIdentityKey.action(),
                 role.getAssumeRolePolicyDocument(), principalArn, assertionClaims, verified.roleSessionName(),
                 roleTags)) {
@@ -1222,11 +1248,11 @@ public class StsQueryHandler {
                 verified.roleSessionName(), roleTags)) {
             throw new AwsException("AccessDenied", "Not authorized to perform sts:AssumeRoleWithSAML on resource: " + roleArn, 403);
         }
-        if (!verified.principalTags().isEmpty()
-                && !samlTrustEvaluator.allowsTagging(role.getAssumeRolePolicyDocument(), principalArn,
-                        assertionClaims, verified.roleSessionName(), roleTags)) {
-            throw new AwsException("AccessDenied", "Not authorized to perform "
-                    + AssumeRolePolicyEvaluator.TAG_SESSION_ACTION + " on resource: " + roleArn, 403);
+        if (!verified.principalTags().isEmpty() && taggingKey != null
+                && !samlTrustEvaluator.allowsCompanion(taggingKey.action(), role.getAssumeRolePolicyDocument(),
+                        principalArn, assertionClaims, verified.roleSessionName(), roleTags)) {
+            throw new AwsException("AccessDenied", "Not authorized to perform " + taggingKey.action()
+                    + " on resource: " + roleArn, 403);
         }
 
         Response roleDurationError = validateMaxSessionDuration(durationSeconds, role);

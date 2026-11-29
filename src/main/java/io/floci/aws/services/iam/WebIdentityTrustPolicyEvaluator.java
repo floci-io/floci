@@ -32,8 +32,6 @@ public class WebIdentityTrustPolicyEvaluator {
 
     private static final Logger LOG = Logger.getLogger(WebIdentityTrustPolicyEvaluator.class);
     private static final String WEB_IDENTITY_ACTION = "sts:assumerolewithwebidentity";
-    /** What a trust policy also has to allow for the token's session tags to be taken. */
-    private static final String TAG_SESSION_ACTION = AssumeRolePolicyEvaluator.TAG_SESSION_ACTION;
     private static final String ROLE_SESSION_NAME_KEY = "sts:RoleSessionName";
 
     private final ObjectMapper objectMapper;
@@ -65,10 +63,10 @@ public class WebIdentityTrustPolicyEvaluator {
     }
 
     /**
-     * Whether the trust policy lets this token's holder perform {@code action} beside the assume, an action the
-     * generated {@code iam-authorized-actions.json} gives it for a value the token sets
-     * ({@code sts:SetSourceIdentity}), read on the same document with the same principal and the same conditions as
-     * the assume itself.
+     * Whether the trust policy lets this token's holder perform {@code action} beside the assume, an action
+     * the generated {@code iam-authorized-actions.json} gives it for a value the token sets
+     * ({@code sts:SetSourceIdentity}, {@code sts:TagSession}), read on the same document with the same principal
+     * and the same conditions as the assume itself.
      */
     public boolean allowsCompanion(String action, String trustPolicyDocument, String oidcProviderArn,
                                    String issuerKeyPrefix, Map<String, List<String>> claims, String roleSessionName,
@@ -77,16 +75,6 @@ public class WebIdentityTrustPolicyEvaluator {
                 roleTags);
     }
 
-    /**
-     * Whether the trust policy lets this token's holder tag the session it is assuming, read on the
-     * same document with the same principal and the same conditions as the assume itself.
-     */
-    public boolean allowsTagging(String trustPolicyDocument, String oidcProviderArn, String issuerKeyPrefix,
-                                 Map<String, List<String>> claims, String roleSessionName,
-                                 Map<String, List<String>> roleTags) {
-        return allows(TAG_SESSION_ACTION, trustPolicyDocument, oidcProviderArn, issuerKeyPrefix, claims,
-                roleSessionName, roleTags);
-    }
 
     private boolean allows(String action, String trustPolicyDocument, String oidcProviderArn,
                            String issuerKeyPrefix, Map<String, List<String>> claims,
