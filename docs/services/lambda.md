@@ -62,6 +62,8 @@ Floci Lambda runs your function code locally inside real Docker containers - clo
 | `PutFunctionConcurrency` | Set reserved concurrent executions |
 | `GetFunctionConcurrency` | Get reserved concurrent executions |
 | `DeleteFunctionConcurrency` | Clear reserved concurrent executions |
+| `PutFunctionRecursionConfig` | Set the function's `RecursiveLoop` setting (`Allow` lifts the destination chain bound) |
+| `GetFunctionRecursionConfig` | Get the function's `RecursiveLoop` setting, `Terminate` by default |
 | `PutProvisionedConcurrencyConfig` | Initialize Docker environments for a published version or simple alias |
 | `GetProvisionedConcurrencyConfig` | Read the allocation's actual initialization status and capacity |
 | `ListProvisionedConcurrencyConfigs` | List configured versions and aliases with their current capacity |
@@ -192,6 +194,16 @@ Use `GetFunctionConcurrency` to read the function-wide reservation separately.
 Deleting the reservation with `DeleteFunctionConcurrency` removes the `Concurrency` member from
 subsequent unqualified `GetFunction` responses.
 
+### Recursion Config
+
+`PutFunctionRecursionConfig` stores `RecursiveLoop` (`Allow` or `Terminate`) on the function and
+`GetFunctionRecursionConfig` reads it back, `Terminate` until one is put. The setting is
+function-wide: it is read from `$LATEST` whichever version or alias is invoked.
+
+Under `Terminate`, a chain of Lambda destinations stops at 16 hops (see Asynchronous Invocation
+Destinations below). Under `Allow`, the function is not stopped at that bound, as on AWS, so a
+function that continues itself through a destination runs on until it stops invoking itself.
+
 ### Asynchronous Invocation Retries and Dead-Letter Queues
 
 An asynchronous invocation (`InvocationType: Event`) answers `202` immediately and runs on the background
@@ -268,7 +280,8 @@ Two limits are worth knowing:
 - **A chain of Lambda destinations stops at 16 hops, but only a chain of Lambda destinations.** A
   function whose `OnSuccess` names another function would otherwise invoke forever; AWS halts such
   a chain at about the same depth through recursive loop detection, and here the record at the
-  sixteenth hop is dropped with a warning. The bound is keyed on the destination being a Lambda
+  sixteenth hop is dropped with a warning. A function whose `RecursiveLoop` is `Allow` (see
+  Recursion Config above) is not stopped there. The bound is keyed on the destination being a Lambda
   ARN, so a cycle that leaves and re-enters Lambda by another route is **not** bounded: a topic
   that fans back to the function, or a bus rule targeting it, each start a fresh chain at zero.
   Avoid configuring one until this is closed.
