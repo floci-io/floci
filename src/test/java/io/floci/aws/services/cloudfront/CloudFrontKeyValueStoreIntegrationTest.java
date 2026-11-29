@@ -120,7 +120,8 @@ class CloudFrontKeyValueStoreIntegrationTest {
         Store store = createStore(uniqueName(), "original");
         try {
             given().contentType(XML).header("If-Match", store.etag()).body(body)
-                    .put(CLOUDFRONT + "key-value-store/" + store.name()).then().statusCode(400);
+                    .put(CLOUDFRONT + "key-value-store/" + store.name()).then().statusCode(400)
+                    .body(hasXPath("//*[local-name()='Code']", equalTo("InvalidArgument")));
             given().get(CLOUDFRONT + "key-value-store/" + store.name()).then()
                     .statusCode(200).header("ETag", equalTo(store.etag()))
                     .body(hasXPath("//*[local-name()='Comment']", equalTo("original")));
