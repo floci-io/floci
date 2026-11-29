@@ -22,6 +22,11 @@ China and GovCloud user guides for what neither transcribes, are the sources her
   that form is vendored as `samlRegionalAcsUrl`, with `{region}` and `{id}` placeholders, from
     https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_enable-console-saml.html -> aws/id_roles_providers_enable-console-saml.md
     https://docs.aws.eu/IAM/latest/UserGuide/id_roles_providers_enable-console-saml.html -> eusc/id_roles_providers_enable-console-saml.md
+  The same guides' SAML assertions pages give the regional sign-in URL without the provider id,
+  `https://region-code.signin.<domain>/saml` (`SAML_REGIONAL_SIGN_IN_SENTENCES`), vendored as
+  `samlRegionalSignInUrl` with a `{region}` placeholder, from
+    https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_create_saml_assertions.html -> aws/id_roles_providers_create_saml_assertions.md
+    https://docs.aws.eu/IAM/latest/UserGuide/id_roles_providers_create_saml_assertions.html -> eusc/id_roles_providers_create_saml_assertions.md
 - VPC endpoint service-name prefixes: the CDK's `aws-ec2/lib/vpc-endpoint.ts` exception table
   (China and the ISO/EUSC partitions reverse their DNS suffix, but only for the listed services)
   plus the `.cn` suffix exceptions; the per-partition `<reversed suffix>.vpce` prefix from
@@ -125,6 +130,15 @@ SAML_REGIONAL_ACS_SENTENCES = {
     "aws": ("aws/id_roles_providers_enable-console-saml.md", SAML_REGIONAL_ACS),
     "aws-eusc": ("eusc/id_roles_providers_enable-console-saml.md", SAML_REGIONAL_ACS),
 }
+# partition -> (SAML assertions page, the sign-in URL example without the provider id). The commercial
+# page calls the region code optional, the EUSC one required; the example after that sentence is the URL.
+SAML_REGIONAL_SIGN_IN = re.compile(
+    r"sign-in URL format with the (?:optional|required) region-code\s*\.\s*"
+    r"https://\s*region-code\s*\.signin\.([a-z0-9.-]+?)/saml\s")
+SAML_REGIONAL_SIGN_IN_SENTENCES = {
+    "aws": ("aws/id_roles_providers_create_saml_assertions.md", SAML_REGIONAL_SIGN_IN),
+    "aws-eusc": ("eusc/id_roles_providers_create_saml_assertions.md", SAML_REGIONAL_SIGN_IN),
+}
 # The commercial suffix is the one in the example distribution name of these two model members.
 BOTOCORE_CLOUDFRONT_DOMAIN_SHAPES = ("Distribution", "DistributionSummary")
 BOTOCORE_CLOUDFRONT_EXAMPLE_RE = re.compile(r"<code>d[0-9a-z]+\.(cloudfront\.[a-z]+)</code>")
@@ -154,6 +168,7 @@ RDS_ZONE_SENTENCES = {
 }
 GUIDE_PAGES = sorted({page for page, _ in CONSOLE_HOST_SENTENCES.values()}
                      | {page for page, _ in SAML_REGIONAL_ACS_SENTENCES.values()}
+                     | {page for page, _ in SAML_REGIONAL_SIGN_IN_SENTENCES.values()}
                      | {page for page, _ in CLOUDFRONT_SUFFIX_SENTENCES.values()}
                      | {APIGATEWAY_REGIONAL_ZONE_PAGE}
                      | {page for page, _ in RDS_ZONE_SENTENCES.values()})
@@ -271,6 +286,12 @@ def parse_saml_regional_acs_urls(guides: Path) -> dict[str, str]:
             for partition, domain in parse_guide_sentences(guides, SAML_REGIONAL_ACS_SENTENCES).items()}
 
 
+def parse_saml_regional_sign_in_urls(guides: Path) -> dict[str, str]:
+    """partition -> `https://{region}.signin.<domain>/saml`, from the SAML assertions page."""
+    return {partition: "https://{region}.signin." + domain + "/saml"
+            for partition, domain in parse_guide_sentences(guides, SAML_REGIONAL_SIGN_IN_SENTENCES).items()}
+
+
 def parse_botocore_cloudfront_suffix(text: str) -> str:
     """The suffix of the example distribution name in the model's `DomainName` documentation."""
     shapes = json.loads(text)["shapes"]
@@ -369,6 +390,7 @@ def build(terraform: Path, cdk: Path, guides: Path, botocore_data: Path, partiti
         raise ValueError("the Classic and ALB hosted-zone maps differ; the generator assumed they are one table")
     console_hosts = parse_console_hosts(guides)
     saml_regional_acs = parse_saml_regional_acs_urls(guides)
+    saml_regional_sign_in = parse_saml_regional_sign_in_urls(guides)
     cloudfront_suffixes = parse_cloudfront_suffixes(botocore_data, guides)
     apigateway_zones = parse_apigateway_endpoint_zones(
         (guides.parent / APIGATEWAY_ENDPOINTS_PAGE).read_text(encoding="utf-8"))
@@ -416,6 +438,8 @@ def build(terraform: Path, cdk: Path, guides: Path, botocore_data: Path, partiti
             entry["samlSignOnUrl"] = saml[partition_id]
         if partition_id in saml_regional_acs:
             entry["samlRegionalAcsUrl"] = saml_regional_acs[partition_id]
+        if partition_id in saml_regional_sign_in:
+            entry["samlRegionalSignInUrl"] = saml_regional_sign_in[partition_id]
         if partition_id in console_hosts:
             entry["consoleHost"] = console_hosts[partition_id]
         if partition_id in cloudfront_suffixes:
@@ -453,6 +477,7 @@ def strip_source(text: str) -> str:
 HOSTED_ZONE_ID_RE = re.compile(r"Z[0-9A-Z]{9,31}")
 SAML_URL_RE = re.compile(r"https://[a-z0-9.-]+/saml")
 SAML_REGIONAL_ACS_RE = re.compile(r"https://\{region\}\.signin(\.[a-z0-9-]+)+/saml/acs/\{id\}")
+SAML_REGIONAL_SIGN_IN_RE = re.compile(r"https://\{region\}\.signin(\.[a-z0-9-]+)+/saml")
 VPCE_PREFIX_RE = re.compile(r"[a-z0-9-]+(\.[a-z0-9-]+)*\.vpce")
 REVERSED_DNS_RE = re.compile(r"[a-z0-9-]+(\.[a-z0-9-]+)+")
 CONSOLE_HOST_RE = re.compile(r"([a-z0-9-]+\.)?console(\.[a-z0-9-]+){2,}")
@@ -496,6 +521,8 @@ def self_check(path: Path, partitions_path: Path = PARTITIONS) -> list[str]:
             problems.append(f"{path}: {partition['id']}.consoleHost is missing")
         if partition["id"] in SAML_REGIONAL_ACS_SENTENCES and "samlRegionalAcsUrl" not in entry:
             problems.append(f"{path}: {partition['id']}.samlRegionalAcsUrl is missing")
+        if partition["id"] in SAML_REGIONAL_SIGN_IN_SENTENCES and "samlRegionalSignInUrl" not in entry:
+            problems.append(f"{path}: {partition['id']}.samlRegionalSignInUrl is missing")
         if partition["id"] in {"aws"} | CLOUDFRONT_SUFFIX_SENTENCES.keys() and "cloudfrontDomainSuffix" not in entry:
             problems.append(f"{path}: {partition['id']}.cloudfrontDomainSuffix is missing")
     for region in sorted(apigateway_zone_regions({"partitions": partitions_doc})):
@@ -509,7 +536,7 @@ def self_check(path: Path, partitions_path: Path = PARTITIONS) -> list[str]:
     for partition, entry in document["partitions"].items():
         for key, value in entry.items():
             pattern = {"cloudfrontHostedZoneId": HOSTED_ZONE_ID_RE, "samlSignOnUrl": SAML_URL_RE,
-                       "samlRegionalAcsUrl": SAML_REGIONAL_ACS_RE,
+                       "samlRegionalAcsUrl": SAML_REGIONAL_ACS_RE, "samlRegionalSignInUrl": SAML_REGIONAL_SIGN_IN_RE,
                        "vpcEndpointServiceNamePrefix": VPCE_PREFIX_RE, "consoleHost": CONSOLE_HOST_RE,
                        "cloudfrontDomainSuffix": CLOUDFRONT_SUFFIX_RE}.get(key)
             if pattern is None:

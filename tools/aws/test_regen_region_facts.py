@@ -145,6 +145,22 @@ GUIDE_COMMERCIAL_SAML = """
 }
 }
 """
+# the commercial and EUSC IAM guides' SAML assertions pages: the sign-in URL without the provider id
+GUIDE_COMMERCIAL_SAML_ASSERTIONS = """
+assigns to your SAML provider, which you can find on the Identity provider detail page. The
+following example shows the sign-in URL format with the optional region-code .
+
+https:// region-code .signin.aws.amazon.com/saml
+
+https:// region-code .signin.aws.amazon.com/saml/acs/ IdP-ID
+"""
+GUIDE_EUSC_SAML_ASSERTIONS = """
+following example shows the sign-in URL format with the required region-code .
+
+https:// region-code .signin.amazonaws-eusc.eu/saml
+
+https:// region-code .signin.amazonaws-eusc.eu/saml/acs/ IdP-ID
+"""
 GUIDE_CHINA_CLOUDFRONT = """
 You can\u2019t use the default CloudFront domain, *.cloudfront.cn, to serve content. You must add an alternate domain name.
 """
@@ -220,6 +236,8 @@ def write_sources(tmp_path: Path) -> tuple[Path, Path, Path, Path]:
         (guides, r.RDS_ZONE_SENTENCES["us-east-1"][0], RDS_CLI_EXAMPLE),
         (guides, r.SAML_REGIONAL_ACS_SENTENCES["aws-eusc"][0], GUIDE_EUSC_SAML),
         (guides, r.SAML_REGIONAL_ACS_SENTENCES["aws"][0], GUIDE_COMMERCIAL_SAML),
+        (guides, r.SAML_REGIONAL_SIGN_IN_SENTENCES["aws"][0], GUIDE_COMMERCIAL_SAML_ASSERTIONS),
+        (guides, r.SAML_REGIONAL_SIGN_IN_SENTENCES["aws-eusc"][0], GUIDE_EUSC_SAML_ASSERTIONS),
         (botocore, r.BOTOCORE_CLOUDFRONT, BOTOCORE_CLOUDFRONT),
         (tmp_path, r.APIGATEWAY_ENDPOINTS_PAGE, GENERAL_REFERENCE_APIGATEWAY),
     ] + [(guides, r.CONSOLE_HOST_SENTENCES[partition][0], body) for partition, body in GUIDES.items()]:
@@ -282,6 +300,17 @@ def test_the_regional_saml_endpoints_are_the_acs_form_with_placeholders(tmp_path
     page, sentence = r.SAML_REGIONAL_ACS_SENTENCES["aws-eusc"]
     with pytest.raises(ValueError):
         r.parse_guide_sentence('"saml:aud": "https://signin.aws.amazon.com/saml"', sentence, page)
+
+
+def test_the_regional_saml_sign_in_urls_are_the_form_without_the_provider_id(tmp_path):
+    _, _, guides, _ = write_sources(tmp_path)
+    assert r.parse_saml_regional_sign_in_urls(guides) == {
+        "aws": "https://{region}.signin.aws.amazon.com/saml",
+        "aws-eusc": "https://{region}.signin.amazonaws-eusc.eu/saml"}
+    page, sentence = r.SAML_REGIONAL_SIGN_IN_SENTENCES["aws"]
+    with pytest.raises(ValueError):
+        r.parse_guide_sentence("the sign-in URL format with the optional region-code .\n\n"
+                               "https:// region-code .signin.aws.amazon.com/saml/acs/ IdP-ID", sentence, page)
 
 
 def test_the_china_cloudfront_suffix_parses_from_the_markdown_escaped_form():
@@ -407,6 +436,7 @@ def test_build_merges_sources_with_terraform_winning_the_s3_conflicts(tmp_path):
     assert partitions["aws"]["cloudfrontDomainSuffix"] == "cloudfront.net"
     assert partitions["aws"]["samlSignOnUrl"] == "https://signin.aws.amazon.com/saml"
     assert partitions["aws"]["samlRegionalAcsUrl"] == "https://{region}.signin.aws.amazon.com/saml/acs/{id}"
+    assert partitions["aws"]["samlRegionalSignInUrl"] == "https://{region}.signin.aws.amazon.com/saml"
     assert partitions["aws-us-gov"] == {"vpcEndpointServiceNamePrefix": "com.amazonaws.vpce",
                                         "consoleHost": "console.amazonaws-us-gov.com"}
     assert regions["us-gov-west-1"] == {"apiGatewayRegionalHostedZoneId": "Z1K6XKP9SAGWDV"}
@@ -417,6 +447,7 @@ def test_build_merges_sources_with_terraform_winning_the_s3_conflicts(tmp_path):
     assert partitions["aws-iso-f"] == {"vpcEndpointServiceNamePrefix": "gov.ic.hci.csp.vpce"}
     assert partitions["aws-eusc"] == {"vpcEndpointServiceNamePrefix": "eu.amazonaws.vpce",
                                       "samlRegionalAcsUrl": "https://{region}.signin.amazonaws-eusc.eu/saml/acs/{id}",
+                                      "samlRegionalSignInUrl": "https://{region}.signin.amazonaws-eusc.eu/saml",
                                       "consoleHost": "eusc-de-east-1.console.amazonaws-eusc.eu"}
 
 

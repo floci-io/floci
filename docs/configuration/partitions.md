@@ -131,9 +131,11 @@ a colon in that setting. Existing stored namespaces are not migrated or deleted 
   assertion may also be addressed to a Region's sign-in endpoint, as the
   [commercial](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_enable-console-saml.html)
   and [EUSC](https://docs.aws.eu/IAM/latest/UserGuide/id_roles_providers_enable-console-saml.html)
-  IAM guides give it, `https://us-east-1.signin.aws.amazon.com/saml/acs/<provider id>` beside the
-  sign-on URL in `aws` and `https://eusc-de-east-1.signin.amazonaws-eusc.eu/saml/acs/<provider id>`,
-  the only form, in `aws-eusc`. Floci assigns a SAML provider no id, so any id of the
+  IAM guides give it, with or without the provider id: `https://us-east-1.signin.aws.amazon.com/saml`
+  and `https://us-east-1.signin.aws.amazon.com/saml/acs/<provider id>` beside the sign-on URL in
+  `aws`, and `https://eusc-de-east-1.signin.amazonaws-eusc.eu/saml` and
+  `https://eusc-de-east-1.signin.amazonaws-eusc.eu/saml/acs/<provider id>`, the only forms, in
+  `aws-eusc`. Floci assigns a SAML provider no id, so any id of the
   `SAMLProviderUUID` shape is accepted. A trust policy's `saml:aud` is tested against the endpoint
   the assertion was accepted for. The console link in a CodePipeline
   approval notification uses the console host of the pipeline's partition (`console.amazonaws.cn`

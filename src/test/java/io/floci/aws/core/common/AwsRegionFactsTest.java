@@ -65,6 +65,11 @@ class AwsRegionFactsTest {
         assertEquals(Optional.of("https://{region}.signin.aws.amazon.com/saml/acs/{id}"),
                 AwsRegionFacts.samlRegionalAcsUrl("aws"));
         assertTrue(AwsRegionFacts.samlRegionalAcsUrl("aws-cn").isEmpty());
+        assertEquals(Optional.of("https://{region}.signin.aws.amazon.com/saml"),
+                AwsRegionFacts.samlRegionalSignInUrl("aws"));
+        assertEquals(Optional.of("https://{region}.signin.amazonaws-eusc.eu/saml"),
+                AwsRegionFacts.samlRegionalSignInUrl("aws-eusc"));
+        assertTrue(AwsRegionFacts.samlRegionalSignInUrl("aws-cn").isEmpty());
         assertTrue(AwsRegionFacts.samlRegionalAcsUrl("aws-iso-e").isEmpty());
         assertTrue(AwsRegionFacts.samlRegionalAcsUrl(null).isEmpty());
     }

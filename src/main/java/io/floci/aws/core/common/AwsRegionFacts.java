@@ -82,13 +82,22 @@ public final class AwsRegionFacts {
     }
 
     /**
-     * The regional sign-in endpoint a SAML assertion is addressed to where the partition publishes
-     * no single sign-on URL, with {@code {region}} and {@code {id}} (the SAML provider's id)
-     * placeholders: {@code https://{region}.signin.amazonaws-eusc.eu/saml/acs/{id}} for
-     * {@code aws-eusc}, as its IAM guide gives it, and absent everywhere else.
+     * The regional sign-in endpoint with the SAML provider's id a SAML assertion may be addressed to,
+     * with {@code {region}} and {@code {id}} placeholders, as the IAM guide of {@code aws} and
+     * {@code aws-eusc} gives it ({@code https://{region}.signin.amazonaws-eusc.eu/saml/acs/{id}});
+     * absent everywhere else.
      */
     public static Optional<String> samlRegionalAcsUrl(String partition) {
         return partitionText(partition, "samlRegionalAcsUrl");
+    }
+
+    /**
+     * The regional sign-in endpoint without the provider's id, with a {@code {region}} placeholder, as the
+     * SAML assertions page of the {@code aws} and {@code aws-eusc} IAM guides gives it
+     * ({@code https://{region}.signin.amazonaws-eusc.eu/saml}); absent everywhere else.
+     */
+    public static Optional<String> samlRegionalSignInUrl(String partition) {
+        return partitionText(partition, "samlRegionalSignInUrl");
     }
 
     /**

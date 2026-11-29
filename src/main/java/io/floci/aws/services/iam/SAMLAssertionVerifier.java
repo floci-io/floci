@@ -33,6 +33,7 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /** Verifies the specific SAML assertion contract consumed by STS. */
 final class SAMLAssertionVerifier {
@@ -369,12 +370,12 @@ final class SAMLAssertionVerifier {
 
     /**
      * Whether {@code recipient} is a sign-in endpoint a bearer assertion may name, in the provider's
-     * partition: the console sign-on URL where the partition has one, and the regional form where its
-     * IAM guide gives one. The commercial and EUSC guides address the assertion to a Region's sign-in
-     * endpoint with the provider's id in the path, as in
-     * {@code https://region-code.signin.amazonaws-eusc.eu/saml/acs/SAMLSP4SHN3UIS2D558H46}, the only form
-     * EUSC has, so any published Region of the partition and an id of the {@code SAMLProviderUUID} shape
-     * IAM's model gives ({@code [A-Z0-9]{22,64}}) is accepted there. Floci assigns a provider no such id,
+     * partition: the console sign-on URL where the partition has one, and the regional forms where its
+     * IAM guide gives them. The commercial and EUSC guides address the assertion to a Region's sign-in
+     * endpoint, {@code https://region-code.signin.amazonaws-eusc.eu/saml}, or with the provider's id in
+     * the path, {@code https://region-code.signin.amazonaws-eusc.eu/saml/acs/SAMLSP4SHN3UIS2D558H46}; EUSC
+     * has only these. Any published Region of the partition and an id of the {@code SAMLProviderUUID}
+     * shape IAM's model gives ({@code [A-Z0-9]{22,64}}) is accepted there. Floci assigns a provider no such id,
      * so the id is not compared. Where neither is published ({@code aws-iso-e}, {@code aws-iso-f}) the
      * commercial URL is kept, as every partition used before the per-partition table, rather than
      * refusing every assertion.
@@ -386,13 +387,13 @@ final class SAMLAssertionVerifier {
         }
         String partition = AwsArnUtils.parse(provider.getArn()).partition();
         Optional<String> signOnUrl = AwsRegionFacts.samlSignOnUrl(partition);
-        Optional<String> regional = AwsRegionFacts.samlRegionalAcsUrl(partition);
+        List<String> regional = Stream.of(AwsRegionFacts.samlRegionalAcsUrl(partition),
+                AwsRegionFacts.samlRegionalSignInUrl(partition)).flatMap(Optional::stream).toList();
         if (signOnUrl.isEmpty() && regional.isEmpty()) {
             return AwsRegionFacts.samlSignOnUrl("aws").orElseThrow().equals(recipient);
         }
         return signOnUrl.map(recipient::equals).orElse(false)
-                || regional.map(template -> regionalRecipient(template, partition).matcher(recipient).matches())
-                        .orElse(false);
+                || regional.stream().anyMatch(template -> regionalRecipient(template, partition).matcher(recipient).matches());
     }
 
     /** {@code template}'s {@code {region}} as any published Region of {@code partition} and {@code {id}} as a provider id. */

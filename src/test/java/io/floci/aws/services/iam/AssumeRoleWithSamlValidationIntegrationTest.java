@@ -194,6 +194,21 @@ class AssumeRoleWithSamlValidationIntegrationTest {
         assume(role, assertionAddressedTo(role, PROVIDER, recipient), PROVIDER).statusCode(200);
     }
 
+    /**
+     * The EUSC guide's SAML assertions page gives the regional sign-in URL without the provider id too,
+     * {@code https://region-code.signin.amazonaws-eusc.eu/saml}, with the region code required.
+     */
+    @Test
+    void anEuscAssertionAddressedToTheRegionalSignInUrlWithoutAnIdIsAccepted() {
+        String recipient = "https://" + EUSC_REGION + ".signin.amazonaws-eusc.eu/saml";
+        EuscFixture eusc = new EuscFixture("{\"StringEquals\":{\"saml:aud\":\"" + recipient + "\"}}");
+        try {
+            eusc.assume(assertionAddressedTo(eusc.role, eusc.provider, recipient)).statusCode(200);
+        } finally {
+            eusc.delete();
+        }
+    }
+
     /** The EUSC guide's own trust policy: {@code saml:aud} is the regional endpoint the assertion names. */
     @Test
     void anEuscTrustPolicyTestingTheRegionalSamlAudAllowsTheAssertionAddressedToIt() {
@@ -211,7 +226,7 @@ class AssumeRoleWithSamlValidationIntegrationTest {
         EuscFixture eusc = new EuscFixture();
         try {
             for (String recipient : List.of(COMMERCIAL_RECIPIENT,
-                    "https://" + EUSC_REGION + ".signin.amazonaws-eusc.eu/saml",
+                    "https://signin.amazonaws-eusc.eu/saml",
                     "https://us-east-1.signin.amazonaws-eusc.eu/saml/acs/SAMLSP4SHN3UIS2D558H46",
                     "https://" + EUSC_REGION + ".signin.example.test/saml/acs/SAMLSP4SHN3UIS2D558H46")) {
                 eusc.assume(assertionAddressedTo(eusc.role, eusc.provider, recipient))

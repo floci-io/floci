@@ -20,7 +20,9 @@ class SAMLAssertionVerifierRecipientTest {
             "aws,        https://us-east-1.signin.aws.amazon.com/saml/acs/SAMLSP4SHN3UIS2D558H46,           true",
             "aws,        https://eu-central-1.signin.aws.amazon.com/saml/acs/SAMLSP4SHN3UIS2D558H46,        true",
             "aws,        https://eusc-de-east-1.signin.aws.amazon.com/saml/acs/SAMLSP4SHN3UIS2D558H46,      false",
-            "aws,        https://us-east-1.signin.aws.amazon.com/saml,                                      false",
+            "aws,        https://us-east-1.signin.aws.amazon.com/saml,                                      true",
+            "aws,        https://eusc-de-east-1.signin.aws.amazon.com/saml,                                 false",
+            "aws-cn,     https://cn-north-1.signin.amazonaws.cn/saml,                                       false",
             "aws-cn,     https://cn-north-1.signin.amazonaws.cn/saml/acs/SAMLSP4SHN3UIS2D558H46,            false",
             "aws-cn,     https://signin.amazonaws.cn/saml,                                                   true",
             "aws-cn,     https://signin.aws.amazon.com/saml,                                                 false",
@@ -30,7 +32,9 @@ class SAMLAssertionVerifierRecipientTest {
             "aws-eusc,   https://eusc-de-east-1.signin.amazonaws-eusc.eu/saml/acs/SAMLSP4SHN3UIS2D558H46,   true",
             "aws-eusc,   https://eusc-de-east-1.signin.amazonaws-eusc.eu/saml/acs/SAMLSP4SHN3UIS2D558H46/x, false",
             "aws-eusc,   https://eusc-de-east-1.signin.amazonaws-eusc.eu/saml/acs/short,                    false",
-            "aws-eusc,   https://eusc-de-east-1.signin.amazonaws-eusc.eu/saml,                              false",
+            "aws-eusc,   https://eusc-de-east-1.signin.amazonaws-eusc.eu/saml,                              true",
+            "aws-eusc,   https://us-east-1.signin.amazonaws-eusc.eu/saml,                                   false",
+            "aws-eusc,   https://signin.amazonaws-eusc.eu/saml,                                              false",
             "aws-eusc,   https://us-east-1.signin.amazonaws-eusc.eu/saml/acs/SAMLSP4SHN3UIS2D558H46,        false",
             "aws-eusc,   https://signin.aws.amazon.com/saml,                                                 false"
     })
