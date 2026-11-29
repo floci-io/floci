@@ -11,7 +11,6 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-import java.util.concurrent.locks.LockSupport;
 
 /**
  * {@link DeadlineWaits} on a {@link TestTime} timeline: a waiter blocks with no real timeout and is
@@ -27,7 +26,6 @@ import java.util.concurrent.locks.LockSupport;
 public final class TimelineDeadlineWaits implements DeadlineWaits {
 
     private static final Duration SETTLE_TIMEOUT = Duration.ofSeconds(10);
-    private static final int SETTLED_SAMPLES = 2;
 
     private final TestTime time;
     private final Duration settleTimeout;
@@ -167,17 +165,8 @@ public final class TimelineDeadlineWaits implements DeadlineWaits {
                     }
                 }
             }
-            int parkedSamples = 0;
-            while (waiter.isAlive() && !waiters.contains(waiter)) {
-                // Not while it queues for the timeline's lock to put its next expiry there.
-                parkedSamples = time.blockedOffTheTimeline(waiter) ? parkedSamples + 1 : 0;
-                if (parkedSamples >= SETTLED_SAMPLES) {
-                    return;
-                }
-                if (System.nanoTime() - deadline > 0) {
-                    throw stillRunning();
-                }
-                LockSupport.parkNanos(TimeUnit.MICROSECONDS.toNanos(parkedSamples == 0 ? 50 : 500));
+            if (!time.settle(waiter, () -> waiters.contains(waiter), deadline)) {
+                throw stillRunning();
             }
         }
 

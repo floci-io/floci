@@ -561,15 +561,41 @@ public final class TestTime {
      * Whether {@code thread} has stopped running somewhere other than on its way onto this timeline.
      * Queued for the timeline's own lock, a thread is entering its next sleep, wait or schedule: it
      * looks parked but has not come to rest. Read with the lock held, it cannot leave that queue
-     * between the two checks. For the fixtures of this package that settle a thread they woke.
+     * between the two checks.
      */
-    boolean blockedOffTheTimeline(Thread thread) {
+    private boolean blockedOffTheTimeline(Thread thread) {
         lock.lock();
         try {
             return ThreadStates.PARKED_OR_DONE.contains(thread.getState()) && !lock.hasQueuedThread(thread);
         } finally {
             lock.unlock();
         }
+    }
+
+    /** Waits for a woken thread to rest, retaining one bound across the caller's wake and settle phases. */
+    boolean settle(Thread thread, BooleanSupplier atRest, long deadline) {
+        int parkedSamples = 0;
+        while (thread.isAlive()) {
+            boolean blockedElsewhere;
+            lock.lock();
+            try {
+                if (atRest.getAsBoolean()) {
+                    return true;
+                }
+                blockedElsewhere = blockedOffTheTimeline(thread);
+            } finally {
+                lock.unlock();
+            }
+            parkedSamples = blockedElsewhere ? parkedSamples + 1 : 0;
+            if (parkedSamples >= SETTLED_SAMPLES) {
+                return true;
+            }
+            if (System.nanoTime() - deadline > 0) {
+                return false;
+            }
+            LockSupport.parkNanos(TimeUnit.MICROSECONDS.toNanos(parkedSamples == 0 ? 50 : 500));
+        }
+        return true;
     }
 
     /**
@@ -649,26 +675,8 @@ public final class TestTime {
             } finally {
                 lock.unlock();
             }
-            int parkedSamples = 0;
-            while (thread.isAlive()) {
-                boolean blockedElsewhere;
-                lock.lock();
-                try {
-                    if (isParked(thread)) {
-                        return;
-                    }
-                    blockedElsewhere = blockedOffTheTimeline(thread);
-                } finally {
-                    lock.unlock();
-                }
-                parkedSamples = blockedElsewhere ? parkedSamples + 1 : 0;
-                if (parkedSamples >= SETTLED_SAMPLES) {
-                    return;
-                }
-                if (System.nanoTime() - deadline > 0) {
-                    throw stillRunning();
-                }
-                LockSupport.parkNanos(TimeUnit.MICROSECONDS.toNanos(parkedSamples == 0 ? 50 : 500));
+            if (!settle(thread, () -> isParked(thread), deadline)) {
+                throw stillRunning();
             }
         }
 
