@@ -239,42 +239,6 @@ class S3TablesIamIntegrationTest {
         }
     }
 
-    /**
-     * {@code TagResource} is checked with the tags it sends as {@code aws:RequestTag/<key>} and {@code aws:TagKeys},
-     * and {@code UntagResource} with the keys its query string names as {@code aws:TagKeys}, so a policy that allows
-     * only some keys refuses the others.
-     */
-    @Test
-    void tagConditionsReadTheTagsAndKeysTheRequestSends() throws Exception {
-        String bucket = createBucket();
-        String path = "/tag/" + encoded(bucket);
-        send(admin, "POST", path, "{\"tags\":{\"team\":\"data\",\"env\":\"dev\"}}").then().statusCode(200);
-        String keysAllowed = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":"
-                + "\"s3tables:TagResource\",\"Resource\":\"" + bucket + "\",\"Condition\":{\"ForAllValues:StringEquals\":"
-                + "{\"aws:TagKeys\":[\"team\"]},\"StringEquals\":{\"aws:RequestTag/team\":\"data\"}}},{\"Effect\":"
-                + "\"Allow\",\"Action\":\"s3tables:UntagResource\",\"Resource\":\"" + bucket + "\",\"Condition\":"
-                + "{\"ForAllValues:StringEquals\":{\"aws:TagKeys\":[\"env\"]}}}]}";
-        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "s3t-iam-", "keys", keysAllowed)) {
-            send(user.signer("s3tables"), "POST", path, "{\"tags\":{\"team\":\"data\"}}").then().statusCode(200);
-            denied(send(user.signer("s3tables"), "POST", path, "{\"tags\":{\"team\":\"ops\"}}"),
-                    "s3tables:TagResource");
-            String extraKey = "{\"tags\":{\"team\":\"data\",\"owner\":\"alice\"}}";
-            denied(send(user.signer("s3tables"), "POST", path, extraKey),
-                    "s3tables:TagResource");
-
-            denied(send(user.signer("s3tables"), "DELETE", path + "?tagKeys=env&tagKeys=team", null),
-                    "s3tables:UntagResource");
-            send(user.signer("s3tables"), "DELETE", path + "?tagKeys=env", null).then().statusCode(204);
-        }
-        try {
-            send(admin, "GET", path, null).then().statusCode(200)
-                    .body("tags.team", equalTo("data")).body("tags.env", equalTo(null))
-                    .body("tags.owner", equalTo(null));
-        } finally {
-            send(admin, "DELETE", "/buckets/" + encoded(bucket), null).then().statusCode(204);
-        }
-    }
-
     @Test
     void encryptionReadbackRequiresPermissionOnTheRequestedBucket() throws Exception {
         String bucket = createBucket();

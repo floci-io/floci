@@ -3924,8 +3924,8 @@ floci populates:
   IAM tagging actions listed in the generated `requestTags` table (the modeled tag list),
   `ec2:RunInstances` (`TagSpecification.N`), `ec2:CreateTags` (`Tag.N`) and
   `s3:PutBucketTagging` (the `<Tagging>` body), for S3 Control's `s3:TagResource` (its `Tags` body),
-  for S3 Tables' `s3tables:TagResource` (its `tags` body), and for every create in the tag-on-create
-  table whose action takes it, as described under the tag-on-create check above.
+  and for every create in the tag-on-create table whose action takes it, as described under the
+  tag-on-create check above.
 - `aws:ResourceTag/<key>`: the target resource's current tags, for `ec2:CreateTags`,
   `ec2:DeleteTags`, `ec2:TerminateInstances` and `ec2:DescribeInstances` (the first
   `ResourceId.N` or `InstanceId.N`), and for `s3:GetBucketTagging`, `s3:DeleteBucket` and the
