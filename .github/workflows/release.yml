@@ -14,11 +14,35 @@ name: Release
 #            public.ecr.aws/floci/floci:1.2.3-compat public.ecr.aws/floci/floci:latest-compat
 #
 # Required secrets: DOCKERHUB_USERNAME, DOCKERHUB_TOKEN, AWS_ROLE_ARN
+#
+# Run by hand from main (Actions > Release > Run workflow) it backfills an existing release: it
+# builds the standalone binaries the release lacks (or the ones named), from the tag's source, and
+# attaches them signed and attested exactly as a tag run does, with sha256sums.txt rewritten to
+# cover every binary. A backfill never pushes or signs images and never creates a release.
+#   gh workflow run release.yml --ref main -f tag=2.5.0                    # what is missing
+#   gh workflow run release.yml --ref main -f tag=2.5.0 -f platforms=darwin-amd64 -f replace=true
+# .github/scripts/release-binaries-plan.sh decides what to build; run it locally for a dry run.
 
 on:
   push:
     tags:
       - '[0-9]+.[0-9]+.[0-9]+'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release to attach binaries to (x.y.z)
+        required: true
+        type: string
+      platforms:
+        description: missing, all, or a comma list of linux-amd64, linux-arm64, linux-arm64-baseline, darwin-amd64, windows-amd64
+        required: false
+        type: string
+        default: missing
+      replace:
+        description: Rebuild and overwrite binaries the release already has (only with all or a list)
+        required: false
+        type: boolean
+        default: false
 
 # Only the jobs that need an OIDC token request one: push-native (assume the
 # AWS role for ECR Public) and sign-images (that, plus a Fulcio certificate).
@@ -29,14 +53,51 @@ permissions:
 # minutes apart) resolve to different ${{ github.ref }} values, so they run
 # in parallel rather than cancelling each other. Re-runs of the same tag
 # supersede in-flight builds of that tag.
+# A backfill shares its tag's group, so it never uploads alongside that tag's own run, and it
+# waits rather than cancelling one.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
+
+# The version the binaries are built from and smoke-tested against: the pushed tag, or the
+# release a backfill targets.
+env:
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
+  # ── Decide what to build ─────────────────────────────────────────────────
+  # A tag push builds everything. A backfill builds what the release lacks, or what was named.
+  plan:
+    name: Plan the standalone binaries
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      linux_amd64: ${{ steps.plan.outputs.linux_amd64 }}
+      linux_arm64: ${{ steps.plan.outputs.linux_arm64 }}
+      linux_arm64_baseline: ${{ steps.plan.outputs.linux_arm64_baseline }}
+      standalone: ${{ steps.plan.outputs.standalone }}
+      any: ${{ steps.plan.outputs.any }}
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Resolve the binaries to build
+        id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          TAG: ${{ inputs.tag }}
+          PLATFORMS: ${{ inputs.platforms }}
+          REPLACE: ${{ inputs.replace }}
+          REF: ${{ github.ref }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: .github/scripts/release-binaries-plan.sh
+
   # ── Build native artifact — amd64 ────────────────────────────────────────
   build-native-amd64:
     name: Build native artifact (amd64)
+    needs: plan
+    if: needs.plan.outputs.linux_amd64 == 'true'
     # Pinned, like the arm64 jobs. Built on ubuntu-26.04 the binary asks glibc for x86-64-v3
     # whatever -march says, and no longer starts on x86-64-v2 CPUs.
     runs-on: ubuntu-24.04
@@ -44,6 +105,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.RELEASE_TAG }}
 
       - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173 # v1
         with:
@@ -85,7 +148,7 @@ jobs:
       - name: Smoke-test the standalone binary
         # The same binary is published as a release asset (publish-binaries), so it is checked
         # the way a user runs it: on the host, no Docker image around it.
-        run: .github/scripts/smoke-binary.sh "$(ls target/*-runner)" "$GITHUB_REF_NAME"
+        run: .github/scripts/smoke-binary.sh "$(ls target/*-runner)" "$RELEASE_TAG"
 
       - name: Check the glibc floor of the standalone binary
         # The release asset links glibc dynamically and must run on 2.34 (RHEL 9, Debian 12,
@@ -107,11 +170,15 @@ jobs:
   # ── Build native artifact — arm64 ────────────────────────────────────────
   build-native-arm64:
     name: Build native artifact (arm64)
+    needs: plan
+    if: needs.plan.outputs.linux_arm64 == 'true'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.RELEASE_TAG }}
 
       - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173 # v1
         with:
@@ -147,7 +214,7 @@ jobs:
       - name: Smoke-test the standalone binary
         # The same binary is published as a release asset (publish-binaries), so it is checked
         # the way a user runs it: on the host, no Docker image around it.
-        run: .github/scripts/smoke-binary.sh "$(ls target/*-runner)" "$GITHUB_REF_NAME"
+        run: .github/scripts/smoke-binary.sh "$(ls target/*-runner)" "$RELEASE_TAG"
 
       - name: Check the glibc floor of the standalone binary
         run: .github/scripts/check-glibc-floor.sh "$(ls target/*-runner)"
@@ -166,11 +233,15 @@ jobs:
   # ── Build baseline native artifact — arm64 only ─────────────────────────
   build-native-arm64-baseline:
     name: Build baseline native artifact (arm64)
+    needs: plan
+    if: needs.plan.outputs.linux_arm64_baseline == 'true'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.RELEASE_TAG }}
 
       - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173 # v1
         with:
@@ -204,7 +275,7 @@ jobs:
       - name: Smoke-test the standalone binary
         # The same binary is published as a release asset (publish-binaries), so it is checked
         # the way a user runs it: on the host, no Docker image around it.
-        run: .github/scripts/smoke-binary.sh "$(ls target/*-runner)" "$GITHUB_REF_NAME"
+        run: .github/scripts/smoke-binary.sh "$(ls target/*-runner)" "$RELEASE_TAG"
 
       - name: Check the glibc floor of the standalone binary
         run: .github/scripts/check-glibc-floor.sh "$(ls target/*-runner)"
@@ -228,16 +299,21 @@ jobs:
   # darwin-amd64 binary under Rosetta 2 instead.
   standalone-binaries:
     name: Standalone binaries
+    needs: plan
+    if: needs.plan.outputs.standalone != ''
     uses: ./.github/workflows/standalone-binaries.yml
     with:
-      platforms: darwin-amd64,windows-amd64
-      version: ${{ github.ref_name }}
+      platforms: ${{ needs.plan.outputs.standalone }}
+      version: ${{ inputs.tag || github.ref_name }}
+      ref: ${{ inputs.tag || github.ref }}
 
   # ── Publish standalone binaries to the GitHub Release ────────────────────
   # semantic-release pushes this tag and then creates the release (notes only); the upload step
   # waits for the release to exist. This job adds
   # one raw executable per platform, sha256sums.txt, a keyless cosign bundle per file, and a
   # GitHub build-provenance attestation. It is the only job that writes to the release.
+  # A backfill adds only the binaries it built: it downloads the ones already attached, checks them
+  # against the release's sha256sums.txt, and replaces that file with one covering every binary.
   # Verify a download with:
   #   sha256sum --ignore-missing -c sha256sums.txt
   #   cosign verify-blob floci-aws-linux-amd64 --bundle floci-aws-linux-amd64.sigstore.json \
@@ -247,18 +323,21 @@ jobs:
   publish-binaries:
     name: Publish standalone binaries
     needs:
+      - plan
       - build-native-amd64
       - build-native-arm64
       - build-native-arm64-baseline
       - standalone-binaries
-    # The Linux binaries are required. A macOS or Windows build that failed or timed out leaves
-    # its binary out instead of holding back the others (2.4.0 and 2.5.0 published none at all
-    # because the macOS builds timed out); Stage the release assets warns about each one missing.
+    # Every Linux binary the plan selected is required (a tag run selects all three). A macOS or
+    # Windows build that failed or timed out leaves its binary out instead of holding back the
+    # others (2.4.0 and 2.5.0 published none at all because the macOS builds timed out); Stage the
+    # release assets warns about each one missing.
     if: >-
       ${{ always() &&
-      needs.build-native-amd64.result == 'success' &&
-      needs.build-native-arm64.result == 'success' &&
-      needs.build-native-arm64-baseline.result == 'success' }}
+      needs.plan.result == 'success' && needs.plan.outputs.any == 'true' &&
+      (needs.plan.outputs.linux_amd64 != 'true' || needs.build-native-amd64.result == 'success') &&
+      (needs.plan.outputs.linux_arm64 != 'true' || needs.build-native-arm64.result == 'success') &&
+      (needs.plan.outputs.linux_arm64_baseline != 'true' || needs.build-native-arm64-baseline.result == 'success') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
@@ -268,11 +347,18 @@ jobs:
       attestations: write
 
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: artifacts
 
       - name: Stage the release assets
+        env:
+          LINUX_AMD64: ${{ needs.plan.outputs.linux_amd64 }}
+          LINUX_ARM64: ${{ needs.plan.outputs.linux_arm64 }}
+          LINUX_ARM64_BASELINE: ${{ needs.plan.outputs.linux_arm64_baseline }}
+          STANDALONE: ${{ needs.plan.outputs.standalone }}
         run: |
           set -euo pipefail
           mkdir dist
@@ -285,18 +371,47 @@ jobs:
               echo "- \`$2\` was not built and is not attached to the release." >> "$GITHUB_STEP_SUMMARY"
             fi
           }
-          stage native-amd64 floci-aws-linux-amd64
-          stage native-arm64 floci-aws-linux-arm64
-          stage native-arm64-baseline floci-aws-linux-arm64-baseline
-          optional binary-darwin-amd64 floci-aws-darwin-amd64
-          optional binary-windows-amd64 floci-aws-windows-amd64.exe
-          (cd dist && sha256sum floci-aws-* > sha256sums.txt)
+          selected() { [[ ",$STANDALONE," == *",$1,"* ]]; }
+          [ "$LINUX_AMD64" = true ] && stage native-amd64 floci-aws-linux-amd64
+          [ "$LINUX_ARM64" = true ] && stage native-arm64 floci-aws-linux-arm64
+          [ "$LINUX_ARM64_BASELINE" = true ] && stage native-arm64-baseline floci-aws-linux-arm64-baseline
+          selected darwin-amd64 && optional binary-darwin-amd64 floci-aws-darwin-amd64
+          selected windows-amd64 && optional binary-windows-amd64 floci-aws-windows-amd64.exe
+          compgen -G "dist/floci-aws-*" > /dev/null || { echo "::error::nothing was built to publish"; exit 1; }
           ls -l dist
+
+      - name: Wait for the GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        # The tag starts this workflow before semantic-release creates the GitHub Release, so wait
+        # for it (up to 10 minutes) instead of failing the upload.
+        run: |
+          for _ in $(seq 1 30); do
+            gh release view "$RELEASE_TAG" > /dev/null 2>&1 && break
+            echo "waiting for the $RELEASE_TAG release to exist"; sleep 20
+          done
+          gh release view "$RELEASE_TAG" > /dev/null || { echo "::error::release $RELEASE_TAG not found after 10 minutes"; exit 1; }
 
       - name: Install Cosign
         uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
         with:
           cosign-release: 'v3.1.3'
+
+      - name: Write sha256sums.txt
+        # A tag run lists what it built. A backfill keeps the lines of the binaries the release
+        # already has, after verifying its sums file against its cosign bundle and those binaries
+        # against that file, and adds the new ones.
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mkdir existing
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            .github/scripts/release-binaries-existing.sh "$RELEASE_TAG" existing
+          fi
+          .github/scripts/release-binaries-sums.sh existing dist
 
       - name: Sign the release assets
         working-directory: dist
@@ -314,20 +429,17 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-        # The tag starts this workflow before semantic-release creates the GitHub Release, so wait
-        # for it (up to 10 minutes) instead of failing the upload. --clobber makes a re-run idempotent.
-        run: |
-          for _ in $(seq 1 30); do
-            gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 && break
-            echo "waiting for the $GITHUB_REF_NAME release to exist"; sleep 20
-          done
-          gh release view "$GITHUB_REF_NAME" > /dev/null || { echo "::error::release $GITHUB_REF_NAME not found after 10 minutes"; exit 1; }
-          gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+        # --clobber makes a re-run idempotent. A backfill only reaches here with binaries the plan
+        # allowed: missing ones, or attached ones it was told to replace.
+        run: gh release upload "$RELEASE_TAG" dist/* --clobber
 
   # ── Push native + compat Docker images ───────────────────────────────────
   push-native:
     name: Push native and compat Docker images
     needs: [build-native-amd64, build-native-arm64, build-native-arm64-baseline]
+    # Images are published by tag runs only; a backfill that rebuilds the Linux binaries leaves
+    # them alone.
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 30
 

@@ -8,6 +8,7 @@ on:
       - 'src/**'
       - 'pom.xml'
       - '.github/ci/**'
+      - '.github/scripts/release-binaries-*'
       - '.github/workflows/ci.yml'
   pull_request:
     # ready_for_review is not a default type: without it, marking a draft ready
@@ -17,6 +18,7 @@ on:
       - 'src/**'
       - 'pom.xml'
       - '.github/ci/**'
+      - '.github/scripts/release-binaries-*'
       - '.github/workflows/ci.yml'
 
 permissions:
@@ -108,6 +110,7 @@ jobs:
             > "$GITHUB_WORKSPACE/all-classes.txt"
           cd "$GITHUB_WORKSPACE"
           python3 -m unittest discover -s .github/ci -p test_partition.py
+          python3 -m unittest discover -s .github/ci -p test_release_binaries.py
           .github/ci/partition.sh all-classes.txt "$SHARD_TOTAL" "${{ matrix.shard }}" > shard.txt
           # An empty includesFile makes surefire fall back to its default includes
           # and run the ENTIRE suite into this shard's timeout.
