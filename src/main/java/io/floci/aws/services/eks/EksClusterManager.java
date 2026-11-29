@@ -4461,11 +4461,12 @@ public class EksClusterManager
 
     /**
      * The name of an instance's node: an EKS Auto Mode instance's is its instance ID, as AWS names Auto Mode's nodes
-     * ({@code i-0123456789abcdef0}); any other's, or one whose own kubelet registers its node, is its private DNS name.
+     * ({@code i-0123456789abcdef0}), whether Floci registers the node or the image's own kubelet does, as its
+     * {@code NodeConfig} has it ({@code InstanceIdNodeName}) and as the node is authenticated
+     * ({@code system:node:<instance-id>}); any other's is its private DNS name.
      */
     String deriveInstanceNodeName(Instance instance, String region) {
-        if (autoModeInstance(instance) && instance.getInstanceId() != null
-                && (instance.getImageId() == null || !kubeletRegistersNode(instance))) {
+        if (autoModeInstance(instance) && instance.getInstanceId() != null) {
             return instance.getInstanceId();
         }
         return deriveInstanceDnsName(instance, region);
