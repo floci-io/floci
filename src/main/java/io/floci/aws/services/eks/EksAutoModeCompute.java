@@ -307,6 +307,12 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
         if (withoutRoom.isEmpty()) {
             return;
         }
+        // Without the claims, a launch couldn't tell which names are taken: it waits for a pass that reads them.
+        if (!claims.read()) {
+            LOG.debugv("EKS Auto Mode compute of cluster {0} launches nothing this pass: its NodeClaims are unread",
+                    cluster.getName());
+            return;
+        }
         Map<String, JsonNode> nodeClasses = new HashMap<>();
         Set<String> subnetIds = new LinkedHashSet<>();
         for (JsonNode nodeClass : read(cluster, "nodeclasses").path("items")) {
@@ -483,14 +489,15 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
     }
 
     /**
-     * What a pass knows of the cluster's NodeClaims: each instance's claim name ({@link #claimNames}), the names taken
-     * (the claims listed and the names found, which a launch adds to), and the instances whose claims are being
-     * deleted while they still run, whose nodes the pass removes.
+     * What a pass knows of the cluster's NodeClaims: whether it could read them, the names taken (the claims listed
+     * and the instances' claim names, {@link #claimNames}, which a launch adds to), and the instances whose claims are
+     * being deleted while they still run, whose nodes the pass removes.
      */
-    record ClaimSync(Map<String, String> namesByInstance, Set<String> taken, Set<String> deletedInstances) {
+    record ClaimSync(boolean read, Set<String> taken, Set<String> deletedInstances) {
 
-        static ClaimSync none() {
-            return new ClaimSync(Map.of(), new HashSet<>(), Set.of());
+        /** The claims couldn't be read: no name is known to be free, so the pass launches nothing. */
+        static ClaimSync unread() {
+            return new ClaimSync(false, new HashSet<>(), Set.of());
         }
     }
 
@@ -498,8 +505,9 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
      * Each instance's NodeClaim name, as Karpenter matches a claim to its instance: the claim whose
      * {@code status.providerID} names the instance ({@code aws:///<zone>/<instance-id>}); else, for an instance
      * launched before Floci found claims so, the claim its {@link #LEGACY_NODECLAIM_TAG} names; else, for an instance
-     * whose claim has no status yet or is missing, the name derived from its pool and ID, another derivation when an
-     * older instance's claim has that one, as its launch chose.
+     * whose claim has no status yet or is missing, the name derived from its pool and ID, another derivation while
+     * that one is taken, as its launch chose: by an older instance's claim, a claim Auto Mode doesn't manage, or one
+     * whose provider ID names an instance. A managed claim with no provider ID is the one its instance's launch made.
      */
     static Map<String, String> claimNames(JsonNode claims, List<Instance> instances) {
         Map<String, String> byProvider = new HashMap<>();
@@ -521,6 +529,11 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
             }
         }
         Set<String> taken = new HashSet<>(names.values());
+        for (JsonNode claim : claims.path("items")) {
+            if (!EksAutoModeNodeClaims.managed(claim) || !claim.path("status").path("providerID").asText("").isEmpty()) {
+                taken.add(claim.path("metadata").path("name").asText());
+            }
+        }
         // Older instances first, as each launch chose its name with the older instances' names taken.
         instances.stream().filter(instance -> !names.containsKey(instance.getInstanceId()))
                 .sorted(Comparator.comparing((Instance instance) -> instance.getLaunchTime(),
@@ -568,7 +581,7 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
             claims = read(cluster, "nodeclaims");
         } catch (RuntimeException e) {
             LOG.debugv("EKS Auto Mode NodeClaims of cluster {0} unreadable: {1}", cluster.getName(), e.getMessage());
-            return ClaimSync.none();
+            return ClaimSync.unread();
         }
         Set<String> deleted = new HashSet<>();
         List<Instance> instances = instancesOf(cluster, region, "pending", "running", "stopping", "stopped");
@@ -627,7 +640,7 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
         }
         Set<String> taken = new HashSet<>(listed);
         taken.addAll(names.values());
-        return new ClaimSync(names, taken, deleted);
+        return new ClaimSync(true, taken, deleted);
     }
 
     /**

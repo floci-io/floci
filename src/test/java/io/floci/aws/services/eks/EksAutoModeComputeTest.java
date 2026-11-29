@@ -225,6 +225,48 @@ class EksAutoModeComputeTest {
     }
 
     /**
+     * A claim whose launched status was never written keeps the name its launch chose, another derivation as a claim
+     * Auto Mode doesn't manage had the first: the next pass finds it by that name, keeps it and makes no other.
+     */
+    @Test
+    void aClaimWhoseStatusWasNeverWrittenKeepsTheNameItsLaunchChose() {
+        joinedNode("i-node", "node-1");
+        aRunningPodOn("node-1", "");
+        aReadyNode("node-1");
+        String unmanaged = EksAutoModeNodeClaims.name("general-purpose", "i-node");
+        String chosen = EksAutoModeNodeClaims.name("general-purpose", "i-node", 1);
+        lists.put("nodeclaims", "{\"items\": [{\"metadata\": {\"name\": \"" + unmanaged + "\"}, \"status\": {}}, "
+                + managedClaim(chosen, "") + "]}");
+
+        compute.reconcile(cluster("prod"), REGION);
+
+        verify(clusterManager, never()).execInContainerForResult(eq("k3s-1"), argThat(cmd -> cmd.length > 3
+                && "nodeclaim".equals(cmd[2]) && chosen.equals(cmd[3]) && ("delete".equals(cmd[1])
+                || "patch".equals(cmd[1]) && !"--subresource=status".equals(cmd[4]))), anyInt());
+        verify(clusterManager, never()).execInContainerForResult(eq("k3s-1"), argThat(cmd -> cmd.length > 2
+                && "sh".equals(cmd[0]) && cmd[2].contains("kubectl apply -f -")), anyInt());
+        verify(clusterManager, never()).execInContainerForResult(eq("k3s-1"), argThat(cmd -> cmd.length > 3
+                && "nodeclaim".equals(cmd[2]) && unmanaged.equals(cmd[3])), anyInt());
+    }
+
+    /** Claims that can't be read leave no name known to be free: the pass launches nothing, and the next one does. */
+    @Test
+    void noNodeIsLaunchedWhileTheClaimsCantBeRead() {
+        lists.put("nodeclaims", "not json");
+
+        compute.reconcile(cluster("prod"), REGION);
+
+        verify(ec2, never()).runInstances(anyString(), anyString(), anyString(), anyInt(), anyInt(), any(), anyList(),
+                anyString(), anyString(), anyList(), anyString(), anyString(), any(), any(), anyInt(), any(), any(),
+                any(), anyString(), anyBoolean(), any(), any(), any(), anyBoolean(), any(), any());
+
+        lists.put("nodeclaims", "{\"items\": []}");
+        compute.reconcile(cluster("prod"), REGION);
+
+        verifyClaimMarkedLaunched(EksAutoModeNodeClaims.name("general-purpose", "i-1"));
+    }
+
+    /**
      * An instance's claim is the one whose provider ID names it, as Karpenter matches them, whatever its name: it is
      * kept in step, not deleted, and no other claim is made for the instance.
      */
