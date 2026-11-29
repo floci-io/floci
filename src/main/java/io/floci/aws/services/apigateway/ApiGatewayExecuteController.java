@@ -1314,9 +1314,9 @@ public class ApiGatewayExecuteController {
         if (validator.isValidateRequestBody()) {
             Map<String, String> requestModels = method.getRequestModels();
             if (requestModels != null && !requestModels.isEmpty()) {
-                String contentType = headers.getMediaType() != null
-                        ? headers.getMediaType().getType() + "/" + headers.getMediaType().getSubtype()
-                        : "application/json";
+                MediaType mediaType = ResteasyRequests.mediaType(headers);
+                String contentType = mediaType == null ? MediaType.APPLICATION_JSON
+                        : mediaType.getType() + "/" + mediaType.getSubtype();
                 String modelName = requestModels.get(contentType);
                 if (modelName == null) {
                     modelName = requestModels.get("$default");

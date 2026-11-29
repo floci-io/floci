@@ -31,6 +31,12 @@ public final class ResteasyRequests {
         return contentType != null && contentType.isBlank() ? null : ctx.getMediaType();
     }
 
+    /** The same blank-header handling for a JAX-RS resource with injected headers. */
+    public static MediaType mediaType(HttpHeaders headers) {
+        String contentType = headers.getHeaderString(HttpHeaders.CONTENT_TYPE);
+        return contentType != null && contentType.isBlank() ? null : headers.getMediaType();
+    }
+
     /** The RESTEasy Reactive context under a JAX-RS one, or null for a synthetic context. */
     public static ResteasyReactiveRequestContext of(ContainerRequestContext ctx) {
         return ctx instanceof ResteasyReactiveContainerRequestContext container

@@ -32,7 +32,7 @@ public class OtlpMetricsAuthResponseFilter implements ContainerResponseFilter {
             return;
         }
         String message = extractMessage(response);
-        Response otlpError = OtlpMetricsResponses.error(request.getMediaType(), 403, 7, message);
+        Response otlpError = OtlpMetricsResponses.error(ResteasyRequests.mediaType(request), 403, 7, message);
         response.setStatus(403);
         response.setEntity(otlpError.getEntity());
         String contentType = otlpError.getMediaType() != null
