@@ -31,8 +31,18 @@ on:
         required: false
         type: string
         default: ''
+      ref:
+        description: Branch, tag or SHA to build (default, the caller's ref). A release backfill passes its tag
+        required: false
+        type: string
+        default: ''
   workflow_dispatch:
     inputs:
+      ref:
+        description: Branch, tag or SHA to build (default, the branch the run is started from)
+        required: false
+        type: string
+        default: ''
       platforms:
         description: Comma-separated platforms to build (darwin-arm64, darwin-amd64, windows-amd64)
         required: false
@@ -73,6 +83,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
 
       - name: Read the version
         id: version
@@ -92,6 +104,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
 
       - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173 # v1
         with:
@@ -136,6 +150,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
 
       - name: Install Rosetta 2
         if: runner.arch == 'ARM64'
@@ -190,6 +206,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
 
       - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173 # v1
         with:
