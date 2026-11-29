@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.CfnStackWaits;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -154,17 +155,12 @@ class CloudFormationDeletedResourceHistoryIntegrationTest {
     }
 
     private static String createWithTemplate(CloudFormationClient cfn, String name, String body) {
-        String id = cfn.createStack(b -> b.stackName(name).templateBody(body)).stackId();
-        await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertEquals("CREATE_COMPLETE",
-                cfn.describeStacks(b -> b.stackName(id)).stacks().getFirst().stackStatusAsString()));
-        return id;
+        return CfnStackWaits.createStack(cfn, name, body, "CREATE_COMPLETE").stackId();
     }
 
     private static void delete(CloudFormationClient cfn, String id, String name) {
-        cfn.deleteStack(b -> b.stackName(id));
+        CfnStackWaits.deleteStack(cfn, id);
         await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> {
-            assertEquals("DELETE_COMPLETE",
-                    cfn.describeStacks(b -> b.stackName(id)).stacks().getFirst().stackStatusAsString());
             CloudFormationException missing = assertThrows(CloudFormationException.class,
                     () -> cfn.describeStacks(b -> b.stackName(name)));
             assertEquals("ValidationError", missing.awsErrorDetails().errorCode());
