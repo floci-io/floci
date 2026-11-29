@@ -1,5 +1,6 @@
 package io.floci.aws.services.emr;
 
+import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.command.InspectVolumeResponse;
 import com.github.dockerjava.api.command.ListVolumesResponse;
@@ -14,11 +15,13 @@ import io.floci.aws.core.common.ContainerTeardown;
 import io.floci.aws.core.common.S3Uri;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExec;
+import io.floci.aws.core.common.docker.ContainerFiles;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.core.common.docker.LaunchedContainerAwsEnv;
+import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.emrserverless.EmrServerlessSparkRunner;
 import io.floci.aws.services.emrserverless.SparkJobRunner;
@@ -195,9 +198,10 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     // How long Trino's coordinator has to answer once its container starts: it took 18 s on a laptop, its image's
     // catalogs loaded.
     private static final Duration TRINO_START_TIMEOUT = Duration.ofMinutes(3);
-    // How long Trino keeps running a query before it counts as ready. A query that reads a catalog needs a node that
-    // serves it, which Trino's node manager learns from the nodes' announcements as it refreshes, every five seconds
-    // (DiscoveryNodeManager), and Trino runs a query with no catalog before then: twice that, from its first answer.
+    // How long Trino keeps saying it has started before it counts as ready. A query that reads a catalog needs a node
+    // that serves it, which Trino's node manager learns from the nodes' announcements as it refreshes, every five
+    // seconds (DiscoveryNodeManager), and Trino says it has started, and runs a query with no catalog, before then:
+    // twice that, from the first time it says so.
     private static final Duration TRINO_SETTLE = Duration.ofSeconds(10);
     // How long a node being decommissioned may take before it goes anyway: EMR's default for a graceful one, "3600s
     // (one hour)", and a minute more for the ResourceManager's own timeout to pass first.
@@ -1616,6 +1620,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                         .withEnv(EmrTrino.CONFIG_VARIABLE, EmrTrino.properties(EmrTrino.config(trino.config())))
                         .withEnv(EmrTrino.NODE_VARIABLE, EmrTrino.properties(trino.node()))
                         .withEnv(EmrTrino.LOG_VARIABLE, EmrTrino.properties(trino.log()))
+                        .withEnv(EmrTrino.PASSWORD_AUTHENTICATOR_VARIABLE,
+                                EmrTrino.properties(trino.passwordAuthenticator()))
                         .withJavaTrustStore()
                         .withLogRotation()
                         .withLabels(labels(clusterId, accountId, region, EmrTrino.COMPONENT));
@@ -1625,7 +1631,13 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                     spec.withEnv(EmrTrino.EXCHANGE_VARIABLE, EmrTrino.properties(EmrTrino.exchangeManager(
                             trino.exchangeManager(), endpoint, region)));
                 }
-                lifecycleManager.createAndStart(spec.build());
+                List<String> files = EmrTrino.authenticatorFiles(trino.passwordAuthenticator());
+                if (files.isEmpty() || trino.bootstrapImage() == null) {
+                    lifecycleManager.createAndStart(spec.build());
+                } else {
+                    lifecycleManager.createAndStart(spec.build(), container -> copyAuthenticatorFiles(clusterId,
+                            accountId, region, container, trino.bootstrapImage(), files));
+                }
             } catch (RuntimeException e) {
                 releaseSession(name);
                 throw e;
@@ -1634,8 +1646,33 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             stopIfStopped(clusterId, teardown, stopped);
             LOG.infov("Started the Trino of EMR cluster {0}", clusterId);
         }
-        awaitTrino(clusterId, name, EmrTrino.port(trino.config()), teardown, stopped);
+        awaitTrino(clusterId, name, teardown, stopped);
         readyTrino.add(name);
+    }
+
+    // The files the cluster's password authenticator names, copied into container, its Trino's, made and not started,
+    // from image, the one its bootstrap actions left, as EMR's Trino finds what they wrote on the primary node it runs
+    // on: readable by the user Trino runs as, whoever owned them there. One the image does not hold is left to Trino's
+    // own image, and Trino says so where neither holds it. The image is read in a container made from it and never
+    // started, labelled as the cluster's Trino, so that a Floci that stops while it copies sweeps it with that Trino.
+    private void copyAuthenticatorFiles(String clusterId, String accountId, String region, String container,
+                                        String image, List<String> files) {
+        DockerClient docker = lifecycleManager.getDockerClient();
+        String source = docker.createContainerCmd(image)
+                .withLabels(labels(clusterId, accountId, region, EmrTrino.COMPONENT)).exec().getId();
+        try {
+            for (String file : files) {
+                ContainerFiles.read(docker, source, file).ifPresent(content ->
+                        RetryingTarCopier.copyBytes(docker, container, "/", file.substring(1), content, 0644));
+            }
+        } finally {
+            try {
+                docker.removeContainerCmd(source).withForce(true).exec();
+            } catch (RuntimeException e) {
+                LOG.warnv("Could not remove container {0}, made to copy the Trino files of EMR cluster {1}: {2}",
+                        source, clusterId, e.getMessage());
+            }
+        }
     }
 
     // Whether the Trino container named so runs on network, the namespace of the primary node now running, with a
@@ -1673,10 +1710,10 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         }
     }
 
-    // Waits for the Trino container named so to have run a query on port for TRINO_SETTLE, within TRINO_START_TIMEOUT:
-    // until its node manager has learnt that it serves its catalogs, a query that reads one fails "No nodes available
-    // to run query", one with none running already.
-    private void awaitTrino(String clusterId, String name, int port, long teardown, BooleanSupplier stopped) {
+    // Waits for the Trino container named so to have said it has started for TRINO_SETTLE, within TRINO_START_TIMEOUT
+    // (EmrTrino.READY_CHECK): until its node manager has learnt that it serves its catalogs, a query that reads one
+    // fails "No nodes available to run query", one with none running already.
+    private void awaitTrino(String clusterId, String name, long teardown, BooleanSupplier stopped) {
         long deadline = nanoTime.getAsLong() + TRINO_START_TIMEOUT.toNanos();
         long answering = Long.MIN_VALUE;
         while (teardowns.get() == teardown && !stopped.getAsBoolean()) {
@@ -1686,10 +1723,10 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                 throw new IllegalStateException("The Trino of EMR cluster " + clusterId
                         + " stopped before it was ready");
             }
-            ContainerExec.Result query;
+            ContainerExec.Result check;
             try {
-                query = ContainerExec.run(lifecycleManager.getDockerClient(), name,
-                        EmrTrino.readyQuery(port).toArray(String[]::new), 30);
+                check = ContainerExec.run(lifecycleManager.getDockerClient(), name,
+                        EmrTrino.READY_CHECK.toArray(String[]::new), 30);
             } catch (RuntimeException e) {
                 // It may have stopped after it was looked at, which makes Docker refuse the exec: the next look
                 // says so.
@@ -1699,7 +1736,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                 throw e;
             }
             long now = nanoTime.getAsLong();
-            if (query.exitCode() != 0) {
+            if (check.exitCode() != 0) {
                 answering = Long.MIN_VALUE;
             } else if (answering == Long.MIN_VALUE) {
                 answering = now;

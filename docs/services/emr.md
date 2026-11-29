@@ -862,24 +862,40 @@ holding the driver and its executors, or a command or a script. The cluster itse
   project's Trino takes neither EMR's `exchange.use-local-hdfs` nor an `hdfs://` directory in the `filesystem` exchange
   manager EMR names, so Floci leaves the first out and gives HDFS directories Trino's own `hdfs` exchange manager, its
   `hdfs.config.resources` a `core-site.xml` that names the cluster's NameNode, as EMR's "uses the paths to
-  core-site.xml, hdfs-site.xml files". Trino reaches S3 and Glue as the cluster's EC2 instance profile's role, with a
+  core-site.xml, hdfs-site.xml files". `trino-password-authenticator`, which changes "Trino's
+  password-authenticator.properties file", makes Trino's password authenticator, which a `trino-config`
+  `http-server.authentication.type` of `PASSWORD` turns on, as the Release Guide's "Using LDAP authentication for Presto
+  on Amazon EMR" has it for Trino. The files its `file.password-file`, `ldap.ssl.keystore.path` and
+  `ldap.ssl.truststore.path` (or that one's older name, `ldap.ssl-trust-certificate`) name are copied into Trino's
+  container, readable by its `trino` user, from the image the cluster's bootstrap actions left, as EMR's Trino finds
+  what they wrote on the primary node it runs on; one that image does not hold stays as Trino's own image has it. Trino
+  refuses to start with authentication on and no shared secret for its internal communication, so Floci gives it a new
+  one each time it starts, unless `trino-config` names one, as EMR "automatically configures a shared secret key for
+  secure internal communication between cluster nodes ... and you can override the configuration with your own secret
+  key". Trino takes a password only over HTTPS, and answers a request over plain HTTP with a `403`, with a password or
+  without (measured on Trino 446), so a client sends one through Floci with its TLS on (see below), and a step's
+  `trino-cli`, which reaches Trino over plain HTTP, gets that `403` (see **Known limitations**). Trino reaches S3 and
+  Glue as the cluster's EC2 instance profile's role, with a
   session of its own, as the metastore does. A step runs `trino-cli`, as the Release Guide's "Start the Trino CLI by
   running trino-cli" does on the primary node, through `command-runner.jar`: the CLI of the same Trino, which Floci
   copies into the cluster's image from Trino's image as it makes it, on the image's Java 17, connects to the coordinator
   unless the step names a `--server` of its own. As the cluster becomes ready, its bootstrap done, Floci starts its
   primary node, with its HDFS and Trino, in the background, steps or none, as an application UI link does, the cluster
-  `WAITING` or `RUNNING` meanwhile; Trino is ready once it has answered a query for ten seconds, within three minutes,
-  as Trino runs a query that reads a catalog once it has learnt that its node serves the catalog. A step that comes
+  `WAITING` or `RUNNING` meanwhile; Trino is ready once its image's health check, which asks Trino's `/v1/info`
+  whether it is still starting and takes no credentials, has passed for ten seconds, within three minutes, as Trino
+  runs a query that reads a catalog once it has learnt that its node serves the catalog. A step that comes
   first starts them itself and waits for Trino, a Trino that does not answer failing the step; the cluster's next steps
   have it at once. Clients outside the cluster reach it through Floci, on a host of the cluster's own,
   `http://<cluster-id>.emr-trino.<floci-host>:<port>`, as EMR's reach Trino's port on the primary node: Trino's CLI with
   `--server=http://j-2AXXXXXXGAPLF.emr-trino.localhost:4566`, or
   `jdbc:trino://j-2AXXXXXXGAPLF.emr-trino.localhost:4566/hive`. Floci's host must resolve its subdomains, as for
   application UIs: `localhost` and `localhost.floci.io` do, and Floci's TLS certificate names `*.emr-trino.localhost`
-  and `*.emr-trino.localhost.floci.io`. The host takes no credentials, as Floci's Trino has no authentication, so
-  whoever reaches Floci's port reaches the cluster's Trino. Trino names a query's next pages by the host it was asked
-  on, and by the scheme the client used, which Floci passes on as `X-Forwarded-Proto` (Floci sets
-  `http-server.process-forwarded` in `config.properties`). Until Trino answers, the host answers with a `503`, which
+  and `*.emr-trino.localhost.floci.io`. The host asks for no credentials of its own: the cluster's Trino asks for
+  those its `trino-config` and `trino-password-authenticator` configure, and where they configure none, whoever
+  reaches Floci's port reaches the cluster's Trino. Trino names a query's next pages by the host it was asked on, and
+  by the scheme the client used, which Floci passes on as `X-Forwarded-Proto` (Floci sets
+  `http-server.process-forwarded` in `config.properties`), and takes a password only where that scheme is `https`:
+  `--server=https://j-2AXXXXXXGAPLF.emr-trino.localhost.floci.io:4566 --user alice --password` with Floci's TLS on. Until Trino answers, the host answers with a `503`, which
   Trino's clients ask again on, and starts the primary node where it is not running, as after a restart; once the
   cluster is ending or has ended, a `404`. Trino's port is published on the primary node's container, on the host's
   loopback interface alone, as the node's web interfaces' are. It goes before its primary node, whose network it shares,
@@ -1105,8 +1121,12 @@ holding the driver and its executors, or a command or a script. The cluster itse
   own `-amzn` builds; Floci runs the Trino project's image of the same version (see **Trino**), so a connector that
   image has no plugin for stops Trino, with what it logged, and the step. Floci starts it in the background as the
   cluster becomes ready, so the cluster is `WAITING` before Trino answers, where EMR's runs once the cluster is up, and
-  a client meanwhile gets a `503`. Its `trino-connector-*`, `trino-config`, `trino-node`, `trino-log`, `trino-env` and
-  `trino-exchange-manager` classifications apply; `trino-password-authenticator` does not yet. With `docker-network` set
+  a client meanwhile gets a `503`. Its `trino-connector-*`, `trino-config`, `trino-node`, `trino-log`, `trino-env`,
+  `trino-exchange-manager` and `trino-password-authenticator` classifications apply. Trino has no HTTPS of its own:
+  EMR serves it over HTTPS on port 8446 with a security configuration's in-transit encryption, which its LDAP guide
+  has password authentication need and which Floci does not apply, so Trino takes a password only through Floci with
+  its TLS on, and a step's `trino-cli`, over plain HTTP, gets Trino's `403` once Trino takes passwords. With
+  `docker-network` set
   to `host`, `container:<id>` or `none` it does not run, as the metastore service does not. From `emr-7.14.0` on, "When
   you select Trino as the only application at launch, Amazon EMR no longer starts YARN and HDFS"; Floci's primary node
   still runs the HDFS, beside the metastore.

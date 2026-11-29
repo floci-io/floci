@@ -44,6 +44,15 @@ final class EmrTrino {
     static final String EXCHANGE_CLASSIFICATION = "trino-exchange-manager";
     /** The classification whose nested {@code export} gives Trino's environment, Trino's {@code trino-env.sh}. */
     static final String ENV_CLASSIFICATION = "trino-env";
+    /** The classification that makes Trino's {@code password-authenticator.properties}. */
+    static final String PASSWORD_AUTHENTICATOR_CLASSIFICATION = "trino-password-authenticator";
+    /**
+     * The properties of Trino's password authenticators that name a file on the coordinator: the {@code file}
+     * authenticator's password file, and the key and trust stores of the {@code ldap} one's connection to its server,
+     * the trust store under its older name too, as Trino 446's plugins name them.
+     */
+    static final List<String> AUTHENTICATOR_FILES = List.of("file.password-file", "ldap.ssl.keystore.path",
+            "ldap.ssl.truststore.path", "ldap.ssl-trust-certificate");
     /** The catalog every Trino cluster has. */
     static final String HIVE = "hive";
     /**
@@ -87,6 +96,7 @@ final class EmrTrino {
     static final String NODE_VARIABLE = "FLOCI_TRINO_NODE";
     static final String LOG_VARIABLE = "FLOCI_TRINO_LOG";
     static final String EXCHANGE_VARIABLE = "FLOCI_TRINO_EXCHANGE";
+    static final String PASSWORD_AUTHENTICATOR_VARIABLE = "FLOCI_TRINO_PASSWORD_AUTHENTICATOR";
     /** The cluster's NameNode, which Trino reaches on the primary node whose network it shares. */
     static final String NAMENODE = "hdfs://localhost:8020";
     /**
@@ -100,13 +110,21 @@ final class EmrTrino {
     /** The prefix of the variables it writes its catalogs from, one each, the rest of whose name names it. */
     static final String CATALOG_PREFIX = "FLOCI_TRINO_CATALOG_";
     /**
-     * The Trino container's entrypoint: its configuration; the cluster's node and log properties after those of its
-     * image's own files, which a property given twice takes the later of, so an image of the cluster's own keeps its
-     * settings; and the catalogs Floci gives it alone, as EMR's Trino has the catalogs the cluster configures; then
-     * Trino, as its image starts it. Where {@code node.properties} gives the node no id, its image names it after its
-     * host, the primary node's, whose dots Trino refuses in a node's id, so Floci names it with hyphens instead.
+     * The Trino container's entrypoint: its configuration, with a shared secret for Trino's internal communication
+     * unless the cluster's {@code trino-config} names one, as EMR "automatically configures a shared secret key for
+     * secure internal communication between cluster nodes ... and you can override the configuration with your own
+     * secret key", without which Trino refuses to start with authentication on, a new one each time it starts, which
+     * its one node shares with none; the cluster's node and log properties after those of its image's own files, which
+     * a property given twice takes the later of, so an image of the cluster's own keeps its settings; its password
+     * authenticator, where the cluster gives one; and the catalogs Floci gives it alone, as EMR's Trino has the
+     * catalogs the cluster configures; then Trino, as its image starts it. Where {@code node.properties} gives the node
+     * no id, its image names it after its host, the primary node's, whose dots Trino refuses in a node's id, so Floci
+     * names it with hyphens instead.
      */
     static final String ENTRYPOINT = "printf '%s\\n' \"$" + CONFIG_VARIABLE + "\" > /etc/trino/config.properties"
+            + " && { grep -q '^internal-communication\\.shared-secret=' /etc/trino/config.properties"
+            + " || printf 'internal-communication.shared-secret=%s\\n' \"$(head -c 32 /dev/urandom | base64 -w0)\""
+            + " >> /etc/trino/config.properties; }"
             + " && { [ -z \"$" + NODE_VARIABLE + "\" ] || printf '\\n%s\\n' \"$" + NODE_VARIABLE + "\""
             + " >> /etc/trino/node.properties; }"
             + " && { [ -z \"$" + LOG_VARIABLE + "\" ] || printf '\\n%s\\n' \"$" + LOG_VARIABLE + "\""
@@ -114,6 +132,8 @@ final class EmrTrino {
             + " && { [ -z \"$" + EXCHANGE_VARIABLE + "\" ] || { printf '%s\\n' \"$" + EXCHANGE_VARIABLE + "\""
             + " > /etc/trino/exchange-manager.properties && printf '%s\\n' '" + EXCHANGE_CORE_SITE + "' > "
             + EXCHANGE_HDFS_CONFIG + "; }; }"
+            + " && { [ -z \"$" + PASSWORD_AUTHENTICATOR_VARIABLE + "\" ] || printf '%s\\n' \"$"
+            + PASSWORD_AUTHENTICATOR_VARIABLE + "\" > /etc/trino/password-authenticator.properties; }"
             + " && rm -f /etc/trino/catalog/*.properties"
             + " && for catalog in ${!" + CATALOG_PREFIX + "@}; do printf '%s\\n' \"${!catalog}\""
             + " > \"/etc/trino/catalog/${catalog#" + CATALOG_PREFIX + "}.properties\" || exit; done"
@@ -185,10 +205,12 @@ final class EmrTrino {
                 + base.getRawAuthority();
     }
 
-    /** What tells the Trino container is ready: a query, run with the CLI of its image on {@code port}. */
-    static List<String> readyQuery(int port) {
-        return List.of(IMAGE_CLI, "--server", "localhost:" + port, "--execute", "SELECT 1");
-    }
+    /**
+     * What tells the Trino container is ready: its image's own health check, which asks Trino, on the port its
+     * {@code config.properties} names, whether it is still starting, at {@code /v1/info}, which takes no credentials. A
+     * query would need those of a Trino that takes passwords, which Floci does not have.
+     */
+    static final List<String> READY_CHECK = List.of("/usr/lib/trino/bin/health-check");
 
     /**
      * The coordinator's {@code config.properties}: a coordinator that runs the queries too, on its {@link #port}, its
@@ -297,6 +319,16 @@ final class EmrTrino {
         }
         catalog.putAll(classification);
         return catalog;
+    }
+
+    /**
+     * The files a cluster's {@code trino-password-authenticator} properties name ({@link #AUTHENTICATOR_FILES}), each
+     * once, in their order: those whose path is absolute, as Trino's container has no folder of the cluster's own a
+     * relative one would be in.
+     */
+    static List<String> authenticatorFiles(Map<String, String> passwordAuthenticator) {
+        return AUTHENTICATOR_FILES.stream().map(passwordAuthenticator::get)
+                .filter(path -> path != null && path.trim().startsWith("/")).map(String::trim).distinct().toList();
     }
 
     /** {@code properties} as the lines of a Java properties file, in their order. */
