@@ -403,8 +403,7 @@ jobs:
           set -euo pipefail
           mkdir existing
           if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
-            gh release download "$RELEASE_TAG" -D existing -p 'floci-aws-*' -p sha256sums.txt || true
-            rm -f existing/*.sigstore.json
+            .github/scripts/release-binaries-existing.sh "$RELEASE_TAG" existing
           fi
           .github/scripts/release-binaries-sums.sh existing dist
 
