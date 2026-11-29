@@ -1100,7 +1100,7 @@ public class StsQueryHandler {
         IamRole role = iamService.findRole(accountId, roleName).orElseThrow(() ->
                 new AwsException("AccessDenied", "Not authorized to perform sts:AssumeRoleWithSAML on resource: " + roleArn, 403));
         Map<String, List<String>> assertionClaims = Map.of(
-                "aud", List.of(STS_AUDIENCE),
+                "aud", List.of(verified.recipient()),
                 "iss", List.of(verified.issuer()),
                 "sub", List.of(verified.subject()),
                 "namequalifier", List.of(verified.nameQualifier()));

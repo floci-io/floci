@@ -924,8 +924,8 @@ public class DelegationRequestService implements DelegationRequestOwnership, Res
     }
 
     /**
-     * The deep link on the console host of the region's partition. The China and GovCloud user
-     * guides state a host; the EUSC and ISO partitions publish none and keep the commercial one.
+     * The deep link on the console host of the region's partition. The China, GovCloud and EUSC
+     * user guides state a host; the ISO partitions publish none and keep the commercial one.
      */
     private static String consoleDeepLink(String region, String id) {
         String host = AwsRegionFacts.consoleHost(AwsRegions.partitionFor(region))
