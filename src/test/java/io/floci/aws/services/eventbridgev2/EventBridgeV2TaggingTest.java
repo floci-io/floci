@@ -12,6 +12,7 @@ import io.floci.aws.services.eventbridgev2.model.EventBusV2;
 import io.floci.aws.services.eventbridgev2.model.EventSourceV2;
 import io.floci.aws.services.eventbridgev2.model.SubscriberV2;
 import io.floci.aws.services.kms.KmsService;
+import io.floci.aws.services.kms.model.KmsKey;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.testing.ManualClock;
 import org.junit.jupiter.api.BeforeEach;
@@ -25,6 +26,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -33,6 +35,9 @@ import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 class EventBridgeV2TaggingTest {
     private static final String REGION = "us-east-1";
@@ -67,6 +72,8 @@ class EventBridgeV2TaggingTest {
     private AccountAwareStorageBackend<SubscriberV2> subscribers;
     private AccountAwareStorageBackend<EventSourceV2> sources;
     private EventBridgeV2Service service;
+    private SecretsManagerService secrets;
+    private KmsService kms;
     private String busArn;
     private String subscriberArn;
     private String sourceArn;
@@ -76,10 +83,11 @@ class EventBridgeV2TaggingTest {
         RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
         ManualClock clock = new ManualClock(Instant.parse("2026-11-27T00:00:00Z"));
         sources = spy(AccountAwareStorageBackend.<EventSourceV2>inMemory(ACCOUNT));
+        secrets = mock(SecretsManagerService.class, RETURNS_DEEP_STUBS);
+        kms = mock(KmsService.class);
         EventBridgeV2EventSources eventSources = new EventBridgeV2EventSources(sources,
-                mock(SecretsManagerService.class, RETURNS_DEEP_STUBS), regionResolver, clock,
-                "http://floci.test:4566", mock(TlsCertificateManager.class), mock(EventBridgeService.class),
-                mock(KmsService.class));
+                secrets, regionResolver, clock,
+                "http://floci.test:4566", mock(TlsCertificateManager.class), mock(EventBridgeService.class), kms);
         buses = spy(AccountAwareStorageBackend.<EventBusV2>inMemory(ACCOUNT));
         subscribers = spy(AccountAwareStorageBackend.<SubscriberV2>inMemory(ACCOUNT));
         service = new EventBridgeV2Service(buses, subscribers, regionResolver, mock(EventBridgeV2Delivery.class),
@@ -391,6 +399,230 @@ class EventBridgeV2TaggingTest {
         assertError("InvalidInputException", 400, "1 validation error detected: Value '[]' at 'tagKeys' failed to "
                 + "satisfy constraint: Member must satisfy constraint: [" + NO_KEY_RULES + ", Member must not be null]",
                 () -> service.untagResource(request, REGION));
+    }
+
+    // ──────────────────────────── Create-time tag checks ────────────────────────────
+
+    private static final String RESERVED = "Not authorized to set or remove tag keys with the reserved 'aws:' prefix";
+    private static final String TAG_LIMIT = "The maximum number of tags for this resource was exceeded.";
+    private static final String OTHER_ACCOUNT_BUS =
+            "arn:aws:events:us-east-1:111111111111:event-busv2/orders/abcdefghijklmnopqrstuvwxy";
+
+    @Test
+    void createEventBusRefusesAReservedKeyInAnyCaseAndStoresNothing() {
+        assertError("AccessDeniedException", 403, RESERVED,
+                () -> service.createEventBus(bus("new", "{\"aws:x\":\"v\"}", null), REGION));
+        assertError("AccessDeniedException", 403, RESERVED,
+                () -> service.createEventBus(bus("new", "{\"AWS:y\":\"v\"}", null), REGION));
+
+        assertEquals(1, service.listEventBuses(json("{}"), REGION).items().size());
+    }
+
+    @Test
+    void createEventBusAcceptsFiftyTagsAndRefusesFiftyOne() {
+        assertEquals(50, service.createEventBus(bus("fifty", tagsOf(50), null), REGION).getTags().size());
+
+        assertError("LimitExceededException", 400, TAG_LIMIT,
+                () -> service.createEventBus(bus("fifty-one", tagsOf(51), null), REGION));
+        assertEquals(2, service.listEventBuses(json("{}"), REGION).items().size());
+    }
+
+    @Test
+    void createEventBusAnswersAReservedKeyBeforeTheNameClashAndTheReplay() {
+        assertError("AccessDeniedException", 403, RESERVED,
+                () -> service.createEventBus(bus("orders", "{\"aws:x\":\"v\"}", null), REGION));
+        service.createEventBus(bus("first", "{}", "t1"), REGION);
+        assertError("AccessDeniedException", 403, RESERVED,
+                () -> service.createEventBus(bus("second", "{\"aws:x\":\"v\"}", "t1"), REGION));
+    }
+
+    @Test
+    void createEventBusAnswersTheNameClashBeforeTheLimit() {
+        assertError("ResourceAlreadyExistsException", 409, "Event bus orders already exists.",
+                () -> service.createEventBus(bus("orders", tagsOf(51), "other"), REGION));
+    }
+
+    @Test
+    void createEventBusAnswersTheLimitBeforeTheMismatchOfAnotherNameOnly() {
+        service.createEventBus(bus("first", "{}", "t1"), REGION);
+
+        assertError("LimitExceededException", 400, TAG_LIMIT,
+                () -> service.createEventBus(bus("second", tagsOf(51), "t1"), REGION));
+        assertError("IdempotentParameterMismatchException", 409, "ClientToken t1 was used with a different request.",
+                () -> service.createEventBus(bus("first", tagsOf(51), "t1"), REGION));
+    }
+
+    @Test
+    void createSubscriberRefusesAReservedKeyInAnyCaseAndStoresNothing() {
+        assertError("AccessDeniedException", 403, RESERVED,
+                () -> service.createSubscriber(subscriber("new", busArn, "{\"aws:x\":\"v\"}", null), REGION));
+        assertError("AccessDeniedException", 403, RESERVED,
+                () -> service.createSubscriber(subscriber("new", busArn, "{\"AWS:y\":\"v\"}", null), REGION));
+
+        assertEquals(1, subscribers.scan(key -> true).size());
+    }
+
+    @Test
+    void createSubscriberAnswersABadClientTokenBeforeAReservedKey() {
+        assertError("InvalidInputException", 400, "ClientToken must be 1-64 printable ASCII characters.",
+                () -> service.createSubscriber(subscriber("new", busArn, "{\"aws:x\":\"v\"}", ""), REGION));
+    }
+
+    @Test
+    void aCloudFormationUpdateRefusesAReservedKeyAndMoreThanFiftyTagsAndChangesNothing() {
+        Map<String, String> busTags = service.storedTags(busArn);
+        Map<String, String> subscriberTags = service.storedTags(subscriberArn);
+
+        assertError("AccessDeniedException", 403, RESERVED, () -> service.replaceEventBusSettings(busArn,
+                json("{\"Description\":\"changed\",\"Tags\":{\"aws:x\":\"v\"}}"), REGION));
+        assertError("LimitExceededException", 400, TAG_LIMIT, () -> service.replaceEventBusSettings(busArn,
+                json("{\"Description\":\"changed\",\"Tags\":" + tagsOf(51) + "}"), REGION));
+        assertError("AccessDeniedException", 403, RESERVED, () -> service.replaceSubscriberSettings(subscriberArn,
+                json("{\"Description\":\"changed\",\"Tags\":{\"AWS:y\":\"v\"}}"), REGION));
+        assertError("LimitExceededException", 400, TAG_LIMIT, () -> service.replaceSubscriberSettings(subscriberArn,
+                json("{\"Description\":\"changed\",\"Tags\":" + tagsOf(51) + "}"), REGION));
+
+        assertEquals(busTags, service.storedTags(busArn));
+        assertEquals(subscriberTags, service.storedTags(subscriberArn));
+        assertNull(service.describeEventBus(json("{\"EventBusArn\":\"" + busArn + "\"}"), REGION).getDescription());
+        assertNull(service.describeSubscriber(json("{\"SubscriberArn\":\"" + subscriberArn + "\"}"), REGION)
+                .getDescription());
+    }
+
+    @Test
+    void createSubscriberAcceptsFiftyTagsAndRefusesFiftyOne() {
+        assertEquals(50, service.createSubscriber(subscriber("fifty", busArn, tagsOf(50), null), REGION)
+                .getTags().size());
+
+        assertError("LimitExceededException", 400, TAG_LIMIT,
+                () -> service.createSubscriber(subscriber("fifty-one", busArn, tagsOf(51), null), REGION));
+        assertEquals(2, subscribers.scan(key -> true).size());
+    }
+
+    @Test
+    void createSubscriberAnswersAReservedKeyBeforeTheFilterTheReplayTheBusAndTheNameClash() {
+        ObjectNode badFilter = (ObjectNode) subscriber("new", busArn, "{\"aws:x\":\"v\"}", null);
+        badFilter.putObject("FilterConfiguration").put("Scope", "BAD");
+        assertError("AccessDeniedException", 403, RESERVED, () -> service.createSubscriber(badFilter, REGION));
+        service.createSubscriber(subscriber("first", busArn, "{}", "t1"), REGION);
+        assertError("AccessDeniedException", 403, RESERVED,
+                () -> service.createSubscriber(subscriber("second", busArn, "{\"aws:x\":\"v\"}", "t1"), REGION));
+        assertError("AccessDeniedException", 403, RESERVED, () -> service.createSubscriber(
+                subscriber("new", withOtherId(busArn), "{\"aws:x\":\"v\"}", null), REGION));
+        assertError("AccessDeniedException", 403, RESERVED,
+                () -> service.createSubscriber(subscriber("sub", busArn, "{\"aws:x\":\"v\"}", null), REGION));
+    }
+
+    @Test
+    void createSubscriberAnswersTheBusLookupAndTheNameClashBeforeTheLimit() {
+        String missing = withOtherId(busArn);
+        assertError("ResourceNotFoundException", 404, "Event bus " + missing + " does not exist.",
+                () -> service.createSubscriber(subscriber("new", missing, tagsOf(51), null), REGION));
+        assertError("ResourceAlreadyExistsException", 409, "Subscriber sub already exists on event bus orders.",
+                () -> service.createSubscriber(subscriber("sub", busArn, tagsOf(51), "other"), REGION));
+    }
+
+    @Test
+    void createSubscriberAnswersTheLimitBeforeTheMismatchOfAnotherNameOnly() {
+        service.createSubscriber(subscriber("first", busArn, "{}", "t1"), REGION);
+
+        assertError("LimitExceededException", 400, TAG_LIMIT,
+                () -> service.createSubscriber(subscriber("second", busArn, tagsOf(51), "t1"), REGION));
+        assertError("IdempotentParameterMismatchException", 409, "ClientToken t1 was used with a different request.",
+                () -> service.createSubscriber(subscriber("first", busArn, tagsOf(51), "t1"), REGION));
+    }
+
+    @Test
+    void createEventSourceRefusesAReservedKeyInAnyCaseAndStoresNothing() {
+        assertError("AccessDeniedException", 403, RESERVED, () -> service.createEventSource(
+                webhook("new", "n1", busArn, "{\"aws:x\":\"v\"}"), REGION));
+        assertError("AccessDeniedException", 403, RESERVED, () -> service.createEventSource(
+                webhook("new", "n2", busArn, "{\"AWS:y\":\"v\"}"), REGION));
+
+        assertEquals(1, sources.scan(key -> true).size());
+        verify(secrets, times(1)).createSecret(any(), any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void createEventSourceAcceptsFiftyTagsAndRefusesFiftyOneWithoutASecret() {
+        assertEquals(50, service.createEventSource(webhook("fifty", "n1", busArn, tagsOf(50)), REGION)
+                .getTags().size());
+
+        assertError("LimitExceededException", 400, TAG_LIMIT, () -> service.createEventSource(
+                webhook("fifty-one", "n2", busArn, tagsOf(51)), REGION));
+        assertEquals(2, sources.scan(key -> true).size());
+        verify(secrets, times(2)).createSecret(any(), any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void createEventSourceAnswersAReservedKeyBeforeEverythingButAnotherAccountsRole() {
+        String reserved = "{\"aws:x\":\"v\"}";
+        assertError("AccessDeniedException", 403, RESERVED, () -> service.createEventSource(
+                webhook("new", "n1", OTHER_ACCOUNT_BUS, reserved), REGION));
+        assertError("AccessDeniedException", 403, RESERVED, () -> service.createEventSource(
+                webhook("new", "n2", withOtherId(busArn), reserved), REGION));
+        assertError("AccessDeniedException", 403, RESERVED, () -> service.createEventSource(
+                webhook("hook", "n3", busArn, reserved), REGION));
+        assertError("AccessDeniedException", 403, RESERVED, () -> service.createEventSource(
+                webhook("new", "t", busArn, reserved), REGION));
+        assertError("AccessDeniedException", 403, "Access denied.", () -> service.createEventSource(
+                json(webhook("new", "n4", busArn, reserved).toString().replace(ROLE,
+                        "arn:aws:iam::111111111111:role/Hook")), REGION));
+        assertError("AccessDeniedException", 403, "Access denied.", () -> service.createEventSource(
+                webhook("new", "n5", OTHER_ACCOUNT_BUS, "{}"), REGION));
+    }
+
+    @Test
+    void createEventSourceAnswersTheBusTheNameClashTheMismatchAndTheManagedKeyBeforeTheLimit() {
+        String missing = withOtherId(busArn);
+        assertError("ResourceNotFoundException", 404, "Event bus not found: orders", () -> service.createEventSource(
+                webhook("new", "n1", missing, tagsOf(51)), REGION));
+        assertError("ResourceAlreadyExistsException", 409, "Resource already exists", () -> service.createEventSource(
+                webhook("hook", "n2", busArn, tagsOf(51)), REGION));
+        assertError("IdempotentParameterMismatchException", 409,
+                "ClientToken was used by a previous request with different parameters",
+                () -> service.createEventSource(webhook("other", "t", busArn, tagsOf(51)), REGION));
+
+        KmsKey key = new KmsKey();
+        key.setArn("arn:aws:kms:us-east-1:000000000000:key/aws-key");
+        when(kms.describeKey("alias/aws/secretsmanager", REGION)).thenReturn(key);
+        when(kms.isAwsManagedKey(key.getArn())).thenReturn(true);
+        ObjectNode managed = (ObjectNode) webhook("managed", "n3", busArn, tagsOf(51));
+        ((ObjectNode) managed.get("Configuration").get("WebhookEventsConfiguration"))
+                .put("KmsKeyIdentifier", "alias/aws/secretsmanager");
+        AwsException refused = assertThrows(AwsException.class, () -> service.createEventSource(managed, REGION));
+        assertEquals("InvalidInputException", refused.getErrorCode());
+        assertTrue(refused.getMessage().endsWith("because it is an AWS managed key. Supply a customer managed key, "
+                + "or omit KmsKeyIdentifier to use the AWS managed key aws/secretsmanager"), refused.getMessage());
+    }
+
+    private static ObjectNode bus(String name, String tagsJson, String clientToken) {
+        ObjectNode request = (ObjectNode) json("{\"Name\":\"" + name + "\",\"Tags\":" + tagsJson + "}");
+        if (clientToken != null) {
+            request.put("ClientToken", clientToken);
+        }
+        return request;
+    }
+
+    private static JsonNode subscriber(String name, String eventBusArn, String tagsJson, String clientToken) {
+        ObjectNode request = (ObjectNode) json("{\"Name\":\"" + name + "\",\"EventBusArn\":\"" + eventBusArn
+                + "\",\"InvokeConfiguration\":{\"TargetArn\":\"" + QUEUE + "\",\"RoleArn\":\"" + ROLE
+                + "\"},\"Tags\":" + tagsJson + "}");
+        if (clientToken != null) {
+            request.put("ClientToken", clientToken);
+        }
+        return request;
+    }
+
+    private static JsonNode webhook(String name, String clientToken, String eventBusArn, String tagsJson) {
+        return json("{\"ClientToken\":\"" + clientToken + "\",\"Name\":\"" + name + "\",\"EventBusArn\":\""
+                + eventBusArn + "\",\"Configuration\":{\"WebhookEventsConfiguration\":"
+                + "{\"AuthConfiguration\":{\"StaticTokenAuthConfiguration\":{\"TokenHttpHeader\":\"X-Tok\","
+                + "\"SecretValue\":\"original-token\"}},\"RoleArn\":\"" + ROLE + "\"}},\"Tags\":" + tagsJson + "}");
+    }
+
+    private static String tagsOf(int count) {
+        return MAPPER.valueToTree(numbered(count)).toString();
     }
 
     private void tag(String arn, Map<String, String> tags) {

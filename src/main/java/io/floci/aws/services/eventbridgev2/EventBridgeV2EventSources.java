@@ -118,10 +118,12 @@ public class EventBridgeV2EventSources implements Resettable {
         String roleArn = configuration.path(WebhookEventsConfigurations.WEBHOOK).path("RoleArn").asText(null);
 
         requireEndpointRegion(eventBusArn, region, "EventBusArn");
-        requireOwnAccount(eventBusArn);
         if (roleArn != null) {
             requireOwnAccount(roleArn);
         }
+        Map<String, String> tags = tags(request.get("Tags"));
+        EventBridgeV2Service.refuseReservedTagKeys(tags.keySet());
+        requireOwnAccount(eventBusArn);
         String keyIdentifier = WebhookEventsConfigurations.keyIdentifier(
                 configuration.path(WebhookEventsConfigurations.WEBHOOK));
         WebhookEventsConfigurations.requireKeyArnOfCaller(keyIdentifier, region, regionResolver.getAccountId());
@@ -136,7 +138,7 @@ public class EventBridgeV2EventSources implements Resettable {
             throw ServiceEventsConfigurations.partnerSourceMissing(variant.getValue());
         }
         if (ServiceEventsConfigurations.AWS_SERVICE.equals(variant.getKey())) {
-            return createServiceSource(request, region, clientToken, variant.getValue(), findBusByName);
+            return createServiceSource(request, region, clientToken, variant.getValue(), tags, findBusByName);
         }
         JsonNode webhook = WebhookEventsConfigurations.validateForCreate(configuration);
 
@@ -155,6 +157,7 @@ public class EventBridgeV2EventSources implements Resettable {
         if (kmsKey != null) {
             refuseAwsManagedKey(keyIdentifier, kmsKey, region);
         }
+        EventBridgeV2Service.requireStoredTagLimit(tags.size());
 
         String hostId = WebhookTokens.newHostId(random);
         Instant now = clock.instant();
@@ -173,7 +176,7 @@ public class EventBridgeV2EventSources implements Resettable {
         source.setState(EventBridgeV2Service.ACTIVE);
         source.setCreationTime(now);
         source.setLastModifiedTime(now);
-        source.setTags(tags(request.get("Tags")));
+        source.setTags(tags);
         source.setClientToken(clientToken);
         source.setCreateRequestHash(requestHash);
         source.setWebhookHostId(hostId);
@@ -216,6 +219,7 @@ public class EventBridgeV2EventSources implements Resettable {
      * behind, as {@code CREATE_FAILED}, with no rule.
      */
     private EventSourceV2 createServiceSource(JsonNode request, String region, String clientToken, JsonNode service,
+                                              Map<String, String> tags,
                                               Function<String, Optional<EventBusV2>> findBusByName) {
         String eventBusArn = request.get("EventBusArn").textValue();
         checkServiceSource(service, region);
@@ -233,6 +237,7 @@ public class EventBridgeV2EventSources implements Resettable {
         if (sources.get(key).isPresent()) {
             throw new AwsException("ResourceAlreadyExistsException", "Resource already exists", 409);
         }
+        EventBridgeV2Service.requireStoredTagLimit(tags.size());
 
         Instant now = clock.instant();
         EventSourceV2 source = new EventSourceV2();
@@ -243,7 +248,7 @@ public class EventBridgeV2EventSources implements Resettable {
         source.setConfiguration(ServiceEventsConfigurations.echo(service));
         source.setCreationTime(now);
         source.setLastModifiedTime(now);
-        source.setTags(tags(request.get("Tags")));
+        source.setTags(tags);
         source.setClientToken(clientToken);
         source.setCreateRequestHash(requestHash);
         boolean provisioned = provisionRule(source, service, region);
