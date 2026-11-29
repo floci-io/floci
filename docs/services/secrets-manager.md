@@ -61,10 +61,13 @@ say it needs beside its own, as each operation's page gives them:
 - `ValidateResourcePolicy` needs `secretsmanager:PutResourcePolicy` on the secret it names, or on every resource where
   it names none, as its own action is: "Required permissions: secretsmanager:ValidateResourcePolicy and
   secretsmanager:PutResourcePolicy".
+- `BatchGetSecretValue` needs `secretsmanager:GetSecretValue` on each secret it reads: "you must have
+  secretsmanager:GetSecretValue for each secret". A secret the caller may not read is answered in the response's
+  `Errors`, as `AccessDeniedException` under the id it was requested as (its ARN for a read using `Filters`), and the
+  others are returned, as AWS does, rather than the whole call being refused.
 
 A tagged `CreateSecret` needs `secretsmanager:TagResource`, which the tagging check gives already. Not checked yet:
-`BatchGetSecretValue`'s `secretsmanager:GetSecretValue` "for each secret", which AWS reports per secret in the
-response's `Errors` rather than refusing the call; `secretsmanager:PutResourcePolicy` for a cross-account replica
+`secretsmanager:PutResourcePolicy` for a cross-account replica
 (`CrossAccountPrimaryARN`) and `secretsmanager:DeleteResourcePolicy` for one stopped replicating, whose sentences name
 no member of the request; and the KMS permissions of a secret encrypted with a customer managed key.
 

@@ -1394,6 +1394,18 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     }
 
     /**
+     * Authorizes a resource a handler reads entry by entry, one of many the request does not name, as {@link #filter}
+     * checks one a request names: with the condition keys of the tags its service holds on it ({@code
+     * aws:ResourceTag/<key>}, {@code secretsmanager:ResourceTag/<key>}), so a grant or a deny scoped to a tag holds for
+     * each entry as it does for a request reading that entry alone. A Secrets Manager batch read checks each secret it
+     * returns so.
+     */
+    public void authorizeEntryResource(String authorizationHeader, String action, String resource) {
+        Map<String, List<String>> tags = conditionContextResolver.resourceTags(action, resource);
+        authorizeAdditionalResource(authorizationHeader, action, resource, tags == null ? Map.of() : tags);
+    }
+
+    /**
      * Authorizes a secondary resource with the condition keys {@code requestConditions} gives, values its
      * handler reads from the request {@link #filter} has authorized: GetClusterCredentials checks
      * {@code redshift:CreateClusterUser} with the {@code redshift:DbUser} of its own {@code DbUser}, so a

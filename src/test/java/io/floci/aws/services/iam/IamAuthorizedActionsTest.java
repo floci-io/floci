@@ -8,6 +8,7 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -17,6 +18,17 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class IamAuthorizedActionsTest {
+
+    /**
+     * A Secrets Manager batch read needs {@code secretsmanager:GetSecretValue} on each secret it reads ("you must have
+     * secretsmanager:GetSecretValue for each secret"), and an operation the file gives none needs none.
+     */
+    @Test
+    void aBatchReadNeedsGetSecretValueOnEachSecret() {
+        assertEquals(List.of(new IamAuthorizedActions.PerEntry("secretsmanager:GetSecretValue", "Secret")),
+                IamAuthorizedActions.perEntry("secretsmanager:BatchGetSecretValue"));
+        assertEquals(List.of(), IamAuthorizedActions.perEntry("secretsmanager:GetSecretValue"));
+    }
 
     @Test
     void batchOperationsAreAuthorizedAsTheirSingleItemAction() {
