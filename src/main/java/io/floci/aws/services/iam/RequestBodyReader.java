@@ -3,7 +3,9 @@ package io.floci.aws.services.iam;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
+import io.floci.aws.core.common.ProtocolErrorResponses;
 import io.floci.aws.core.common.QueryFormDecoder;
+import io.floci.aws.core.common.ResteasyRequests;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.MediaType;
 import org.jboss.logging.Logger;
@@ -46,20 +48,17 @@ public final class RequestBodyReader {
     }
 
     static boolean isForm(ContainerRequestContext ctx) {
-        MediaType mt = ctx.getMediaType();
-        return mt != null
-                && "application".equalsIgnoreCase(mt.getType())
-                && "x-www-form-urlencoded".equalsIgnoreCase(mt.getSubtype());
+        return ProtocolErrorResponses.isFormEncoded(ResteasyRequests.mediaType(ctx));
     }
 
     public static String formField(ContainerRequestContext ctx, String key) {
         if ("GET".equalsIgnoreCase(ctx.getMethod()) && IamActionRegistry.isQueryRequest(ctx)) {
             return ctx.getUriInfo().getQueryParameters().getFirst(key);
         }
-        if (!isForm(ctx)) {
+        MediaType mt = ResteasyRequests.mediaType(ctx);
+        if (!ProtocolErrorResponses.isFormEncoded(mt)) {
             return null;
         }
-        MediaType mt = ctx.getMediaType();
         byte[] body = buffer(ctx);
         if (body.length == 0) {
             return null;
@@ -78,7 +77,7 @@ public final class RequestBodyReader {
     }
 
     static String documentField(ContainerRequestContext ctx, ObjectMapper objectMapper, String key) {
-        MediaType mt = ctx.getMediaType();
+        MediaType mt = ResteasyRequests.mediaType(ctx);
         if (mt == null || !"application".equalsIgnoreCase(mt.getType())
                 || mt.getSubtype() == null || (!isCbor(mt) && !mt.getSubtype().startsWith("x-amz-json"))) {
             return null;

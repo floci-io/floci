@@ -93,6 +93,22 @@ class FisApiFaultFilterTest {
     }
 
     @Test
+    void blankContentTypeKeepsTheKinesisJsonFault() {
+        faults(new FisApiFault(FisApiFault.Kind.UNAVAILABLE, "kinesis", Set.of("PutRecord"), 100,
+                Set.of(TARGET_ROLE), FAR_FUTURE));
+        resolvesTo("kinesis", "PutRecord");
+        ContainerRequestContext ctx = request("kinesis", WireProtocol.AWS_JSON_1_1, null);
+        when(ctx.getHeaderString("Content-Type")).thenReturn(" ");
+
+        Response response = abortedWith(ctx);
+
+        assertEquals(503, response.getStatus());
+        assertEquals(new AwsErrorResponse("ServiceUnavailable", "The service is temporarily unavailable. "
+                + "Try again later."), response.getEntity());
+        verify(ctx, never()).getMediaType();
+    }
+
+    @Test
     void aKinesisCborCallGetsTheErrorInCbor() {
         faults(new FisApiFault(FisApiFault.Kind.UNAVAILABLE, "kinesis", Set.of("GetRecords"), 100,
                 Set.of(TARGET_ROLE), FAR_FUTURE));
