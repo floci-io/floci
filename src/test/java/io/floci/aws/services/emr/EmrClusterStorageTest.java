@@ -6,6 +6,7 @@ import com.github.dockerjava.api.command.CopyArchiveToContainerCmd;
 import com.github.dockerjava.api.command.CreateContainerCmd;
 import com.github.dockerjava.api.command.CreateContainerResponse;
 import com.github.dockerjava.api.command.ExecCreateCmd;
+import com.github.dockerjava.api.command.InfoCmd;
 import com.github.dockerjava.api.command.InspectContainerCmd;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.command.InspectNetworkCmd;
@@ -24,6 +25,7 @@ import com.github.dockerjava.api.model.ContainerHostConfig;
 import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.ContainerNetworkSettings;
 import com.github.dockerjava.api.model.HostConfig;
+import com.github.dockerjava.api.model.Info;
 import com.github.dockerjava.api.model.Network;
 import com.github.dockerjava.api.model.NetworkSettings;
 import io.floci.aws.config.EmulatorConfig;
@@ -65,6 +67,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -2105,6 +2108,92 @@ class EmrClusterStorageTest {
 
     @Test
     void theFilesTrinosPasswordAuthenticatorNamesComeFromTheBootstrapImageBeforeItStarts() throws IOException {
+        BootstrapImageStubs image = trinoCopiesFromTheBootstrapImage();
+        // It holds the trust store the cluster's bootstrap actions wrote, and no key store.
+        CopyArchiveFromContainerCmd truststore = mock(CopyArchiveFromContainerCmd.class);
+        when(truststore.exec()).thenAnswer(reading -> new ByteArrayInputStream(tar(Map.of("truststore.pem",
+                "-----BEGIN CERTIFICATE-----"))));
+        when(docker.copyArchiveFromContainerCmd("source-1", "/home/hadoop/ldap/truststore.pem")).thenReturn(truststore);
+        when(docker.copyArchiveFromContainerCmd("source-1", "/home/hadoop/ldap/keystore.pem"))
+                .thenThrow(new NotFoundException("none"));
+        CopyArchiveToContainerCmd copy = mock(CopyArchiveToContainerCmd.class, RETURNS_SELF);
+        // Each archive as Docker would read it, while it streams.
+        List<byte[]> archives = new ArrayList<>();
+        when(copy.withTarInputStream(any())).thenAnswer(streaming -> {
+            archives.add(streaming.<InputStream>getArgument(0).readAllBytes());
+            return copy;
+        });
+        when(docker.copyArchiveToContainerCmd("t-1")).thenReturn(copy);
+
+        ticking.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", ldapMetastore(2048), null,
+                NOT_STOPPED);
+
+        assertEquals(List.of("t-1"), image.copiedBeforeStart());
+        // The cluster's Trino's labels, so that a sweep finds it with that Trino.
+        verify(image.create()).withLabels(argThat(labels -> EmrTrino.COMPONENT.equals(
+                labels.get(ContainerStorageHelper.COMPONENT_LABEL))));
+        // At its path, readable by the user Trino runs as; the key store the image does not hold is left to Trino's
+        // image, nothing copied for it.
+        verify(copy).withRemotePath("/");
+        assertEquals(1, archives.size());
+        try (TarArchiveInputStream entries = new TarArchiveInputStream(new ByteArrayInputStream(archives.get(0)))) {
+            TarArchiveEntry entry = entries.getNextEntry();
+            assertEquals("home/hadoop/ldap/truststore.pem", entry.getName());
+            assertEquals(0644, entry.getMode() & 0777);
+            assertEquals("-----BEGIN CERTIFICATE-----", new String(entries.readAllBytes(), UTF_8));
+            assertNull(entries.getNextEntry());
+        }
+        verify(docker, times(1)).copyArchiveToContainerCmd("t-1");
+        verify(image.remove()).exec();
+    }
+
+    @Test
+    void anAuthenticatorFileLargerThanTrinosMemoryFailsItsStartWithNoneOfItRead() {
+        BootstrapImageStubs image = trinoCopiesFromTheBootstrapImage();
+        // A trust store of 3 GB, as its archive's header says before any of it comes, where Trino's container gets
+        // 2048 MB, which Trino would read it into.
+        CopyArchiveFromContainerCmd truststore = mock(CopyArchiveFromContainerCmd.class);
+        when(truststore.exec()).thenAnswer(reading -> new ByteArrayInputStream(headerOnly("truststore.pem", 3L << 30)));
+        when(docker.copyArchiveFromContainerCmd("source-1", "/home/hadoop/ldap/truststore.pem")).thenReturn(truststore);
+        when(docker.copyArchiveFromContainerCmd("source-1", "/home/hadoop/ldap/keystore.pem"))
+                .thenThrow(new NotFoundException("none"));
+
+        IllegalArgumentException refused = assertThrows(IllegalArgumentException.class, () -> ticking.hdfs("j-1",
+                "123456789012", "us-east-1", HOST, IMAGE, "floci-network", ldapMetastore(2048), null, NOT_STOPPED));
+
+        assertEquals("The Trino of EMR cluster j-1 cannot read /home/hadoop/ldap/truststore.pem into the memory its"
+                + " container gets (trino.memory-mb): /home/hadoop/ldap/truststore.pem in container source-1 is"
+                + " 3221225472 bytes, more than the 2147483648 it may be", refused.getMessage());
+        verify(docker, never()).copyArchiveToContainerCmd("t-1");
+        verify(image.remove()).exec();
+    }
+
+    @Test
+    void whereTrinosContainerHasNoMemoryLimitItsFilesAreBoundByTheDockerHostsMemory() {
+        BootstrapImageStubs image = trinoCopiesFromTheBootstrapImage();
+        CopyArchiveFromContainerCmd truststore = mock(CopyArchiveFromContainerCmd.class);
+        when(truststore.exec()).thenAnswer(reading -> new ByteArrayInputStream(headerOnly("truststore.pem", 64)));
+        when(docker.copyArchiveFromContainerCmd("source-1", "/home/hadoop/ldap/truststore.pem")).thenReturn(truststore);
+        when(docker.copyArchiveFromContainerCmd("source-1", "/home/hadoop/ldap/keystore.pem"))
+                .thenThrow(new NotFoundException("none"));
+        // A memory of 0 sets no limit, so the container has the host's, 32 bytes here.
+        InfoCmd info = mock(InfoCmd.class);
+        Info host = mock(Info.class);
+        when(host.getMemTotal()).thenReturn(32L);
+        when(info.exec()).thenReturn(host);
+        when(docker.infoCmd()).thenReturn(info);
+
+        IllegalArgumentException refused = assertThrows(IllegalArgumentException.class, () -> ticking.hdfs("j-1",
+                "123456789012", "us-east-1", HOST, IMAGE, "floci-network", ldapMetastore(0), null, NOT_STOPPED));
+
+        assertTrue(refused.getMessage().endsWith("is 64 bytes, more than the 32 it may be"), refused.getMessage());
+        verify(docker, never()).copyArchiveToContainerCmd("t-1");
+        verify(image.remove()).exec();
+    }
+
+    // Trino started with the files its password authenticator names copied in first, from the image the cluster's
+    // bootstrap actions left, sha256:bootstrapped, read in a container made from it, source-1.
+    private BootstrapImageStubs trinoCopiesFromTheBootstrapImage() {
         String trinoName = ContainerStorageHelper.dockerName(config, "emr-j-1-trino");
         when(lifecycle.createAndStart(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo("c-6", Map.of()));
         List<String> copiedBeforeStart = new ArrayList<>();
@@ -2114,51 +2203,40 @@ class EmrClusterStorageTest {
             return new ContainerLifecycleManager.ContainerInfo("t-1", Map.of());
         });
         trinoStarts(trinoName);
-        // The image the cluster's bootstrap actions left, read in a container made from it, which holds the trust
-        // store they wrote and no key store.
         CreateContainerCmd create = mock(CreateContainerCmd.class, RETURNS_SELF);
         CreateContainerResponse created = mock(CreateContainerResponse.class);
         when(created.getId()).thenReturn("source-1");
         when(create.exec()).thenReturn(created);
         when(docker.createContainerCmd("sha256:bootstrapped")).thenReturn(create);
-        CopyArchiveFromContainerCmd truststore = mock(CopyArchiveFromContainerCmd.class);
-        when(truststore.exec()).thenAnswer(reading -> new ByteArrayInputStream(tar(Map.of("truststore.pem",
-                "-----BEGIN CERTIFICATE-----"))));
-        when(docker.copyArchiveFromContainerCmd("source-1", "/home/hadoop/ldap/truststore.pem")).thenReturn(truststore);
-        when(docker.copyArchiveFromContainerCmd("source-1", "/home/hadoop/ldap/keystore.pem"))
-                .thenThrow(new NotFoundException("none"));
-        CopyArchiveToContainerCmd copy = mock(CopyArchiveToContainerCmd.class, RETURNS_SELF);
-        ArgumentCaptor<InputStream> archive = ArgumentCaptor.forClass(InputStream.class);
-        when(docker.copyArchiveToContainerCmd("t-1")).thenReturn(copy);
         RemoveContainerCmd remove = mock(RemoveContainerCmd.class, RETURNS_SELF);
         when(docker.removeContainerCmd("source-1")).thenReturn(remove);
+        return new BootstrapImageStubs(create, remove, copiedBeforeStart);
+    }
+
+    private record BootstrapImageStubs(CreateContainerCmd create, RemoveContainerCmd remove,
+                                       List<String> copiedBeforeStart) {
+    }
+
+    // A cluster whose Trino, its container given memoryMb, has an LDAP authenticator naming a trust store and a key
+    // store, from its bootstrap image.
+    private static ClusterStorage.HiveMetastore ldapMetastore(int memoryMb) {
         Map<String, String> ldap = new LinkedHashMap<>();
         ldap.put("password-authenticator.name", "ldap");
         ldap.put("ldap.url", "ldaps://ldap.example.com:636");
         ldap.put("ldap.ssl.truststore.path", "/home/hadoop/ldap/truststore.pem");
         ldap.put("ldap.ssl.keystore.path", "/home/hadoop/ldap/keystore.pem");
-        ClusterStorage.HiveMetastore metastore = new ClusterStorage.HiveMetastore("arn:aws:iam::123456789012:role/r",
-                Map.of(), new ClusterStorage.Trino("trinodb/trino:446", 2048, Map.of(), Map.of(), Map.of(), Map.of(),
+        return new ClusterStorage.HiveMetastore("arn:aws:iam::123456789012:role/r", Map.of(),
+                new ClusterStorage.Trino("trinodb/trino:446", memoryMb, Map.of(), Map.of(), Map.of(), Map.of(),
                         Map.of(), null, ldap, "sha256:bootstrapped"));
+    }
 
-        ticking.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", metastore, null, NOT_STOPPED);
-
-        assertEquals(List.of("t-1"), copiedBeforeStart);
-        // The cluster's Trino's labels, so that a sweep finds it with that Trino.
-        verify(create).withLabels(argThat(labels -> EmrTrino.COMPONENT.equals(
-                labels.get(ContainerStorageHelper.COMPONENT_LABEL))));
-        // At its path, readable by the user Trino runs as; the key store it does not hold is left to Trino's image.
-        verify(copy).withRemotePath("/");
-        verify(copy).withTarInputStream(archive.capture());
-        try (TarArchiveInputStream entries = new TarArchiveInputStream(archive.getValue())) {
-            TarArchiveEntry entry = entries.getNextEntry();
-            assertEquals("home/hadoop/ldap/truststore.pem", entry.getName());
-            assertEquals(0644, entry.getMode() & 0777);
-            assertEquals("-----BEGIN CERTIFICATE-----", new String(entries.readAllBytes(), UTF_8));
-            assertNull(entries.getNextEntry());
-        }
-        verify(docker, times(1)).copyArchiveToContainerCmd("t-1");
-        verify(remove).exec();
+    // An archive whose one file's header says it is size bytes, with none of its content after it.
+    private static byte[] headerOnly(String name, long size) {
+        TarArchiveEntry entry = new TarArchiveEntry(name);
+        entry.setSize(size);
+        byte[] header = new byte[512];
+        entry.writeEntryHeader(header);
+        return Arrays.copyOf(header, 512 * 3);
     }
 
     @Test

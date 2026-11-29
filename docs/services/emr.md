@@ -869,6 +869,9 @@ holding the driver and its executors, or a command or a script. The cluster itse
   `ldap.ssl.truststore.path` (or that one's older name, `ldap.ssl-trust-certificate`) name are copied into Trino's
   container, readable by its `trino` user, from the image the cluster's bootstrap actions left, as EMR's Trino finds
   what they wrote on the primary node it runs on; one that image does not hold stays as Trino's own image has it. Trino
+  reads each into its memory, so one larger than the `trino.memory-mb` its container gets, or than the Docker host's
+  memory where a `trino.memory-mb` of 0 sets no limit, is refused, and Trino does not start, before Floci reads any of
+  it. Trino
   refuses to start with authentication on and no shared secret for its internal communication, so Floci gives it a new
   one each time it starts, unless `trino-config` names one, as EMR "automatically configures a shared secret key for
   secure internal communication between cluster nodes ... and you can override the configuration with your own secret

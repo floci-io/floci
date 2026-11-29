@@ -21,7 +21,6 @@ import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.core.common.docker.LaunchedContainerAwsEnv;
-import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.emrserverless.EmrServerlessSparkRunner;
 import io.floci.aws.services.emrserverless.SparkJobRunner;
@@ -1636,7 +1635,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                     lifecycleManager.createAndStart(spec.build());
                 } else {
                     lifecycleManager.createAndStart(spec.build(), container -> copyAuthenticatorFiles(clusterId,
-                            accountId, region, container, trino.bootstrapImage(), files));
+                            accountId, region, container, trino.bootstrapImage(), files, trino.memoryMb()));
                 }
             } catch (RuntimeException e) {
                 releaseSession(name);
@@ -1653,17 +1652,31 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     // The files the cluster's password authenticator names, copied into container, its Trino's, made and not started,
     // from image, the one its bootstrap actions left, as EMR's Trino finds what they wrote on the primary node it runs
     // on: readable by the user Trino runs as, whoever owned them there. One the image does not hold is left to Trino's
-    // own image, and Trino says so where neither holds it. The image is read in a container made from it and never
-    // started, labelled as the cluster's Trino, so that a Floci that stops while it copies sweeps it with that Trino.
+    // own image, and Trino says so where neither holds it. Each goes through a temporary file, never held in Floci's
+    // memory, as the cluster makes it as large as it likes (ContainerFiles.copy), but none larger than the memory
+    // Trino's container gets (trinoMemoryBytes): Trino reads the password file and the key and trust stores into its
+    // memory, so a larger one could never serve it, and it is refused before Floci reads any of it, failing Trino's
+    // start. The image is read in a container made from it and never started, labelled as the cluster's Trino, so that
+    // a Floci that stops while it copies sweeps it with that Trino.
     private void copyAuthenticatorFiles(String clusterId, String accountId, String region, String container,
-                                        String image, List<String> files) {
+                                        String image, List<String> files, int memoryMb) {
         DockerClient docker = lifecycleManager.getDockerClient();
         String source = docker.createContainerCmd(image)
                 .withLabels(labels(clusterId, accountId, region, EmrTrino.COMPONENT)).exec().getId();
         try {
+            long maxBytes = trinoMemoryBytes(docker, memoryMb);
             for (String file : files) {
-                ContainerFiles.read(docker, source, file).ifPresent(content ->
-                        RetryingTarCopier.copyBytes(docker, container, "/", file.substring(1), content, 0644));
+                boolean copied;
+                try {
+                    copied = ContainerFiles.copy(docker, source, file, container, 0644, maxBytes);
+                } catch (IllegalArgumentException e) {
+                    throw new IllegalArgumentException("The Trino of EMR cluster " + clusterId + " cannot read " + file
+                            + " into the memory its container gets (trino.memory-mb): " + e.getMessage(), e);
+                }
+                if (!copied) {
+                    LOG.infov("The image the bootstrap actions of EMR cluster {0} left holds no {1}, which its"
+                            + " password authenticator names: Trino's own image may", clusterId, file);
+                }
             }
         } finally {
             try {
@@ -1673,6 +1686,16 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                         source, clusterId, e.getMessage());
             }
         }
+    }
+
+    // The memory Trino's container gets: memoryMb, or, where that is not positive and its container has no limit, the
+    // Docker host's, all of which it then has; none where Docker does not say how much that is.
+    private static long trinoMemoryBytes(DockerClient docker, int memoryMb) {
+        if (memoryMb > 0) {
+            return memoryMb * 1024L * 1024L;
+        }
+        Long host = docker.infoCmd().exec().getMemTotal();
+        return host != null && host > 0 ? host : 0;
     }
 
     // Whether the Trino container named so runs on network, the namespace of the primary node now running, with a
