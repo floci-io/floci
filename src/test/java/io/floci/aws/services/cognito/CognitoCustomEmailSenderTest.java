@@ -24,6 +24,7 @@ import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -75,7 +76,7 @@ import static org.mockito.Mockito.when;
  * The CustomEmailSender trigger: Cognito hands its email codes, encrypted under the pool's KMS key
  * as AWS Encryption SDK messages, to a Lambda function instead of sending the email itself.
  */
-@ResourceLock(ParallelLocks.PORTS)
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class CognitoCustomEmailSenderTest {
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT_ID = "000000000000";

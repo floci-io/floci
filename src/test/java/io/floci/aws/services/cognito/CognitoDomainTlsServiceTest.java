@@ -11,6 +11,7 @@ import io.floci.aws.services.cognito.model.UserPoolDomain;
 import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.util.HashMap;
@@ -37,7 +38,7 @@ import static org.mockito.Mockito.when;
  * request and every later operation register nothing. The test-only constructor without a manager keeps working. A
  * certificate ACM does not know, or has not issued, is refused before the hook, as on AWS.
  */
-@ResourceLock(ParallelLocks.PORTS)
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class CognitoDomainTlsServiceTest {
 
     private static final String REGION = "us-east-1";

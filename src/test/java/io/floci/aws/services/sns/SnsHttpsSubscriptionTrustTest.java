@@ -12,6 +12,7 @@ import io.floci.aws.testing.StorageFactories;
 import io.floci.aws.testutil.LogCapture;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.nio.file.Path;
@@ -33,7 +34,7 @@ import static org.mockito.Mockito.when;
  * An HTTPS subscription's endpoint is reached through Floci's outbound trust, so a certificate from a CA in
  * floci.tls.extra-ca-path is accepted, with TLS off.
  */
-@ResourceLock(ParallelLocks.PORTS)
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class SnsHttpsSubscriptionTrustTest {
 
     private static final String REGION = "us-east-1";
