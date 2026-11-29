@@ -816,6 +816,26 @@ class CopyStatementParserTest {
     }
 
     @Test
+    void parseUnload_capturesAccessKeyCredentials() {
+        CopyStatementParser.S3Unload inline = unload(
+                "UNLOAD ('select 1') TO 's3://b/p/' CREDENTIALS "
+                        + "'aws_access_key_id=AKIAEXAMPLE;aws_secret_access_key=secret;token=tok' FORMAT PARQUET");
+        assertNotNull(inline.accessKeys());
+        assertEquals("AKIAEXAMPLE", inline.accessKeys().accessKeyId());
+        assertEquals("secret", inline.accessKeys().secretAccessKey());
+        assertEquals("tok", inline.accessKeys().sessionToken());
+        assertTrue(inline.parquet());
+
+        CopyStatementParser.S3Unload separate = unload(
+                "UNLOAD ('select 1') TO 's3://b/p/' ACCESS_KEY_ID 'AKIA2' SECRET_ACCESS_KEY 'sec2' "
+                        + "SESSION_TOKEN 'tok2'");
+        assertNotNull(separate.accessKeys());
+        assertEquals("AKIA2", separate.accessKeys().accessKeyId());
+        assertEquals("sec2", separate.accessKeys().secretAccessKey());
+        assertEquals("tok2", separate.accessKeys().sessionToken());
+    }
+
+    @Test
     void parsesCompupdateAndStatupdateOptions() {
         for (String comp : List.of("COMPUPDATE", "COMPUPDATE PRESET", "COMPUPDATE ON", "COMPUPDATE OFF", "COMPUPDATE TRUE", "COMPUPDATE FALSE")) {
             CopyStatementParser.S3CopyFrom c = copyFrom("COPY t FROM 's3://b/k' " + comp);
