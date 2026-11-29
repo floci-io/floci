@@ -23,6 +23,14 @@ package io.floci.aws.core.common;
  */
 public interface ContainerTeardown {
 
+    /**
+     * Tells this teardown that the coming {@link #beginTeardown()} and {@link #stopManagedContainers()} are the
+     * process shutdown, not a reset or nuke: nothing can end a use that is still running once the process exits.
+     * {@code EmulatorLifecycle.onStop} calls it on every teardown before preparing any of them.
+     */
+    default void beginShutdown() {
+    }
+
     /** Prevents new work before any service starts draining its containers. */
     default void beginTeardown() {
     }

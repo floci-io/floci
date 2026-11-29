@@ -119,9 +119,9 @@ final class SidecarRepositoryLease {
     private void stop(String repositoryId, UseState use) {
         boolean stopped = false;
         try {
-            if (pool.isTracked(repositoryId)) {
-                pool.stopContainerStrict(repositoryId);
-            }
+            // Not gated on isTracked, an unlocked read: the strict stop takes the key's start lock, so a
+            // start still building its container is waited for and what it registers is stopped.
+            pool.stopContainerStrict(repositoryId);
             stopped = true;
         } finally {
             synchronized (use) {

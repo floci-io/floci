@@ -10,11 +10,7 @@ import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.PerKeyContainerPool;
 import io.floci.aws.core.common.docker.RunLabelledContainers;
-import io.quarkus.runtime.ShutdownEvent;
-import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
-import jakarta.enterprise.event.Observes;
-import jakarta.enterprise.event.Reception;
 import jakarta.inject.Inject;
 import jakarta.inject.Named;
 import org.jboss.logging.Logger;
@@ -183,9 +179,8 @@ public class PypiserverSidecarManager implements ContainerTeardown {
         }
     }
 
-    // Priority below APPLICATION (2000) so the lease knows it is a shutdown before EmulatorLifecycle.onStop
-    // runs the teardowns.
-    void onShutdown(@Observes(notifyObserver = Reception.IF_EXISTS) @Priority(1000) ShutdownEvent ignored) {
+    @Override
+    public void beginShutdown() {
         lease.beginShutdown();
     }
 

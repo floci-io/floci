@@ -10,11 +10,15 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.time.Duration;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -81,6 +85,51 @@ class SidecarRepositoryLeaseTest {
         assertFalse(started.get());
         lease.endUse("repository");
         verifyNoInteractions(lifecycle);
+    }
+
+    /**
+     * A start that passed the pool's refusal check before shutdown can still be building its container
+     * when the shutdown stop runs. The stop must wait for it and stop what it registers: the final sweep
+     * skips a key the lease still tracks, and the use's own end skips a lease already stopped.
+     */
+    @Test
+    void theShutdownStopWaitsForAStartInFlightAndStopsTheContainerItRegisters() throws Exception {
+        HttpServer server = server(new AtomicBoolean());
+        try {
+            ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+            PerKeyContainerPool pool = new PerKeyContainerPool(lifecycle, "/health");
+            SidecarRepositoryLease lease = new SidecarRepositoryLease("test", pool);
+            lease.registerRepository("repository");
+            lease.beginUse("repository");
+            CountDownLatch building = new CountDownLatch(1);
+            CountDownLatch built = new CountDownLatch(1);
+            Thread start = Thread.ofVirtual().start(() -> pool.ensureReady("repository", () -> {
+                building.countDown();
+                awaitQuietly(built);
+                return new PerKeyContainerPool.StartedContainer("in-flight", url(server));
+            }));
+            assertTrue(building.await(5, TimeUnit.SECONDS));
+
+            lease.beginShutdown();
+            Thread shutdown = Thread.ofVirtual().start(lease::stopManagedContainers);
+            shutdown.join(Duration.ofMillis(500));
+            built.countDown();
+            start.join(Duration.ofSeconds(10));
+            shutdown.join(Duration.ofSeconds(10));
+
+            verify(lifecycle).stopAndRemoveStrict("in-flight", null);
+            lease.endUse("repository");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    private static void awaitQuietly(CountDownLatch latch) {
+        try {
+            latch.await(10, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     private void verifyRetirement(boolean reset) throws IOException {

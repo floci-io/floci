@@ -238,7 +238,7 @@ class EmulatorLifecycleTest {
     void preparesContainerOwnersBeforeRetiringSharedCredentials() {
         ContainerTeardown first = Mockito.mock(ContainerTeardown.class);
         ContainerTeardown second = Mockito.mock(ContainerTeardown.class);
-        when(containerTeardowns.iterator()).thenReturn(List.of(first, second).iterator());
+        when(containerTeardowns.iterator()).thenAnswer(ignored -> List.of(first, second).iterator());
         when(ecsTaskRoleCredentialsConfig.enabled()).thenReturn(true);
 
         emulatorLifecycle.onStop(new ShutdownEvent());
@@ -253,6 +253,23 @@ class EmulatorLifecycleTest {
         order.verify(storageFactory).shutdownAll();
         verify(first).beginTeardown();
         verify(second).beginTeardown();
+    }
+
+    /** A lease owner learns the teardown is a shutdown before any teardown is prepared or drained. */
+    @Test
+    void marksTheShutdownOnEveryContainerOwnerBeforePreparingAny() {
+        ContainerTeardown first = Mockito.mock(ContainerTeardown.class);
+        ContainerTeardown second = Mockito.mock(ContainerTeardown.class);
+        when(containerTeardowns.iterator()).thenAnswer(ignored -> List.of(first, second).iterator());
+
+        emulatorLifecycle.onStop(new ShutdownEvent());
+
+        InOrder order = Mockito.inOrder(first, second);
+        order.verify(first).beginShutdown();
+        order.verify(second).beginShutdown();
+        order.verify(first).beginTeardown();
+        order.verify(second).beginTeardown();
+        order.verify(first).stopManagedContainers();
     }
 
     private void stubStorageConfig() {
