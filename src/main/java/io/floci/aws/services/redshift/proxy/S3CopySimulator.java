@@ -349,10 +349,8 @@ public final class S3CopySimulator {
                 }
                 if (!spec.allowOverwrite() && !spec.cleanPath()) {
                     RedshiftRoleAccess.authorizeRoleAction(s3, iamService, spec.iamRoleArn(), "s3:ListBucket",
-                            RedshiftRoleAccess.bucketArn(spec.iamRoleArn(), spec.bucket()),
-                            S3ConditionKeys.listing(spec.prefix()));
-                    s3.authorizeSignedListBucket(roleSession.accessKeyId(), roleSession.sessionToken(), spec.bucket(),
-                            spec.prefix());
+                            RedshiftRoleAccess.bucketArn(spec.iamRoleArn(), spec.bucket()));
+                    s3.authorizeSignedListBucket(roleSession.accessKeyId(), roleSession.sessionToken(), spec.bucket());
                     if (targetPrefixHasObjects(spec, s3)) {
                         throw new S3TransferException(SQLSTATE_INTERNAL,
                                 "S3 prefix s3://" + spec.bucket() + "/" + spec.prefix()
@@ -1312,10 +1310,8 @@ public final class S3CopySimulator {
                                                RedshiftRoleAccess.RoleSession roleSession) {
         if (roleSession != null) {
             RedshiftRoleAccess.authorizeRoleAction(s3, iamService, spec.iamRoleArn(), "s3:ListBucket",
-                    RedshiftRoleAccess.bucketArn(spec.iamRoleArn(), spec.bucket()),
-                    S3ConditionKeys.listing(spec.prefix()));
-            s3.authorizeSignedListBucket(roleSession.accessKeyId(), roleSession.sessionToken(), spec.bucket(),
-                    spec.prefix());
+                    RedshiftRoleAccess.bucketArn(spec.iamRoleArn(), spec.bucket()));
+            s3.authorizeSignedListBucket(roleSession.accessKeyId(), roleSession.sessionToken(), spec.bucket());
         } else {
             s3.authorizeAnonymousListBucket(spec.bucket());
         }
