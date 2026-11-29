@@ -145,6 +145,7 @@ public class EventBridgeV2Service implements Resettable {
         String clientToken = optionalClientToken(request);
         String createRequest = withoutClientToken(request);
         refuseReservedTagKeys(tags.keySet());
+        eventSources.requireBusKey(kmsKeyIdentifier, region);
 
         List<EventBusV2> inRegion = clientToken == null ? List.of() : buses.scan(key -> key.startsWith(region + "::"));
         requireTagLimitBeforeMismatch(inRegion, clientToken, EventBusV2::getClientToken, EventBusV2::getName, name,
@@ -189,6 +190,7 @@ public class EventBridgeV2Service implements Resettable {
         Integer retentionPeriodInDays = optionalRetentionPeriodInDays(request);
         Map<String, String> tags = readTags(request.get("Tags"));
         refuseReservedTagKeys(tags.keySet());
+        eventSources.requireBusKey(kmsKeyIdentifier, region);
         requireStoredTagLimit(tags.size());
         bus.setDescription(description);
         bus.setKmsKeyIdentifier(kmsKeyIdentifier);
