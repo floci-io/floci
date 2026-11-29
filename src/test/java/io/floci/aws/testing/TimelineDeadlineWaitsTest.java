@@ -22,11 +22,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @Timeout(30)
 class TimelineDeadlineWaitsTest {
 
+    private static final Duration FAILURE_SETTLE_TIMEOUT = Duration.ofMillis(100);
+
     private final TestTime time = TestTime.create();
     private final TimelineDeadlineWaits waits = new TimelineDeadlineWaits(time);
 
     @Test
     void advanceFailsWhenAWaiterIgnoresItsTimeoutInterrupt() throws Exception {
+        TimelineDeadlineWaits waits = new TimelineDeadlineWaits(time, FAILURE_SETTLE_TIMEOUT);
         CountDownLatch release = new CountDownLatch(1);
         CompletableFuture<Void> finished = new CompletableFuture<>();
         Thread waiter = Thread.ofPlatform().daemon().name("ignores-timeout").start(() -> {
@@ -62,6 +65,7 @@ class TimelineDeadlineWaitsTest {
 
     @Test
     void advanceFailsWhenATimedOutWaiterKeepsRunning() throws Exception {
+        TimelineDeadlineWaits waits = new TimelineDeadlineWaits(time, FAILURE_SETTLE_TIMEOUT);
         AtomicBoolean running = new AtomicBoolean(true);
         CompletableFuture<Void> finished = new CompletableFuture<>();
         Thread waiter = Thread.ofPlatform().daemon().name("runs-after-timeout").start(() -> {
@@ -94,7 +98,7 @@ class TimelineDeadlineWaitsTest {
         time.scheduler().schedule(() -> laterTaskRan.set(true), 2, TimeUnit.SECONDS);
         long before = time.nanoTime();
         AssertionError failure = assertThrows(AssertionError.class, () -> time.advance(Duration.ofSeconds(2)));
-        assertTrue(failure.getMessage().contains(waiterName + " was still running"), failure.getMessage());
+        assertTrue(failure.getMessage().contains(waiterName + " was still running " + FAILURE_SETTLE_TIMEOUT), failure.getMessage());
         assertEquals(Duration.ofSeconds(1).toNanos(), time.nanoTime() - before);
         assertFalse(laterTaskRan.get());
         assertEquals(1, time.pendingTasks());
