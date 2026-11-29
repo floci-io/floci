@@ -16,10 +16,11 @@ China and GovCloud user guides for what neither transcribes, are the sources her
 - The CloudFront distribution hosted zone per partition:
   `internal/conns/awsclient.go` (`CloudFrontDistributionHostedZoneID`), cross-checked against the
   CDK's `aws-route53-targets/lib/cloudfront-target.ts` mapping.
-- The SAML sign-on URL per partition: the CDK's `PARTITION_SAML_SIGN_ON_URL`. The CDK has none for
-  `aws-eusc`, whose IAM guide addresses an assertion to the Region's sign-in endpoint instead, with the
-  SAML provider's id in the path (`SAML_REGIONAL_ACS_SENTENCES`); that form is vendored as
-  `samlRegionalAcsUrl`, with `{region}` and `{id}` placeholders, from
+- The SAML sign-on URL per partition: the CDK's `PARTITION_SAML_SIGN_ON_URL`. The commercial and EUSC
+  IAM guides also address an assertion to a Region's sign-in endpoint, with the SAML provider's id in the
+  path (`SAML_REGIONAL_ACS_SENTENCES`), the only form EUSC gives, for which the CDK has no sign-on URL;
+  that form is vendored as `samlRegionalAcsUrl`, with `{region}` and `{id}` placeholders, from
+    https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_enable-console-saml.html -> aws/id_roles_providers_enable-console-saml.md
     https://docs.aws.eu/IAM/latest/UserGuide/id_roles_providers_enable-console-saml.html -> eusc/id_roles_providers_enable-console-saml.md
 - VPC endpoint service-name prefixes: the CDK's `aws-ec2/lib/vpc-endpoint.ts` exception table
   (China and the ISO/EUSC partitions reverse their DNS suffix, but only for the listed services)
@@ -118,9 +119,11 @@ CONSOLE_HOST_SENTENCES = {
 # is addressed to). The page's text sets the region placeholder and the example provider id apart with
 # spaces, `https:// region-code .signin. amazonaws-eusc.eu /saml/acs/ SAMLSP4SHN3UIS2D558H46 `; the
 # pattern takes the host's domain and drops the example id for an `{id}` placeholder.
+SAML_REGIONAL_ACS = re.compile(
+    r'"saml:aud":\s*"https://\s*region-code\s*\.signin\.\s*([a-z0-9.-]+?)\s*/saml/acs/\s*[A-Z0-9]{22,64}\s*"')
 SAML_REGIONAL_ACS_SENTENCES = {
-    "aws-eusc": ("eusc/id_roles_providers_enable-console-saml.md", re.compile(
-        r'"saml:aud":\s*"https://\s*region-code\s*\.signin\.\s*([a-z0-9.-]+?)\s*/saml/acs/\s*[A-Z0-9]{22,64}\s*"')),
+    "aws": ("aws/id_roles_providers_enable-console-saml.md", SAML_REGIONAL_ACS),
+    "aws-eusc": ("eusc/id_roles_providers_enable-console-saml.md", SAML_REGIONAL_ACS),
 }
 # The commercial suffix is the one in the example distribution name of these two model members.
 BOTOCORE_CLOUDFRONT_DOMAIN_SHAPES = ("Distribution", "DistributionSummary")

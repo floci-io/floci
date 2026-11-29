@@ -368,15 +368,16 @@ final class SAMLAssertionVerifier {
     }
 
     /**
-     * Whether {@code recipient} is the sign-in endpoint a bearer assertion must name, in the
-     * provider's partition: the console sign-on URL where the partition has one. {@code aws-eusc}
-     * has none; its IAM guide addresses the assertion to a Region's sign-in endpoint with the
-     * provider's id in the path, {@code https://region-code.signin.amazonaws-eusc.eu/saml/acs/SAMLSP4SHN3UIS2D558H46},
-     * so any published Region of the partition and an id of the {@code SAMLProviderUUID} shape
-     * IAM's model gives ({@code [A-Z0-9]{22,64}}) is accepted there. Floci assigns a provider no
-     * such id, so the id is not compared. Where neither is published ({@code aws-iso-e},
-     * {@code aws-iso-f}) the commercial URL is kept, as every partition used before the
-     * per-partition table, rather than refusing every assertion.
+     * Whether {@code recipient} is a sign-in endpoint a bearer assertion may name, in the provider's
+     * partition: the console sign-on URL where the partition has one, and the regional form where its
+     * IAM guide gives one. The commercial and EUSC guides address the assertion to a Region's sign-in
+     * endpoint with the provider's id in the path, as in
+     * {@code https://region-code.signin.amazonaws-eusc.eu/saml/acs/SAMLSP4SHN3UIS2D558H46}, the only form
+     * EUSC has, so any published Region of the partition and an id of the {@code SAMLProviderUUID} shape
+     * IAM's model gives ({@code [A-Z0-9]{22,64}}) is accepted there. Floci assigns a provider no such id,
+     * so the id is not compared. Where neither is published ({@code aws-iso-e}, {@code aws-iso-f}) the
+     * commercial URL is kept, as every partition used before the per-partition table, rather than
+     * refusing every assertion.
      */
     // Package-private for unit testing.
     static boolean acceptsRecipient(SAMLProvider provider, String recipient) {
@@ -385,14 +386,13 @@ final class SAMLAssertionVerifier {
         }
         String partition = AwsArnUtils.parse(provider.getArn()).partition();
         Optional<String> signOnUrl = AwsRegionFacts.samlSignOnUrl(partition);
-        if (signOnUrl.isPresent()) {
-            return signOnUrl.get().equals(recipient);
-        }
         Optional<String> regional = AwsRegionFacts.samlRegionalAcsUrl(partition);
-        if (regional.isPresent()) {
-            return regionalRecipient(regional.get(), partition).matcher(recipient).matches();
+        if (signOnUrl.isEmpty() && regional.isEmpty()) {
+            return AwsRegionFacts.samlSignOnUrl("aws").orElseThrow().equals(recipient);
         }
-        return AwsRegionFacts.samlSignOnUrl("aws").orElseThrow().equals(recipient);
+        return signOnUrl.map(recipient::equals).orElse(false)
+                || regional.map(template -> regionalRecipient(template, partition).matcher(recipient).matches())
+                        .orElse(false);
     }
 
     /** {@code template}'s {@code {region}} as any published Region of {@code partition} and {@code {id}} as a provider id. */

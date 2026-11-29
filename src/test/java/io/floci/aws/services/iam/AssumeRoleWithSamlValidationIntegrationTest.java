@@ -182,6 +182,18 @@ class AssumeRoleWithSamlValidationIntegrationTest {
                 .statusCode(403).body(containsString("AccessDenied"));
     }
 
+    /**
+     * The commercial guide's trust policy tests the regional form too,
+     * {@code "saml:aud": "https://region-code.signin.aws.amazon.com/saml/acs/SAMLSP4SHN3UIS2D558H46"}, and recommends
+     * regional endpoints for {@code saml:aud}.
+     */
+    @Test
+    void aCommercialAssertionAddressedToARegionalSignInEndpointMeetsTheGuidesTrustPolicy() {
+        String recipient = "https://us-east-1.signin.aws.amazon.com/saml/acs/SAMLSP4SHN3UIS2D558H46";
+        String role = createRoleWithCondition("{\"StringEquals\":{\"saml:aud\":\"" + recipient + "\"}}");
+        assume(role, assertionAddressedTo(role, PROVIDER, recipient), PROVIDER).statusCode(200);
+    }
+
     /** The EUSC guide's own trust policy: {@code saml:aud} is the regional endpoint the assertion names. */
     @Test
     void anEuscTrustPolicyTestingTheRegionalSamlAudAllowsTheAssertionAddressedToIt() {

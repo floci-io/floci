@@ -57,12 +57,14 @@ class AwsRegionFactsTest {
         assertTrue(AwsRegionFacts.samlSignOnUrl(null).isEmpty());
     }
 
-    /** EUSC's IAM guide addresses an assertion to the Region's sign-in endpoint; no other partition does. */
+    /** The commercial and EUSC IAM guides address an assertion to a Region's sign-in endpoint; no other guide does. */
     @Test
-    void theRegionalSamlEndpointIsEuscsAlone() {
+    void theRegionalSamlEndpointIsTheCommercialAndEuscGuidesForm() {
         assertEquals(Optional.of("https://{region}.signin.amazonaws-eusc.eu/saml/acs/{id}"),
                 AwsRegionFacts.samlRegionalAcsUrl("aws-eusc"));
-        assertTrue(AwsRegionFacts.samlRegionalAcsUrl("aws").isEmpty());
+        assertEquals(Optional.of("https://{region}.signin.aws.amazon.com/saml/acs/{id}"),
+                AwsRegionFacts.samlRegionalAcsUrl("aws"));
+        assertTrue(AwsRegionFacts.samlRegionalAcsUrl("aws-cn").isEmpty());
         assertTrue(AwsRegionFacts.samlRegionalAcsUrl("aws-iso-e").isEmpty());
         assertTrue(AwsRegionFacts.samlRegionalAcsUrl(null).isEmpty());
     }

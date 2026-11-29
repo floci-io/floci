@@ -127,12 +127,15 @@ a colon in that setting. Existing stored namespaces are not migrated or deleted 
   which transcribe the AWS General Reference, and from the General Reference itself and the China,
   GovCloud and EUSC user guides); Network
   load balancers have their own zone, distinct from the Application/Classic one. The CloudFront
-  hosted zone is published for `aws` and `aws-cn`; the SAML sign-on URL for five partitions. In
-  `aws-eusc` an assertion is addressed to a Region's sign-in endpoint instead,
-  `https://eusc-de-east-1.signin.amazonaws-eusc.eu/saml/acs/<provider id>`, as the
-  [EUSC IAM guide](https://docs.aws.eu/IAM/latest/UserGuide/id_roles_providers_enable-console-saml.html)
-  gives it; Floci assigns a SAML provider no id, so any id of the `SAMLProviderUUID` shape is
-  accepted. The console link in a CodePipeline
+  hosted zone is published for `aws` and `aws-cn`; the SAML sign-on URL for five partitions. An
+  assertion may also be addressed to a Region's sign-in endpoint, as the
+  [commercial](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_enable-console-saml.html)
+  and [EUSC](https://docs.aws.eu/IAM/latest/UserGuide/id_roles_providers_enable-console-saml.html)
+  IAM guides give it, `https://us-east-1.signin.aws.amazon.com/saml/acs/<provider id>` beside the
+  sign-on URL in `aws` and `https://eusc-de-east-1.signin.amazonaws-eusc.eu/saml/acs/<provider id>`,
+  the only form, in `aws-eusc`. Floci assigns a SAML provider no id, so any id of the
+  `SAMLProviderUUID` shape is accepted. A trust policy's `saml:aud` is tested against the endpoint
+  the assertion was accepted for. The console link in a CodePipeline
   approval notification uses the console host of the pipeline's partition (`console.amazonaws.cn`
   in China, `console.amazonaws-us-gov.com` in GovCloud, `eusc-de-east-1.console.amazonaws-eusc.eu`
   in EUSC), as the China, GovCloud and EUSC user guides state it; the path after the host is the

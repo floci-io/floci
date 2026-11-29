@@ -136,6 +136,15 @@ GUIDE_EUSC_SAML = """
 }
 }
 """
+# the commercial IAM guide's SAML console page, which gives the same regional form
+GUIDE_COMMERCIAL_SAML = """
+"Condition": {
+"StringEquals": {
+"saml:edupersonorgdn": "ExampleOrg",
+"saml:aud": "https:// region-code .signin. aws.amazon.com /saml/acs/ SAMLSP4SHN3UIS2D558H46 "
+}
+}
+"""
 GUIDE_CHINA_CLOUDFRONT = """
 You can\u2019t use the default CloudFront domain, *.cloudfront.cn, to serve content. You must add an alternate domain name.
 """
@@ -210,6 +219,7 @@ def write_sources(tmp_path: Path) -> tuple[Path, Path, Path, Path]:
         (guides, r.APIGATEWAY_REGIONAL_ZONE_PAGE, GUIDE_GOVCLOUD_APIGATEWAY),
         (guides, r.RDS_ZONE_SENTENCES["us-east-1"][0], RDS_CLI_EXAMPLE),
         (guides, r.SAML_REGIONAL_ACS_SENTENCES["aws-eusc"][0], GUIDE_EUSC_SAML),
+        (guides, r.SAML_REGIONAL_ACS_SENTENCES["aws"][0], GUIDE_COMMERCIAL_SAML),
         (botocore, r.BOTOCORE_CLOUDFRONT, BOTOCORE_CLOUDFRONT),
         (tmp_path, r.APIGATEWAY_ENDPOINTS_PAGE, GENERAL_REFERENCE_APIGATEWAY),
     ] + [(guides, r.CONSOLE_HOST_SENTENCES[partition][0], body) for partition, body in GUIDES.items()]:
@@ -264,9 +274,10 @@ def test_console_hosts_come_from_the_guide_sentences(tmp_path):
     assert not r.guides_present(tmp_path / "nowhere")
 
 
-def test_the_eusc_saml_endpoint_is_the_regional_acs_form_with_placeholders(tmp_path):
+def test_the_regional_saml_endpoints_are_the_acs_form_with_placeholders(tmp_path):
     _, _, guides, _ = write_sources(tmp_path)
     assert r.parse_saml_regional_acs_urls(guides) == {
+        "aws": "https://{region}.signin.aws.amazon.com/saml/acs/{id}",
         "aws-eusc": "https://{region}.signin.amazonaws-eusc.eu/saml/acs/{id}"}
     page, sentence = r.SAML_REGIONAL_ACS_SENTENCES["aws-eusc"]
     with pytest.raises(ValueError):
@@ -394,6 +405,8 @@ def test_build_merges_sources_with_terraform_winning_the_s3_conflicts(tmp_path):
                                     "consoleHost": "console.amazonaws.cn",
                                     "cloudfrontDomainSuffix": "cloudfront.cn"}
     assert partitions["aws"]["cloudfrontDomainSuffix"] == "cloudfront.net"
+    assert partitions["aws"]["samlSignOnUrl"] == "https://signin.aws.amazon.com/saml"
+    assert partitions["aws"]["samlRegionalAcsUrl"] == "https://{region}.signin.aws.amazon.com/saml/acs/{id}"
     assert partitions["aws-us-gov"] == {"vpcEndpointServiceNamePrefix": "com.amazonaws.vpce",
                                         "consoleHost": "console.amazonaws-us-gov.com"}
     assert regions["us-gov-west-1"] == {"apiGatewayRegionalHostedZoneId": "Z1K6XKP9SAGWDV"}
