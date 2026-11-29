@@ -82,37 +82,39 @@ class ApiGatewayUsagePlanCfnRollbackIntegrationTest {
             "Throttle": {"BurstLimit": 10, "RateLimit": 5},
             "Quota": {"Limit": 1000, "Period": "MONTH"},
             "Tags": [{"Key": "stack", "Value": "v1"}]""";
-        cloudFormation(stack, "CreateStack", PLAN_TEMPLATE.formatted(original, ""));
-        String planId = outputValue(describeStacks(stack, "CREATE_COMPLETE"), "PlanRef");
+        String planId;
+        try {
+            cloudFormation(stack, "CreateStack", PLAN_TEMPLATE.formatted(original, ""));
+            planId = outputValue(describeStacks(stack, "CREATE_COMPLETE"), "PlanRef");
 
-        // Every value changes, the description is added, before the secret fails the update.
-        String changed = """
-            "UsagePlanName": "apigw-usageplan-rollback-changed",
-            "Description": "changed",
-            "ApiStages": [{"ApiId": "rollbackapi", "Stage": "v2"}],
-            "Throttle": {"BurstLimit": 20, "RateLimit": 8},
-            "Quota": {"Limit": 50, "Offset": 1, "Period": "WEEK"},
-            "Tags": [{"Key": "stack", "Value": "v2"}]""";
-        cloudFormation(stack, "UpdateStack",
-                PLAN_TEMPLATE.formatted(changed, FAILING_RESOURCE.formatted("Plan", stack)));
-        assertEquals(planId, outputValue(describeStacks(stack, "UPDATE_ROLLBACK_COMPLETE"), "PlanRef"));
+            // Every value changes, the description is added, before the secret fails the update.
+            String changed = """
+                "UsagePlanName": "apigw-usageplan-rollback-changed",
+                "Description": "changed",
+                "ApiStages": [{"ApiId": "rollbackapi", "Stage": "v2"}],
+                "Throttle": {"BurstLimit": 20, "RateLimit": 8},
+                "Quota": {"Limit": 50, "Offset": 1, "Period": "WEEK"},
+                "Tags": [{"Key": "stack", "Value": "v2"}]""";
+            cloudFormation(stack, "UpdateStack",
+                    PLAN_TEMPLATE.formatted(changed, FAILING_RESOURCE.formatted("Plan", stack)));
+            assertEquals(planId, outputValue(describeStacks(stack, "UPDATE_ROLLBACK_COMPLETE"), "PlanRef"));
 
-        getUsagePlan(planId)
-            .statusCode(200)
-            .body("name", equalTo("apigw-usageplan-rollback-original"))
-            .body("$", not(hasKey("description")))
-            .body("throttle.burstLimit", equalTo(10))
-            .body("throttle.rateLimit", equalTo(5.0f))
-            .body("quota.limit", equalTo(1000))
-            .body("quota.offset", equalTo(0))
-            .body("quota.period", equalTo("MONTH"))
-            .body("apiStages", hasSize(1))
-            .body("apiStages[0].stage", equalTo("v1"))
-            .body("apiStages[0].throttle['/items/GET'].burstLimit", equalTo(3))
-            .body("tags.stack", equalTo("v1"));
-
-        cloudFormation(stack, "DeleteStack", null);
-        CfnStackWaits.awaitStackDeleted(stack);
+            getUsagePlan(planId)
+                .statusCode(200)
+                .body("name", equalTo("apigw-usageplan-rollback-original"))
+                .body("$", not(hasKey("description")))
+                .body("throttle.burstLimit", equalTo(10))
+                .body("throttle.rateLimit", equalTo(5.0f))
+                .body("quota.limit", equalTo(1000))
+                .body("quota.offset", equalTo(0))
+                .body("quota.period", equalTo("MONTH"))
+                .body("apiStages", hasSize(1))
+                .body("apiStages[0].stage", equalTo("v1"))
+                .body("apiStages[0].throttle['/items/GET'].burstLimit", equalTo(3))
+                .body("tags.stack", equalTo("v1"));
+        } finally {
+            CfnStackWaits.deleteStack(stack, CFN_AUTH);
+        }
         getUsagePlan(planId).statusCode(404);
     }
 
@@ -121,21 +123,22 @@ class ApiGatewayUsagePlanCfnRollbackIntegrationTest {
         String stack = "apigw-usageplan-cfn-recreate-it";
         String name = "apigw-usageplan-cfn-recreate-it-plan";
         String properties = "\"UsagePlanName\": \"" + name + "\"";
-        cloudFormation(stack, "CreateStack", PLAN_TEMPLATE.formatted(properties, ""));
-        String planId = outputValue(describeStacks(stack, "CREATE_COMPLETE"), "PlanRef");
-        given().when().delete("/usageplans/" + planId).then().statusCode(202);
+        try {
+            cloudFormation(stack, "CreateStack", PLAN_TEMPLATE.formatted(properties, ""));
+            String planId = outputValue(describeStacks(stack, "CREATE_COMPLETE"), "PlanRef");
+            given().when().delete("/usageplans/" + planId).then().statusCode(202);
 
-        // The description makes the update re-provision the plan, which creates one in place of the
-        // deleted one before the secret fails the update.
-        cloudFormation(stack, "UpdateStack", PLAN_TEMPLATE.formatted(properties + ", \"Description\": \"changed\"",
-                FAILING_RESOURCE.formatted("Plan", stack)));
-        describeStacks(stack, "UPDATE_ROLLBACK_COMPLETE");
-        given().queryParam("limit", 500).when().get("/usageplans").then()
-            .statusCode(200)
-            .body("item.name", not(hasItem(name)));
-
-        cloudFormation(stack, "DeleteStack", null);
-        CfnStackWaits.awaitStackDeleted(stack);
+            // The description makes the update re-provision the plan, which creates one in place of the
+            // deleted one before the secret fails the update.
+            cloudFormation(stack, "UpdateStack", PLAN_TEMPLATE.formatted(properties + ", \"Description\": \"changed\"",
+                    FAILING_RESOURCE.formatted("Plan", stack)));
+            describeStacks(stack, "UPDATE_ROLLBACK_COMPLETE");
+            given().queryParam("limit", 500).when().get("/usageplans").then()
+                .statusCode(200)
+                .body("item.name", not(hasItem(name)));
+        } finally {
+            CfnStackWaits.deleteStack(stack, CFN_AUTH);
+        }
     }
 
     // The plan's own write fails after changing it, and the provisioner's undo fails once too, so the stack
@@ -148,49 +151,50 @@ class ApiGatewayUsagePlanCfnRollbackIntegrationTest {
             "UsagePlanName": "apigw-usageplan-retry-original",
             "Throttle": {"BurstLimit": 10, "RateLimit": 5},
             "Quota": {"Limit": 1000, "Period": "MONTH"}""";
-        cloudFormation(stack, "CreateStack", PLAN_TEMPLATE.formatted(original, ""));
-        String planId = outputValue(describeStacks(stack, "CREATE_COMPLETE"), "PlanRef");
+        try {
+            cloudFormation(stack, "CreateStack", PLAN_TEMPLATE.formatted(original, ""));
+            String planId = outputValue(describeStacks(stack, "CREATE_COMPLETE"), "PlanRef");
 
-        Mockito.doAnswer(invocation -> {
-            invocation.callRealMethod();
-            throw new IllegalStateException("simulated write failure");
-        }).doCallRealMethod().when(apiGatewayService).replaceUsagePlanLimits(anyString(), eq(planId), any());
-        Mockito.doThrow(new IllegalStateException("simulated restore failure")).doCallRealMethod()
-                .when(apiGatewayService).restoreUsagePlan(anyString(), eq(planId), any(), any(), any(), anyMap());
+            Mockito.doAnswer(invocation -> {
+                invocation.callRealMethod();
+                throw new IllegalStateException("simulated write failure");
+            }).doCallRealMethod().when(apiGatewayService).replaceUsagePlanLimits(anyString(), eq(planId), any());
+            Mockito.doThrow(new IllegalStateException("simulated restore failure")).doCallRealMethod()
+                    .when(apiGatewayService).restoreUsagePlan(anyString(), eq(planId), any(), any(), any(), anyMap());
 
-        String changed = """
-            "UsagePlanName": "apigw-usageplan-retry-changed",
-            "Throttle": {"BurstLimit": 20, "RateLimit": 8},
-            "Quota": {"Limit": 50, "Period": "WEEK"}""";
-        cloudFormation(stack, "UpdateStack", PLAN_TEMPLATE.formatted(changed, ""));
-        describeStacks(stack, "UPDATE_ROLLBACK_FAILED");
-        getUsagePlan(planId)
-            .statusCode(200)
-            .body("name", equalTo("apigw-usageplan-retry-changed"))
-            .body("quota.limit", equalTo(50));
+            String changed = """
+                "UsagePlanName": "apigw-usageplan-retry-changed",
+                "Throttle": {"BurstLimit": 20, "RateLimit": 8},
+                "Quota": {"Limit": 50, "Period": "WEEK"}""";
+            cloudFormation(stack, "UpdateStack", PLAN_TEMPLATE.formatted(changed, ""));
+            describeStacks(stack, "UPDATE_ROLLBACK_FAILED");
+            getUsagePlan(planId)
+                .statusCode(200)
+                .body("name", equalTo("apigw-usageplan-retry-changed"))
+                .body("quota.limit", equalTo(50));
 
-        CfnStackWaits.continueUpdateRollback(stack, CFN_AUTH);
-        assertEquals(planId, outputValue(describeStacks(stack, "UPDATE_ROLLBACK_COMPLETE"), "PlanRef"));
-        getUsagePlan(planId)
-            .statusCode(200)
-            .body("name", equalTo("apigw-usageplan-retry-original"))
-            .body("throttle.burstLimit", equalTo(10))
-            .body("throttle.rateLimit", equalTo(5.0f))
-            .body("quota.limit", equalTo(1000))
-            .body("quota.period", equalTo("MONTH"));
+            CfnStackWaits.continueUpdateRollback(stack, CFN_AUTH);
+            assertEquals(planId, outputValue(describeStacks(stack, "UPDATE_ROLLBACK_COMPLETE"), "PlanRef"));
+            getUsagePlan(planId)
+                .statusCode(200)
+                .body("name", equalTo("apigw-usageplan-retry-original"))
+                .body("throttle.burstLimit", equalTo(10))
+                .body("throttle.rateLimit", equalTo(5.0f))
+                .body("quota.limit", equalTo(1000))
+                .body("quota.period", equalTo("MONTH"));
 
-        // An update that only changes an output commits afterwards, and leaves the plan as it is.
-        cloudFormation(stack, "UpdateStack", PLAN_TEMPLATE.formatted(original, "")
-                .replace("\"PlanRef\": {\"Value\": {\"Ref\": \"Plan\"}}",
-                        "\"PlanRef\": {\"Value\": {\"Ref\": \"Plan\"}}, \"Extra\": {\"Value\": \"x\"}"));
-        describeStacks(stack, "UPDATE_COMPLETE");
-        getUsagePlan(planId)
-            .statusCode(200)
-            .body("name", equalTo("apigw-usageplan-retry-original"))
-            .body("quota.limit", equalTo(1000));
-
-        cloudFormation(stack, "DeleteStack", null);
-        CfnStackWaits.awaitStackDeleted(stack);
+            // An update that only changes an output commits afterwards, and leaves the plan as it is.
+            cloudFormation(stack, "UpdateStack", PLAN_TEMPLATE.formatted(original, "")
+                    .replace("\"PlanRef\": {\"Value\": {\"Ref\": \"Plan\"}}",
+                            "\"PlanRef\": {\"Value\": {\"Ref\": \"Plan\"}}, \"Extra\": {\"Value\": \"x\"}"));
+            describeStacks(stack, "UPDATE_COMPLETE");
+            getUsagePlan(planId)
+                .statusCode(200)
+                .body("name", equalTo("apigw-usageplan-retry-original"))
+                .body("quota.limit", equalTo(1000));
+        } finally {
+            CfnStackWaits.deleteStack(stack, CFN_AUTH);
+        }
     }
 
     private static void cloudFormation(String stack, String action, String templateBody) {
