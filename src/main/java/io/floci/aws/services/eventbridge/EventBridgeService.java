@@ -167,8 +167,23 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         this.v2Service = v2Service;
     }
 
+    /**
+     * Moves the buses, rules, targets, archives, archived events, replays, connections and API destinations saved
+     * before stores kept accounts apart, which sit under bare keys and are the default account's, into the default
+     * account. A read by name in another account then finds none of them instead of taking it into its own.
+     */
+    void moveLegacyKeysToTheDefaultAccount() {
+        for (StorageBackend<String, ?> store : List.of(busStore, ruleStore, targetStore, archiveStore,
+                archivedEventStore, replayStore, connectionStore, apiDestinationStore)) {
+            if (store instanceof AccountAwareStorageBackend<?> accounts) {
+                accounts.moveLegacyEntriesToTheDefaultAccount();
+            }
+        }
+    }
+
     @PostConstruct
     void init() {
+        moveLegacyKeysToTheDefaultAccount();
         if (ruleScheduler != null) {
             List<Rule> allRules = ruleStore instanceof AccountAwareStorageBackend<Rule> aware
                     ? aware.scanAllAccounts()
