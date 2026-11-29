@@ -742,6 +742,8 @@ class IamRestRouteEnforcementIntegrationTest {
             {"POST", "/2015-03-31/functions/" + name + "/versions", "lambda:PublishVersion"},
             {"PUT", "/2017-10-31/functions/" + name + "/concurrency", "lambda:PutFunctionConcurrency"},
             {"GET", "/2019-09-30/functions/" + name + "/concurrency", "lambda:GetFunctionConcurrency"},
+            {"PUT", "/2024-08-31/functions/" + name + "/recursion-config", "lambda:PutFunctionRecursionConfig"},
+            {"GET", "/2024-08-31/functions/" + name + "/recursion-config", "lambda:GetFunctionRecursionConfig"},
             {"PUT", "/2019-09-25/functions/" + name + "/event-invoke-config", "lambda:PutFunctionEventInvokeConfig"},
             {"GET", "/2020-06-30/functions/" + name + "/code-signing-config", "lambda:GetFunctionCodeSigningConfig"},
         };

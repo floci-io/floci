@@ -98,6 +98,8 @@ import java.util.stream.Collectors;
 public class LambdaService implements ResourceProvider, VpcDependencyProvider {
 
     private static final Logger LOG = Logger.getLogger(LambdaService.class);
+    static final String RECURSIVE_LOOP_ALLOW = "Allow";
+    private static final String DEFAULT_RECURSIVE_LOOP = "Terminate";
 
     /**
      * Qualifier constraint the live service enforces, taken from its own ValidationException
@@ -3844,6 +3846,44 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     public Integer getFunctionConcurrency(String region, String functionName) {
         LambdaFunction fn = getFunction(region, functionName);
         return fn.getReservedConcurrentExecutions();
+    }
+
+    /**
+     * Stores the function's {@code RecursiveLoop} setting. {@code Allow} lifts the bound
+     * {@link LambdaInvocationChain} puts on a chain of asynchronous invocations. The record is read
+     * again under the function's lock, so a save cannot bring back a function that a concurrent
+     * DeleteFunction removed.
+     */
+    public String putFunctionRecursionConfig(String region, String functionName, String recursiveLoop) {
+        LambdaFunction observed = getOwnFunction(region, functionName);
+        synchronized (lockForConcurrencyOp(observed.getFunctionArn())) {
+            LambdaFunction fn = getFunction(region, observed.getFunctionName());
+            fn.setRecursiveLoop(recursiveLoop);
+            functionStore.save(region, fn);
+        }
+        return recursiveLoop;
+    }
+
+    /** The function's {@code RecursiveLoop} setting, {@code Terminate} until one is put. */
+    public String getFunctionRecursionConfig(String region, String functionName) {
+        String recursiveLoop = getOwnFunction(region, functionName).getRecursiveLoop();
+        return recursiveLoop == null ? DEFAULT_RECURSIVE_LOOP : recursiveLoop;
+    }
+
+    /**
+     * The caller's function that {@code functionName} names. An ARN of another account or
+     * partition names no function of the caller's, even when the caller has one of that name.
+     */
+    private LambdaFunction getOwnFunction(String region, String functionName) {
+        LambdaArnUtils.ResolvedFunctionRef ref = LambdaArnUtils.resolve(functionName);
+        LambdaArnUtils.enforceRegion(region, ref);
+        boolean foreignAccount = ref.account() != null && !regionResolver.getAccountId().equals(ref.account());
+        boolean foreignPartition = AwsArnUtils.isArn(functionName)
+                && !regionResolver.partitionForRegion(region).equals(AwsArnUtils.parse(functionName).partition());
+        if (foreignAccount || foreignPartition) {
+            throw new AwsException("ResourceNotFoundException", "Function not found: " + functionName, 404);
+        }
+        return getFunction(region, ref.name());
     }
 
     /**
