@@ -562,9 +562,9 @@ and was checked against live AWS in `us-east-1` on October 12, 2026 at 19:49 UTC
 `DeleteFunction` honours `Qualifier` — it removes that published version only, leaving `$LATEST`,
 the other versions and the function's aliases in place; without a qualifier the whole function
 goes. Matching the live service, deleting `$LATEST` by qualifier and naming an alias are both
-rejected with `InvalidParameterValueException`, a version an alias points at is a
-`ResourceConflictException`, and a version that does not exist is a silent success rather than
-a 404.
+rejected with `InvalidParameterValueException`. A version referenced by an alias, either as its primary
+version or in `AdditionalVersionWeights`, returns `ResourceConflictException`. Deleting a version that
+does not exist succeeds silently.
 
 **Layers:** `PublishLayerVersion`, `GetLayerVersion`, `GetLayerVersionByArn`, `ListLayerVersions`,
 `ListLayers`, and `DeleteLayerVersion` are implemented, with real local storage under

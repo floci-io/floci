@@ -1292,7 +1292,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         String name = fn.getFunctionName();
         List<String> referencing = aliasStore == null ? List.of()
                 : aliasStore.list(region, name).stream()
-                        .filter(alias -> qualifier.equals(alias.getFunctionVersion()))
+                        .filter(alias -> referencesVersion(alias, qualifier))
                         .map(LambdaAlias::getName)
                         .toList();
         if (!referencing.isEmpty()) {
@@ -1315,6 +1315,14 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         }
         LOG.infov("Deleted version {0} of Lambda function: {1}", qualifier, name);
         return fn.isDurable();
+    }
+
+    private static boolean referencesVersion(LambdaAlias alias, String version) {
+        if (version.equals(alias.getFunctionVersion())) {
+            return true;
+        }
+        Map<String, Double> weights = alias.getRoutingConfig();
+        return weights != null && weights.containsKey(version);
     }
 
     private boolean deleteWholeFunction(String region, String functionName) {
