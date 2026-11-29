@@ -169,10 +169,13 @@ public class IamPolicyEvaluator {
      *                                     the simulation was handed none
      * @param allowedByPermissionsBoundary whether the permissions boundary allowed it, or null when
      *                                     there is no boundary in the simulation
+     * @param decisionDetails              decisions by policy type for a cross-account simulation,
+     *                                     or null when same-account or blocked by the SCP walk
      */
     public record SimulationReport(SimulationDecision decision, List<MatchedStatement> matchedStatements,
                                    List<String> missingContextValues, Boolean allowedByOrganizations,
-                                   Boolean allowedByPermissionsBoundary) {
+                                   Boolean allowedByPermissionsBoundary,
+                                   Map<String, SimulationDecision> decisionDetails) {
     }
 
     private static final Logger LOG = Logger.getLogger(IamPolicyEvaluator.class);
@@ -522,14 +525,38 @@ public class IamPolicyEvaluator {
         DecisionRecord record = decide(policies, resourceDecision, relationship, loweredAction, resource, ctx);
         SimulationDecision decision = SimulationDecision.from(record.outcome());
         List<CachedDocument> boundary = policies.boundary();
+        SimulationDecision boundaryDecision = boundary == null ? null
+                : simulationPolicyDecision(boundary, loweredAction, resource, ctx);
+        Map<String, SimulationDecision> decisionDetails = null;
+        if (relationship == ResourceAccountRelationship.CROSS_ACCOUNT && policies.scp().allows()) {
+            decisionDetails = crossAccountDecisionDetails(
+                    simulationPolicyDecision(policies.identity(), loweredAction, resource, ctx),
+                    resourceDecision, boundaryDecision);
+        }
         return new SimulationReport(decision,
                 matchedStatements(decision, caller, policies.identity(), loweredAction, resource, ctx),
                 missingContextValues(policies, resourcePolicy == null
                         ? List.of() : List.of(parseDocument(resourcePolicy.document())), loweredAction, resource, ctx),
                 caller.scpLevels() == null
                         ? null : policies.scp().firstDeny() == null && policies.scp().allows(),
-                boundary == null ? null : !anyMatch(boundary, true, loweredAction, resource, ctx)
-                        && anyMatch(boundary, false, loweredAction, resource, ctx));
+                boundaryDecision == null ? null : boundaryDecision == SimulationDecision.ALLOWED,
+                decisionDetails);
+    }
+
+    private static Map<String, SimulationDecision> crossAccountDecisionDetails(
+            SimulationDecision identityDecision, ResourcePolicyDecision resourceDecision,
+            SimulationDecision boundaryDecision) {
+        Map<String, SimulationDecision> details = new LinkedHashMap<>();
+        details.put("IAM Policy", identityDecision);
+        details.put("Resource Policy", switch (resourceDecision) {
+            case EXPLICIT_DENY -> SimulationDecision.EXPLICIT_DENY;
+            case ALLOW, ALLOW_DIRECT_IAM_USER, ALLOW_ACCOUNT -> SimulationDecision.ALLOWED;
+            case NEUTRAL -> SimulationDecision.IMPLICIT_DENY;
+        });
+        if (boundaryDecision != null) {
+            details.put("Permissions Boundary Policy", boundaryDecision);
+        }
+        return details;
     }
 
     /**
@@ -564,6 +591,15 @@ public class IamPolicyEvaluator {
             }
         }
         return false;
+    }
+
+    private SimulationDecision simulationPolicyDecision(List<CachedDocument> documents, String action,
+                                                        String resource, Map<String, List<String>> ctx) {
+        if (anyMatch(documents, true, action, resource, ctx)) {
+            return SimulationDecision.EXPLICIT_DENY;
+        }
+        return anyMatch(documents, false, action, resource, ctx)
+                ? SimulationDecision.ALLOWED : SimulationDecision.IMPLICIT_DENY;
     }
 
     /**
