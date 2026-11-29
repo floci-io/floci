@@ -201,18 +201,27 @@ public class EmbeddedDnsServer {
         }
     }
 
-    private void prepare(EmulatorConfig config) {
-        upstreamDnsServers = composeUpstreams(readResolvConfNameservers(), config.dns().containerFallbackServers());
-
-        suffixes.addAll(BUILTIN_SUFFIXES);
+    /**
+     * The suffixes Floci resolves to itself: the built-in ones, {@code floci.hostname}, the extra suffixes
+     * and, with {@code floci.dns.spoof-aws-endpoints}, every AWS endpoint suffix.
+     */
+    public static SequencedSet<String> emulatorSuffixes(EmulatorConfig config) {
+        SequencedSet<String> suffixes = new LinkedHashSet<>(BUILTIN_SUFFIXES);
         config.hostname().ifPresent(suffixes::add);
         LocalStackParity.withDnsSuffixes(config.dns().extraSuffixes()).ifPresent(suffixes::addAll);
         if (config.dns().spoofAwsEndpoints()) {
             suffixes.addAll(TlsConfigSource.awsEndpointSuffixes());
-            if (shouldWarnSpoofInvisibleToTls(true, TlsConfigSource.tlsEnabledVisibleToTls(),
-                    TlsConfigSource.spoofAwsEndpointsVisibleToTls())) {
-                LOG.warnv("floci.dns.spoof-aws-endpoints is set in application config but the TLS certificate only reads it from FLOCI_DNS_SPOOF_AWS_ENDPOINTS or -Dfloci.dns.spoof-aws-endpoints; https:// calls to {0} will fail the handshake until it is set there.", TlsConfigSource.awsEndpointSuffixes());
-            }
+        }
+        return suffixes;
+    }
+
+    private void prepare(EmulatorConfig config) {
+        upstreamDnsServers = composeUpstreams(readResolvConfNameservers(), config.dns().containerFallbackServers());
+
+        suffixes.addAll(emulatorSuffixes(config));
+        if (config.dns().spoofAwsEndpoints() && shouldWarnSpoofInvisibleToTls(true,
+                TlsConfigSource.tlsEnabledVisibleToTls(), TlsConfigSource.spoofAwsEndpointsVisibleToTls())) {
+            LOG.warnv("floci.dns.spoof-aws-endpoints is set in application config but the TLS certificate only reads it from FLOCI_DNS_SPOOF_AWS_ENDPOINTS or -Dfloci.dns.spoof-aws-endpoints; https:// calls to {0} will fail the handshake until it is set there.", TlsConfigSource.awsEndpointSuffixes());
         }
     }
 
