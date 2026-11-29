@@ -1,5 +1,6 @@
 package io.floci.aws.services.iam;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.AwsArnUtils;
@@ -315,6 +316,66 @@ public class StsQueryHandler {
         return IamAuthorizedActions.companions("sts:AssumeRole").stream()
                 .filter(companion -> SOURCE_IDENTITY.equals(companion.member()))
                 .findFirst();
+    }
+
+    /**
+     * What the generated {@code iam-authorized-actions.json} gives a federated assume's source identity: the SAML
+     * attribute or the token claim carrying it, the key the trust policy reads it as, the action it needs of the trust
+     * policy and the key the session's requests carry it as. Empty were the file to give none.
+     */
+    private static Optional<IamAuthorizedActions.Companion> federatedSourceIdentity(String operation) {
+        return IamAuthorizedActions.companions(operation).stream()
+                .filter(companion -> companion.attribute() != null || companion.claim() != null)
+                .findFirst();
+    }
+
+    /**
+     * The source identity an assertion's attribute or a token's claim carries, {@code carrier} naming which: none where
+     * it carries none, and refused with InvalidIdentityToken where it carries several values or one outside
+     * botocore's {@code sourceIdentityType}, the shape botocore gives these operations' response member as it does
+     * AssumeRole's request member. The two sentences are Floci's own: nothing published says what AWS answers.
+     */
+    private static String federatedSourceIdentityValue(List<String> values, String carrier) {
+        if (values.isEmpty()) {
+            return null;
+        }
+        if (values.size() > 1) {
+            throw new AwsException("InvalidIdentityToken", "The " + carrier
+                    + " must carry exactly one value: a session takes a single source identity.", 400);
+        }
+        List<String> violations = StsRequestShapes.valueViolations("AssumeRole", SOURCE_IDENTITY, values.getFirst());
+        if (!violations.isEmpty()) {
+            throw new AwsException("InvalidIdentityToken", "The " + carrier + " is not a valid source identity: "
+                    + String.join("; ", violations), 400);
+        }
+        return values.getFirst();
+    }
+
+    /**
+     * The trust policy's keys given in full, with the source identity under the key {@code key} gives it; the keys as
+     * they are where there is no source identity or the table gives none.
+     */
+    private static Map<String, List<String>> withSourceIdentity(Map<String, List<String>> keys,
+                                                                IamAuthorizedActions.Companion key,
+                                                                String sourceIdentity) {
+        if (sourceIdentity == null || key == null) {
+            return keys;
+        }
+        Map<String, List<String>> withIdentity = new LinkedHashMap<>(keys);
+        withIdentity.put(key.key(), List.of(sourceIdentity));
+        return withIdentity;
+    }
+
+    /**
+     * Records the source identity a federated session is minted with under the key {@code key} gives its requests,
+     * which a session assumed from it carries on: it "persists across chained role sessions". Nothing where there is
+     * no source identity or the table gives no key.
+     */
+    private void recordSourceIdentity(String accessKeyId, IamAuthorizedActions.Companion key,
+                                      String sourceIdentity) {
+        if (sourceIdentity != null && key != null) {
+            iamService.recordCarriedKeys(accessKeyId, Map.of(key.carried(), sourceIdentity));
+        }
     }
 
     /**
@@ -858,6 +919,9 @@ public class StsQueryHandler {
         // the keys to set as transitive arrive in the same namespace.
         iamService.recordSessionTags(accessKeyId, carriedTags,
                 verified != null ? verified.transitiveTagKeys() : List.of());
+        String sourceIdentity = verified != null ? verified.sourceIdentity() : null;
+        recordSourceIdentity(accessKeyId, federatedSourceIdentity("sts:AssumeRoleWithWebIdentity").orElse(null),
+                sourceIdentity);
 
         String result = new XmlBuilder()
                 .raw(credentialsXml(accessKeyId, secretKey, sessionToken, expiration))
@@ -869,6 +933,7 @@ public class StsQueryHandler {
                 .elem("Provider", provider)
                 .elem("Audience", audience)
                 .elem("SubjectFromWebIdentityToken", subject)
+                .elem(SOURCE_IDENTITY, sourceIdentity)
                 .build();
         return Response.ok(AwsQueryResponse.envelope("AssumeRoleWithWebIdentity", AwsNamespaces.STS, result)).build();
     }
@@ -895,7 +960,7 @@ public class StsQueryHandler {
     /** The claims of a token Floci issued and verified, used to fill the response accurately. */
     private record VerifiedWebIdentity(String issuer, String subject, String audience,
                                        Map<String, String> principalTags,
-                                       List<String> transitiveTagKeys) {}
+                                       List<String> transitiveTagKeys, String sourceIdentity) {}
 
     private record WebIdentityOutcome(VerifiedWebIdentity verified, IamRole role, Response denial) {
 
@@ -983,7 +1048,23 @@ public class StsQueryHandler {
                 "sub", List.of(claims.subject()),
                 "aud", claims.audiences());
 
-        Map<String, List<String>> roleTags = roleTagKeys(role.get());
+        // The source identity the token sets, which the generated table says it carries in a claim of its own:
+        // "include source identity in the https://aws.amazon.com/source_identity namespace in the token". The trust
+        // policy reads it as sts:SourceIdentity, beside the role's tags, and has to allow setting it: "trust policies
+        // for all roles connected to an identity provider (IdP) must have the sts:SetSourceIdentity permission".
+        IamAuthorizedActions.Companion sourceIdentityKey = federatedSourceIdentity("sts:AssumeRoleWithWebIdentity")
+                .orElse(null);
+        String sourceIdentity = sourceIdentityKey == null ? null
+                : tokenSourceIdentity(claims.claims().path(sourceIdentityKey.claim()), sourceIdentityKey.claim());
+        Map<String, List<String>> roleTags = withSourceIdentity(roleTagKeys(role.get()), sourceIdentityKey,
+                sourceIdentity);
+        if (sourceIdentity != null && !webIdentityTrustEvaluator.allowsCompanion(sourceIdentityKey.action(),
+                role.get().getAssumeRolePolicyDocument(), oidcProviderArn, issuerKeyPrefix, conditionClaims,
+                sessionName, roleTags)) {
+            LOG.debugv("Trust policy on role {0} does not permit setting the source identity of subject {1}",
+                    roleArn, claims.subject());
+            return WebIdentityOutcome.deny(accessDenied(sourceIdentityKey.action(), roleArn));
+        }
         if (!webIdentityTrustEvaluator.allows(role.get().getAssumeRolePolicyDocument(),
                 oidcProviderArn, issuerKeyPrefix, conditionClaims, sessionName, roleTags)) {
             LOG.debugv("Trust policy on role {0} denies web identity subject {1}",
@@ -1004,7 +1085,23 @@ public class StsQueryHandler {
                 .orElse(STS_AUDIENCE);
         return WebIdentityOutcome.allow(
                 new VerifiedWebIdentity(claims.issuer(), claims.subject(), audience,
-                        claims.principalTags(), claims.transitiveTagKeys()), role.get());
+                        claims.principalTags(), claims.transitiveTagKeys(), sourceIdentity), role.get());
+    }
+
+    /**
+     * The source identity a token's {@code claim} carries: none where the token has no such claim, its text where it
+     * is a string, and refused with InvalidIdentityToken, in Floci's own sentence, where it is anything else, a session
+     * taking a single value.
+     */
+    private static String tokenSourceIdentity(JsonNode value, String claim) {
+        if (value.isMissingNode() || value.isNull()) {
+            return null;
+        }
+        if (!value.isTextual()) {
+            throw new AwsException("InvalidIdentityToken", "The token claim " + claim
+                    + " must be a string: a session takes a single source identity.", 400);
+        }
+        return federatedSourceIdentityValue(List.of(value.asText()), "token claim " + claim);
     }
 
     /**
@@ -1104,7 +1201,23 @@ public class StsQueryHandler {
                 "iss", List.of(verified.issuer()),
                 "sub", List.of(verified.subject()),
                 "namequalifier", List.of(verified.nameQualifier()));
-        Map<String, List<String>> roleTags = roleTagKeys(role);
+        // The source identity the assertion sets, which the generated table says it carries in an attribute of its
+        // own: "to set a SAML attribute for source identity, include the Attribute element with the Name attribute
+        // set to https://aws.amazon.com/SAML/Attributes/SourceIdentity". The trust policy reads it as
+        // sts:SourceIdentity, beside the role's tags, and has to allow setting it: "trust policies for all roles
+        // connected to an identity provider (IdP) must have the sts:SetSourceIdentity permission".
+        IamAuthorizedActions.Companion sourceIdentityKey = federatedSourceIdentity("sts:AssumeRoleWithSAML")
+                .orElse(null);
+        String sourceIdentity = sourceIdentityKey == null ? null : federatedSourceIdentityValue(
+                verified.attributes().getOrDefault(sourceIdentityKey.attribute(), List.of()),
+                "SAML attribute " + sourceIdentityKey.attribute());
+        Map<String, List<String>> roleTags = withSourceIdentity(roleTagKeys(role), sourceIdentityKey, sourceIdentity);
+        if (sourceIdentity != null && !samlTrustEvaluator.allowsCompanion(sourceIdentityKey.action(),
+                role.getAssumeRolePolicyDocument(), principalArn, assertionClaims, verified.roleSessionName(),
+                roleTags)) {
+            throw new AwsException("AccessDenied", "Not authorized to perform " + sourceIdentityKey.action()
+                    + " on resource: " + roleArn, 403);
+        }
         if (!samlTrustEvaluator.allows(role.getAssumeRolePolicyDocument(), principalArn, assertionClaims,
                 verified.roleSessionName(), roleTags)) {
             throw new AwsException("AccessDenied", "Not authorized to perform sts:AssumeRoleWithSAML on resource: " + roleArn, 403);
@@ -1153,12 +1266,14 @@ public class StsQueryHandler {
         // keys to set as transitive arriving as an attribute of their own beside the tags.
         iamService.recordSessionTags(accessKeyId, verified.principalTags(),
                 verified.transitiveTagKeys());
+        recordSourceIdentity(accessKeyId, sourceIdentityKey, sourceIdentity);
         String result = new XmlBuilder()
                 .raw(credentialsXml(accessKeyId, secretKey, sessionToken, expiration))
                 .start("AssumedRoleUser").elem("Arn", assumedRoleArn).elem("AssumedRoleId", assumedRoleId).end("AssumedRoleUser")
                 .raw(sessionSizeXml("AssumeRoleWithSAML", session)).elem("Issuer", verified.issuer())
                 .elem("Audience", "urn:amazon:webservices")
-                .elem("NameQualifier", verified.nameQualifier()).elem("SubjectType", verified.subjectType()).elem("Subject", verified.subject()).build();
+                .elem("NameQualifier", verified.nameQualifier()).elem("SubjectType", verified.subjectType()).elem("Subject", verified.subject())
+                .elem(SOURCE_IDENTITY, sourceIdentity).build();
         return Response.ok(AwsQueryResponse.envelope("AssumeRoleWithSAML", AwsNamespaces.STS, result)).build();
     }
 

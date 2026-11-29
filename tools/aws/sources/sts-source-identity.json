@@ -2,7 +2,7 @@
   "_source": {
     "page": "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_temp_control-access_monitor.html",
     "fetcher": "tools/aws/fetch_sts_source_identity.py",
-    "retrieved": "2026-11-28",
+    "retrieved": "2026-11-29",
     "note": "The page's sentences on setting a source identity, copied as they stand, with what each names: the API parameter each operation's section passes it in, the action setting one needs and its chained form, the keys a request carries it as, and its persistence through a chain."
   },
   "keys": [
@@ -13,10 +13,25 @@
       "key": "sts:SourceIdentity"
     }
   ],
+  "federated": [
+    {
+      "operation": "AssumeRoleWithSAML",
+      "attribute": "https://aws.amazon.com/SAML/Attributes/SourceIdentity",
+      "row": "To set a SAML attribute for source identity, include the Attribute element with the Name attribute set to https://aws.amazon.com/SAML/Attributes/SourceIdentity.",
+      "key": "sts:SourceIdentity"
+    },
+    {
+      "operation": "AssumeRoleWithWebIdentity",
+      "claim": "https://aws.amazon.com/source_identity",
+      "row": "Include source identity in the https://aws.amazon.com/source_identity namespace in the token",
+      "key": "sts:SourceIdentity"
+    }
+  ],
   "permission": {
     "action": "sts:SetSourceIdentity",
     "sentence": "To specify a source identity, principals (IAM users and roles) must have permissions to sts:SetSourceIdentity.",
-    "chaining": "When you assume a role with another role, called role chaining, permissions for sts:SetSourceIdentity are required in both the permissions policy of the principal who is assuming the role and in the role trust policy of the target role."
+    "chaining": "When you assume a role with another role, called role chaining, permissions for sts:SetSourceIdentity are required in both the permissions policy of the principal who is assuming the role and in the role trust policy of the target role.",
+    "identityProvider": "Trust policies for all roles connected to an identity provider (IdP) must have the sts:SetSourceIdentity permission."
   },
   "sessionKey": {
     "key": "aws:SourceIdentity",

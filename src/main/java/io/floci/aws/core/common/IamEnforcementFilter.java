@@ -661,6 +661,9 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         boolean roleSession = callerArns.map(arns -> CallerArns.TYPE_ASSUMED_ROLE.equals(arns.principalType()))
                 .orElse(false);
         for (Companion companion : companions) {
+            if (companion.member() == null) {
+                continue;
+            }
             boolean sets = IamConditionContextResolver.namesMember(ctx, companion.member())
                     || (conditionContext != null && conditionContext.containsKey(companion.carried()));
             if (sets && roleSession && companion.callerPolicyWhenChained()
@@ -1177,7 +1180,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                                                                Map<String, List<String>> context) {
         Map<String, List<String>> carried = context;
         for (Companion companion : companions) {
-            List<String> value = carried == null ? null : carried.get(companion.carried());
+            List<String> value = carried == null || companion.member() == null ? null
+                    : carried.get(companion.carried());
             if (value != null && !value.isEmpty()
                     && !IamConditionContextResolver.namesMember(ctx, companion.member())) {
                 carried = IamConditionContextResolver.withCarriedMember(carried, action, companion.member(),

@@ -53,14 +53,28 @@ public class WebIdentityTrustPolicyEvaluator {
      * {@code RoleSessionName}, which a policy reads as {@code sts:RoleSessionName}. {@code roleTags} holds
      * the tags of the role being assumed under the keys the generated table gives its type
      * ({@code aws:ResourceTag/<key>}, {@code iam:ResourceTag/<key>}), which a policy reads on it as on the
-     * resource of the request, as AWS includes them when the resource already has tags. An explicit
-     * {@code Deny} wins over any {@code Allow}, per AWS precedence.
+     * resource of the request, as AWS includes them when the resource already has tags, beside the
+     * source identity the token sets, as {@code sts:SourceIdentity}. An explicit {@code Deny} wins over
+     * any {@code Allow}, per AWS precedence.
      */
     public boolean allows(String trustPolicyDocument, String oidcProviderArn, String issuerKeyPrefix,
                           Map<String, List<String>> claims, String roleSessionName,
                           Map<String, List<String>> roleTags) {
         return allows(WEB_IDENTITY_ACTION, trustPolicyDocument, oidcProviderArn, issuerKeyPrefix, claims,
                 roleSessionName, roleTags);
+    }
+
+    /**
+     * Whether the trust policy lets this token's holder perform {@code action} beside the assume, an action the
+     * generated {@code iam-authorized-actions.json} gives it for a value the token sets
+     * ({@code sts:SetSourceIdentity}), read on the same document with the same principal and the same conditions as
+     * the assume itself.
+     */
+    public boolean allowsCompanion(String action, String trustPolicyDocument, String oidcProviderArn,
+                                   String issuerKeyPrefix, Map<String, List<String>> claims, String roleSessionName,
+                                   Map<String, List<String>> roleTags) {
+        return allows(action, trustPolicyDocument, oidcProviderArn, issuerKeyPrefix, claims, roleSessionName,
+                roleTags);
     }
 
     /**

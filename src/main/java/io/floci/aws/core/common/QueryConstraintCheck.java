@@ -2,6 +2,7 @@ package io.floci.aws.core.common;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 
 import java.math.BigInteger;
@@ -189,6 +190,23 @@ public final class QueryConstraintCheck {
             return List.of();
         }
         return structureViolations(shape, "", "", params, documented);
+    }
+
+    /**
+     * The violations {@code value} carries as {@code operation}'s top-level {@code member}, held to what the model
+     * declares for that member's shape as a request naming it would be: a value that reaches the operation some other
+     * way than as the member, as a source identity reaches AssumeRoleWithSAML in its assertion, the model giving that
+     * operation's response the shape AssumeRole's {@code SourceIdentity} member has. None for a member the operation
+     * does not declare.
+     */
+    public List<String> valueViolations(String operation, String member, String value) {
+        JsonNode shapeName = shapes.path(operations.path(operation).asText()).path("members").path(member);
+        if (!shapeName.isTextual()) {
+            return List.of();
+        }
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.add(member, value);
+        return memberViolations(shapeName.asText(), member, VendoredShapes.memberName(member), false, params);
     }
 
     /**

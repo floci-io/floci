@@ -25,11 +25,24 @@ public class SAMLTrustPolicyEvaluator {
      * {@code roleSessionName} is the assertion's {@code RoleSessionName} attribute, which a policy
      * reads as {@code sts:RoleSessionName}, or null when the assertion carries none. {@code roleTags}
      * holds the tags of the role being assumed under the keys the generated table gives its type
-     * ({@code aws:ResourceTag/<key>}, {@code iam:ResourceTag/<key>}), which a policy reads on it.
+     * ({@code aws:ResourceTag/<key>}, {@code iam:ResourceTag/<key>}), which a policy reads on it,
+     * beside the source identity the assertion sets, as {@code sts:SourceIdentity}.
      */
     public boolean allows(String document, String providerArn, Map<String, List<String>> claims,
                           String roleSessionName, Map<String, List<String>> roleTags) {
         return allows(SAML_ACTION, document, providerArn, claims, roleSessionName, roleTags);
+    }
+
+    /**
+     * Whether the trust policy lets this assertion's holder perform {@code action} beside the assume, an action the
+     * generated {@code iam-authorized-actions.json} gives it for a value the assertion sets
+     * ({@code sts:SetSourceIdentity}), read on the same document with the same principal and the same conditions as
+     * the assume itself.
+     */
+    public boolean allowsCompanion(String action, String document, String providerArn,
+                                   Map<String, List<String>> claims, String roleSessionName,
+                                   Map<String, List<String>> roleTags) {
+        return allows(action, document, providerArn, claims, roleSessionName, roleTags);
     }
 
     /**

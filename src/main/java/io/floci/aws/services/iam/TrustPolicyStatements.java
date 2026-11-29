@@ -37,9 +37,10 @@ final class TrustPolicyStatements {
     }
 
     /**
-     * The values a condition key reads from the role being assumed: its tags, given under the keys the generated table
-     * gives the role's type ({@code aws:ResourceTag/<key>}, {@code iam:ResourceTag/<key>}), a key matched whatever its
-     * case, as AWS matches a tag key; empty for a key the role gives no value under.
+     * The values a condition key reads from the keys a federated assume gives in full: the role's tags, under the keys
+     * the generated table gives the role's type ({@code aws:ResourceTag/<key>}, {@code iam:ResourceTag/<key>}), and the
+     * source identity the assertion or the token sets, as {@code sts:SourceIdentity}, a key matched whatever its case,
+     * as AWS matches a tag key; empty for a key none of them gives a value under.
      */
     static Optional<List<String>> roleValues(String conditionKey, Map<String, List<String>> roleTags) {
         if (conditionKey == null || roleTags == null) {

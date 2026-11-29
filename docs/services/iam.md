@@ -4113,8 +4113,9 @@ floci populates:
   matches: a `Deny` on `DateLessThan` `aws:TokenIssueTime` refuses the sessions issued before that
   time and leaves later sessions and long-term keys alone. A session stored by an earlier floci
   version, which did not record its issue time, carries no value for it.
-- `aws:SourceIdentity`: the source identity an `AssumeRole` session was minted with, on every request
-  it makes and every session assumed from it, as the IAM user guide gives it: "after a source identity
+- `aws:SourceIdentity`: the source identity an `AssumeRole`, `AssumeRoleWithSAML` or
+  `AssumeRoleWithWebIdentity` session was minted with, on every request it makes and every session
+  assumed from it, as the IAM user guide gives it: "after a source identity
   is set, the aws:SourceIdentity key is present in all subsequent requests made during the role
   session". The key is the one the generated `iam-authorized-actions.json` gives the value its
   operation sets. Absent for a session minted with none and for every long-term key. See
