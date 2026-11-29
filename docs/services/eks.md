@@ -429,9 +429,10 @@ neither is accepted, as AWS accepts it for Auto Mode without its built-in node p
 `UpdateClusterConfig` turns Auto Mode on or off for an existing cluster and changes its node pools, taking
 `computeConfig`, `storageConfig` and `kubernetesNetworkConfig.elasticLoadBalancing` together as one update, which
 it records as an `AutoModeUpdate`. A member the request leaves out keeps its stored value, and while compute stays
-on, a `computeConfig` without `nodeRoleArn` keeps the cluster's role, which can't change while it is on. A request
-that changes nothing is refused with `InvalidRequestException` ("No changes needed for EKS Auto Mode
-configuration provided").
+on, a `computeConfig` without `nodeRoleArn` keeps the cluster's role, which can't change while it is on. The
+`kubernetesNetworkConfig` may also carry the cluster's current `ipFamily` and `serviceIpv4Cidr`, as the Terraform
+AWS provider sends them; another value for either is refused, as Floci doesn't change them. A request that changes
+nothing is refused with `InvalidRequestException` ("No changes needed for EKS Auto Mode configuration provided").
 
 In CloudFormation, `AWS::EKS::Cluster` creates its cluster with `ComputeConfig`, `StorageConfig` and
 `KubernetesNetworkConfig.ElasticLoadBalancing`, and an update changes them in place through `UpdateClusterConfig`:
