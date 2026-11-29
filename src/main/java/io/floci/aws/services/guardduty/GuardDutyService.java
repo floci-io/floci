@@ -1063,12 +1063,7 @@ public class GuardDutyService implements StoredResourceArns {
 
     private List<AdminAccount> organizationAdminAccounts(String region) {
         String prefix = region + "::";
-        if (adminAccountStore instanceof AccountAwareStorageBackend<AdminAccount> accountAware) {
-            return accountAware.scanAllAccountEntries(key -> key.startsWith(prefix)).stream()
-                    .map(AccountAwareStorageBackend.AccountEntry::value)
-                    .toList();
-        }
-        return adminAccountStore.scan(key -> key.startsWith(prefix));
+        return AccountAwareStorageBackend.valuesInEveryAccount(adminAccountStore, key -> key.startsWith(prefix));
     }
 
     private static String readAdminAccountId(JsonNode request) {
