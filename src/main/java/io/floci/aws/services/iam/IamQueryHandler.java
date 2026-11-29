@@ -2531,8 +2531,9 @@ public class IamQueryHandler {
      * and the most restrictive decision per policy type at the top level. For same-account
      * simulations, AWS returns the empty member when the request includes a resource ARN and
      * omits it when the request specifies all resources ({@code *}). Floci includes the empty
-     * member at the top level when the call names resources and none report details. It omits the
-     * member when the call names none.
+     * member at the top level when the call names resources, none report details, and at least one
+     * was not denied by an SCP. It omits the member when the call names none or when an SCP denies
+     * every named resource.
      */
     private void evaluationResult(XmlBuilder xml, CallerContext caller, SimulatedResourcePolicy resourcePolicy,
                                   String actionName, List<String> resourceArns, Map<String, List<String>> context) {
@@ -2552,7 +2553,9 @@ public class IamQueryHandler {
         decisionDetail(xml, "PermissionsBoundaryDecisionDetail", "AllowedByPermissionsBoundary",
                 aggregateFlag(reports, IamPolicyEvaluator.SimulationReport::allowedByPermissionsBoundary));
         if (!List.of("*").equals(resourceArns)) {
-            evalDecisionDetails(xml, reportedDecisionDetails(reports));
+            if (reports.stream().anyMatch(report -> !Boolean.FALSE.equals(report.allowedByOrganizations()))) {
+                evalDecisionDetails(xml, reportedDecisionDetails(reports));
+            }
             xml.start("ResourceSpecificResults");
             for (int resource = 0; resource < resourceArns.size(); resource++) {
                 IamPolicyEvaluator.SimulationReport report = reports.get(resource);

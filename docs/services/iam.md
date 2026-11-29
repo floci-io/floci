@@ -1187,7 +1187,9 @@ and `Resource Policy` decisions, plus `Permissions Boundary Policy` when a bound
 The top-level result reports the most restrictive value per policy type across the resources that
 report details. For same-account simulations, AWS returns the empty member when the request
 includes a resource ARN and omits it when the request specifies all resources (`*`). Floci also
-returns an empty top-level member when the call names resources and none report details.
+returns an empty top-level member when the call names resources, none report details, and at least
+one was not denied by an SCP. Floci omits the top-level member when an SCP denies every named
+resource.
 
 A result names the statements that decided it. `MatchedStatements` reports each one by the policy
 it came from and the place it sits in that policy's text: a supplied document is
