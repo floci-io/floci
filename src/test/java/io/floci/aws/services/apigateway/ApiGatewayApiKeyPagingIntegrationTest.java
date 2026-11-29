@@ -128,6 +128,55 @@ class ApiGatewayApiKeyPagingIntegrationTest {
     }
 
     @Test
+    void nameKeepsTheKeysWhoseNameStartsWithIt() {
+        try (ApiGatewayClient client = client()) {
+            createKeys(client, 2);
+            String orders = client.createApiKey(request -> request.name("orders-key")).id();
+            String ordersBatch = client.createApiKey(request -> request.name("orders-key-batch")).id();
+
+            GetApiKeysResponse page = client.getApiKeys(request -> request.nameQuery("orders-key"));
+            assertEquals(Set.of(orders, ordersBatch),
+                    new HashSet<>(page.items().stream().map(ApiKey::id).toList()));
+            assertNull(page.position());
+
+            assertEquals(0, client.getApiKeys(request -> request.nameQuery("no-such-key")).items().size());
+        }
+    }
+
+    @Test
+    void customerIdKeepsTheKeysOfThatCustomer() {
+        try (ApiGatewayClient client = client()) {
+            createKeys(client, 2);
+            String first = client.createApiKey(request -> request.name("customer-key-1").customerId("customer-a")).id();
+            String second = client.createApiKey(request -> request.name("customer-key-2").customerId("customer-a")).id();
+            client.createApiKey(request -> request.name("customer-key-3").customerId("customer-b"));
+
+            GetApiKeysResponse page = client.getApiKeys(request -> request.customerId("customer-a"));
+            assertEquals(Set.of(first, second), new HashSet<>(page.items().stream().map(ApiKey::id).toList()));
+            assertNull(page.position());
+        }
+    }
+
+    @Test
+    void filteredKeysArePagedToo() {
+        try (ApiGatewayClient client = client()) {
+            createKeys(client, 3);
+            Set<String> matching = new HashSet<>();
+            for (int i = 0; i < 3; i++) {
+                String name = "filtered-key-" + i;
+                matching.add(client.createApiKey(request -> request.name(name).customerId("customer-a")).id());
+            }
+            client.createApiKey(request -> request.name("filtered-key-other").customerId("customer-b"));
+
+            List<String> seen = ApiGatewayPagingWalk.oneItemPerPageIds(
+                    position -> client.getApiKeys(request -> request.nameQuery("filtered-key")
+                            .customerId("customer-a").limit(1).position(position)),
+                    GetApiKeysResponse::items, GetApiKeysResponse::position, ApiKey::id);
+            assertEquals(matching, new HashSet<>(seen));
+        }
+    }
+
+    @Test
     void unknownPositionIsRejected() {
         try (ApiGatewayClient client = client()) {
             createKeys(client, 2);
