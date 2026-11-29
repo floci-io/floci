@@ -291,6 +291,8 @@ the commercial value or Floci's own base host until sourced:
 - S3 `LocationConstraint` enum values and Route 53 hosted zones for the ISO and EUSC regions;
 - the management console host in the ISO partitions, where a CodePipeline approval
   notification keeps linking to the commercial `console.aws.amazon.com`;
+- the account ids behind the `amazon` and `aws-marketplace` image owner aliases outside the
+  commercial partition: `DescribeImages` answers the commercial owner ids everywhere;
 - the SAML sign-on URL in `aws-iso-e` and `aws-iso-f`, where assertions keep being
   checked against the commercial `https://signin.aws.amazon.com/saml`;
 - the exact error AWS WAF returns for the `CLOUDFRONT` scope in a partition without CloudFront
