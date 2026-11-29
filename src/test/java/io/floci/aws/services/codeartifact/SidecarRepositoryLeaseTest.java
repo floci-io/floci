@@ -32,6 +32,30 @@ class SidecarRepositoryLeaseTest {
         verifyRetirement(true);
     }
 
+    @Test
+    void shutdownStopsAContainerWithActiveUsesAndALateEndUseIsANoOp() throws IOException {
+        HttpServer server = server(new AtomicBoolean());
+        try {
+            ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+            PerKeyContainerPool pool = new PerKeyContainerPool(lifecycle, "/health");
+            SidecarRepositoryLease lease = new SidecarRepositoryLease("test", pool);
+            lease.registerRepository("repository");
+            lease.beginUse("repository");
+            pool.ensureReady("repository", () -> new PerKeyContainerPool.StartedContainer("container", url(server)));
+
+            lease.beginShutdown();
+            lease.stopManagedContainers();
+            verify(lifecycle).stopAndRemoveStrict("container", null);
+            assertThrows(IllegalStateException.class, () -> lease.beginUse("repository"));
+
+            lease.endUse("repository");
+            lease.stopManagedContainers();
+            verifyNoMoreInteractions(lifecycle);
+        } finally {
+            server.stop(0);
+        }
+    }
+
     private void verifyRetirement(boolean reset) throws IOException {
         AtomicBoolean unhealthy = new AtomicBoolean();
         HttpServer previous = server(unhealthy);

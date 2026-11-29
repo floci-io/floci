@@ -14,6 +14,7 @@ final class SidecarRepositoryLease {
     private final String sidecarName;
     private final PerKeyContainerPool pool;
     private final ConcurrentHashMap<String, UseState> uses = new ConcurrentHashMap<>();
+    private volatile boolean shuttingDown;
 
     private static final class UseState {
         private int active;
@@ -25,6 +26,15 @@ final class SidecarRepositoryLease {
     SidecarRepositoryLease(String sidecarName, PerKeyContainerPool pool) {
         this.sidecarName = sidecarName;
         this.pool = pool;
+    }
+
+    /**
+     * Makes the next {@link #stopManagedContainers()} stop every container, even one with uses still
+     * active. A reset or nuke keeps waiting for those uses (they can still finish), but once the process
+     * exits nothing can end them, so a container left running then would outlive Floci.
+     */
+    void beginShutdown() {
+        shuttingDown = true;
     }
 
     void registerRepository(String repositoryId) {
@@ -51,12 +61,21 @@ final class SidecarRepositoryLease {
         if (use == null) {
             throw new IllegalStateException("No " + sidecarName + " sidecar use for repository " + repositoryId);
         }
+        boolean stoppedByShutdown;
         synchronized (use) {
             if (use.active == 0) {
                 throw new IllegalStateException("No active " + sidecarName + " sidecar use for repository "
                         + repositoryId);
             }
             use.active--;
+            stoppedByShutdown = use.stopped;
+            if (stoppedByShutdown && use.active == 0) {
+                uses.remove(repositoryId, use);
+            }
+        }
+        if (stoppedByShutdown) {
+            pool.endUse(repositoryId);
+            return;
         }
         try {
             pool.endUse(repositoryId);
@@ -82,6 +101,20 @@ final class SidecarRepositoryLease {
             }
             use.stopping = true;
         }
+        stop(repositoryId, use);
+    }
+
+    private void stopDespiteActiveUses(String repositoryId, UseState use) {
+        synchronized (use) {
+            if (use.stopping || use.stopped) {
+                return;
+            }
+            use.stopping = true;
+        }
+        stop(repositoryId, use);
+    }
+
+    private void stop(String repositoryId, UseState use) {
         boolean stopped = false;
         try {
             if (pool.isTracked(repositoryId)) {
@@ -92,7 +125,7 @@ final class SidecarRepositoryLease {
             synchronized (use) {
                 use.stopped = stopped;
                 use.stopping = false;
-                if (stopped) {
+                if (stopped && use.active == 0) {
                     uses.remove(repositoryId, use);
                 }
             }
@@ -101,12 +134,25 @@ final class SidecarRepositoryLease {
 
     void stopManagedContainers() {
         RuntimeException[] failure = new RuntimeException[1];
+        boolean force = shuttingDown;
         uses.forEach((id, use) -> {
+            int active;
             synchronized (use) {
                 use.releasing = true;
+                active = use.active;
             }
             try {
-                stopIfUnused(id, use);
+                if (active != 0 && force) {
+                    LOG.warnv("Stopping the {0} sidecar for repository {1} at shutdown with {2} use(s) still active.",
+                            sidecarName, id, active);
+                    stopDespiteActiveUses(id, use);
+                } else {
+                    if (active != 0) {
+                        LOG.warnv("Leaving the {0} sidecar for repository {1} running: {2} use(s) still active. "
+                                + "It stops when the last one ends.", sidecarName, id, active);
+                    }
+                    stopIfUnused(id, use);
+                }
             } catch (RuntimeException e) {
                 if (failure[0] == null) {
                     failure[0] = e;
