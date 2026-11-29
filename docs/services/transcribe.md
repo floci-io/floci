@@ -25,6 +25,12 @@ and CLI clients can exercise their Transcribe control-flow code locally.
 | `GetVocabulary` | Returns a stored vocabulary by `VocabularyName` |
 | `ListVocabularies` | Lists vocabularies with optional `StateEquals`, `NameContains`, and `MaxResults` filters |
 | `DeleteVocabulary` | Removes a stored vocabulary |
+| `TagResource` | Adds or overwrites tags on a transcription job or vocabulary ARN |
+| `UntagResource` | Removes tags by key from a transcription job or vocabulary ARN |
+| `ListTagsForResource` | Lists the tags of a transcription job or vocabulary ARN |
+
+`StartTranscriptionJob` and `CreateVocabulary` accept `Tags`. A job returns its tags in
+`TranscriptionJob.Tags`.
 
 `LanguageCode` defaults to `en-US` and `MediaFormat` defaults to `mp4` when
 they are omitted from `StartTranscriptionJob`.
