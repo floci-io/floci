@@ -1393,7 +1393,7 @@ public class IamConditionContextResolver {
         if (cached instanceof Map<?, ?> map) {
             return (Map<String, String>) map;
         }
-        MediaType mediaType = ctx.getMediaType();
+        MediaType mediaType = ResteasyRequests.mediaType(ctx);
         byte[] body = bufferEntity(ctx);
         if (body == null || body.length == 0) {
             return Map.of();
@@ -1559,6 +1559,11 @@ public class IamConditionContextResolver {
         return cached instanceof JsonNode node ? node : null;
     }
 
+    private static boolean isLegacyDynamoDbMediaType(ContainerRequestContext ctx) {
+        MediaType mediaType = ResteasyRequests.mediaType(ctx);
+        return mediaType != null && mediaType.isCompatible(MediaType.valueOf("application/x-amz-json-1.0"));
+    }
+
     private DynamoDbConditionKeys.Result dynamoDbKeys(
             String action, JsonNode body, TableDefinition table, ContainerRequestContext ctx) {
         String target = ctx.getHeaderString("X-Amz-Target");
@@ -1568,8 +1573,7 @@ public class IamConditionContextResolver {
                     .filter(match -> "dynamodb".equals(match.descriptor().externalKey()))
                     .filter(match -> match.action().equals(action.substring("dynamodb:".length())))
                     .isPresent()
-                && ctx.getMediaType() != null
-                && ctx.getMediaType().isCompatible(MediaType.valueOf("application/x-amz-json-1.0"));
+                && isLegacyDynamoDbMediaType(ctx);
         return legacy ? DynamoDbConditionKeys.extractLegacy(action, body, table)
                 : DynamoDbConditionKeys.extract(action, body, table);
     }

@@ -139,7 +139,7 @@ public class RequestLogFilter implements ContainerRequestFilter, ContainerRespon
                     url,
                     headerList(ctx.getHeaders()),
                     queryStringList(ctx.getUriInfo().getQueryParameters()),
-                    mimeType(ctx.getMediaType()),
+                    mimeType(ResteasyRequests.mediaType(ctx)),
                     callerAccessKeyId(ctx));
             ctx.setProperty(CAPTURE_PROPERTY, capture);
         } catch (Exception e) {

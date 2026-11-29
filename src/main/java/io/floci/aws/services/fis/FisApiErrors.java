@@ -3,6 +3,7 @@ package io.floci.aws.services.fis;
 import io.floci.aws.core.common.AwsQueryResponse;
 import io.floci.aws.core.common.Ec2ErrorResponses;
 import io.floci.aws.core.common.ProtocolErrorResponses;
+import io.floci.aws.core.common.ResteasyRequests;
 import io.floci.aws.core.common.ServiceDescriptor;
 import io.floci.aws.core.common.ServiceProtocol;
 import io.floci.aws.core.common.WireProtocol;
@@ -44,7 +45,8 @@ final class FisApiErrors {
             return ProtocolErrorResponses.cbor(ctx, error.code(), error.message(), error.status());
         }
         boolean restXml = descriptor != null && descriptor.supportsProtocol(ServiceProtocol.REST_XML);
-        if (restXml || protocol == WireProtocol.AWS_QUERY || ProtocolErrorResponses.isFormEncoded(ctx.getMediaType())) {
+        if (restXml || protocol == WireProtocol.AWS_QUERY
+                || ProtocolErrorResponses.isFormEncoded(ResteasyRequests.mediaType(ctx))) {
             return AwsQueryResponse.error(error.code(), error.message(),
                     descriptor == null ? null : descriptor.xmlNamespace(), error.status());
         }
