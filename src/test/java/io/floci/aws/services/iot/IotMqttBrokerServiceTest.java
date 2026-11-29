@@ -80,6 +80,7 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.math.BigInteger;
 import java.net.BindException;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
@@ -301,9 +302,10 @@ class IotMqttBrokerServiceTest {
     /** The start the other tests use moves to a fresh pair when another process took a released port first. */
     @Test
     void aStartWhosePortWasTakenMovesToAFreshPair() throws Exception {
-        int taken = plainPort;
-        try (ServerSocket blocker = new ServerSocket()) {
-            blocker.bind(new InetSocketAddress("127.0.0.1", taken));
+        try (ServerSocket blocker = new ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))) {
+            int taken = blocker.getLocalPort();
+            plainPort = taken;
+            when(config.services().iot().mqtt().port()).thenReturn(taken);
 
             startBroker();
 
