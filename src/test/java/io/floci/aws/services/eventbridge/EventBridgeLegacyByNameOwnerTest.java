@@ -11,11 +11,15 @@ import io.floci.aws.services.eventbridge.model.Connection;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.Test;
 
+import java.util.HashSet;
+import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
@@ -35,8 +39,10 @@ class EventBridgeLegacyByNameOwnerTest {
     private static final String DESTINATION_ARN = "arn:aws:events:" + REGION + ":" + ACCOUNT
             + ":api-destination/hook/def";
 
-    private final InMemoryStorage<String, Connection> connections = new InMemoryStorage<>();
-    private final InMemoryStorage<String, ApiDestination> destinations = new InMemoryStorage<>();
+    /** Raw keys whose next read finds nothing, as if another request deleted the entry after a scan listed it. */
+    private final Set<String> deletedOnRead = new HashSet<>();
+    private final InMemoryStorage<String, Connection> connections = new DeletingOnRead<>(deletedOnRead);
+    private final InMemoryStorage<String, ApiDestination> destinations = new DeletingOnRead<>(deletedOnRead);
 
     @Test
     void anotherAccountFindsNoLegacyConnectionByNameAndLeavesItInPlace() {
@@ -84,6 +90,26 @@ class EventBridgeLegacyByNameOwnerTest {
         assertEquals(Set.of(ACCOUNT + "/" + DESTINATION_KEY), destinations.keys());
     }
 
+    /**
+     * A list scans the caller's own keys and reads each one back. When the caller's entry is deleted in between, the
+     * read back must not fall through to the bare key and take the default account's legacy entry instead.
+     */
+    @Test
+    void aListWhoseOwnEntryIsDeletedMeanwhileDoesNotTakeTheLegacyOne() {
+        connections.put(CONNECTION_KEY, connection());
+        destinations.put(DESTINATION_KEY, destination());
+        connections.put(OTHER + "/" + CONNECTION_KEY, connection());
+        destinations.put(OTHER + "/" + DESTINATION_KEY, destination());
+        deletedOnRead.add(OTHER + "/" + CONNECTION_KEY);
+        deletedOnRead.add(OTHER + "/" + DESTINATION_KEY);
+        EventBridgeService other = service(OTHER);
+
+        assertEquals(List.of(), other.listConnections(null, null, REGION));
+        assertEquals(List.of(), other.listApiDestinations(null, null, REGION));
+        assertTrue(connections.keys().contains(CONNECTION_KEY));
+        assertTrue(destinations.keys().contains(DESTINATION_KEY));
+    }
+
     /** A service whose stores and resolver read {@code account} from the request, as they do in a running Floci. */
     private EventBridgeService service(String account) {
         RequestContext request = new RequestContext();
@@ -114,5 +140,22 @@ class EventBridgeLegacyByNameOwnerTest {
         destination.setArn(DESTINATION_ARN);
         destination.setConnectionArn(CONNECTION_ARN);
         return destination;
+    }
+
+    private static final class DeletingOnRead<V> extends InMemoryStorage<String, V> {
+        private final Set<String> deletedOnRead;
+
+        DeletingOnRead(Set<String> deletedOnRead) {
+            this.deletedOnRead = deletedOnRead;
+        }
+
+        @Override
+        public Optional<V> get(String key) {
+            if (deletedOnRead.remove(key)) {
+                delete(key);
+                return Optional.empty();
+            }
+            return super.get(key);
+        }
     }
 }

@@ -2256,7 +2256,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         String prefix = "connection:" + region + ":";
         return connectionStore.scan(k -> {
             if (!k.startsWith(prefix)) return false;
-            Connection c = connectionStore.get(k).orElse(null);
+            Connection c = ownConnection(k).orElse(null);
             if (c == null) return false;
             if (namePrefix != null && !namePrefix.isBlank()
                     && !c.getName().startsWith(namePrefix)) {
@@ -2434,7 +2434,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             if (!k.startsWith(prefix)) {
                 return false;
             }
-            ApiDestination dest = apiDestinationStore.get(k).orElse(null);
+            ApiDestination dest = ownApiDestination(k).orElse(null);
             if (dest == null) {
                 return false;
             }
@@ -2509,7 +2509,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                     : EventBridgeErrors.apiDestinationConnectionNotFound(verb, connectionArn);
         }
         return connectionStore.scan(k -> {
-            Connection c = connectionStore.get(k).orElse(null);
+            Connection c = ownConnection(k).orElse(null);
             return c != null && connectionArn.equals(c.getConnectionArn());
         }).stream().findFirst().orElseThrow(() -> verb == null
                 ? EventBridgeErrors.plainConnectionNotFound(connectionArn)
@@ -2536,7 +2536,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             }
         }
         return apiDestinationStore.scan(k -> {
-            ApiDestination d = apiDestinationStore.get(k).orElse(null);
+            ApiDestination d = ownApiDestination(k).orElse(null);
             return d != null && arn.equals(d.getArn());
         }).stream().findFirst().orElse(null);
     }
