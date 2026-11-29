@@ -201,6 +201,12 @@ write REST API, stage, API key, usage plan and custom domain name tags through t
 A nonterminal page includes `position`; the final page omits it. An unknown or blank `position`
 is a `BadRequestException`.
 
+### API Key Pagination
+
+`GetApiKeys` accepts `limit` and `position`, returns 25 keys by default and caps pages at 500.
+A nonterminal page includes `position`; the final page omits it. An unknown or blank `position`
+is a `BadRequestException`. `includeValues` applies to every page.
+
 ### Base Path Mapping Pagination
 
 `GetBasePathMappings` accepts `limit` and `position`, returns 25 mappings by default,

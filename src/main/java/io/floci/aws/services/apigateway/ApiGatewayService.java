@@ -1616,6 +1616,10 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         return apiKeyStore.scan(k -> k.startsWith(prefix));
     }
 
+    public PaginatedResult<ApiKey> getApiKeyPage(String region, Integer limit, String position) {
+        return pageById(getApiKeys(region), ApiKey::getId, limit, position);
+    }
+
     /**
      * Deleting a key detaches it from every usage plan, matching AWS. Usage plan keys hold their own
      * copy of the key value, so leaving the associations behind would keep a deleted key working as a
