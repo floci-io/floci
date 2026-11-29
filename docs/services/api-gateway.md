@@ -205,7 +205,8 @@ is a `BadRequestException`.
 
 `GetApiKeys` accepts `limit` and `position`, returns 25 keys by default and caps pages at 500.
 A nonterminal page includes `position`; the final page omits it. An unknown or blank `position`
-is a `BadRequestException`. `includeValues` applies to every page.
+is a `BadRequestException`. `includeValues` applies to every page. `name` keeps the keys whose
+name starts with it and `customerId` the keys of that customer; both apply before paging.
 
 ### Base Path Mapping Pagination
 

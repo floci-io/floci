@@ -826,11 +826,12 @@ public class ApiGatewayController {
     @Path("/apikeys")
     public Response getApiKeys(@Context HttpHeaders headers,
                                @QueryParam("includeValues") boolean includeValues,
+                               @QueryParam("name") String name, @QueryParam("customerId") String customerId,
                                @QueryParam("limit") String limit, @QueryParam("position") String position,
                                @Context UriInfo uriInfo) {
         String region = regionResolver.resolveRegion(headers);
-        PaginatedResult<ApiKey> page =
-                service.getApiKeyPage(region, pageLimit(limit), requestedPosition(position, uriInfo));
+        PaginatedResult<ApiKey> page = service.getApiKeyPage(region, name, customerId, pageLimit(limit),
+                requestedPosition(position, uriInfo));
         return pageResponse(page, key -> {
             ObjectNode node = toApiKeyNode(key);
             if (!includeValues) {

@@ -1616,8 +1616,18 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         return apiKeyStore.scan(k -> k.startsWith(prefix));
     }
 
-    public PaginatedResult<ApiKey> getApiKeyPage(String region, Integer limit, String position) {
-        return pageById(getApiKeys(region), ApiKey::getId, limit, position);
+    /**
+     * One {@code GetApiKeys} page. {@code name} keeps the keys whose name starts with it and
+     * {@code customerId} the keys of that customer; the filtered keys are then paged.
+     */
+    public PaginatedResult<ApiKey> getApiKeyPage(String region, String name, String customerId, Integer limit,
+                                                 String position) {
+        List<ApiKey> keys = getApiKeys(region).stream()
+                .filter(key -> name == null || name.isEmpty()
+                        || (key.getName() != null && key.getName().startsWith(name)))
+                .filter(key -> customerId == null || customerId.isEmpty() || customerId.equals(key.getCustomerId()))
+                .toList();
+        return pageById(keys, ApiKey::getId, limit, position);
     }
 
     /**
