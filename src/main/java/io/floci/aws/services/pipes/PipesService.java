@@ -16,6 +16,7 @@ import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.StorageJson;
 import io.floci.aws.services.pipes.model.DesiredState;
 import io.floci.aws.services.pipes.model.Pipe;
 import io.floci.aws.services.pipes.model.PipeState;
@@ -179,7 +180,7 @@ public class PipesService implements TagHandler, ResourceProvider {
      * <p>Validation runs on the same retrieved pipe the write then mutates, so a pipe replaced
      * between two lookups cannot be validated as one pipe and updated as another.
      */
-    private Pipe writePipeConfiguration(String name, String target, String roleArn, String description,
+    private synchronized Pipe writePipeConfiguration(String name, String target, String roleArn, String description,
                                         DesiredState desiredState, String enrichment,
                                         JsonNode sourceParameters, JsonNode targetParameters,
                                         JsonNode enrichmentParameters, String region,
@@ -196,30 +197,62 @@ public class PipesService implements TagHandler, ResourceProvider {
                     targetParameters != null ? targetParameters : pipe.getTargetParameters());
         }
 
-        writeProperty(target, clearUnsetProperties, pipe::setTarget);
-        writeProperty(roleArn, clearUnsetProperties, pipe::setRoleArn);
-        writeProperty(description, clearUnsetProperties, pipe::setDescription);
-        writeProperty(enrichment, clearUnsetProperties, pipe::setEnrichment);
-        writeProperty(sourceParameters, clearUnsetProperties, pipe::setSourceParameters);
-        writeProperty(targetParameters, clearUnsetProperties, pipe::setTargetParameters);
-        writeProperty(enrichmentParameters, clearUnsetProperties, pipe::setEnrichmentParameters);
-        // A pipe always has a desired state: createPipe defaults it to RUNNING and currentState is
-        // read off it. A null therefore leaves both alone on either path, rather than clearing a
-        // state the poller and currentState would then contradict.
-        if (desiredState != null) {
-            pipe.setDesiredState(desiredState);
-            pipe.setCurrentState(desiredState == DesiredState.RUNNING ? PipeState.RUNNING : PipeState.STOPPED);
-            if (desiredState == DesiredState.RUNNING) {
-                poller.startPolling(pipe);
-            } else {
-                poller.stopPolling(pipe);
+        writeChange(key, pipe, () -> {
+            writeProperty(target, clearUnsetProperties, pipe::setTarget);
+            writeProperty(roleArn, clearUnsetProperties, pipe::setRoleArn);
+            writeProperty(description, clearUnsetProperties, pipe::setDescription);
+            writeProperty(enrichment, clearUnsetProperties, pipe::setEnrichment);
+            writeProperty(sourceParameters, clearUnsetProperties, pipe::setSourceParameters);
+            writeProperty(targetParameters, clearUnsetProperties, pipe::setTargetParameters);
+            writeProperty(enrichmentParameters, clearUnsetProperties, pipe::setEnrichmentParameters);
+            // A pipe always has a desired state: createPipe defaults it to RUNNING and currentState is
+            // read off it. A null therefore leaves both alone on either path, rather than clearing a
+            // state the poller and currentState would then contradict.
+            if (desiredState != null) {
+                applyDesiredState(pipe, desiredState);
             }
+            pipe.setLastModifiedTime(Instant.now());
+        });
+        if (desiredState == DesiredState.RUNNING) {
+            poller.startPolling(pipe);
+        } else if (desiredState != null) {
+            poller.stopPolling(pipe);
         }
-
-        pipe.setLastModifiedTime(Instant.now());
-        storage.put(key, pipe);
         LOG.infov("Updated pipe: {0}", name);
         return pipe;
+    }
+
+    private static void applyDesiredState(Pipe pipe, DesiredState desiredState) {
+        pipe.setDesiredState(desiredState);
+        pipe.setCurrentState(desiredState == DesiredState.RUNNING ? PipeState.RUNNING : PipeState.STOPPED);
+        pipe.setLastModifiedTime(Instant.now());
+    }
+
+    /**
+     * Applies {@code change} to the stored {@code pipe} and writes it. The backends hand out the stored
+     * instance, so a write that throws would leave the change visible to every later read while the
+     * journal never received it: the pipe is put back as it was before the failure propagates. Callers are
+     * synchronized, so no other change lands between the snapshot and the rollback.
+     */
+    private void writeChange(String key, Pipe pipe, Runnable change) {
+        Pipe before = StorageJson.copy(pipe);
+        try {
+            change.run();
+            storage.put(key, pipe);
+        } catch (RuntimeException e) {
+            pipe.setTarget(before.getTarget());
+            pipe.setRoleArn(before.getRoleArn());
+            pipe.setDescription(before.getDescription());
+            pipe.setEnrichment(before.getEnrichment());
+            pipe.setSourceParameters(before.getSourceParameters());
+            pipe.setTargetParameters(before.getTargetParameters());
+            pipe.setEnrichmentParameters(before.getEnrichmentParameters());
+            pipe.setDesiredState(before.getDesiredState());
+            pipe.setCurrentState(before.getCurrentState());
+            pipe.setTags(before.getTags());
+            pipe.setLastModifiedTime(before.getLastModifiedTime());
+            throw e;
+        }
     }
 
     /** Applies one property under the unset meaning {@code clearUnsetProperties} selects. */
@@ -252,32 +285,26 @@ public class PipesService implements TagHandler, ResourceProvider {
                 .collect(Collectors.toList());
     }
 
-    public Pipe startPipe(String name, String region) {
+    public synchronized Pipe startPipe(String name, String region) {
         String key = region + "::" + name;
         Pipe pipe = storage.get(key)
                 .orElseThrow(() -> new AwsException("NotFoundException",
                         "Pipe " + name + " does not exist.", 404));
 
-        pipe.setDesiredState(DesiredState.RUNNING);
-        pipe.setCurrentState(PipeState.RUNNING);
-        pipe.setLastModifiedTime(Instant.now());
-        storage.put(key, pipe);
+        writeChange(key, pipe, () -> applyDesiredState(pipe, DesiredState.RUNNING));
         poller.startPolling(pipe);
         LOG.infov("Started pipe: {0}", name);
         return pipe;
     }
 
-    public Pipe stopPipe(String name, String region) {
+    public synchronized Pipe stopPipe(String name, String region) {
         String key = region + "::" + name;
         Pipe pipe = storage.get(key)
                 .orElseThrow(() -> new AwsException("NotFoundException",
                         "Pipe " + name + " does not exist.", 404));
 
+        writeChange(key, pipe, () -> applyDesiredState(pipe, DesiredState.STOPPED));
         poller.stopPolling(pipe);
-        pipe.setDesiredState(DesiredState.STOPPED);
-        pipe.setCurrentState(PipeState.STOPPED);
-        pipe.setLastModifiedTime(Instant.now());
-        storage.put(key, pipe);
         LOG.infov("Stopped pipe: {0}", name);
         return pipe;
     }
@@ -319,22 +346,19 @@ public class PipesService implements TagHandler, ResourceProvider {
         Pipe pipe = findByArn(arn, region);
         Map<String, String> merged = new HashMap<>(pipe.getTags() != null ? pipe.getTags() : Map.of());
         merged.putAll(tags);
-        pipe.setTags(merged);
-        String key = region + "::" + pipe.getName();
-        storage.put(key, pipe);
+        writeChange(region + "::" + pipe.getName(), pipe, () -> pipe.setTags(merged));
     }
 
     /** Gives the pipe a new map without {@code tagKeys}, one tag call at a time, as {@link #tagResource}. */
     @Override
     public synchronized void untagResource(String region, String arn, List<String> tagKeys) {
         Pipe pipe = findByArn(arn, region);
-        if (pipe.getTags() != null && tagKeys != null) {
-            Map<String, String> remaining = new HashMap<>(pipe.getTags());
+        Map<String, String> remaining = new HashMap<>(pipe.getTags() != null ? pipe.getTags() : Map.of());
+        if (tagKeys != null) {
             tagKeys.forEach(remaining::remove);
-            pipe.setTags(remaining);
         }
-        String key = region + "::" + pipe.getName();
-        storage.put(key, pipe);
+        writeChange(region + "::" + pipe.getName(), pipe,
+                () -> pipe.setTags(pipe.getTags() != null ? remaining : null));
     }
 
     /**
