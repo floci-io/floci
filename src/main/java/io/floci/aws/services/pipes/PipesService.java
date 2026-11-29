@@ -180,7 +180,7 @@ public class PipesService implements TagHandler, ResourceProvider {
      * <p>Validation runs on the same retrieved pipe the write then mutates, so a pipe replaced
      * between two lookups cannot be validated as one pipe and updated as another.
      */
-    private Pipe writePipeConfiguration(String name, String target, String roleArn, String description,
+    private synchronized Pipe writePipeConfiguration(String name, String target, String roleArn, String description,
                                         DesiredState desiredState, String enrichment,
                                         JsonNode sourceParameters, JsonNode targetParameters,
                                         JsonNode enrichmentParameters, String region,
@@ -231,7 +231,8 @@ public class PipesService implements TagHandler, ResourceProvider {
     /**
      * Applies {@code change} to the stored {@code pipe} and writes it. The backends hand out the stored
      * instance, so a write that throws would leave the change visible to every later read while the
-     * journal never received it: the pipe is put back as it was before the failure propagates.
+     * journal never received it: the pipe is put back as it was before the failure propagates. Callers are
+     * synchronized, so no other change lands between the snapshot and the rollback.
      */
     private void writeChange(String key, Pipe pipe, Runnable change) {
         Pipe before = StorageJson.copy(pipe);
@@ -284,7 +285,7 @@ public class PipesService implements TagHandler, ResourceProvider {
                 .collect(Collectors.toList());
     }
 
-    public Pipe startPipe(String name, String region) {
+    public synchronized Pipe startPipe(String name, String region) {
         String key = region + "::" + name;
         Pipe pipe = storage.get(key)
                 .orElseThrow(() -> new AwsException("NotFoundException",
@@ -296,7 +297,7 @@ public class PipesService implements TagHandler, ResourceProvider {
         return pipe;
     }
 
-    public Pipe stopPipe(String name, String region) {
+    public synchronized Pipe stopPipe(String name, String region) {
         String key = region + "::" + name;
         Pipe pipe = storage.get(key)
                 .orElseThrow(() -> new AwsException("NotFoundException",

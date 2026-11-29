@@ -21,10 +21,18 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
@@ -43,6 +51,7 @@ class PipesServiceTest {
     private AccountAwareStorageBackend<Pipe> storage;
     private PipesService pipesService;
     private PipesPoller poller;
+    private Instant lastModifiedBefore;
 
     @BeforeEach
     void setUp() {
@@ -954,6 +963,7 @@ class PipesServiceTest {
         Pipe pipe = pipesService.createPipe("sqs-pipe", SQS_SOURCE, STANDARD_TARGET, PIPE_ROLE,
                 "original", desiredState, null, null, null, null, Map.of("env", "dev"), "us-east-1");
         Mockito.clearInvocations(poller);
+        lastModifiedBefore = pipe.getLastModifiedTime();
         return pipe;
     }
 
@@ -968,7 +978,7 @@ class PipesServiceTest {
         assertEquals(desiredState, stored.getDesiredState());
         assertEquals(currentState, stored.getCurrentState());
         assertEquals(Map.of("env", "dev"), stored.getTags());
-        assertEquals(before.getLastModifiedTime(), stored.getLastModifiedTime());
+        assertEquals(lastModifiedBefore, stored.getLastModifiedTime());
         Mockito.verifyNoInteractions(poller);
     }
 
@@ -1014,6 +1024,38 @@ class PipesServiceTest {
                 () -> pipesService.untagResource("us-east-1", before.getArn(), List.of("env")));
 
         assertPipeUnchanged(before, DesiredState.STOPPED, PipeState.STOPPED);
+    }
+
+    @Test
+    void failedUpdateDoesNotRollBackATagCallThatRanAlongsideIt() throws Exception {
+        Pipe pipe = createPipeWithTag(DesiredState.STOPPED);
+        CountDownLatch writing = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        Mockito.doAnswer(invocation -> {
+            writing.countDown();
+            release.await();
+            throw new IllegalStateException("journal append failed");
+        }).doCallRealMethod().when(storage).put(Mockito.anyString(), any());
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            Future<?> update = executor.submit(() -> pipesService.updatePipe("sqs-pipe", null, null,
+                    "changed", null, null, null, null, null, "us-east-1"));
+            assertTrue(writing.await(10, TimeUnit.SECONDS));
+            Future<?> tag = executor.submit(
+                    () -> pipesService.tagResource("us-east-1", pipe.getArn(), Map.of("team", "a")));
+            assertThrows(TimeoutException.class, () -> tag.get(200, TimeUnit.MILLISECONDS));
+            release.countDown();
+
+            assertThrows(ExecutionException.class, () -> update.get(10, TimeUnit.SECONDS));
+            tag.get(10, TimeUnit.SECONDS);
+        } finally {
+            release.countDown();
+            executor.shutdownNow();
+        }
+
+        Pipe stored = pipesService.describePipe("sqs-pipe", "us-east-1");
+        assertEquals("original", stored.getDescription());
+        assertEquals(Map.of("env", "dev", "team", "a"), stored.getTags());
     }
 
     @Test
