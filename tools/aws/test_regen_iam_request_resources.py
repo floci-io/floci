@@ -4153,6 +4153,36 @@ def test_groups_the_reference_does_not_bear_out_are_refused():
                                      untyped, START)
 
 
+VALIDATE = {"required": [
+    {"operation": "ValidateResourcePolicy", "permissions": [{"action": "svc:ValidateResourcePolicy"},
+                                                            {"action": "svc:PutResourcePolicy"}]},
+    {"operation": "BatchGetSecretValue", "permissions": [{"action": "svc:BatchGetSecretValue"},
+                                                         {"action": "svc:GetSecretValue", "each": "secret"},
+                                                         {"action": "svc:ListSecrets", "when": "filters"}]}]}
+SECRET_ACTIONS = {"svc:ValidateResourcePolicy": ["Secret"], "svc:PutResourcePolicy": ["Secret"],
+                  "svc:BatchGetSecretValue": [], "svc:GetSecretValue": ["Secret"], "svc:ListSecrets": []}
+
+
+def test_the_actions_an_operation_always_needs_are_each_checked_on_what_the_rules_read():
+    read = [{"type": "Secret", "fill": {"SecretId": "SecretId"}}]
+    assert r.required_permission_resources("svc:ValidateResourcePolicy", "svc:ValidateResourcePolicy", read,
+                                           VALIDATE, SECRET_ACTIONS,
+                                           {"svc:ValidateResourcePolicy", "svc:PutResourcePolicy"}) == (
+        [{"type": "Secret", "fill": {"SecretId": "SecretId"}, "action": "svc:ValidateResourcePolicy"},
+         {"type": "Secret", "fill": {"SecretId": "SecretId"}, "action": "svc:PutResourcePolicy"}],
+        {"svc:ValidateResourcePolicy": ["Secret"], "svc:PutResourcePolicy": ["Secret"]})
+    # What is needed for each thing named, or when the request does something, is not always needed.
+    assert r.required_permission_resources("svc:BatchGetSecretValue", "svc:BatchGetSecretValue", [], VALIDATE,
+                                           SECRET_ACTIONS, set(SECRET_ACTIONS)) == ([], None)
+
+
+def test_an_always_needed_action_the_reference_does_not_list_is_refused():
+    read = [{"type": "Secret", "fill": {"SecretId": "SecretId"}}]
+    with pytest.raises(ValueError, match="does not list the operation as authorized by"):
+        r.required_permission_resources("svc:ValidateResourcePolicy", "svc:ValidateResourcePolicy", read, VALIDATE,
+                                        SECRET_ACTIONS, {"svc:ValidateResourcePolicy"})
+
+
 def test_an_example_arn_with_a_variable_empty_names_it_empty_for_a_request_leaving_its_member_out():
     package = {"type": "package", "fill": {"DomainName": "domain", "PackageFormat": "format", "PackageName": "package",
                                            "PackageNamespace": "namespace", "RepositoryName": "repository"},

@@ -98,7 +98,10 @@ public final class IamAuthorizedActions {
      * {@code claim} carrying it instead of a member, and the {@code key} the value is present in the request as:
      * an AssumeRoleWithSAML whose assertion carries {@code https://aws.amazon.com/SAML/Attributes/SourceIdentity}
      * needs {@code sts:SetSourceIdentity} of the role's trust policy, read with it as {@code sts:SourceIdentity}.
-     * Each of {@code member}, {@code attribute}, {@code claim} and {@code key} is null where the file names none.
+     * Each of {@code member}, {@code attribute}, {@code claim} and {@code key} is null where the file names none, and
+     * {@code carried} where the value goes into no key of the session: a Secrets Manager batch read using
+     * {@code Filters} needs {@code secretsmanager:ListSecrets}, as the API reference's required permissions say ("If
+     * you use filters, you must also have secretsmanager:ListSecrets").
      */
     public record Companion(String action, String member, String attribute, String claim, String key,
                             String carried, boolean callerPolicyWhenChained) {
@@ -249,10 +252,13 @@ public final class IamAuthorizedActions {
                 String attribute = companion.path("attribute").asText(null);
                 String claim = companion.path("claim").asText(null);
                 String key = companion.path("key").asText(null);
-                String carried = companion.path("carried").asText("");
+                String carried = companion.path("carried").asText(null);
                 boolean fromMember = member != null && attribute == null && claim == null;
                 boolean fromProvider = member == null && key != null && (attribute == null) != (claim == null);
-                if (!(fromMember || fromProvider) || !carried.startsWith("aws:")) {
+                // A value an identity provider sets is always carried into the session; one a request member sets
+                // may not be (Secrets Manager's ListSecrets for a batch read using filters).
+                boolean carries = carried != null && carried.startsWith("aws:");
+                if (!(fromMember || fromProvider) || (fromProvider || carried != null) && !carries) {
                     throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
                             + operation.getKey() + " a companion naming no source of its value or no global key");
                 }
