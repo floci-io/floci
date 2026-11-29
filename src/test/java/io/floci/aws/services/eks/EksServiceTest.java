@@ -1756,18 +1756,25 @@ class EksServiceTest {
         EksService service = newService(clusterManager, false);
         Cluster slow = activeClusterWithRunningNode(service, "slow");
         Cluster fast = activeClusterWithRunningNode(service, "fast");
+        CountDownLatch slowStarted = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
         AtomicInteger slowRenewals = new AtomicInteger();
+        AtomicInteger fastRenewals = new AtomicInteger();
         doAnswer(invocation -> {
             slowRenewals.incrementAndGet();
+            slowStarted.countDown();
             assertTrue(release.await(10, TimeUnit.SECONDS));
             return null;
         }).when(clusterManager).renewRegisteredNodes(slow);
+        doAnswer(invocation -> fastRenewals.incrementAndGet()).when(clusterManager).renewRegisteredNodes(fast);
         try {
             service.renewRegisteredNodes();
-            verify(clusterManager, timeout(5000)).renewRegisteredNodes(fast);
-            service.renewRegisteredNodes();
-            verify(clusterManager, timeout(5000).times(2)).renewRegisteredNodes(fast);
+            assertTrue(slowStarted.await(5, TimeUnit.SECONDS));
+            // While the slow renewal hangs, the sweeps go on renewing the other cluster, each once its last is done.
+            await().atMost(Duration.ofSeconds(5)).pollInterval(Duration.ofMillis(50)).untilAsserted(() -> {
+                service.renewRegisteredNodes();
+                assertTrue(fastRenewals.get() >= 3);
+            });
             assertEquals(1, slowRenewals.get());
         } finally {
             release.countDown();

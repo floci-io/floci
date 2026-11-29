@@ -4656,8 +4656,8 @@ public class EksClusterManager
         }
         Map<String, Instance> renewed = new LinkedHashMap<>();
         for (Instance instance : getJoinedInstances(cluster)) {
-            if (!kubeletRegistersNode(instance) && running(cluster, instance)) {
-                String region = instance.getRegion() != null ? instance.getRegion() : clusterRegion(cluster);
+            String region = instance.getRegion() != null ? instance.getRegion() : clusterRegion(cluster);
+            if (!kubeletRegistersNode(instance) && running(cluster, region, instance)) {
                 renewed.put(deriveInstanceNodeName(instance, region), instance);
             }
         }
@@ -4730,9 +4730,8 @@ public class EksClusterManager
     }
 
     /** Whether the joined instance is running, as EC2 has it now. */
-    private boolean running(Cluster cluster, Instance instance) {
+    private boolean running(Cluster cluster, String region, Instance instance) {
         Ec2Service ec2 = ec2Service();
-        String region = instance.getRegion() != null ? instance.getRegion() : clusterRegion(cluster);
         Instance current = ec2 == null ? instance : ec2.findInstanceForAccount(resolveClusterAccountId(cluster),
                 region, instance.getInstanceId()).orElse(null);
         return current != null && current.getState() != null && "running".equals(current.getState().getName());

@@ -3055,27 +3055,33 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
      * renewal still runs is skipped this time.
      */
     void renewRegisteredNodes() {
-        for (AccountAwareStorageBackend.AccountEntry<Cluster> entry : allClusterEntries()) {
-            Cluster cluster = entry.value();
-            if (cluster == null || cluster.getStatus() != ClusterStatus.ACTIVE || cluster.getContainerId() == null
-                    || cluster.getArn() == null || !renewingClusters.add(cluster.getArn())) {
-                continue;
+        // Caught, as the readiness poller catches: a task that throws is never run again by its scheduler, and every
+        // node Floci registered would then go Unknown.
+        try {
+            for (AccountAwareStorageBackend.AccountEntry<Cluster> entry : allClusterEntries()) {
+                Cluster cluster = entry.value();
+                if (cluster == null || cluster.getStatus() != ClusterStatus.ACTIVE || cluster.getContainerId() == null
+                        || cluster.getArn() == null || !renewingClusters.add(cluster.getArn())) {
+                    continue;
+                }
+                try {
+                    nodeRenewals.execute(() -> {
+                        try {
+                            clusterManager.renewRegisteredNodes(cluster);
+                        } catch (RuntimeException e) {
+                            LOG.warnv("Could not renew the registered nodes of EKS cluster {0}: {1}",
+                                    cluster.getName(), e.getMessage());
+                        } finally {
+                            renewingClusters.remove(cluster.getArn());
+                        }
+                    });
+                } catch (RejectedExecutionException e) {
+                    // Shutting down.
+                    renewingClusters.remove(cluster.getArn());
+                }
             }
-            try {
-                nodeRenewals.execute(() -> {
-                    try {
-                        clusterManager.renewRegisteredNodes(cluster);
-                    } catch (RuntimeException e) {
-                        LOG.warnv("Could not renew the registered nodes of EKS cluster {0}: {1}", cluster.getName(),
-                                e.getMessage());
-                    } finally {
-                        renewingClusters.remove(cluster.getArn());
-                    }
-                });
-            } catch (RejectedExecutionException e) {
-                // Shutting down.
-                renewingClusters.remove(cluster.getArn());
-            }
+        } catch (Exception e) {
+            LOG.error("Error in EKS registered node renewal", e);
         }
     }
 
