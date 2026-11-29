@@ -11,6 +11,7 @@ import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.io.ByteArrayOutputStream;
+import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
@@ -216,7 +217,7 @@ class CopyJobRunnerTest {
 
     private static void withBackend(ByteArrayOutputStream copied, List<String> statements,
                                     Function<String, List<List<String>>> rows, BackendAction action) throws Exception {
-        try (ServerSocket listener = new ServerSocket(0);
+        try (ServerSocket listener = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
                 Socket socket = new Socket("localhost", listener.getLocalPort());
                 Socket server = listener.accept()) {
             socket.setSoTimeout(3000);

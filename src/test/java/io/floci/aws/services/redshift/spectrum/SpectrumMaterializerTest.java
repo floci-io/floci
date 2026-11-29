@@ -9,6 +9,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
@@ -104,7 +105,7 @@ class SpectrumMaterializerTest {
 
     @Test
     void materializesRowsWithGeneratedIdentifierAndCopyFramingAndNullsSurplusVarcharValues() throws Exception {
-        try (ServerSocket listener = new ServerSocket(0); Socket backend = new Socket("localhost", listener.getLocalPort())) {
+        try (ServerSocket listener = new ServerSocket(0, 50, InetAddress.getLoopbackAddress()); Socket backend = new Socket("localhost", listener.getLocalPort())) {
             ExecutorService executor = Executors.newSingleThreadExecutor();
             Future<byte[]> captured = executor.submit(() -> serve(listener));
             SpectrumS3Reader reader = inlineMock(SpectrumS3Reader.class);

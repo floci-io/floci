@@ -13,6 +13,7 @@ import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.io.IOException;
+import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
@@ -61,7 +62,7 @@ class FlociDockerHttpClientTest {
     void aCallThatCannotLeaseAConnectionFailsAfterTheLeaseTimeout() throws Exception {
         List<Socket> accepted = new CopyOnWriteArrayList<>();
         CountDownLatch firstConnected = new CountDownLatch(1);
-        try (ServerSocket server = new ServerSocket(0)) {
+        try (ServerSocket server = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
             Thread acceptor = Thread.ofVirtual().start(() -> {
                 try {
                     while (true) {
@@ -354,7 +355,7 @@ class FlociDockerHttpClientTest {
     @Timeout(30)
     void gaugesCountALeaseAndItsOpenStreamUntilTheResponseCloses() throws Exception {
         List<Socket> accepted = new CopyOnWriteArrayList<>();
-        try (ServerSocket server = new ServerSocket(0)) {
+        try (ServerSocket server = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
             Thread acceptor = Thread.ofVirtual().start(() -> {
                 try {
                     while (true) {
@@ -426,7 +427,7 @@ class FlociDockerHttpClientTest {
                 ContainerStorageHelper.resourceIdentityLabels("lambda", "fn", "000000000000", "us-east-1"));
         DockerContainerServices.record("task-1", null,
                 ContainerStorageHelper.resourceIdentityLabels("ecs", "task", "000000000000", "us-east-1"));
-        try (ServerSocket server = new ServerSocket(0)) {
+        try (ServerSocket server = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
             Thread acceptor = Thread.ofVirtual().start(() -> {
                 try {
                     while (true) {

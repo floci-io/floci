@@ -25,6 +25,7 @@ import org.mockito.Mockito;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
@@ -109,7 +110,7 @@ class NeptuneContainerManagerTest {
     void tryStartReturnsTheHandleOnceADaemonIsReachable() throws IOException, InterruptedException {
         // Real loopback socket standing in for the Gremlin backend's port: any reply to the
         // manager's readiness probe confirms it is listening.
-        try (ServerSocket serverSocket = new ServerSocket(0)) {
+        try (ServerSocket serverSocket = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
             Thread responder = new Thread(() -> {
                 try (Socket socket = serverSocket.accept()) {
                     socket.getInputStream().read(new byte[64]);
@@ -143,7 +144,7 @@ class NeptuneContainerManagerTest {
 
     @Test
     void startLabelsContainerWithResourceIdentity() throws IOException {
-        try (ServerSocket serverSocket = new ServerSocket(0)) {
+        try (ServerSocket serverSocket = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
             Thread responder = new Thread(() -> {
                 try (Socket socket = serverSocket.accept()) {
                     socket.getInputStream().read(new byte[64]);
@@ -427,7 +428,7 @@ class NeptuneContainerManagerTest {
 
     /** A loopback backend that answers one readiness probe with {@code reply}. */
     private static ServerSocket backend(byte[] reply) throws IOException {
-        ServerSocket serverSocket = new ServerSocket(0);
+        ServerSocket serverSocket = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
         Thread responder = new Thread(() -> {
             try (Socket socket = serverSocket.accept()) {
                 socket.getInputStream().read(new byte[64]);

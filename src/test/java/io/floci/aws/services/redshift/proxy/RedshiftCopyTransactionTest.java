@@ -21,6 +21,7 @@ import java.io.FilterOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
@@ -319,7 +320,7 @@ class RedshiftCopyTransactionTest {
     }
 
     private static void withBridgeSockets(BridgeSocketTest test) throws Exception {
-        try (ServerSocket clients = new ServerSocket(0); ServerSocket backends = new ServerSocket(0);
+        try (ServerSocket clients = new ServerSocket(0, 50, InetAddress.getLoopbackAddress()); ServerSocket backends = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
                 Socket client = new Socket("127.0.0.1", clients.getLocalPort()); Socket bridgeClient = clients.accept();
                 Socket bridgeBackend = new Socket("127.0.0.1", backends.getLocalPort()); Socket backend = backends.accept()) {
             client.setSoTimeout(5000);
