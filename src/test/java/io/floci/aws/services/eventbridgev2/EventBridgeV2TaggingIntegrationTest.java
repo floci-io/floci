@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.eventbridgev2.EventBridgeV2Client;
 import software.amazon.awssdk.services.eventbridgev2.model.AccessDeniedException;
+import software.amazon.awssdk.services.eventbridgev2.model.EventSourceConfiguration;
 import software.amazon.awssdk.services.eventbridgev2.model.InvalidStateException;
 import software.amazon.awssdk.services.eventbridgev2.model.LimitExceededException;
 import software.amazon.awssdk.services.eventbridgev2.model.ListTagsForResourceResponse;
@@ -107,6 +108,37 @@ class EventBridgeV2TaggingIntegrationTest {
                     () -> events.tagResource(request -> request.resourceArn(bus).tags(tags)));
             assertEquals("The maximum number of tags for this resource was exceeded.",
                     exceeded.awsErrorDetails().errorMessage());
+        }
+    }
+
+    @Test
+    void createCallsRefuseAReservedKeyAndMoreThanFiftyTags() {
+        try (EventBridgeV2Client events = events()) {
+            Map<String, String> tags = new LinkedHashMap<>();
+            for (int i = 0; i < 51; i++) {
+                tags.put("k" + i, "v");
+            }
+            AccessDeniedException reserved = assertThrows(AccessDeniedException.class, () -> events.createEventBus(
+                    request -> request.name("v2-create-aws-" + suffix()).tags(Map.of("aws:x", "v"))));
+            assertEquals("Not authorized to set or remove tag keys with the reserved 'aws:' prefix",
+                    reserved.awsErrorDetails().errorMessage());
+            LimitExceededException busLimit = assertThrows(LimitExceededException.class, () -> events.createEventBus(
+                    request -> request.name("v2-create-max-" + suffix()).tags(tags)));
+            assertEquals("The maximum number of tags for this resource was exceeded.",
+                    busLimit.awsErrorDetails().errorMessage());
+
+            String bus = events.createEventBus(request -> request.name("v2-create-bus-" + suffix())).eventBusArn();
+            LimitExceededException subscriberLimit = assertThrows(LimitExceededException.class,
+                    () -> events.createSubscriber(request -> request.name("sub").eventBusArn(bus)
+                            .invokeConfiguration(invoke -> invoke.targetArn(QUEUE).roleArn(ROLE)).tags(tags)));
+            assertEquals("The maximum number of tags for this resource was exceeded.",
+                    subscriberLimit.awsErrorDetails().errorMessage());
+            LimitExceededException sourceLimit = assertThrows(LimitExceededException.class,
+                    () -> events.createEventSource(request -> request.name("src").eventBusArn(bus).tags(tags)
+                            .configuration(EventSourceConfiguration.fromAwsServiceEventsConfiguration(
+                                    service -> service.awsService("aws.ssm")))));
+            assertEquals("The maximum number of tags for this resource was exceeded.",
+                    sourceLimit.awsErrorDetails().errorMessage());
         }
     }
 

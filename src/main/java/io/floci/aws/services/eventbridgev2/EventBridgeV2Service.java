@@ -33,6 +33,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -142,8 +143,12 @@ public class EventBridgeV2Service implements Resettable {
         Map<String, String> tags = readTags(request.get("Tags"));
         String clientToken = optionalClientToken(request);
         String createRequest = withoutClientToken(request);
+        refuseReservedTagKeys(tags.keySet());
 
-        Optional<EventBusV2> retried = retried(() -> buses.scan(key -> key.startsWith(region + "::")), clientToken,
+        List<EventBusV2> inRegion = clientToken == null ? List.of() : buses.scan(key -> key.startsWith(region + "::"));
+        requireTagLimitBeforeMismatch(inRegion, clientToken, EventBusV2::getClientToken, EventBusV2::getName, name,
+                tags.size());
+        Optional<EventBusV2> retried = retried(() -> inRegion, clientToken,
                 createRequest, EventBusV2::getClientToken, EventBusV2::getCreateRequest,
                 () -> idempotentMismatch(clientToken));
         if (retried.isPresent()) {
@@ -153,6 +158,7 @@ public class EventBridgeV2Service implements Resettable {
         if (buses.get(key).isPresent()) {
             throw new AwsException("ResourceAlreadyExistsException", "Event bus " + name + " already exists.", 409);
         }
+        requireStoredTagLimit(tags.size());
 
         Instant now = clock.instant();
         EventBusV2 bus = new EventBusV2();
@@ -267,13 +273,19 @@ public class EventBridgeV2Service implements Resettable {
     public synchronized SubscriberV2 createSubscriber(JsonNode request, String region) {
         String name = requireName(request);
         String eventBusArn = requireText(request, "EventBusArn");
+        Map<String, String> tags = readTags(request.get("Tags"));
+        refuseReservedTagKeys(tags.keySet());
         JsonNode filterConfiguration = optionalStructure(request, "FilterConfiguration");
         if (filterConfiguration != null) {
             SubscriberFilters.validate(filterConfiguration);
         }
         String clientToken = optionalClientToken(request);
         String createRequest = withoutClientToken(request);
-        Optional<SubscriberV2> retried = retried(() -> subscribers.scan(key -> key.startsWith(region + "::")),
+        List<SubscriberV2> inRegion = clientToken == null ? List.of()
+                : subscribers.scan(key -> key.startsWith(region + "::"));
+        requireTagLimitBeforeMismatch(inRegion, clientToken, SubscriberV2::getClientToken, SubscriberV2::getName,
+                name, tags.size());
+        Optional<SubscriberV2> retried = retried(() -> inRegion,
                 clientToken, createRequest, SubscriberV2::getClientToken, SubscriberV2::getCreateRequest,
                 () -> idempotentMismatch(clientToken));
         if (retried.isPresent()) {
@@ -296,6 +308,7 @@ public class EventBridgeV2Service implements Resettable {
                 "LATEST"));
         subscriber.setPointInTimeConfiguration(pointInTimeConfiguration(request, subscriber.getStartingPosition()));
         applySettings(subscriber, request, filterConfiguration);
+        requireStoredTagLimit(tags.size());
         subscriber.setCreationTime(now);
         subscriber.setLastModifiedTime(now);
         subscriber.setClientToken(clientToken);
@@ -453,10 +466,7 @@ public class EventBridgeV2Service implements Resettable {
         }
         Map<String, String> merged = new LinkedHashMap<>(resource.tags());
         tags.properties().forEach(tag -> merged.put(tag.getKey(), tag.getValue().textValue()));
-        if (merged.size() > MAX_STORED_TAGS) {
-            throw new AwsException("LimitExceededException",
-                    "The maximum number of tags for this resource was exceeded.", 400);
-        }
+        requireStoredTagLimit(merged.size());
         resource.store().accept(merged);
     }
 
@@ -493,16 +503,37 @@ public class EventBridgeV2Service implements Resettable {
     private Taggable findTaggable(JsonNode request, String region, List<String> keys, String revokedVerb) {
         String arn = request.get("ResourceArn").textValue();
         eventSources.requireEndpointRegion(arn, region, "ResourceArn");
-        if (keys.stream().anyMatch(key -> key.toLowerCase(Locale.ROOT).startsWith("aws:"))) {
-            throw new AwsException("AccessDeniedException",
-                    "Not authorized to set or remove tag keys with the reserved 'aws:' prefix", 403);
-        }
+        refuseReservedTagKeys(keys);
         eventSources.requireOwnAccount(arn);
         Taggable resource = taggable(arn).orElseThrow(() -> taggableNotFound(arn, region));
         if (resource.revoked() && revokedVerb != null) {
             throw new AwsException("InvalidStateException", "Resource is revoked and cannot be " + revokedVerb, 409);
         }
         return resource;
+    }
+
+    static void refuseReservedTagKeys(Collection<String> keys) {
+        if (keys.stream().anyMatch(key -> key.toLowerCase(Locale.ROOT).startsWith("aws:"))) {
+            throw new AwsException("AccessDeniedException",
+                    "Not authorized to set or remove tag keys with the reserved 'aws:' prefix", 403);
+        }
+    }
+
+    static void requireStoredTagLimit(int count) {
+        if (count > MAX_STORED_TAGS) {
+            throw new AwsException("LimitExceededException",
+                    "The maximum number of tags for this resource was exceeded.", 400);
+        }
+    }
+
+    /** AWS answers the tag limit, not the mismatch, for a ClientToken an earlier create used for another name. */
+    private static <T> void requireTagLimitBeforeMismatch(List<T> candidates, String clientToken,
+                                                          Function<T, String> tokenOf, Function<T, String> nameOf,
+                                                          String name, int tagCount) {
+        if (clientToken != null && candidates.stream().anyMatch(
+                candidate -> clientToken.equals(tokenOf.apply(candidate)) && !name.equals(nameOf.apply(candidate)))) {
+            requireStoredTagLimit(tagCount);
+        }
     }
 
     /** The bus, subscriber or event source the exact ARN names, in the account and Region the ARN names. */

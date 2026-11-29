@@ -2,6 +2,7 @@ package io.floci.aws.services.eventbridgev2;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
@@ -24,6 +25,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -49,6 +51,9 @@ class AwsServiceEventSourcesTest {
     private static final String PARTNER = "arn:aws:events:us-east-1:111111111111:event-source/aws.partner/"
             + "example.com/123/orders";
     private static final String RULE_ARN_PREFIX = "arn:aws:events:us-east-1:000000000000:rule/";
+    private static final String RESERVED =
+            "Not authorized to set or remove tag keys with the reserved 'aws:' prefix";
+    private static final String TAG_LIMIT = "The maximum number of tags for this resource was exceeded.";
     private static final String PROVISIONING_FAILED =
             "EventSource forwarding could not be provisioned: InvalidEventPatternException";
 
@@ -732,6 +737,77 @@ class AwsServiceEventSourcesTest {
     private String partnerRefusal(String partnerConfiguration) {
         return assertThrows(AwsException.class, () -> service.createEventSource(partner(partnerConfiguration),
                 REGION)).getMessage();
+    }
+
+    @Test
+    void createRefusesAReservedTagKeyBeforeAnythingElseOfTheSource() {
+        String reserved = "{\"aws:x\":\"v\"}";
+        assertError("AccessDeniedException", 403, RESERVED, () -> service.createEventSource(
+                withTags(create("svc", "{\"AwsService\":\"aws.ssm\"}"), reserved), REGION));
+        assertError("AccessDeniedException", 403, RESERVED, () -> service.createEventSource(
+                withTags(create("svc", "{\"AwsService\":\"aws.ssm\",\"Pattern\":\"{oops\"}"), "{\"AWS:y\":\"v\"}"),
+                REGION));
+        assertError("AccessDeniedException", 403, RESERVED, () -> service.createEventSource(
+                withTags(partner("{\"PartnerEventSourceArn\":\"" + PARTNER + "\"}"), reserved), REGION));
+        assertTrue(service.listEventSources(json("{}"), REGION).items().isEmpty());
+        verify(eventBridge, never()).putManagedRule(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void createAcceptsFiftyTagsAndRefusesFiftyOne() {
+        assertEquals(50, service.createEventSource(withTags(create("fifty", "{\"AwsService\":\"aws.ssm\"}"),
+                tags(50)), REGION).getTags().size());
+
+        assertError("LimitExceededException", 400, TAG_LIMIT, () -> service.createEventSource(
+                withTags(create("fifty-one", "{\"AwsService\":\"aws.ssm\"}"), tags(51)), REGION));
+        assertEquals(1, service.listEventSources(json("{}"), REGION).items().size());
+        verify(eventBridge, times(1)).putManagedRule(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void createAnswersTheNameClashTheBusAndTheBadPatternBeforeTheLimit() {
+        service.createEventSource(create("svc", "{\"AwsService\":\"aws.ssm\"}"), REGION);
+
+        assertError("ResourceAlreadyExistsException", 409, "Resource already exists", () -> service.createEventSource(
+                withTags(create("svc", "{\"AwsService\":\"aws.s3\"}"), tags(51)), REGION));
+        assertError("InvalidInputException", 400, "Pattern is not valid JSON", () -> service.createEventSource(
+                withTags(create("other", "{\"AwsService\":\"aws.ssm\",\"Pattern\":\"{oops\"}"), tags(51)),
+                REGION));
+        assertEquals("Resource does not exist", assertThrows(AwsException.class, () -> service.createEventSource(
+                withTags(request("other", missingBus(), "{\"AwsService\":\"aws.ssm\"}"), tags(51)), REGION))
+                .getMessage());
+    }
+
+    @Test
+    void createAnswersTheLimitInsteadOfAProvisioningFailureAndStoresNothing() {
+        doThrow(new AwsException("InvalidEventPatternException", "refused", 400))
+                .when(eventBridge).validateEventPattern(any());
+        String failing = "{\"AwsService\":\"aws.s3\",\"Pattern\":\"" + escaped("{\"detail-type\":[\"x\"]}") + "\"}";
+
+        assertError("LimitExceededException", 400, TAG_LIMIT,
+                () -> service.createEventSource(withTags(create("svc", failing), tags(51)), REGION));
+        assertTrue(service.listEventSources(json("{}"), REGION).items().isEmpty());
+
+        assertError("InvalidInputException", 400, PROVISIONING_FAILED,
+                () -> service.createEventSource(withTags(create("svc", failing), tags(50)), REGION));
+        assertEquals("CREATE_FAILED", service.listEventSources(json("{}"), REGION).items().getFirst().getState());
+        verify(eventBridge, never()).putManagedRule(any(), any(), any(), any(), any());
+    }
+
+    private static JsonNode withTags(JsonNode request, String tagsJson) {
+        return ((ObjectNode) request).set("Tags", json(tagsJson));
+    }
+
+    private static String tags(int count) {
+        return MAPPER.valueToTree(IntStream.range(0, count).boxed().collect(
+                Collectors.toMap(i -> "k" + i, i -> "v"))).toString();
+    }
+
+    private static void assertError(String code, int status, String message, Runnable call) {
+        AwsException e = assertThrows(AwsException.class, call::run);
+        assertEquals(code, e.getErrorCode());
+        assertEquals(status, e.getHttpStatus());
+        assertEquals(message, e.getMessage());
     }
 
     private String missingBus() {

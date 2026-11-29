@@ -234,6 +234,8 @@ that does not exist, since Floci models no partner event sources.
 A key that starts with `aws:` in any case is refused with `AccessDeniedException` (403). A revoked subscriber or
 event source cannot be tagged or untagged, and still lists its tags. `TagResource` and `UntagResource` do not change
 `LastModifiedTime`. `DescribeEventBus`, `DescribeSubscriber` and `DescribeEventSource` return no tags.
+`CreateEventBus`, `CreateSubscriber` and `CreateEventSource` refuse a key that starts with `aws:` and more than
+50 tags in the same way.
 
 ## IAM
 
