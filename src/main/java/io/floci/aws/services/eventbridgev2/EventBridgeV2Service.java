@@ -84,7 +84,6 @@ public class EventBridgeV2Service implements Resettable {
     static final int MAX_LIST_RESULTS = 100;
     private static final List<String> UPDATABLE_SETTINGS = List.of("Description", "State", "FilterConfiguration",
             "BatchConfiguration", "Transformer", "RetryPolicy", "OnFailureConfiguration", "LogConfiguration");
-    private static final int MAX_WAITING_INVOCATIONS = 1000;
     private static final String PUT_EVENTS_CONTENT_TYPE = "application/eventbridge+json";
 
     private final AccountAwareStorageBackend<EventBusV2> buses;
@@ -877,18 +876,12 @@ public class EventBridgeV2Service implements Resettable {
         }
         OrderedQueue<EventBridgeV2Delivery.LambdaBatch> invocations = invocationsBySubscriber.computeIfAbsent(
                 subscriber.getArn(), arn -> new OrderedQueue<>());
-        List<EventBridgeV2Delivery.LambdaBatch> accepted = new ArrayList<>();
-        int waiting = invocations.size();
-        for (EventBridgeV2Delivery.LambdaBatch batch : batches) {
-            if (waiting + accepted.size() < MAX_WAITING_INVOCATIONS) {
-                accepted.add(batch);
-            } else {
-                LOG.warnv("EventBridge V2 subscriber {0} has {1} invocations waiting for its function, dropped {2} events",
-                        subscriber.getArn(), MAX_WAITING_INVOCATIONS, batch.events().size());
-            }
-        }
-        invocations.addAll(accepted);
+        invocations.addAll(batches);
         invocations.drainInBackground(delivery::invoke, "eventbridgev2-lambda-delivery");
+    }
+
+    OrderedQueue<EventBridgeV2Delivery.LambdaBatch> waitingInvocations(String subscriberArn) {
+        return invocationsBySubscriber.get(subscriberArn);
     }
 
     private PublishedEvent envelope(EventBusV2 bus, JsonNode entry, Instant time, JsonNode detail,

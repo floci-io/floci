@@ -116,10 +116,10 @@ class OrderedQueueTest {
         await().atMost(5, TimeUnit.SECONDS).until(() -> entered.getCount() == 0);
 
         queue.clear();
-        release.countDown();
 
+        assertEquals(0, queue.size());
+        release.countDown();
         await().atMost(5, TimeUnit.SECONDS).until(() -> seen.size() == 1);
-        await().during(200, TimeUnit.MILLISECONDS).atMost(5, TimeUnit.SECONDS).until(() -> seen.size() == 1);
         assertEquals(List.of(1), seen);
     }
 

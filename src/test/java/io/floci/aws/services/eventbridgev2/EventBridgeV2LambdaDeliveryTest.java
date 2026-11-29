@@ -430,52 +430,41 @@ class EventBridgeV2LambdaDeliveryTest {
     }
 
     @Test
-    void clear_whileASlowInvocationRuns_invokesNothingAfterIt() {
-        service.createSubscriber(json(request("s", invoke(FUNCTION, ""))), REGION);
-        CountDownLatch release = blockInvocations();
-        putOneEvent();
-        awaitInvocations(1);
-        putOneEvent();
-        putOneEvent();
-
-        service.clear();
-        release.countDown();
-
-        await().during(300, TimeUnit.MILLISECONDS).atMost(5, TimeUnit.SECONDS).untilAsserted(
-                () -> verify(lambdaService, times(1)).invoke(any(), any(), any(), any(), any(), any(), any()));
-    }
-
-    @Test
-    void deleteSubscriber_whileASlowInvocationRuns_invokesNothingAfterIt() {
+    void clear_whileASlowInvocationRuns_dropsTheWaitingInvocations() {
         SubscriberV2 subscriber = service.createSubscriber(json(request("s", invoke(FUNCTION, ""))), REGION);
         CountDownLatch release = blockInvocations();
         putOneEvent();
         awaitInvocations(1);
         putOneEvent();
         putOneEvent();
+        OrderedQueue<EventBridgeV2Delivery.LambdaBatch> waiting = service.waitingInvocations(subscriber.getArn());
+        assertEquals(2, waiting.size());
 
-        service.deleteSubscriber(subscriber.getArn(), REGION);
+        service.clear();
+
+        assertEquals(0, waiting.size());
+        assertNull(service.waitingInvocations(subscriber.getArn()));
         release.countDown();
-
-        await().during(300, TimeUnit.MILLISECONDS).atMost(5, TimeUnit.SECONDS).untilAsserted(
-                () -> verify(lambdaService, times(1)).invoke(any(), any(), any(), any(), any(), any(), any()));
+        verify(lambdaService, times(1)).invoke(any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test
-    void putEvents_moreThanAThousandWaitingInvocations_dropsTheOnesPastTheCap() {
-        service.createSubscriber(json(request("s", invoke(FUNCTION, ""))), REGION);
+    void deleteSubscriber_whileASlowInvocationRuns_dropsTheWaitingInvocations() {
+        SubscriberV2 subscriber = service.createSubscriber(json(request("s", invoke(FUNCTION, ""))), REGION);
         CountDownLatch release = blockInvocations();
         putOneEvent();
         awaitInvocations(1);
+        putOneEvent();
+        putOneEvent();
+        OrderedQueue<EventBridgeV2Delivery.LambdaBatch> waiting = service.waitingInvocations(subscriber.getArn());
+        assertEquals(2, waiting.size());
 
-        for (int i = 0; i < 1001; i++) {
-            putOneEvent();
-        }
+        service.deleteSubscriber(subscriber.getArn(), REGION);
+
+        assertEquals(0, waiting.size());
+        assertNull(service.waitingInvocations(subscriber.getArn()));
         release.countDown();
-
-        awaitInvocations(1001);
-        await().during(300, TimeUnit.MILLISECONDS).atMost(5, TimeUnit.SECONDS).untilAsserted(
-                () -> verify(lambdaService, times(1001)).invoke(any(), any(), any(), any(), any(), any(), any()));
+        verify(lambdaService, times(1)).invoke(any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test
