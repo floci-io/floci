@@ -1480,6 +1480,10 @@ public class DynamoDbService {
 
         String itemKey = buildItemKey(table, key, true);
 
+        if (updateExpression != null && !updateExpression.isEmpty()) {
+            DynamoDbUpdateExpressionSyntax.checkPaths(updateExpression, expressionAttrNames);
+        }
+
         // AWS refuses an over-limit statement before it evaluates the condition.
         if (sizeRule == UpdateSizeRule.UPDATE_ITEM && updateExpression != null) {
             DynamoDbItemSize.updateStatementSize(updateExpression, path -> parsePath(path, expressionAttrNames),
@@ -2622,6 +2626,9 @@ public class DynamoDbService {
             JsonNode exprAttrNames = upd.has("ExpressionAttributeNames") ? upd.get("ExpressionAttributeNames") : null;
             JsonNode exprAttrValues = upd.has("ExpressionAttributeValues") ? upd.get("ExpressionAttributeValues") : null;
             if (updateExpression != null) {
+                if (!updateExpression.isEmpty()) {
+                    DynamoDbUpdateExpressionSyntax.checkPaths(updateExpression, exprAttrNames);
+                }
                 applyUpdateExpression(item, updateExpression, exprAttrNames, exprAttrValues);
             }
             validateKeyNotModified(table, key, item);

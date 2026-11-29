@@ -64,6 +64,12 @@ final class DynamoDbUpdateExpressionSyntax {
         syntax.checkActions();
     }
 
+    static void checkPaths(String expression, JsonNode names) {
+        DynamoDbUpdateExpressionSyntax syntax = new DynamoDbUpdateExpressionSyntax(expression, names, null);
+        syntax.readSections();
+        syntax.checkDisjointPaths();
+    }
+
     private void readSections() {
         do {
             if (!isSection(peek())) {
@@ -178,6 +184,10 @@ final class DynamoDbUpdateExpressionSyntax {
                 default -> { }
             }
         }
+        checkDisjointPaths();
+    }
+
+    private void checkDisjointPaths() {
         if (repeatedSection) {
             return;
         }

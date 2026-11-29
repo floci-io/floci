@@ -246,6 +246,41 @@ class DynamoDbNativeBackendTest {
         assertEquals(json("{\"id\":{\"S\":\"k\"},\"n\":{\"N\":\"5\"}}"), backend.getItem(SCOPE, TABLE, key));
     }
 
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            SET parent = :m, parent.child = :v | path one: [parent], path two: [parent, child]
+            ADD tags :a DELETE tags :b         | path one: [tags], path two: [tags]
+            """)
+    void typedUpdateItemRefusesOverlappingPathsAndLeavesTheItemAlone(String expression, String paths)
+            throws Exception {
+        createTable("");
+        JsonNode key = json("{\"id\":{\"S\":\"k\"}}");
+        JsonNode stored = json("{\"id\":{\"S\":\"k\"},\"tags\":{\"SS\":[\"x\"]}}");
+        backend.putItem(SCOPE, TABLE, stored, null, null, null);
+        JsonNode values = json("{\":m\":{\"M\":{}},\":v\":{\"N\":\"1\"},\":a\":{\"SS\":[\"y\"]},\":b\":{\"SS\":[\"x\"]}}");
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> backend.updateItem(SCOPE, TABLE, key, null, expression.trim(), null, values, "NONE", null));
+
+        assertEquals("ValidationException", refused.getErrorCode());
+        assertEquals("Invalid UpdateExpression: Two document paths overlap with each other; must remove or rewrite "
+                + "one of these paths; " + paths, refused.getMessage());
+        assertEquals(stored, backend.getItem(SCOPE, TABLE, key));
+    }
+
+    @Test
+    void typedUpdateItemAppliesAnExpressionWhoseActionsTargetDifferentPaths() throws Exception {
+        createTable("");
+        JsonNode key = json("{\"id\":{\"S\":\"k\"}}");
+        backend.putItem(SCOPE, TABLE, key, null, null, null);
+
+        backend.updateItem(SCOPE, TABLE, key, null, "SET a = :v, b = :v", null,
+                json("{\":v\":{\"N\":\"1\"}}"), "NONE", null);
+
+        assertEquals(json("{\"id\":{\"S\":\"k\"},\"a\":{\"N\":\"1\"},\"b\":{\"N\":\"1\"}}"),
+                backend.getItem(SCOPE, TABLE, key));
+    }
+
     @Test
     void typedWritesStoreMapKeysInCodePointOrder() throws Exception {
         backend.createTable(SCOPE, TABLE, List.of(new KeySchemaElement("id", "HASH")),
