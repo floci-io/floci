@@ -205,6 +205,8 @@ class RequestLogFilterTest {
         Path log = Files.createFile(dir.resolve("requests.jsonl"),
                 PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-r-----")));
 
+        Files.setPosixFilePermissions(log, PosixFilePermissions.fromString("rw-r-----"));
+
         RequestLogWriter.createOwnerOnly(log);
 
         assertThat(PosixFilePermissions.toString(Files.getPosixFilePermissions(log)), equalTo("rw-r-----"));
