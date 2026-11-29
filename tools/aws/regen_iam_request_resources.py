@@ -353,6 +353,7 @@ import fetch_dynamodb_permissions
 import fetch_ec2_id_examples
 import fetch_iam_identifiers
 import fetch_kms_api_permissions
+import fetch_lambda_layer_permissions
 import fetch_required_resource_types
 import fetch_secretsmanager_required_permissions
 import fetch_sqs_redrive_permissions
@@ -592,9 +593,13 @@ PATH_SOURCES: dict[str, Path] = {
 # Secrets Manager's API reference gives each operation's required permissions ("Required permissions:
 # secretsmanager:ValidateResourcePolicy and secretsmanager:PutResourcePolicy");
 # tools/aws/fetch_secretsmanager_required_permissions.py vendors the page of each operation the Service Reference lists
-# as authorized by another of its actions, and `required_permission_resources` reads what each always needs. Each
-# file is written by its own script from the pages, unchanged, and the generator only reads it:
-# nothing about an operation is stated here.
+# as authorized by another of its actions, and `required_permission_resources` reads what each always needs. AWS
+# Lambda's developer guide gives what adding a layer to a function needs ("Make sure that you have permission to call
+# the GetLayerVersion API on the layer version"); tools/aws/fetch_lambda_layer_permissions.py vendors the page and
+# `api_permission_resources` checks that action, where the Service Reference lists it as authorizing an operation
+# (CreateFunction, UpdateFunctionConfiguration), on each value of the request's member holding botocore's ARN shape
+# for the type (`LayerVersionArn`, `Layers`). Each file is written by its own script from the pages, unchanged, and
+# the generator only reads it: nothing about an operation is stated here.
 # ---------------------------------------------------------------------------------------------------------------------
 PERMISSION_SOURCES: dict[str, Path] = {
     "codeartifact": REPO_ROOT / "tools/aws/sources/codeartifact-permissions.json",
@@ -604,6 +609,7 @@ PERMISSION_SOURCES: dict[str, Path] = {
     "ssm": REPO_ROOT / "tools/aws/sources/ssm-session-permissions.json",
     "sqs": REPO_ROOT / "tools/aws/sources/sqs-redrive-permissions.json",
     "secretsmanager": REPO_ROOT / "tools/aws/sources/secretsmanager-required-permissions.json",
+    "lambda": REPO_ROOT / "tools/aws/sources/lambda-layer-permissions.json",
 }
 # The script that writes each namespace's permission source, whose pages `verify_sources` reads it against.
 PERMISSION_FETCHERS = {
@@ -614,6 +620,7 @@ PERMISSION_FETCHERS = {
     "ssm": fetch_ssm_session_permissions,
     "sqs": fetch_sqs_redrive_permissions,
     "secretsmanager": fetch_secretsmanager_required_permissions,
+    "lambda": fetch_lambda_layer_permissions,
 }
 
 # Fetched API response examples supplement the identifier prefixes in botocore.
@@ -3212,6 +3219,11 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
             authorized = set(upstream.get("authorized") or known)
             resources, actions = required_permission_resources(operation, upstream["action"], resources, source,
                                                                known, authorized)
+        if source is not None and "apiPermissions" in source:
+            # --check, which reads no Service Reference, takes the actions the file records for the operation.
+            authorized = set(upstream.get("authorized") or known)
+            resources, actions = api_permission_resources(operation, upstream["action"], resources, source, known,
+                                                          authorized, models)
         if source is not None and "arnExamples" in source:
             resources = with_empty_variables(resources, source["arnExamples"], formats)
         if source is not None and "partiql" in source:
@@ -3937,6 +3949,66 @@ def required_permission_resources(operation: str, checked_as: str, resources: li
             {action: known[action] for action in order})
 
 
+def _arn_shape_paths(models: dict[str, dict], operation: str, kind: str) -> list[str]:
+    """The top-level members of the operation's request holding botocore's ARN shape for the type (`<Type>Arn`, as
+    `minted_types` reads it), or a list of it, as `Name` or `Name[]`: CreateFunction's `Layers`, a `LayerList` of
+    `LayerVersionArn`, as `Layers[]` for a `layerVersion`."""
+    arn_shape = re.sub(r"[^a-z0-9]", "", kind.lower()) + "arn"
+    found: list[str] = []
+    for model in models.values():
+        spec = model["operations"].get(operation)
+        if spec is None or "input" not in spec:
+            continue
+        for name, member in model["shapes"][spec["input"]["shape"]].get("members", {}).items():
+            shape = model["shapes"][member["shape"]]
+            if member["shape"].lower() == arn_shape and shape["type"] == "string":
+                path = name
+            elif shape["type"] == "list" and shape["member"]["shape"].lower() == arn_shape \
+                    and model["shapes"][shape["member"]["shape"]]["type"] == "string":
+                path = name + "[]"
+            else:
+                continue
+            if path not in found:
+                found.append(path)
+    return found
+
+
+def api_permission_resources(operation: str, checked_as: str, resources: list[dict], source: dict,
+                             known: dict[str, list[str]], authorized: set[str],
+                             models: dict[str, dict]) -> tuple[list[dict], dict | None]:
+    """The resources of an operation the Service Reference lists as authorized by an action beside the one it is
+    checked as (`authorized`) whose namespace's vendored guide asks for permission to call that action's API on a
+    resource (`apiPermissions`: "Make sure that you have permission to call the GetLayerVersion API on the layer
+    version"), and those actions, each with the types the Service Reference gives it (`known`): the rules' reading as
+    the operation's own action, first, then that action on each value of the request's member holding botocore's ARN
+    shape for the type the words name, as the generator's names go (`stem`, `_arn_shape_paths`). CreateFunction and
+    UpdateFunctionConfiguration are checked as `lambda:GetLayerVersion` on each layer version their `Layers` give, and
+    a request giving none is not checked as it. The resources as they are and none for an operation authorized by its
+    own action alone, by none the guide names, or whose request holds no such member; an operation the rules read
+    nothing of is still checked as that action on what the member gives."""
+    if checked_as not in authorized or authorized == {checked_as}:
+        return resources, None
+    name = operation.split(":", 1)[1]
+    extra: list[tuple[str, str, list[str]]] = []
+    for permission in source["apiPermissions"]:
+        action = permission["action"]
+        if action == checked_as or action not in authorized:
+            continue
+        kind = next((kind for kind in known.get(action, []) if stem(kind) == stem("".join(permission["on"].split()))),
+                    None)
+        if kind is None:
+            raise ValueError(f"{operation}: the vendored permissions check {action} on the {permission['on']}, no "
+                             f"type the Service Reference gives that action")
+        paths = _arn_shape_paths(models, name, kind)
+        if paths:
+            extra.append((action, kind, paths))
+    if not extra:
+        return resources, None
+    rows = [{**resource, "action": checked_as} for resource in resources]
+    rows += [{"types": [kind], "arn": path, "action": action} for action, kind, paths in extra for path in paths]
+    return rows, {checked_as: known[checked_as], **{action: known[action] for action, _, _ in extra}}
+
+
 def verify_group_actions(vendored: dict, documents: list[dict]) -> list[str]:
     """An operation checked as the actions a namespace's vendored groups place whose actions the Service Reference no
     longer lists as the ones it is authorized by."""
@@ -3948,6 +4020,24 @@ def verify_group_actions(vendored: dict, documents: list[dict]) -> list[str]:
             continue
         untrue.append(f"AWS lists {sorted(authorized.get(operation, set()))} as the actions {operation} is authorized "
                       f"by, not {sorted(entry['actions'])} as the vendored groups place")
+    return untrue
+
+
+def verify_api_actions(vendored: dict, documents: list[dict]) -> list[str]:
+    """An operation checked as an action its namespace's vendored guide asks permission to call the API of
+    (`apiPermissions`) that the Service Reference no longer lists among the actions it is authorized by."""
+    authorized = authorized_by(documents)
+    untrue = []
+    for operation, entry in sorted(vendored["operations"].items()):
+        source = load_permission_source(namespace_of(operation)) if "actions" in entry else None
+        if source is None or "apiPermissions" not in source:
+            continue
+        asked = {permission["action"] for permission in source["apiPermissions"]}
+        dropped = sorted(action for action in entry["actions"]
+                         if action in asked and action not in authorized.get(operation, set()))
+        if dropped:
+            untrue.append(f"AWS no longer lists {', '.join(dropped)} among the actions {operation} is authorized by, "
+                          f"as the file checks it")
     return untrue
 
 
@@ -6107,6 +6197,7 @@ def main(argv: list[str] | None = None) -> int:
         untrue += verify_forwarded(document, documents)
         untrue += verify_permission_actions(document, documents)
         untrue += verify_group_actions(document, documents)
+        untrue += verify_api_actions(document, documents)
         try:
             untrue += verify_statements(document, documents)
             untrue += verify_path_sources()

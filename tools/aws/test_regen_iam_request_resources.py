@@ -4183,6 +4183,72 @@ def test_an_always_needed_action_the_reference_does_not_list_is_refused():
                                         SECRET_ACTIONS, {"svc:ValidateResourcePolicy"})
 
 
+LAYERS = {"apiPermissions": [{"sentence": "Make sure that you have permission to call the GetLayerVersion API on the "
+                                            "layer version.", "action": "svc:GetLayerVersion", "on": "layer version"}]}
+LAYER_ACTIONS = {"svc:CreateFunction": ["function"], "svc:GetLayerVersion": ["layerVersion"],
+                 "svc:GetFunction": ["function"]}
+LAYER_MODELS = {"svc": {"operations": {
+    "CreateFunction": {"input": {"shape": "CreateFunctionRequest"}},
+    "GetFunction": {"input": {"shape": "GetFunctionRequest"}}}, "shapes": {
+    "CreateFunctionRequest": {"type": "structure", "members": {"FunctionName": {"shape": "FunctionName"},
+                                                               "Layers": {"shape": "LayerList"}}},
+    "GetFunctionRequest": {"type": "structure", "members": {"FunctionName": {"shape": "FunctionName"}}},
+    "FunctionName": {"type": "string"},
+    "LayerList": {"type": "list", "member": {"shape": "LayerVersionArn"}},
+    "LayerVersionArn": {"type": "string", "pattern": "arn:aws:svc:[a-z0-9-]+:\\d{12}:layer:[a-z]+:[0-9]+"}}}}
+
+
+def test_an_api_the_guide_asks_permission_for_is_checked_on_each_value_of_the_member_holding_its_types_arn():
+    read = [{"type": "function", "fill": {"FunctionName": "FunctionName"}}]
+    assert r.api_permission_resources("svc:CreateFunction", "svc:CreateFunction", read, LAYERS, LAYER_ACTIONS,
+                                      {"svc:CreateFunction", "svc:GetLayerVersion", "iam:PassRole"},
+                                      LAYER_MODELS) == (
+        [{"type": "function", "fill": {"FunctionName": "FunctionName"}, "action": "svc:CreateFunction"},
+         {"types": ["layerVersion"], "arn": "Layers[]", "action": "svc:GetLayerVersion"}],
+        {"svc:CreateFunction": ["function"], "svc:GetLayerVersion": ["layerVersion"]})
+    assert r._arn_shape_paths(LAYER_MODELS, "CreateFunction", "layerVersion") == ["Layers[]"]
+    # An operation the rules read nothing of is still checked as the action on what the member gives.
+    assert r.api_permission_resources("svc:CreateFunction", "svc:CreateFunction", [], LAYERS, LAYER_ACTIONS,
+                                      {"svc:CreateFunction", "svc:GetLayerVersion"}, LAYER_MODELS)[0] == [
+        {"types": ["layerVersion"], "arn": "Layers[]", "action": "svc:GetLayerVersion"}]
+
+
+def test_an_operation_not_authorized_by_the_api_or_holding_no_such_member_keeps_its_reading():
+    read = [{"type": "function", "fill": {"FunctionName": "FunctionName"}}]
+    assert r.api_permission_resources("svc:CreateFunction", "svc:CreateFunction", read, LAYERS, LAYER_ACTIONS,
+                                      {"svc:CreateFunction", "iam:PassRole"}, LAYER_MODELS) == (read, None)
+    assert r.api_permission_resources("svc:GetFunction", "svc:GetFunction", read, LAYERS, LAYER_ACTIONS,
+                                      {"svc:GetFunction", "svc:GetLayerVersion"}, LAYER_MODELS) == (read, None)
+    # The API's own operation is checked as that action already.
+    assert r.api_permission_resources("svc:GetLayerVersion", "svc:GetLayerVersion", read, LAYERS, LAYER_ACTIONS,
+                                      {"svc:GetLayerVersion"}, LAYER_MODELS) == (read, None)
+
+
+def test_an_api_asked_for_on_no_type_the_reference_gives_its_action_is_refused():
+    read = [{"type": "function", "fill": {"FunctionName": "FunctionName"}}]
+    with pytest.raises(ValueError, match="check svc:GetLayerVersion on the layer version, no type the Service "
+                                         "Reference gives that action"):
+        r.api_permission_resources("svc:CreateFunction", "svc:CreateFunction", read, LAYERS,
+                                   {**LAYER_ACTIONS, "svc:GetLayerVersion": ["layer"]},
+                                   {"svc:CreateFunction", "svc:GetLayerVersion"}, LAYER_MODELS)
+
+
+def test_an_api_check_the_reference_no_longer_lists_as_authorizing_the_operation_is_drift(monkeypatch):
+    monkeypatch.setattr(r, "load_permission_source", lambda namespace: LAYERS if namespace == "svc" else None)
+    vendored = {"operations": {"svc:CreateFunction": {"action": "svc:CreateFunction", "types": ["function"],
+                                                      "actions": {"svc:CreateFunction": ["function"],
+                                                                  "svc:GetLayerVersion": ["layerVersion"]}}}}
+
+    def documents(*actions: str) -> list[dict]:
+        return [{"Name": "svc", "Operations": [{"Name": "CreateFunction", "AuthorizedActions": [
+            {"Service": "svc", "Name": action} for action in actions]}]}]
+
+    assert r.verify_api_actions(vendored, documents("CreateFunction", "GetLayerVersion")) == []
+    assert r.verify_api_actions(vendored, documents("CreateFunction")) == [
+        "AWS no longer lists svc:GetLayerVersion among the actions svc:CreateFunction is authorized by, as the file "
+        "checks it"]
+
+
 def test_an_example_arn_with_a_variable_empty_names_it_empty_for_a_request_leaving_its_member_out():
     package = {"type": "package", "fill": {"DomainName": "domain", "PackageFormat": "format", "PackageName": "package",
                                            "PackageNamespace": "namespace", "RepositoryName": "repository"},

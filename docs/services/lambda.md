@@ -597,9 +597,9 @@ An ARN naming another account or another partition is answered on the live servi
 resource policy: an AWS-managed public layer resolves, and everything else is
 `AccessDeniedException`. Measured on `CreateFunction` in ap-southeast-1, a foreign-account ARN and
 a cross-partition ARN return the same `AccessDeniedException`, so Floci returns that for both.
-Floci implements no layer permissions and cannot fetch real AWS content, so it cannot tell a
-public layer from a private one; refusing is the faithful default, being the answer AWS gives to
-every foreign ARN except a public one.
+Floci cannot fetch real AWS content, so it cannot tell a public layer from a private one, and it does
+not yet resolve another account's layer its owner granted (see Layer permissions below); refusing is
+the faithful default, being the answer AWS gives to every foreign ARN except a public or granted one.
 
 Set `floci.services.lambda.accept-external-layer-arns: true`
 (`FLOCI_SERVICES_LAMBDA_ACCEPT_EXTERNAL_LAYER_ARNS`) to record a same-partition foreign ARN on the
@@ -630,6 +630,14 @@ in another account is refused `lambda:GetLayerVersion` on it until the owner gra
 AWS's "the owner of that account must grant your account permission in a resource-based policy" says.
 Reading another account's layer version once granted is not served yet: `GetLayerVersionByArn` still
 resolves a layer only in the caller's own account.
+
+**Layers under IAM enforcement:** `CreateFunction` and `UpdateFunctionConfiguration` are also
+checked as `lambda:GetLayerVersion` on each layer version their `Layers` give, as the developer
+guide's "Make sure that you have permission to call the GetLayerVersion API on the layer version"
+says, so a caller allowed to create or update functions but not to read a layer version is refused
+that layer. A request giving no `Layers` is not checked as it. Another account's layer version is
+checked on its own ARN alone, against its owner's policy, never as a same-named layer of the
+caller's, as Lambda never substitutes one.
 
 ## Provisioned concurrency
 
