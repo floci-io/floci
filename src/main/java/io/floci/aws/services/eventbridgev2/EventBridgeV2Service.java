@@ -75,9 +75,10 @@ public class EventBridgeV2Service implements Resettable {
     private static final Pattern TAG_VALUE = Pattern.compile("(\\S([\\s\\S]*\\S)?)?");
     private static final Pattern ROLE_ARN = Pattern.compile(
             "arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::\\d{12}:role/[\\w+=,.@/-]+");
-    private static final Set<String> PARAMETER_BLOCKS = Set.of("LambdaParameters", "SqsParameters", "SnsParameters",
+    private static final List<String> PARAMETER_BLOCKS = List.of("LambdaParameters", "SqsParameters", "SnsParameters",
             "KinesisParameters", "StepFunctionsParameters", "HttpParameters", "UniversalTargetParameters",
-            "EventBusV2Parameters");
+            "EventBusV2Parameters", "MskParameters");
+    private static final Pattern LAMBDA_FUNCTION_RESOURCE = Pattern.compile("function:[^:]+(:[^:]+)?");
     private static final String ID_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
     static final int ID_LENGTH = 25;
     private static final int MAX_TAGS = 200;
@@ -309,7 +310,7 @@ public class EventBridgeV2Service implements Resettable {
         subscriber.setStartingPosition(optionalEnum(request, "StartingPosition", Set.of("LATEST", "POINT_IN_TIME"),
                 "LATEST"));
         subscriber.setPointInTimeConfiguration(pointInTimeConfiguration(request, subscriber.getStartingPosition()));
-        applySettings(subscriber, request, filterConfiguration);
+        applySettings(subscriber, request, filterConfiguration, region);
         requireStoredTagLimit(tags.size());
         subscriber.setCreationTime(now);
         subscriber.setLastModifiedTime(now);
@@ -370,7 +371,7 @@ public class EventBridgeV2Service implements Resettable {
             SubscriberFilters.validate(filterConfiguration);
         }
         SubscriberV2 changed = copyOf(subscriber);
-        applySettings(changed, settings, filterConfiguration);
+        applySettings(changed, settings, filterConfiguration, region);
         if (subscriber.isRevoked()) {
             throw new AwsException("InvalidStateException", "Subscriber is revoked and cannot be updated", 409);
         }
@@ -704,7 +705,8 @@ public class EventBridgeV2Service implements Resettable {
     // ──────────────────────────── Events ────────────────────────────
 
     /** A bus's deliveries waiting to be sent, in sequence order, and the lock held while sending them. */
-    private record OrderedDeliveries(Queue<Map.Entry<SubscriberV2, PublishedEvent>> pending, ReentrantLock sending) {
+    private record OrderedDeliveries(Queue<Map.Entry<SubscriberV2, List<PublishedEvent>>> pending,
+                                     ReentrantLock sending) {
     }
 
     /** The outcome of one {@code PutEvents} entry: its id and sequence number, or why it was refused. */
@@ -842,26 +844,32 @@ public class EventBridgeV2Service implements Resettable {
         buses.put(storageKey(region, bus.getName()), bus);
         OrderedDeliveries ordered = deliveriesByBus.computeIfAbsent(bus.getArn(),
                 arn -> new OrderedDeliveries(new ConcurrentLinkedQueue<>(), new ReentrantLock()));
-        ordered.pending().addAll(deliveries);
+        Map<String, Map.Entry<SubscriberV2, List<PublishedEvent>>> perSubscriber = new LinkedHashMap<>();
+        for (Map.Entry<SubscriberV2, PublishedEvent> delivered : deliveries) {
+            perSubscriber.computeIfAbsent(delivered.getKey().getArn(),
+                    arn -> Map.entry(delivered.getKey(), new ArrayList<>())).getValue().add(delivered.getValue());
+        }
+        ordered.pending().addAll(perSubscriber.values());
         return ordered;
     }
 
     /**
-     * Sends a bus's queued deliveries in the order {@code PutEvents} queued them, which is sequence order, holding the
-     * bus's sending lock, so a request that took later sequence numbers never sends ahead of an earlier one. Every
+     * Sends a bus's queued deliveries, each subscriber's events of one publish together, in the order {@code PutEvents}
+     * queued them, which is sequence order, holding the bus's sending lock, so a request that took later sequence
+     * numbers never sends ahead of an earlier one. Every
      * caller drains after queueing its own deliveries, so none is left queued, and a caller returns only once its own
      * have been sent, by itself or by the caller that held the lock before it.
      */
     private void send(OrderedDeliveries ordered) {
         ordered.sending().lock();
         try {
-            Map.Entry<SubscriberV2, PublishedEvent> next;
+            Map.Entry<SubscriberV2, List<PublishedEvent>> next;
             while ((next = ordered.pending().poll()) != null) {
                 try {
                     delivery.deliver(next.getKey(), next.getValue());
                 } catch (RuntimeException e) {
-                    LOG.warnv(e, "EventBridge V2 subscriber {0} failed to deliver event {1}", next.getKey().getArn(),
-                            next.getValue().systemMetadata().path("aws:EventId").asText());
+                    LOG.warnv(e, "EventBridge V2 subscriber {0} failed to deliver {1} events", next.getKey().getArn(),
+                            next.getValue().size());
                 }
             }
         } finally {
@@ -948,9 +956,10 @@ public class EventBridgeV2Service implements Resettable {
         return settings;
     }
 
-    private void applySettings(SubscriberV2 subscriber, JsonNode request, JsonNode filterConfiguration) {
+    private void applySettings(SubscriberV2 subscriber, JsonNode request, JsonNode filterConfiguration,
+                               String region) {
         subscriber.setDescription(optionalDescription(request));
-        subscriber.setInvokeConfiguration(invokeConfiguration(request));
+        subscriber.setInvokeConfiguration(invokeConfiguration(request, region));
         subscriber.setFilterConfiguration(filterConfiguration);
         subscriber.setTransformer(transformer(request));
         subscriber.setBatchConfiguration(boundedIntegers(request, "BatchConfiguration",
@@ -973,11 +982,11 @@ public class EventBridgeV2Service implements Resettable {
     }
 
     /**
-     * The target and its parameters. Floci delivers to an Amazon SQS queue of the caller's, so a target of another
-     * service or account, or a parameter block other than {@code SqsParameters}, is refused; a parameter is a
-     * literal or a path into the event.
+     * The target and its parameters. Floci delivers to an Amazon SQS queue or an AWS Lambda function in the
+     * caller's account and Region, so a target of another service is refused, and a parameter block must be the one
+     * of the target's service. A parameter is a literal or a path into the event.
      */
-    private JsonNode invokeConfiguration(JsonNode request) {
+    private JsonNode invokeConfiguration(JsonNode request, String region) {
         JsonNode configuration = optionalStructure(request, "InvokeConfiguration");
         if (configuration == null) {
             throw invalidInput("InvokeConfiguration is required.");
@@ -991,20 +1000,69 @@ public class EventBridgeV2Service implements Resettable {
         if (target == null) {
             throw invalidInput("InvokeConfiguration.TargetArn must be an ARN.");
         }
-        if (!"sqs".equals(target.service())) {
-            throw invalidInput("Floci delivers EventBridge V2 events only to Amazon SQS queues; "
-                    + targetArn + " is not one.");
+        boolean lambda = "lambda".equals(target.service());
+        if (!lambda && !"sqs".equals(target.service())) {
+            throw invalidInput("Floci delivers EventBridge V2 events only to Amazon SQS queues and AWS Lambda "
+                    + "functions; " + targetArn + " is not one.");
+        }
+        if (lambda && !LAMBDA_FUNCTION_RESOURCE.matcher(target.resource()).matches()) {
+            throw invalidInput("InvokeConfiguration.TargetArn: TargetArn resource must be of the form "
+                    + "function:{name}[:{qualifier}]");
+        }
+        if (!region.equals(target.region())) {
+            throw invalidInput("InvokeConfiguration.TargetArn: TargetArn must be in region " + region);
         }
         if (!regionResolver.getAccountId().equals(target.accountId())) {
-            throw invalidInput("InvokeConfiguration.TargetArn must belong to your account.");
+            throw invalidInput("Target resource account (" + target.accountId() + ") must match the subscriber "
+                    + "account (" + regionResolver.getAccountId() + ")");
         }
+        String expectedBlock = lambda ? "LambdaParameters" : "SqsParameters";
         for (String block : PARAMETER_BLOCKS) {
-            if (!"SqsParameters".equals(block) && configuration.hasNonNull(block)) {
-                throw invalidInput("InvokeConfiguration." + block + " does not match the target type of "
-                        + targetArn + ".");
+            if (!expectedBlock.equals(block) && configuration.hasNonNull(block)) {
+                throw invalidInput(block + " is not supported for target " + targetArn + ". Expected "
+                        + expectedBlock);
             }
         }
-        JsonNode parameters = optionalStructure(configuration, "SqsParameters");
+        if (lambda) {
+            requireLambdaParameters(optionalStructure(configuration, "LambdaParameters"));
+        } else {
+            requireSqsParameters(optionalStructure(configuration, "SqsParameters"));
+        }
+        return configuration;
+    }
+
+    private static void requireLambdaParameters(JsonNode parameters) {
+        if (parameters == null) {
+            return;
+        }
+        String invocationType = text(parameters, "InvocationType");
+        if (invocationType != null && !List.of("REQUEST_RESPONSE", "EVENT").contains(invocationType)) {
+            throw SmithyValidationErrors.exception("InvalidInputException",
+                    SmithyValidationErrors.Violations.WITHOUT_VALUES.notInEnum(invocationType,
+                            "invokeConfiguration.lambdaParameters.invocationType", List.of("REQUEST_RESPONSE", "EVENT")));
+        }
+        String timeout = text(parameters, "InvocationTimeoutSeconds");
+        if (timeout != null && !EventExpressions.isExpression(timeout)) {
+            requireInvocationTimeout(timeout);
+        }
+        for (String name : List.of("InvocationTimeoutSeconds", "Qualifier", "TenantId", "DurableExecutionName")) {
+            requireSupportedExpression(text(parameters, name), "LambdaParameters." + name);
+        }
+    }
+
+    private static void requireInvocationTimeout(String timeout) {
+        int seconds;
+        try {
+            seconds = Integer.parseInt(timeout.trim());
+        } catch (NumberFormatException e) {
+            throw invalidInput("InvocationTimeoutSeconds must be a valid integer or a JSONata expression");
+        }
+        if (seconds < 1 || seconds > 30) {
+            throw invalidInput("InvocationTimeoutSeconds must be between 1 and 30");
+        }
+    }
+
+    private static void requireSqsParameters(JsonNode parameters) {
         if (parameters != null) {
             for (String name : List.of("MessageGroupId", "MessageDeduplicationId", "DelaySeconds")) {
                 requireSupportedExpression(text(parameters, name), "SqsParameters." + name);
@@ -1021,7 +1079,6 @@ public class EventBridgeV2Service implements Resettable {
                 }
             }
         }
-        return configuration;
     }
 
     private static void requireSupportedExpression(String value, String parameter) {
