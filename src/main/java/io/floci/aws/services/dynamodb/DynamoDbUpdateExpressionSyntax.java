@@ -54,10 +54,6 @@ final class DynamoDbUpdateExpressionSyntax {
         this.values = values;
     }
 
-    static void check(String expression) {
-        new DynamoDbUpdateExpressionSyntax(expression, null, null).readSections();
-    }
-
     static void check(String expression, JsonNode names, JsonNode values) {
         DynamoDbUpdateExpressionSyntax syntax = new DynamoDbUpdateExpressionSyntax(expression, names, values);
         syntax.readSections();
