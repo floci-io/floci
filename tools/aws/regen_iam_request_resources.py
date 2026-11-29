@@ -354,6 +354,7 @@ import fetch_ec2_id_examples
 import fetch_iam_identifiers
 import fetch_kms_api_permissions
 import fetch_required_resource_types
+import fetch_sqs_redrive_permissions
 import fetch_ssm_session_permissions
 from regen_iam_authorized_actions import (ROUTES as ROUTES_FILE, authorized_actions, fetch_references,
                                           load_s3_required, s3_query_parameters, s3_version_choices,
@@ -582,9 +583,14 @@ PATH_SOURCES: dict[str, Path] = {
 # CopyPackageVersions permission on the destination repository"), and the ARN of a package with no namespace ("The ARN
 # for an npm package without a scope has the empty string for the namespace field": `package/my_domain/my_repo/npm//
 # react`); tools/aws/fetch_codeartifact_permissions.py vendors those pages and `caller_permission_resources` and
-# `with_empty_variables` read them. Each file is
-# written by its own script from the pages, unchanged, and the generator only reads it: nothing about an operation is
-# stated here.
+# `with_empty_variables` read them. Amazon SQS's developer guide gives, in its table of a dead-letter queue redrive's
+# minimum permissions, the actions each message move task needs of each queue ("Add the sqs:StartMessageMoveTask,
+# sqs:ReceiveMessage, sqs:DeleteMessage, and sqs:GetQueueAttributes of the dead-letter queue", "Add the sqs:SendMessage
+# of the destination queue"), and its API reference the parameter naming each queue (SourceArn: "only ARNs of
+# dead-letter queues (DLQs) whose sources are other Amazon SQS queues are accepted"; DestinationArn: "specify the
+# destination queue"); tools/aws/fetch_sqs_redrive_permissions.py vendors those pages and `task_permission_resources`
+# reads them. Each file is written by its own script from the pages, unchanged, and the generator only reads it:
+# nothing about an operation is stated here.
 # ---------------------------------------------------------------------------------------------------------------------
 PERMISSION_SOURCES: dict[str, Path] = {
     "codeartifact": REPO_ROOT / "tools/aws/sources/codeartifact-permissions.json",
@@ -592,6 +598,7 @@ PERMISSION_SOURCES: dict[str, Path] = {
     "dynamodb": REPO_ROOT / "tools/aws/sources/dynamodb-permissions.json",
     "iam": REPO_ROOT / "tools/aws/sources/iam-identifiers.json",
     "ssm": REPO_ROOT / "tools/aws/sources/ssm-session-permissions.json",
+    "sqs": REPO_ROOT / "tools/aws/sources/sqs-redrive-permissions.json",
 }
 # The script that writes each namespace's permission source, whose pages `verify_sources` reads it against.
 PERMISSION_FETCHERS = {
@@ -600,6 +607,7 @@ PERMISSION_FETCHERS = {
     "dynamodb": fetch_dynamodb_permissions,
     "iam": fetch_iam_identifiers,
     "ssm": fetch_ssm_session_permissions,
+    "sqs": fetch_sqs_redrive_permissions,
 }
 
 # Fetched API response examples supplement the identifier prefixes in botocore.
@@ -3188,6 +3196,8 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
         if source is not None and "callerPermissions" in source:
             resources, actions = caller_permission_resources(operation, resources, source["callerPermissions"], known,
                                                              formats, models)
+        if source is not None and "tasks" in source:
+            resources, actions = task_permission_resources(operation, upstream["action"], resources, source, known)
         if source is not None and "arnExamples" in source:
             resources = with_empty_variables(resources, source["arnExamples"], formats)
         if source is not None and "partiql" in source:
@@ -3833,6 +3843,74 @@ def caller_permission_resources(operation: str, resources: list[dict], rows: lis
                              f"member {member} of its request and no resource the rules read of {kind} fills")
         found.append({**base, "fill": {**base["fill"], own[0]: member}, "action": action})
     return found, {permission["action"]: known[permission["action"]] for permission in row["permissions"]}
+
+
+def task_permission_resources(operation: str, checked_as: str, resources: list[dict], source: dict,
+                              known: dict[str, list[str]]) -> tuple[list[dict], dict | None]:
+    """The resources of an operation whose namespace's vendored permissions give a table of tasks, each naming the
+    actions it needs of each queue of its request (`tasks`), and those actions, each with the types the Service
+    Reference gives it (`known`); the resources as they are and none for an operation no page of the source is for
+    (`operations`). The task is the one naming the action the operation is checked as ("Add the sqs:StartMessageMoveTask, sqs:ReceiveMessage,
+    sqs:DeleteMessage, and sqs:GetQueueAttributes of the dead-letter queue"). Each action is checked on the resource
+    the rules read from the member the vendored API reference names its queue by (`queues`: StartMessageMoveTask's
+    SourceArn, "only ARNs of dead-letter queues (DLQs)"; its DestinationArn, "specify the destination queue"), and a
+    queue the request names by no such member is the one the task names the operation's own action of, checked on
+    the resources the rules read for the operation (ListMessageMoveTasks' SourceArn). They replace what the rules
+    read, as an operation checked as several actions is checked on those alone. An operation the rules read no
+    resource of the queue for keeps their reading (CancelMessageMoveTask, whose request names its task by handle)."""
+    name = operation.split(":", 1)[1]
+    if name not in source["operations"]:
+        return resources, None
+    tasks = [task for task in source["tasks"] if any(found["action"] == checked_as for found in task["permissions"])]
+    if not tasks:
+        raise ValueError(f"{operation}: the vendored permissions name {checked_as} in no task")
+    if len(tasks) > 1:
+        raise ValueError(f"{operation}: the vendored permissions name {checked_as} in {len(tasks)} tasks, not one")
+    permissions = tasks[0]["permissions"]
+    own = next(found["queue"] for found in permissions if found["action"] == checked_as)
+    members = {found["queue"]: found["member"] for found in source["queues"] if found["operation"] == name}
+    held = set(members.values())
+    based = []
+    for permission in permissions:
+        queue = permission["queue"]
+        if queue in members:
+            base = [resource for resource in resources if resource.get("arn") == members[queue]]
+            if len(base) != 1:
+                raise ValueError(f"{operation}: the vendored API reference names the {queue} by {members[queue]}, "
+                                 f"which no resource the rules read is named by")
+        elif queue == own:
+            base = [resource for resource in resources if resource.get("arn") not in held]
+        else:
+            raise ValueError(f"{operation}: the vendored permissions name the {queue}, which no member of its "
+                             f"request names")
+        if not base:
+            return resources, None
+        based.append((permission["action"], base))
+    rows = []
+    for action, base in based:
+        if action not in known:
+            raise ValueError(f"{operation}: the vendored permissions check {action}, which the Service Reference does "
+                             f"not have")
+        for resource in base:
+            if not set(_kinds(resource)) & set(known[action]):
+                raise ValueError(f"{operation}: the vendored permissions check {action} on {_kinds(resource)}, no "
+                                 f"type the Service Reference gives that action")
+            rows.append({**resource, "action": action})
+    return rows, {action: known[action] for action in dict.fromkeys(action for action, _ in based)}
+
+
+def verify_task_actions(vendored: dict, documents: list[dict]) -> list[str]:
+    """An operation the vendored task tables give actions to whose actions the Service Reference no longer lists as
+    the ones it is authorized by: the guide's row for a task names the same actions as the reference does."""
+    authorized = authorized_by(documents)
+    untrue = []
+    for operation, entry in sorted(vendored["operations"].items()):
+        source = load_permission_source(namespace_of(operation)) if "actions" in entry else None
+        if source is None or "tasks" not in source or set(entry["actions"]) == authorized.get(operation, set()):
+            continue
+        untrue.append(f"AWS lists {sorted(authorized.get(operation, set()))} as the actions {operation} is authorized "
+                      f"by, not {sorted(entry['actions'])} as its vendored task gives")
+    return untrue
 
 
 def with_empty_variables(resources: list[dict], examples: list[dict], formats: dict[str, str]) -> list[dict]:
@@ -5988,6 +6066,7 @@ def main(argv: list[str] | None = None) -> int:
             untrue.append("resourceKeys differ from AWS Service Reference and botocore")
         untrue += verify_forwarded(document, documents)
         untrue += verify_permission_actions(document, documents)
+        untrue += verify_task_actions(document, documents)
         try:
             untrue += verify_statements(document, documents)
             untrue += verify_path_sources()

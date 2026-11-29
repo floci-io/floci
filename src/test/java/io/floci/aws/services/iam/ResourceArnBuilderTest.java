@@ -1782,20 +1782,31 @@ class ResourceArnBuilderTest {
     }
 
     /**
-     * StartMessageMoveTask is checked for its own action on each queue ARN it carries, a named destination included,
-     * and on the dead-letter queue alone when it names none.
+     * StartMessageMoveTask is checked as the SQS developer guide's table gives a redrive's actions: its own
+     * action, sqs:ReceiveMessage, sqs:DeleteMessage and sqs:GetQueueAttributes on the dead-letter queue its
+     * SourceArn names, and sqs:SendMessage on the destination queue its DestinationArn names, which a request
+     * naming none is not checked for.
      */
     @Test
-    void sqsChecksAMoveTaskOnTheQueueArnsItCarries() {
+    void sqsChecksAMoveTaskAsTheActionsOfEachQueueItCarries() {
         ResourceArnBuilder builder = sqsHolding(ACCOUNT, "orders-dlq", "orders");
         String dlq = "arn:aws:sqs:us-east-1:000000000000:orders-dlq";
         String destination = "arn:aws:sqs:us-east-1:000000000000:orders";
+        List<String> onTheDeadLetterQueue = List.of("sqs:StartMessageMoveTask", "sqs:ReceiveMessage",
+                "sqs:DeleteMessage", "sqs:GetQueueAttributes");
         setJsonBody("{\"SourceArn\":\"" + dlq + "\",\"DestinationArn\":\"" + destination + "\"}");
-        assertEquals(List.of(destination, dlq),
-                builder.buildResources("sqs", "sqs:StartMessageMoveTask", ctx, "us-east-1", ACCOUNT, "aws"));
+        List<RequestResources.Target> targets = builder.targets("sqs", "sqs:StartMessageMoveTask", ctx, "us-east-1",
+                ACCOUNT, "aws");
+        assertEquals(List.of("sqs:StartMessageMoveTask", "sqs:ReceiveMessage", "sqs:DeleteMessage",
+                        "sqs:GetQueueAttributes", "sqs:SendMessage"),
+                targets.stream().map(RequestResources.Target::action).toList());
+        assertEquals(List.of(List.of(dlq), List.of(dlq), List.of(dlq), List.of(dlq), List.of(destination)),
+                targets.stream().map(RequestResources.Target::resources).toList());
         setJsonBody("{\"SourceArn\":\"" + dlq + "\"}");
-        assertEquals(List.of(dlq),
-                builder.buildResources("sqs", "sqs:StartMessageMoveTask", ctx, "us-east-1", ACCOUNT, "aws"));
+        targets = builder.targets("sqs", "sqs:StartMessageMoveTask", ctx, "us-east-1", ACCOUNT, "aws");
+        assertEquals(onTheDeadLetterQueue, targets.stream().map(RequestResources.Target::action).toList());
+        assertEquals(List.of(List.of(dlq), List.of(dlq), List.of(dlq), List.of(dlq)),
+                targets.stream().map(RequestResources.Target::resources).toList());
     }
 
     /**
