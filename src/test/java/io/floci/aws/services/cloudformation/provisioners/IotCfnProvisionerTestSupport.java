@@ -16,7 +16,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /**
- * What the three {@link IotCfnProvisioner} unit tests share: a mocked template engine that behaves
+ * What the {@link IotCfnProvisioner} and CompositeAlarm unit tests share: a mocked template engine that behaves
  * like the real one for the shapes these templates use, and the resource and error factories.
  */
 final class IotCfnProvisionerTestSupport {
