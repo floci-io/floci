@@ -276,8 +276,9 @@ class EksEncryptionLoggingIntegrationTest {
             "{\"upgradePolicy\":{}}|400|InvalidParameterException|null",
             // a number where the model has a boolean, as createCluster refuses it
             "{\"resourcesVpcConfig\":{\"endpointPublicAccess\":1}}|400|SerializationException|null",
-            // members UpdateClusterConfig does not support here
-            "{\"kubernetesNetworkConfig\":{\"ipFamily\":\"ipv4\"}}|400|InvalidParameterException|null",
+            // members UpdateClusterConfig does not support here: another ipFamily (the cluster's own is accepted
+            // unchanged, as the Terraform AWS provider sends it)
+            "{\"kubernetesNetworkConfig\":{\"ipFamily\":\"ipv6\"}}|400|InvalidParameterException|null",
             "{\"deletionProtection\":true}|400|InvalidParameterException|null",
             "{\"deletionProtection\":true,\"logging\":{\"clusterLogging\":[{\"types\":[\"audit\"],\"enabled\":true}]}}"
                     + "|400|InvalidParameterException|null",
