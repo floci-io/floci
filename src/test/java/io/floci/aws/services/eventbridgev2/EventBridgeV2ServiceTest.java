@@ -13,7 +13,6 @@ import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.eventbridgev2.model.EventBusV2;
 import io.floci.aws.services.eventbridgev2.model.SubscriberV2;
 import io.floci.aws.services.kms.KmsService;
-import io.floci.aws.services.kms.model.KmsKey;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -48,7 +47,6 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.when;
 
 class EventBridgeV2ServiceTest {
     private static final String REGION = "us-east-1";
@@ -62,12 +60,14 @@ class EventBridgeV2ServiceTest {
     private EventBridgeV2Service service;
     private EventBridgeV2Delivery delivery;
     private KmsService kms;
+    private KmsKeyStubs keys;
 
     @BeforeEach
     void setUp() {
         delivery = mock(EventBridgeV2Delivery.class);
         kms = mock(KmsService.class);
-        when(kms.describeKey("alias/orders", REGION)).thenReturn(customerKey());
+        keys = new KmsKeyStubs(kms);
+        keys.customerKey("alias/orders");
         RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
         Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
         EventBridgeV2EventSources eventSources = new EventBridgeV2EventSources(
@@ -98,7 +98,7 @@ class EventBridgeV2ServiceTest {
 
     @Test
     void createEventBus_missingKey_accessDeniedKmsKeyNotFound() {
-        missingKey("alias/missing");
+        keys.missingKey("alias/missing");
 
         assertKeyNotFound(assertThrows(AwsException.class, () -> service.createEventBus(
                 json(busWithKey("orders", "alias/missing")), REGION)));
@@ -117,7 +117,7 @@ class EventBridgeV2ServiceTest {
     @Test
     void createEventBus_keyArnOfAnotherRegionInOwnAccount_accessDeniedKmsKeyNotFound() {
         String arn = "arn:aws:kms:eu-west-1:000000000000:key/1234abcd-12ab-34cd-56ef-1234567890ab";
-        missingKey(arn);
+        keys.missingKey(arn);
 
         assertKeyNotFound(assertThrows(AwsException.class,
                 () -> service.createEventBus(json(busWithKey("orders", arn)), REGION)));
@@ -125,10 +125,7 @@ class EventBridgeV2ServiceTest {
 
     @Test
     void createEventBus_awsManagedKey_accessDeniedKmsAccessDenied() {
-        KmsKey managed = customerKey();
-        managed.setArn("arn:aws:kms:us-east-1:000000000000:key/managed");
-        when(kms.describeKey("alias/aws/secretsmanager", REGION)).thenReturn(managed);
-        when(kms.isAwsManagedKey(managed.getArn())).thenReturn(true);
+        keys.stubKey("alias/aws/secretsmanager", "arn:aws:kms:us-east-1:000000000000:key/managed", true);
 
         assertKeyAccessDenied(assertThrows(AwsException.class, () -> service.createEventBus(
                 json(busWithKey("orders", "alias/aws/secretsmanager")), REGION)));
@@ -145,7 +142,7 @@ class EventBridgeV2ServiceTest {
     @Test
     void createEventBus_existingNameAndMissingKey_keyNotFoundFirst() {
         service.createEventBus(json("{\"Name\":\"orders\"}"), REGION);
-        missingKey("alias/missing");
+        keys.missingKey("alias/missing");
 
         assertKeyNotFound(assertThrows(AwsException.class,
                 () -> service.createEventBus(json(busWithKey("orders", "alias/missing")), REGION)));
@@ -154,7 +151,7 @@ class EventBridgeV2ServiceTest {
     @Test
     void createEventBus_changedRequestForAClientTokenAndMissingKey_keyNotFoundFirst() {
         service.createEventBus(json("{\"Name\":\"orders\",\"ClientToken\":\"token-1\"}"), REGION);
-        missingKey("alias/missing");
+        keys.missingKey("alias/missing");
 
         assertKeyNotFound(assertThrows(AwsException.class, () -> service.createEventBus(json(
                 "{\"Name\":\"orders\",\"ClientToken\":\"token-1\",\"EncryptionConfiguration\":"
@@ -163,7 +160,7 @@ class EventBridgeV2ServiceTest {
 
     @Test
     void createEventBus_reservedTagKeyAndMissingKey_reservedTagFirst() {
-        missingKey("alias/missing");
+        keys.missingKey("alias/missing");
 
         AwsException e = assertThrows(AwsException.class, () -> service.createEventBus(json(
                 "{\"Name\":\"orders\",\"Tags\":{\"aws:team\":\"x\"},\"EncryptionConfiguration\":"
@@ -177,22 +174,11 @@ class EventBridgeV2ServiceTest {
     @Test
     void replaceEventBusSettings_missingKey_accessDeniedKmsKeyNotFound() {
         String arn = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION).getArn();
-        missingKey("alias/missing");
+        keys.missingKey("alias/missing");
 
         assertKeyNotFound(assertThrows(AwsException.class, () -> service.replaceEventBusSettings(arn,
                 json(busWithKey("orders", "alias/missing")), REGION)));
         assertNull(service.findEventBus(arn, REGION).orElseThrow().getKmsKeyIdentifier());
-    }
-
-    private void missingKey(String identifier) {
-        when(kms.describeKey(identifier, REGION)).thenThrow(new AwsException("NotFoundException",
-                "Key '" + identifier + "' does not exist", 400));
-    }
-
-    private static KmsKey customerKey() {
-        KmsKey key = new KmsKey();
-        key.setArn("arn:aws:kms:us-east-1:000000000000:key/1234abcd-12ab-34cd-56ef-1234567890ab");
-        return key;
     }
 
     private static String busWithKey(String name, String key) {
@@ -201,7 +187,7 @@ class EventBridgeV2ServiceTest {
 
     private static void assertKeyNotFound(AwsException e) {
         assertEquals("AccessDeniedException", e.getErrorCode());
-        assertEquals("KMS_KEY_NOT_FOUND: The event bus's KMS key does not exist.", e.getMessage());
+        assertEquals(KmsKeyStubs.KEY_NOT_FOUND, e.getMessage());
         assertEquals(403, e.getHttpStatus());
     }
 
