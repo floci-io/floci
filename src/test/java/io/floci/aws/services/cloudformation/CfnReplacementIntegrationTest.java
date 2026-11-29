@@ -144,6 +144,11 @@ class CfnReplacementIntegrationTest {
                 + " 'Statement': [{'Effect': 'Allow', 'Action': 'iot:Connect', 'Resource': '*'}]}");
         String alarmByRef = json("'AlarmRule': 'TRUE', 'AlarmName': {'Ref': 'Name'}");
         String ssmByRef = json("'Type': 'String', 'Value': 'v', 'Name': {'Ref': 'Name'}");
+        String scheduleGroupByRef = json("'Name': {'Ref': 'Name'}");
+        String scheduleQueue = json("'Queue': {'Type': 'AWS::SQS::Queue'}");
+        String schedule = json("'FlexibleTimeWindow': {'Mode': 'OFF'}, 'ScheduleExpression': 'rate(5 minutes)',"
+                + " 'Target': {'Arn': {'Fn::GetAtt': ['Queue', 'Arn']},"
+                + " 'RoleArn': {'Fn::Sub': 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/scheduler'}}");
         return Stream.of(
                 createOnlyRow("AppConfig profile Type", app, "", PROFILE_TYPE,
                         PROFILE + "\"LocationUri\": \"hosted\", \"Type\": \"AWS.Freeform\"",
@@ -208,6 +213,12 @@ class CfnReplacementIntegrationTest {
                 createOnlyRow("SSM parameter Name removed", "", "", "AWS::SSM::Parameter",
                         json("'Type': 'String', 'Value': 'v', 'Name': '/repl/ssm-named'"),
                         json("'Type': 'String', 'Value': 'v'"), "True", false, null),
+                createOnlyRow("Scheduler schedule group Name", "", nameParam, "AWS::Scheduler::ScheduleGroup",
+                        scheduleGroupByRef, scheduleGroupByRef, "True", false, null),
+                createOnlyRow("Scheduler schedule group Name removed", "", "", "AWS::Scheduler::ScheduleGroup",
+                        json("'Name': 'repl-group-named'"), "", "True", false, null),
+                createOnlyRow("Scheduler schedule Name removed", scheduleQueue, "", "AWS::Scheduler::Schedule",
+                        schedule + json(", 'Name': 'repl-schedule-named'"), schedule, "True", false, null),
                 createOnlyRow("DynamoDB table explicit TableName removed", "", "", "AWS::DynamoDB::Table",
                         DDB_KEYS + ", \"TableName\": \"repl-ddb-removed\"", DDB_KEYS, "True", false, null),
                 new Row("log group given a Properties block that sets its name",
