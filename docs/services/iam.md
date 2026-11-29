@@ -1182,8 +1182,14 @@ the resource policy must allow access. Identity-only simulations use same-accoun
 Resource policy condition keys count toward `MissingContextValues`. Resource policy statements
 are not listed in `MatchedStatements` yet, and `SimulateCustomPolicy` ignores `ResourcePolicy`.
 AWS returns a decision per policy type in `EvalDecisionDetails` for cross-account simulations.
-Floci leaves it empty for now. For same-account simulations, AWS returns the empty member when
-the request includes a resource ARN and omits it when the request specifies all resources (`*`).
+For each named resource that passes the SCP walk, a cross-account simulation reports `IAM Policy`
+and `Resource Policy` decisions, plus `Permissions Boundary Policy` when a boundary is supplied.
+The top-level result reports the most restrictive value per policy type across the resources that
+report details. For same-account simulations, AWS returns the empty member when the request
+includes a resource ARN and omits it when the request specifies all resources (`*`). Floci also
+returns an empty top-level member when the call names resources, none report details, and at least
+one was not denied by an SCP. Floci omits the top-level member when an SCP denies every named
+resource.
 
 A result names the statements that decided it. `MatchedStatements` reports each one by the policy
 it came from and the place it sits in that policy's text: a supplied document is
