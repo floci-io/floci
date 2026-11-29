@@ -28,6 +28,42 @@ spec:
           spec:
             type: object
             x-kubernetes-preserve-unknown-fields: true
+            properties:
+              template:
+                type: object
+                x-kubernetes-preserve-unknown-fields: true
+                properties:
+                  spec:
+                    type: object
+                    x-kubernetes-preserve-unknown-fields: true
+                    # As AWS's NodePool kind has them on an Auto Mode cluster (us-east-1, 2026-11-28): expireAfter's
+                    # schema and default, and the three rules of the node pool guide's limit ("the sum of expireAfter
+                    # and terminationGracePeriod can't exceed 21 days, and you can't set expireAfter to Never"),
+                    # verbatim. terminationGracePeriod's schema is Karpenter's published v1 one. The 336h default is
+                    # the one EksAutoModeNodeClaims gives a claim (DEFAULT_EXPIRE_AFTER): keep them in step.
+                    properties:
+                      expireAfter:
+                        type: string
+                        default: 336h
+                        pattern: ^(([0-9]+(s|m|h))+|Never)$
+                      terminationGracePeriod:
+                        type: string
+                        pattern: ^([0-9]+(s|m|h))+$
+                      nodeClassRef:
+                        type: object
+                        x-kubernetes-preserve-unknown-fields: true
+                        properties:
+                          group:
+                            type: string
+                          kind:
+                            type: string
+                    x-kubernetes-validations:
+                    - rule: "(self.nodeClassRef.group == 'eks.amazonaws.com' && self.nodeClassRef.kind == 'NodeClass' && has(self.terminationGracePeriod)) ? duration(self.expireAfter) + duration(self.terminationGracePeriod) <= duration('504h') : true"
+                      message: the sum of expireAfter and terminationGracePeriod may not exceed 21 days
+                    - rule: "(self.nodeClassRef.group == 'eks.amazonaws.com' && self.nodeClassRef.kind == 'NodeClass' && !has(self.terminationGracePeriod)) ? duration(self.expireAfter) <= duration('480h') : true"
+                      message: the sum of expireAfter and terminationGracePeriod (defaulted to 24h) may not exceed 21 days
+                    - rule: "(self.nodeClassRef.group == 'eks.amazonaws.com' && self.nodeClassRef.kind == 'NodeClass') ? self.expireAfter != 'Never' : true"
+                      message: expireAfter may not be set to Never
           status:
             type: object
             x-kubernetes-preserve-unknown-fields: true
