@@ -48,7 +48,9 @@ was stored with, which ends in its name.
 
 The tag operations take a table bucket's ARN or a table's ARN. They read and
 change the same tags `CreateTableBucket` and `CreateTable` store, which IAM
-also reads for `aws:ResourceTag/<key>` conditions. A table keeps its tags
+also reads for `aws:ResourceTag/<key>` conditions. `TagResource` is checked
+with the tags it sends as `aws:RequestTag/<key>` and `aws:TagKeys`, and
+`UntagResource` with the keys it names as `aws:TagKeys`. A table keeps its tags
 through a rename, and tagging leaves its `versionToken` as it is. A resource
 holds at most 50 tags, and keys beginning with `aws:` are refused, on create as
 on `TagResource`.

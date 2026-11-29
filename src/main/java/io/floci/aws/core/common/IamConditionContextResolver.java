@@ -316,6 +316,7 @@ public class IamConditionContextResolver {
             case "iam" -> iamConditionContext(action, ctx);
             case "logs" -> logsConditionContext(action, ctx);
             case "lambda" -> lambdaConditionContext(action, ctx);
+            case "s3tables" -> s3TablesConditionContext(action, ctx);
             default -> requestMemberConditions(action, ctx);
         };
     }
@@ -345,6 +346,41 @@ public class IamConditionContextResolver {
                 conditions.put(REQUEST_TAG_PREFIX + entry.getKey(), List.of(entry.getValue().asText()));
             });
         }
+        if (!keys.isEmpty()) {
+            conditions.put("aws:TagKeys", keys);
+        }
+        return conditions.isEmpty() ? null : conditions;
+    }
+
+    /**
+     * The tags an S3 Tables {@code TagResource} asks to attach, its {@code tags} body member as
+     * {@code aws:RequestTag/<key>} and {@code aws:TagKeys}, and the {@code tagKeys} query values an
+     * {@code UntagResource} asks to remove as {@code aws:TagKeys}. Any other action reads the request members the
+     * table lists, as every namespace without its own reader does.
+     */
+    private Map<String, List<String>> s3TablesConditionContext(String action, ContainerRequestContext ctx) {
+        if ("s3tables:UntagResource".equals(action)) {
+            List<String> keys = ctx.getUriInfo().getQueryParameters().get("tagKeys");
+            if (keys == null || keys.isEmpty()) {
+                return null;
+            }
+            Map<String, List<String>> conditions = new LinkedHashMap<>();
+            conditions.put("aws:TagKeys", List.copyOf(keys));
+            return conditions;
+        }
+        if (!"s3tables:TagResource".equals(action)) {
+            return requestMemberConditions(action, ctx);
+        }
+        JsonNode body = PassedRoles.jsonBody(ctx);
+        if (body == null || !body.path("tags").isObject()) {
+            return null;
+        }
+        Map<String, List<String>> conditions = new LinkedHashMap<>();
+        List<String> keys = new ArrayList<>();
+        body.path("tags").properties().forEach(entry -> {
+            keys.add(entry.getKey());
+            conditions.put(REQUEST_TAG_PREFIX + entry.getKey(), List.of(entry.getValue().asText()));
+        });
         if (!keys.isEmpty()) {
             conditions.put("aws:TagKeys", keys);
         }
