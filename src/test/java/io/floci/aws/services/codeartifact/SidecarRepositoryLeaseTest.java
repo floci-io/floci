@@ -13,6 +13,7 @@ import java.net.InetSocketAddress;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -54,6 +55,32 @@ class SidecarRepositoryLeaseTest {
         } finally {
             server.stop(0);
         }
+    }
+
+    /**
+     * A use admitted before shutdown can still reach the pool after the shutdown stop and its final
+     * sweep, an npm publish still receiving its body say. A container started then would outlive
+     * Floci, since the use's own end skips a lease the shutdown already stopped.
+     */
+    @Test
+    void aUseAdmittedBeforeShutdownStartsNoContainerAfterTheShutdownStop() {
+        ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+        PerKeyContainerPool pool = new PerKeyContainerPool(lifecycle, "/health");
+        SidecarRepositoryLease lease = new SidecarRepositoryLease("test", pool);
+        lease.registerRepository("repository");
+        lease.beginUse("repository");
+
+        lease.beginShutdown();
+        lease.stopManagedContainers();
+        AtomicBoolean started = new AtomicBoolean();
+        assertThrows(IllegalStateException.class, () -> pool.ensureReady("repository", () -> {
+            started.set(true);
+            return new PerKeyContainerPool.StartedContainer("late", "http://127.0.0.1:1");
+        }));
+
+        assertFalse(started.get());
+        lease.endUse("repository");
+        verifyNoInteractions(lifecycle);
     }
 
     private void verifyRetirement(boolean reset) throws IOException {
