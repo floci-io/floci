@@ -2,6 +2,7 @@ package io.floci.aws.core.common;
 
 import org.jboss.logging.Logger;
 
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.concurrent.Executors;
@@ -25,6 +26,7 @@ public final class SweepWorker {
     private final boolean sweepAtStart;
     private final long shutdownTimeoutNanos;
     private final ScheduledExecutorService executor;
+    private final Clock clock;
     private final ReentrantLock sweepLock = new ReentrantLock();
     private volatile boolean paused;
     private volatile Thread workerThread;
@@ -49,11 +51,29 @@ public final class SweepWorker {
         this.intervalSeconds = Math.max(1, intervalSeconds);
         this.sweepAtStart = sweepAtStart;
         this.shutdownTimeoutNanos = shutdownTimeout.toNanos();
+        this.clock = Clock.systemUTC();
         this.executor = threadFactory == null ? null : Executors.newSingleThreadScheduledExecutor(task -> {
             Thread thread = threadFactory.newThread(task);
             workerThread = thread;
             return thread;
         });
+    }
+
+    /**
+     * A worker whose timer and clock the caller supplies, so a test can move time itself.
+     *
+     * @param executor runs the sweeps and is shut down by {@link #stop}; {@code null} disables scheduling
+     * @param clock read once per scheduled sweep for the instant handed to it
+     */
+    public SweepWorker(String name, long intervalSeconds, boolean sweepAtStart, Consumer<Instant> sweep,
+                       ScheduledExecutorService executor, Clock clock) {
+        this.name = name;
+        this.sweep = sweep;
+        this.intervalSeconds = Math.max(1, intervalSeconds);
+        this.sweepAtStart = sweepAtStart;
+        this.shutdownTimeoutNanos = SHUTDOWN_TIMEOUT.toNanos();
+        this.executor = executor;
+        this.clock = clock;
     }
 
     public void start() {
@@ -122,7 +142,7 @@ public final class SweepWorker {
 
     private void tickSafely() {
         try {
-            tick(Instant.now());
+            tick(clock.instant());
         } catch (RuntimeException e) {
             LOG.warnv(e, "The {0} sweep failed", name);
         }
