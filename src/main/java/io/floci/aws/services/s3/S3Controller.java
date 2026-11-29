@@ -73,7 +73,10 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.math.BigInteger;
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.net.URLDecoder;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
@@ -1632,7 +1635,14 @@ public class S3Controller {
                 return handleDeleteObjects(bucket, body, httpHeaders, uriInfo);
             }
             if (contentType != null && contentType.startsWith("multipart/form-data")) {
-                return handlePresignedPost(bucket, contentType, body);
+                String effectiveHost = S3VirtualHostFilter.resolveHost(
+                        httpHeaders.getHeaderString("Host"),
+                        httpHeaders.getHeaderString("X-Forwarded-Host"),
+                        uriInfo.getRequestUri());
+                boolean virtualHosted = bucket.equalsIgnoreCase(requestContext.getS3VirtualHostBucket());
+                return handlePresignedPost(bucket, contentType, body,
+                        postObjectBaseUrl(uriInfo, effectiveScheme(httpHeaders, uriInfo), effectiveHost,
+                                bucket, virtualHosted));
             }
             if (hasQueryParam(uriInfo, "uploads") || hasQueryParam(uriInfo, "uploadId")) {
                 String actualBucket = resolveActualBucket(httpHeaders, uriInfo);
@@ -4115,9 +4125,9 @@ public class S3Controller {
         }
     }
 
-    private Response handlePresignedPost(String bucket, String contentType, byte[] body) {
+    private Response handlePresignedPost(String bucket, String contentType, byte[] body, String objectBaseUrl) {
         try {
-            return doHandlePresignedPost(bucket, contentType, body);
+            return doHandlePresignedPost(bucket, contentType, body, objectBaseUrl);
         } catch (AwsException e) {
             // Presigned POST errors must be returned as XML (matching LocalStack/AWS),
             // not JSON which is what the global AwsExceptionMapper would produce.
@@ -4125,7 +4135,7 @@ public class S3Controller {
         }
     }
 
-    private Response doHandlePresignedPost(String bucket, String contentType, byte[] body) {
+    private Response doHandlePresignedPost(String bucket, String contentType, byte[] body, String objectBaseUrl) {
         String boundary = MultipartFormParser.extractBoundary(contentType).orElseThrow(() ->
                 new AwsException("InvalidArgument",
                         "Could not determine multipart boundary from Content-Type.", 400));
@@ -4221,18 +4231,27 @@ public class S3Controller {
                 .withSseCustomerKeyMd5(lcFields.get("x-amz-server-side-encryption-customer-key-md5")));
         LOG.infov("Presigned POST upload: {0}/{1} ({2} bytes)", bucket, key, fileData.length);
 
-        String xml = new XmlBuilder()
-                .raw("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
-                .start("PostResponse")
-                .elem("Location", bucket + "/" + key)
-                .elem("Bucket", bucket)
-                .elem("Key", key)
-                .elem("ETag", obj.getETag())
-                .end("PostResponse")
-                .build();
-        var response = Response.status(204)
-                .header("ETag", obj.getETag())
-                .header("Location", bucket + "/" + key);
+        String redirectLocation = successRedirectLocation(lcFields, bucket, key, obj.getETag());
+        int status = redirectLocation != null
+                ? 303
+                : successActionStatusCode(lcFields.get("success_action_status"));
+        Response.ResponseBuilder response = Response.status(status).header("ETag", obj.getETag());
+        if (status == 201) {
+            String location = objectBaseUrl + "/" + PreSignedUrlGenerator.awsUriEncodePath(key);
+            response.header("Location", location)
+                    .entity(new XmlBuilder()
+                            .raw("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
+                            .start("PostResponse")
+                            .elem("Location", location)
+                            .elem("Bucket", bucket)
+                            .elem("Key", key)
+                            .elem("ETag", obj.getETag())
+                            .end("PostResponse")
+                            .build())
+                    .type(MediaType.APPLICATION_XML);
+        } else {
+            response.header("Location", redirectLocation != null ? redirectLocation : bucket + "/" + key);
+        }
         if (obj.getServerSideEncryption() != null) {
             response.header("x-amz-server-side-encryption", obj.getServerSideEncryption());
         }
@@ -4263,6 +4282,112 @@ public class S3Controller {
                     + "the region '" + region + "' is wrong; expecting a region AWS publishes.";
             throw new AwsException("AuthorizationHeaderMalformed", message, 400);
         }
+    }
+
+    /**
+     * The scheme the client used when a proxy forwards the upload over a different one. Only
+     * http and https are trusted; anything else falls back to the request's own scheme.
+     */
+    private static String effectiveScheme(HttpHeaders httpHeaders, UriInfo uriInfo) {
+        String forwarded = httpHeaders.getHeaderString("X-Forwarded-Proto");
+        if (forwarded != null && !forwarded.isBlank()) {
+            String first = forwarded.split(",", -1)[0].trim();
+            if ("https".equalsIgnoreCase(first) || "http".equalsIgnoreCase(first)) {
+                return first.toLowerCase(Locale.ROOT);
+            }
+        }
+        return uriInfo.getBaseUri().getScheme();
+    }
+
+    /**
+     * The URL an object is reachable at, without the key: the request's own host for a
+     * virtual-hosted request, whose host already names the bucket, and the bucket as the
+     * first path segment otherwise.
+     */
+    private static String postObjectBaseUrl(UriInfo uriInfo, String scheme, String effectiveHost, String bucket,
+                                            boolean virtualHosted) {
+        String authority = effectiveHost != null ? effectiveHost : uriInfo.getBaseUri().getAuthority();
+        String baseUrl = scheme + "://" + authority;
+        return virtualHosted ? baseUrl : baseUrl + "/" + SigV4Canonicalization.uriEncode(bucket);
+    }
+
+    /**
+     * The {@code Location} a successful POST answers with when the form carries
+     * {@code success_action_redirect} or the deprecated {@code redirect}: the client's
+     * absolute URL with {@code bucket}, {@code key} and {@code etag} appended, per the
+     * POST Object reference. Null when the field is absent or not an interpretable
+     * absolute URL, which S3 treats as if the field were not present.
+     */
+    private static String successRedirectLocation(Map<String, String> fields, String bucket, String key, String eTag) {
+        String redirect = fields.get("success_action_redirect");
+        if (redirect == null || redirect.isBlank()) {
+            redirect = fields.get("redirect");
+        }
+        if (redirect == null || redirect.isBlank()) {
+            return null;
+        }
+        String url = escapeIllegalUriCharacters(redirect.trim());
+        try {
+            URI parsed = new URI(url);
+            // The authority need not be a DNS name: a Docker Compose service such as
+            // http://my_app:3000/done is a URL a browser follows, and so does S3.
+            if (!parsed.isAbsolute() || parsed.getRawAuthority() == null) {
+                return null;
+            }
+        } catch (URISyntaxException expected) {
+            // "If Amazon S3 cannot interpret the URL, it acts as if the field is not present."
+            return null;
+        }
+        String fragment = null;
+        int fragmentStart = url.indexOf('#');
+        if (fragmentStart >= 0) {
+            fragment = url.substring(fragmentStart + 1);
+            url = url.substring(0, fragmentStart);
+        }
+        int queryStart = url.indexOf('?');
+        String separator = "?";
+        if (queryStart >= 0) {
+            separator = queryStart == url.length() - 1 || url.charAt(url.length() - 1) == '&' ? "" : "&";
+        }
+        StringBuilder location = new StringBuilder(url)
+                .append(separator)
+                .append("bucket=").append(formEncode(bucket))
+                .append("&key=").append(formEncode(key))
+                .append("&etag=").append(formEncode(eTag));
+        if (fragment != null) {
+            location.append('#').append(fragment);
+        }
+        return location.toString();
+    }
+
+    /**
+     * A browser escapes characters it cannot send literally in a URL before following it, and so
+     * does S3 when interpreting a {@code success_action_redirect} form value.
+     */
+    private static String escapeIllegalUriCharacters(String value) {
+        return SigV4Canonicalization.percentEncode(value,
+                b -> b > 0x20 && b < 0x7F && "\"<>\\^`{|}".indexOf(b) < 0);
+    }
+
+    private static String formEncode(String value) {
+        return URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20");
+    }
+
+    /**
+     * The status a successful POST answers with when no redirect applies. The POST Object
+     * reference accepts {@code 200}, {@code 201} or {@code 204}, the default; any other
+     * value is treated as absent and answers 204 with an empty body.
+     */
+    private static int successActionStatusCode(String successActionStatus) {
+        if (successActionStatus == null) {
+            return 204;
+        }
+        return switch (successActionStatus) {
+            case "200" -> 200;
+            case "201" -> 201;
+            case "204" -> 204;
+            default -> 204;
+        };
     }
 
     /**
