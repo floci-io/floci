@@ -2974,7 +2974,13 @@ CodeArtifact's destination repository is its `destinationRepository`. So `StartM
 script vendors (`tools/aws/fetch_secretsmanager_required_permissions.py`) for each operation the Service Reference
 lists as authorized by another of its actions: an action needed when the request does something ("If you use filters,
 you must also have secretsmanager:ListSecrets") when it carries the member the words name (`Filters`), and one it
-always needs ("secretsmanager:ValidateResourcePolicy and secretsmanager:PutResourcePolicy") on what it names. A package a request names with no `namespace` is checked with its namespace empty, as the guide writes
+always needs ("secretsmanager:ValidateResourcePolicy and secretsmanager:PutResourcePolicy") on what it names. A Lambda
+operation the Service Reference lists as authorized by an action is also checked as it on the resource the Lambda
+developer guide asks permission to call that action's API on, which its own script vendors
+(`tools/aws/fetch_lambda_layer_permissions.py`): "Make sure that you have permission to call the GetLayerVersion API
+on the layer version". The resource is each value of the request's member holding botocore's ARN shape for its type
+(`LayerVersionArn`), so `CreateFunction` and `UpdateFunctionConfiguration` are checked as `lambda:GetLayerVersion` on
+each layer version their `Layers` give, and a request giving none is not checked as it. A package a request names with no `namespace` is checked with its namespace empty, as the guide writes
 such an ARN (`package/my_domain/my_repo/npm//react`), and a package group by its pattern percent-encoded as
 CodeArtifact writes it into the group's ARN (`/npm/team/*` is `/npm/team/%2a`): a variable the reference names
 `Encoded` and a botocore shape's name is filled from the member of that shape and encoded as its service encodes it.

@@ -389,9 +389,10 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     // and a cross-partition ARN return the same AccessDeniedException, so Floci returns that for
     // both rather than inventing a distinction the API does not make.
     //
-    // Floci implements no layer permissions, so it cannot tell a public layer from a private one
-    // and cannot fetch either one's content. Refusing is the faithful default: it is the answer
-    // AWS gives to every foreign ARN except a public layer. floci.services.lambda
+    // Floci cannot fetch real AWS content, so it cannot tell a public layer from a private one,
+    // and it does not yet resolve another account's layer its owner granted with
+    // AddLayerVersionPermission. Refusing is the faithful default: it is the answer AWS gives to
+    // every foreign ARN except a public or granted layer. floci.services.lambda
     // .accept-external-layer-arns records a same-partition foreign ARN unresolved instead, which
     // is what a stack attaching Powertools or the AppConfig extension needs. Cross-partition
     // stays refused even then, because partitions are isolated and no policy can reach across

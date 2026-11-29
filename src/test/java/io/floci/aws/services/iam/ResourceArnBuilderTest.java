@@ -31,6 +31,7 @@ import io.floci.aws.services.iam.model.InstanceProfile;
 import io.floci.aws.services.iam.model.ServerCertificate;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.KmsStoredResourceArns;
+import io.floci.aws.services.lambda.LambdaLayerFixtures;
 import io.floci.aws.services.lambda.LambdaStoredResourceArns;
 import io.floci.aws.services.lambdamicrovms.LambdaMicrovmsService;
 import io.floci.aws.services.s3.S3RequestPathLabels;
@@ -2370,16 +2371,47 @@ class ResourceArnBuilderTest {
                 "GetProvisionedConcurrencyConfig")));
     }
 
-    /** CreateFunction is checked on the function its body names. */
+    /**
+     * CreateFunction is checked on the function its body names, and as {@code lambda:GetLayerVersion} on each layer
+     * version its Layers give ("Make sure that you have permission to call the GetLayerVersion API on the layer
+     * version"); a request giving no layers is not checked as that action.
+     */
     @Test
-    void createFunctionIsCheckedOnTheFunctionItsBodyNames() {
+    void createFunctionIsCheckedOnTheFunctionItsBodyNamesAndAsGetLayerVersionOnEachLayer() {
         setJsonBody("{\"FunctionName\":\"my-function\",\"Runtime\":\"nodejs20.x\"}");
-        assertEquals(List.of(FUNCTION), lambda("POST", "/2015-03-31/functions", "CreateFunction"));
+        assertEquals(List.of(new RequestResources.Target("lambda:CreateFunction", List.of(FUNCTION), null)),
+                lambdaTargets("CreateFunction"));
         setJsonBody("{\"FunctionName\":\"" + OTHER_FUNCTION + "\"}");
-        assertEquals(Set.of(OTHER_FUNCTION, FUNCTION), Set.copyOf(lambda("POST", "/2015-03-31/functions",
-                "CreateFunction")));
+        List<RequestResources.Target> other = lambdaTargets("CreateFunction");
+        assertEquals(List.of("lambda:CreateFunction"), other.stream().map(RequestResources.Target::action).toList());
+        assertEquals(Set.of(OTHER_FUNCTION, FUNCTION), Set.copyOf(other.getFirst().resources()));
+        // Naming no function, it is checked on every resource as its own action alone, which IAM's filter does with
+        // what the table checks on the same rows as it: GetLayerVersion's are its own.
         setJsonBody("{\"Runtime\":\"nodejs20.x\"}");
-        assertEquals(List.of("*"), lambda("POST", "/2015-03-31/functions", "CreateFunction"));
+        assertEquals(List.of(), lambdaTargets("CreateFunction"));
+        assertEquals(List.of("lambda:CreateFunction"),
+                RequestResources.checkedWith("lambda:CreateFunction", "lambda:CreateFunction"));
+
+        String shared = "arn:aws:lambda:us-east-1:111122223333:layer:shared:3";
+        String own = "arn:aws:lambda:us-east-1:" + ACCOUNT + ":layer:own:1";
+        // Another account's layer version is read in that account alone, never as the caller's layer of that name.
+        ResourceArnBuilder backed = reading(new LambdaStoredResourceArns(
+                LambdaLayerFixtures.accountScopedService(ACCOUNT, "us-east-1", Map.of()), null, null, null));
+        setJsonBody("{\"FunctionName\":\"my-function\",\"Layers\":[\"" + own + "\",\"" + shared + "\"]}");
+        when(ctx.getMethod()).thenReturn("POST");
+        request("/2015-03-31/functions");
+        List<RequestResources.Target> layered = backed.targets("lambda", "lambda:CreateFunction", ctx, "us-east-1",
+                ACCOUNT, "aws");
+        assertEquals(List.of("lambda:CreateFunction", "lambda:GetLayerVersion"),
+                layered.stream().map(RequestResources.Target::action).toList());
+        assertEquals(List.of(List.of(FUNCTION), List.of(own, shared)),
+                layered.stream().map(RequestResources.Target::resources).toList());
+    }
+
+    private List<RequestResources.Target> lambdaTargets(String operation) {
+        when(ctx.getMethod()).thenReturn("POST");
+        request("/2015-03-31/functions");
+        return builder.targets("lambda", "lambda:" + operation, ctx, "us-east-1", ACCOUNT, "aws");
     }
 
     @Test

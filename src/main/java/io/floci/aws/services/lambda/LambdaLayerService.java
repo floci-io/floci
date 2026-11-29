@@ -478,9 +478,9 @@ public class LambdaLayerService {
      * than the caller's, so Floci cannot decide whether it exists. On the live service such a
      * layer resolves through its resource policy, measured against ap-southeast-1: an ARN in
      * another account whose name and version match a layer of the caller's own is
-     * {@code AccessDeniedException}, never a substitution. Floci has no layer permission model
-     * (see the Not Implemented list), so it treats every foreign ARN as unknowable rather than
-     * resolving it inside the caller's own partition.
+     * {@code AccessDeniedException}, never a substitution. Floci does not yet resolve another
+     * account's layer its owner granted with AddLayerVersionPermission, so it treats every foreign
+     * ARN as unknowable rather than resolving it inside the caller's own partition.
      */
     public boolean isForeignLayerArn(String layerVersionArn) {
         AwsArnUtils.Arn arn = parseLayerVersionArn(layerVersionArn);
@@ -498,6 +498,20 @@ public class LambdaLayerService {
      */
     public boolean isForeignPartitionLayerArn(String layerVersionArn) {
         return AwsArnUtils.isForeignPartition(parseLayerVersionArn(layerVersionArn), regionResolver.getPartition());
+    }
+
+    /**
+     * Whether a layer version ARN names a layer of another account than {@code accountId}, which Lambda reads in that
+     * account alone, through its owner's resource-based policy, and never as the caller's layer of that name ("an ARN
+     * in another account whose name and version match a layer of the caller's own is AccessDeniedException, never a
+     * substitution"), so IAM checks it on that ARN alone.
+     */
+    public boolean actsInItsAccount(String layerVersionArn, String accountId) {
+        if (layerVersionArn == null || !LAYER_VERSION_ARN.matcher(layerVersionArn).matches()) {
+            return false;
+        }
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(layerVersionArn);
+        return !arn.accountId().isEmpty() && !arn.accountId().equals(accountId);
     }
 
     private AwsArnUtils.Arn parseLayerVersionArn(String layerVersionArn) {
