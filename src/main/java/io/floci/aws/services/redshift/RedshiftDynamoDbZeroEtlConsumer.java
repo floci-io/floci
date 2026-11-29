@@ -11,10 +11,10 @@ import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.services.dynamodb.DynamoDbFacade;
+import io.floci.aws.services.dynamodb.DynamoDbKeyAttributes;
 import io.floci.aws.services.dynamodb.backend.DynamoDbItemAccess.ScanPage;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Scope;
 import io.floci.aws.services.dynamodb.backend.DynamoDbStreamReader;
-import io.floci.aws.services.dynamodb.model.KeySchemaElement;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.aws.services.redshift.model.Integration;
 import io.floci.aws.services.redshiftdata.RedshiftZeroEtlCurrentState;
@@ -504,13 +504,7 @@ public class RedshiftDynamoDbZeroEtlConsumer implements Resettable {
 
     /** The item as an AWS stream {@code INSERT} record, with an event id stable across scans. */
     private JsonNode toBackfillRecord(Integration integration, JsonNode item, TableDefinition table) {
-        ObjectNode keys = objectMapper.createObjectNode();
-        for (KeySchemaElement keySchemaElement : table.getKeySchema()) {
-            String attributeName = keySchemaElement.getAttributeName();
-            if (item.has(attributeName)) {
-                keys.set(attributeName, item.get(attributeName));
-            }
-        }
+        ObjectNode keys = DynamoDbKeyAttributes.of(item, table);
         ObjectNode record = objectMapper.createObjectNode()
                 .put("eventID", "backfill#" + integration.getIntegrationArn() + "#" + Digests.sha256Hex(keys.toString()))
                 .put("eventName", "INSERT");
