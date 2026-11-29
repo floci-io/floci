@@ -223,6 +223,9 @@
     "s3:GetBucketCORS": [
       "s3:ResourceAccount"
     ],
+    "s3:GetBucketDefaultStorageClass": [
+      "s3:ResourceAccount"
+    ],
     "s3:GetBucketLocation": [
       "s3:ResourceAccount"
     ],
@@ -268,6 +271,9 @@
       "s3:ResourceAccount"
     ],
     "s3:GetEncryptionConfiguration": [
+      "s3:ResourceAccount"
+    ],
+    "s3:GetIncompleteUpload": [
       "s3:ResourceAccount"
     ],
     "s3:GetIntelligentTieringConfiguration": [
@@ -471,6 +477,9 @@
       "s3:ResourceAccount"
     ],
     "s3:PutBucketCORS": [
+      "s3:ResourceAccount"
+    ],
+    "s3:PutBucketDefaultStorageClass": [
       "s3:ResourceAccount"
     ],
     "s3:PutBucketLogging": [

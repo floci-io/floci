@@ -813,6 +813,36 @@ def test_a_required_permission_needed_when_the_request_does_something_is_a_compa
     assert r.validate(document, []) == []
 
 
+def secrets_typed() -> dict:
+    """SECRETS with GetSecretValue acting on the `Secret` type, as the Service Reference gives it."""
+    typed = json.loads(json.dumps(SECRETS))
+    for action in typed["Actions"]:
+        if action["Name"] == "GetSecretValue":
+            action["Resources"] = [{"Name": "Secret"}]
+    return typed
+
+
+def test_a_required_permission_needed_for_each_thing_is_an_action_on_each_entry_of_the_type_its_words_name():
+    # "you must have secretsmanager:GetSecretValue for each secret": the secret is the action's `Secret` type.
+    assert r.per_entry_actions([secrets_typed()], REQUIRED) == {"secretsmanager": {
+        "BatchGetSecretValue": [{"action": "secretsmanager:GetSecretValue", "type": "Secret"}]}}
+    document = r.build([SECRETS, *ANCHOR_SERVICES], "a test", [], requests=SECRET_REQUESTS)
+    document["perEntry"] = r.per_entry_actions([secrets_typed()], REQUIRED)
+    assert r.validate(document, []) == []
+    document["perEntry"] = {"secretsmanager": {"BatchGetSecretValue": [{"action": "kms:Decrypt", "type": "Key"}]}}
+    assert any("perEntry secretsmanager:BatchGetSecretValue" in problem for problem in r.validate(document, []))
+
+
+def test_an_each_clause_naming_no_type_of_its_action_or_an_action_not_authorizing_the_operation_gives_none():
+    # Without the type, the words name nothing; without the reference listing it, the action is not the operation's.
+    assert r.per_entry_actions([SECRETS], REQUIRED) == {}
+    unlisted = json.loads(json.dumps(secrets_typed()))
+    for operation in unlisted["Operations"]:
+        if operation["Name"] == "BatchGetSecretValue":
+            operation["AuthorizedActions"] = [{"Service": "secretsmanager", "Name": "BatchGetSecretValue"}]
+    assert r.per_entry_actions([unlisted], REQUIRED) == {}
+
+
 def test_an_action_the_reference_does_not_list_the_operation_as_authorized_by_is_no_companion():
     unlisted = service("secretsmanager", {"BatchGetSecretValue": ["secretsmanager:BatchGetSecretValue"]},
                        ["BatchGetSecretValue", "ListSecrets"])

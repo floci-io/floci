@@ -702,6 +702,40 @@ def _required_permission_companions(documents: list[dict], source: dict | None,
     return found
 
 
+def per_entry_actions(documents: list[dict], required: dict | None) -> dict[str, dict[str, list[dict]]]:
+    """The actions an operation needs on each entry it reads, from an API reference's required permissions
+    (`required`, `load_required_permissions`): for each clause saying an action is needed for each thing ("you must
+    have secretsmanager:GetSecretValue for each secret"), the action, where the reference lists it among the
+    operation's actions, with the one of its resource types the clause's words name as the generators' names go
+    (`stem`: secret is `Secret`). The operation's handler checks it on each entry, as BatchGetSecretValue does on each
+    secret it reads, and answers a denial in that entry's error. Words naming no type of the action, or more than
+    one, give none."""
+    if not required:
+        return {}
+    from regen_iam_request_resources import stem
+    found: dict[str, dict[str, list[dict]]] = {}
+    for document in documents:
+        namespace = document.get("Name")
+        operations = {operation.get("Name"): operation for operation in document.get("Operations") or []}
+        actions = {reference.get("Name"): reference for reference in document.get("Actions") or []}
+        for entry in required["required"]:
+            operation = operations.get(entry["operation"])
+            clauses = [permission for permission in entry["permissions"]
+                       if "each" in permission and permission["action"].split(":", 1)[0] == namespace]
+            if operation is None or not clauses:
+                continue
+            authorized = {f"{service}:{name}" for service, name in _authorized_actions(namespace, operation)}
+            for permission in clauses:
+                reference = actions.get(permission["action"].split(":", 1)[1]) or {}
+                kinds = [resource.get("Name") for resource in reference.get("Resources") or []
+                         if stem(resource.get("Name", "")) == stem(permission["each"])]
+                if permission["action"] not in authorized or len(kinds) != 1:
+                    continue
+                found.setdefault(namespace, {}).setdefault(entry["operation"], []).append(
+                    {"action": permission["action"], "type": kinds[0]})
+    return {namespace: dict(sorted(operations.items())) for namespace, operations in sorted(found.items())}
+
+
 def _session_tag_companions(documents: list[dict], page: dict | None) -> dict[str, dict[str, list[dict]]]:
     """The session tag companions of `companions`: an operation the page names the attribute or claim of needs the
     page's action where the reference's action of the operation's name takes a key of the page's request key, and
@@ -770,6 +804,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         "authorizedByMethod": authorized_by_method(documents, methods or {}, renamed),
         **vendored_sections(documents, page, models, query, renamed),
         "companions": companions(documents, source_identity, requests, session_tags, load_required_permissions()),
+        "perEntry": per_entry_actions(documents, load_required_permissions()),
     }
 
 
@@ -848,6 +883,13 @@ def _section_problems(document: dict) -> list[str]:
                         or not isinstance(companion.get("callerPolicyWhenChained"), bool):
                     problems.append(f"companions {namespace}:{operation} is not an action of {namespace}, a request "
                                     f"member, a global key and whether a chained caller's policy must allow it")
+    for namespace, operations in (document.get("perEntry") or {}).items():
+        for operation, needed in (operations.items() if isinstance(operations, dict) else []):
+            for each in (needed if isinstance(needed, list) else [None]):
+                if not isinstance(each, dict) or set(each) != {"action", "type"} \
+                        or not action_of(namespace, each.get("action")) or not NAME_RE.match(str(each.get("type"))):
+                    problems.append(f"perEntry {namespace}:{operation} is not an action of {namespace} and a "
+                                    f"resource type")
     return problems
 
 
@@ -1073,7 +1115,8 @@ def main(argv: list[str] | None = None) -> int:
         untrue, added = verify_against(vendored, upstream)
         sections = {**vendored_sections(documents, page, models, query, upstream),
                     "companions": companions(documents, source_identity, None, session_tags,
-                                             load_required_permissions())}
+                                             load_required_permissions()),
+                    "perEntry": per_entry_actions(documents, load_required_permissions())}
         for section, value in sections.items():
             if vendored_document.get(section, {}) != value:
                 untrue.append(f"{section} differs from what AWS gives: expected {json.dumps(value)}")

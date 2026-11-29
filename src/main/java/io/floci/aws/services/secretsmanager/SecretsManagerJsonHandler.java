@@ -10,6 +10,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -85,7 +86,7 @@ public class SecretsManagerJsonHandler {
             case "ListSecretVersionIds" -> handleListSecretVersionIds(request, region);
             case "GetResourcePolicy" -> handleGetResourcePolicy(request, region);
             case "GetRandomPassword" -> handleGetRandomPassword(request, region);
-            case "BatchGetSecretValue" -> handleBatchGetSecretValue(request, region);
+            case "BatchGetSecretValue" -> handleBatchGetSecretValue(request, region, authorization);
             case "DeleteResourcePolicy" -> handleDeleteResourcePolicy(request, region);
             case "PutResourcePolicy" -> handlePutResourcePolicy(request, region);
             case "UpdateSecretVersionStage" -> handleUpdateSecretVersionStage(request, region);
@@ -103,7 +104,16 @@ public class SecretsManagerJsonHandler {
         return response;
     }
 
-    private Response handleBatchGetSecretValue(JsonNode request, String region) {
+    /**
+     * BatchGetSecretValue, each secret it reads checked as the actions the authorized-actions table gives the
+     * operation on each entry ({@link IamAuthorizedActions#perEntry}: "you must have secretsmanager:GetSecretValue for
+     * each secret"), a secret the caller may not read answered in {@code Errors} while the others are returned, as
+     * AWS does (aws-emulator-evaluation-suite, {@code
+     * check_batch_get_secret_value_returns_partial_results_with_a_per_secret_error_for_a_denied_secret}).
+     */
+    private Response handleBatchGetSecretValue(JsonNode request, String region, String authorization) {
+        List<IamAuthorizedActions.PerEntry> perEntry = IamAuthorizedActions.perEntry(
+                "secretsmanager:BatchGetSecretValue");
         if (!request.has("SecretIdList") && !request.has("Filters")) {
             return Response.status(400)
                     .entity(new AwsErrorResponse("InvalidParameterException", "You must specify either SecretIdList or Filters."))
@@ -129,8 +139,8 @@ public class SecretsManagerJsonHandler {
                                 "SecretIdList can contain at most " + MAX_BATCH_SECRET_IDS + " items."))
                         .build();
             }
-            SecretsManagerService.BatchGetSecretValueResult result =
-                    service.batchGetSecretValue(secretIdList, region);
+            SecretsManagerService.BatchGetSecretValueResult result = service.batchGetSecretValue(secretIdList,
+                    region, secret -> authorizeEntry(authorization, perEntry, secret.getArn()));
             values = result.values();
             errors = result.errors();
         } else {
@@ -176,6 +186,20 @@ public class SecretsManagerJsonHandler {
                     nextToken = String.valueOf(endIndex);
                 }
             }
+            // A secret of the page the caller may not read is answered in Errors under its ARN.
+            List<SecretsManagerService.BatchSecretValue> readable = new ArrayList<>();
+            List<SecretsManagerService.BatchGetSecretValueError> refused = new ArrayList<>();
+            for (SecretsManagerService.BatchSecretValue value : values) {
+                try {
+                    authorizeEntry(authorization, perEntry, value.arn());
+                    readable.add(value);
+                } catch (AwsException e) {
+                    refused.add(new SecretsManagerService.BatchGetSecretValueError(value.arn(), e.getErrorCode(),
+                            e.getMessage()));
+                }
+            }
+            values = readable;
+            errors = refused;
         }
 
         ObjectNode response = objectMapper.createObjectNode();
@@ -699,6 +723,25 @@ public class SecretsManagerJsonHandler {
         boolean serviceManaged = secret.getOwningService() != null && secret.getCurrentVersionId() != null;
         response.put("VersionId", serviceManaged ? secret.getCurrentVersionId() : clientRequestToken);
         return Response.ok(response).build();
+    }
+
+    /**
+     * Authorizes the caller for each action the operation needs on an entry it reads, on the entry's ARN and with
+     * the condition keys of its tags, as a request reading that secret alone is. The filter
+     * reports a denial as S3's {@code AccessDenied}, so it is raised here the way Secrets Manager reports one:
+     * {@code AccessDeniedException} (API Reference, "Common Errors").
+     */
+    private void authorizeEntry(String authorization, List<IamAuthorizedActions.PerEntry> perEntry, String arn) {
+        for (IamAuthorizedActions.PerEntry each : perEntry) {
+            try {
+                iamEnforcementFilter.authorizeEntryResource(authorization, each.action(), arn);
+            } catch (AwsException e) {
+                if (!"AccessDenied".equals(e.getErrorCode())) {
+                    throw e;
+                }
+                throw new AwsException("AccessDeniedException", e.getMessage(), 400);
+            }
+        }
     }
 
     /**

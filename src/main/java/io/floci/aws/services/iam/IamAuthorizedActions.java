@@ -77,12 +77,22 @@ public final class IamAuthorizedActions {
      * no resource type, as {@code <namespace>:<Action>} in lower case, the operations authorized by method, as
      * {@code <namespace>:<Operation>}, the action of an operation for a request of one model's route, keyed by
      * {@code <namespace>:<Operation>@<model>}, the operations whose action a request parameter chooses, and the
-     * reference's spelling of an action named as its operation in another case, and the actions each operation needs
-     * beside its own when it sets a value, keyed by {@code <namespace>:<Operation>}.
+     * reference's spelling of an action named as its operation in another case, the actions each operation needs
+     * beside its own when it sets a value, and those it needs on each entry it reads, keyed by
+     * {@code <namespace>:<Operation>}.
      */
     record Table(Map<String, String> actions, Set<String> withoutResourceTypes, Set<String> byMethod,
                  Map<String, String> byModel, Map<String, Versioned> versioned, Map<String, String> spellings,
-                 Map<String, List<Companion>> companions) {
+                 Map<String, List<Companion>> companions, Map<String, List<PerEntry>> perEntry) {
+    }
+
+    /**
+     * An action an operation needs on each entry of a {@code type} it reads, which its handler checks entry by entry
+     * and answers a denial of in that entry's error: a Secrets Manager batch read needs
+     * {@code secretsmanager:GetSecretValue} on each secret, as the API reference's required permissions say ("you
+     * must have secretsmanager:GetSecretValue for each secret").
+     */
+    public record PerEntry(String action, String type) {
     }
 
     /**
@@ -202,6 +212,14 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * The actions {@code operation}, as {@code <namespace>:<Operation>}, needs on each entry it reads; none for an
+     * operation the file gives none.
+     */
+    public static List<PerEntry> perEntry(String operation) {
+        return Holder.TABLE.perEntry().getOrDefault(operation, List.of());
+    }
+
+    /**
      * The companion of {@code operation} reading the session tags an identity provider passes: the SAML attribute or
      * token claim carrying them and the action a trust policy has to allow for them. Empty for an operation the file
      * gives none.
@@ -239,7 +257,25 @@ public final class IamAuthorizedActions {
         return new Table(Map.copyOf(actions), withoutResourceTypes(document.path("actionsWithoutResourceTypes")),
                 byMethod(document.path("authorizedByMethod")), byModel(document.path("authorizedByModel")),
                 versioned(document.path("versioned")), spellings(document.path("spellings")),
-                companions(document.path("companions")));
+                companions(document.path("companions")), perEntry(document.path("perEntry")));
+    }
+
+    /** Each namespace's operations' actions on each entry they read, keyed {@code <namespace>:<Operation>}. */
+    private static Map<String, List<PerEntry>> perEntry(JsonNode namespaces) {
+        Map<String, List<PerEntry>> found = new LinkedHashMap<>();
+        namespaces.properties().forEach(namespace -> namespace.getValue().properties().forEach(operation -> {
+            List<PerEntry> needed = new ArrayList<>();
+            for (JsonNode each : operation.getValue()) {
+                String type = each.path("type").asText("");
+                if (type.isEmpty()) {
+                    throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
+                            + operation.getKey() + " an action on each entry naming no resource type");
+                }
+                needed.add(new PerEntry(actionOf(namespace.getKey(), operation.getKey(), each.path("action")), type));
+            }
+            found.put(namespace.getKey() + ":" + operation.getKey(), List.copyOf(needed));
+        }));
+        return Map.copyOf(found);
     }
 
     /** Each namespace's operations' companion actions, keyed {@code <namespace>:<Operation>}. */

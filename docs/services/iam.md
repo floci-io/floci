@@ -2974,7 +2974,10 @@ CodeArtifact's destination repository is its `destinationRepository`. So `StartM
 script vendors (`tools/aws/fetch_secretsmanager_required_permissions.py`) for each operation the Service Reference
 lists as authorized by another of its actions: an action needed when the request does something ("If you use filters,
 you must also have secretsmanager:ListSecrets") when it carries the member the words name (`Filters`), and one it
-always needs ("secretsmanager:ValidateResourcePolicy and secretsmanager:PutResourcePolicy") on what it names. A Lambda
+always needs ("secretsmanager:ValidateResourcePolicy and secretsmanager:PutResourcePolicy") on what it names; one it
+needs for each thing ("you must have secretsmanager:GetSecretValue for each secret") is an action the authorized-actions
+table gives the operation on each entry of the type the words name (`perEntry`), which its handler checks on each
+secret it reads, answering a denied one in the response's `Errors`. A Lambda
 operation the Service Reference lists as authorized by an action is also checked as it on the resource the Lambda
 developer guide asks permission to call that action's API on, which its own script vendors
 (`tools/aws/fetch_lambda_layer_permissions.py`): "Make sure that you have permission to call the GetLayerVersion API
