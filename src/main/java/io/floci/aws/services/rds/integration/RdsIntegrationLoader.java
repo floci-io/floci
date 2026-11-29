@@ -251,6 +251,7 @@ public class RdsIntegrationLoader implements Resettable {
             LOG.infov("Integration {0} stopped loading {1}", integration.getIntegrationArn(), sourceDatabase);
             return new Copy(List.of(), true, false);
         }
+        replicator.drain(integration, sourceDatabase);
         boolean replicating = startReplication(integration, source, sourceDatabase, included.keySet());
         if (replicating) {
             replicationCreated.set(true);

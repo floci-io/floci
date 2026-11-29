@@ -31,7 +31,6 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
@@ -438,13 +437,6 @@ public class RedshiftZeroEtlWriter {
         if (sql == null) {
             return;
         }
-        if (change.kind() == RowChange.Kind.UPDATE) {
-            List<ColumnValue> newKeys = newKeysOf(change);
-            if (!newKeys.isEmpty() && !sameKeyValues(change.keys(), newKeys)) {
-                applyKeyChangingUpdate(connection, change, sql, newKeys);
-                return;
-            }
-        }
         List<ColumnValue> bound = switch (change.kind()) {
             case UPSERT -> change.values();
             case UPDATE -> valuesThenKeys(change.values(), change.keys());
@@ -454,64 +446,11 @@ public class RedshiftZeroEtlWriter {
         executeBound(connection, sql, bound);
     }
 
-    /**
-     * Applies a partial update that moves the row's primary key so it is safe to replay over rows already copied or
-     * applied: when the new key already exists on the target, it already holds the row's unchanged TOASTed columns,
-     * so it is updated in place and any stale row under the old key is removed; otherwise the old row is moved to
-     * the new key.
-     */
-    private static void applyKeyChangingUpdate(Connection connection, RowChange change, String moveSql,
-                                               List<ColumnValue> newKeys) throws SQLException {
-        RowChange inPlace = new RowChange(RowChange.Kind.UPDATE, change.table(), change.values(), newKeys);
-        int updated = executeBound(connection, rowChangeSql(inPlace), valuesThenKeys(change.values(), newKeys));
-        if (updated > 0) {
-            RowChange dropOld = new RowChange(RowChange.Kind.DELETE, change.table(), List.of(), change.keys());
-            executeBound(connection, rowChangeSql(dropOld), change.keys());
-        } else {
-            executeBound(connection, moveSql, valuesThenKeys(change.values(), change.keys()));
-        }
-    }
-
     private static List<ColumnValue> valuesThenKeys(List<ColumnValue> values, List<ColumnValue> keys) {
         List<ColumnValue> combined = new ArrayList<>(values.size() + keys.size());
         combined.addAll(values);
         combined.addAll(keys);
         return combined;
-    }
-
-    private static List<ColumnValue> newKeysOf(RowChange change) {
-        List<String> primaryKey = change.table().primaryKey();
-        if (primaryKey.isEmpty()) {
-            return List.of();
-        }
-        List<ColumnValue> newKeys = new ArrayList<>(primaryKey.size());
-        for (String key : primaryKey) {
-            ColumnValue found = null;
-            for (ColumnValue value : change.values()) {
-                if (key.equals(value.column())) {
-                    found = value;
-                    break;
-                }
-            }
-            if (found == null) {
-                return List.of();
-            }
-            newKeys.add(found);
-        }
-        return newKeys;
-    }
-
-    private static boolean sameKeyValues(List<ColumnValue> oldKeys, List<ColumnValue> newKeys) {
-        if (oldKeys.size() != newKeys.size()) {
-            return false;
-        }
-        for (int i = 0; i < oldKeys.size(); i++) {
-            if (!Objects.equals(oldKeys.get(i).column(), newKeys.get(i).column())
-                    || !Objects.equals(oldKeys.get(i).text(), newKeys.get(i).text())) {
-                return false;
-            }
-        }
-        return true;
     }
 
     private static int executeBound(Connection connection, String sql, List<ColumnValue> bound) throws SQLException {

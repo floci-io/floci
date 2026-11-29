@@ -215,13 +215,10 @@ class RedshiftZeroEtlWriterRowChangeTest {
     }
 
     @Test
-    void applyRowChangesMovesOldRowWhenNewKeyDoesNotExistOnKeyChangingUpdate() throws SQLException {
+    void applyRowChangesExecutesPartialUpdateDirectlyWithoutDeletingTargetRow() throws SQLException {
         Connection connection = mock(Connection.class);
-        PreparedStatement inPlace = mock(PreparedStatement.class);
-        PreparedStatement move = mock(PreparedStatement.class);
-        when(inPlace.executeUpdate()).thenReturn(0);
-        when(move.executeUpdate()).thenReturn(1);
-        when(connection.prepareStatement(anyString())).thenReturn(inPlace, move);
+        PreparedStatement statement = mock(PreparedStatement.class);
+        when(connection.prepareStatement(anyString())).thenReturn(statement);
         RedshiftZeroEtlWriter writer = writerWith(connection);
         RowChange update = new RowChange(RowChange.Kind.UPDATE, LINES,
                 List.of(value("id", "2"), value("line", "1"), value("note", "moved")),
@@ -229,42 +226,14 @@ class RedshiftZeroEtlWriterRowChangeTest {
 
         writer.applyRowChanges(ACCOUNT_ID, TARGET_ARN, "analytics", List.of(update));
 
-        InOrder order = inOrder(connection, inPlace, move);
-        order.verify(connection).prepareStatement(
-                "UPDATE \"sales\".\"order lines\" SET \"id\" = CAST(? AS x), \"line\" = CAST(? AS x),"
-                        + " \"note\" = CAST(? AS x) WHERE \"id\" = CAST(? AS x) AND \"line\" = CAST(? AS x)");
-        order.verify(inPlace).setString(1, "2");
-        order.verify(inPlace).setString(2, "1");
-        order.verify(inPlace).setString(3, "moved");
-        order.verify(inPlace).setString(4, "2");
-        order.verify(inPlace).setString(5, "1");
-        order.verify(inPlace).executeUpdate();
+        InOrder order = inOrder(connection, statement);
         order.verify(connection).prepareStatement(RedshiftZeroEtlWriter.rowChangeSql(update));
-        order.verify(move).executeUpdate();
-        order.verify(connection).commit();
-    }
-
-    @Test
-    void applyRowChangesUpdatesExistingNewKeyAndDropsOldKeyWhenKeyChangingUpdateReplays() throws SQLException {
-        Connection connection = mock(Connection.class);
-        PreparedStatement inPlace = mock(PreparedStatement.class);
-        PreparedStatement dropOld = mock(PreparedStatement.class);
-        when(inPlace.executeUpdate()).thenReturn(1);
-        when(connection.prepareStatement(anyString())).thenReturn(inPlace, dropOld);
-        RedshiftZeroEtlWriter writer = writerWith(connection);
-        RowChange update = new RowChange(RowChange.Kind.UPDATE, LINES,
-                List.of(value("id", "2"), value("line", "1"), value("note", "moved")),
-                List.of(value("id", "1"), value("line", "1")));
-
-        writer.applyRowChanges(ACCOUNT_ID, TARGET_ARN, "analytics", List.of(update));
-
-        InOrder order = inOrder(connection, inPlace, dropOld);
-        order.verify(inPlace).executeUpdate();
-        order.verify(connection).prepareStatement(
-                "DELETE FROM \"sales\".\"order lines\" WHERE \"id\" = CAST(? AS x) AND \"line\" = CAST(? AS x)");
-        order.verify(dropOld).setString(1, "1");
-        order.verify(dropOld).setString(2, "1");
-        order.verify(dropOld).executeUpdate();
+        order.verify(statement).setString(1, "2");
+        order.verify(statement).setString(2, "1");
+        order.verify(statement).setString(3, "moved");
+        order.verify(statement).setString(4, "1");
+        order.verify(statement).setString(5, "1");
+        order.verify(statement).executeUpdate();
         order.verify(connection).commit();
     }
 

@@ -214,6 +214,9 @@ public class RdsIntegrationSource {
      */
     void startReplication(Source source, String sourceDatabase, String name, List<SourceTable> tables) {
         dropReplication(source, sourceDatabase, name);
+        for (SourceTable table : tables) {
+            query(source, sourceDatabase, replicaIdentityFullSql(table));
+        }
         StringBuilder publication = new StringBuilder("CREATE PUBLICATION ").append(name);
         for (int i = 0; i < tables.size(); i++) {
             publication.append(i == 0 ? " FOR TABLE " : ", ").append(tables.get(i).qualifiedName());
@@ -222,6 +225,19 @@ public class RdsIntegrationSource {
         publication.append(" WITH (publish_via_partition_root = true)");
         query(source, sourceDatabase, publication.toString());
         query(source, sourceDatabase, "SELECT pg_create_logical_replication_slot('" + name + "', 'pgoutput')");
+    }
+
+    static String replicaIdentityFullSql(SourceTable table) {
+        String schemaLiteral = table.schema().replace("'", "''");
+        String tableLiteral = table.table().replace("'", "''");
+        return "DO $$ DECLARE rel regclass; BEGIN "
+                + "FOR rel IN WITH RECURSIVE tree(oid) AS ("
+                + "SELECT format('%I.%I', '" + schemaLiteral + "', '" + tableLiteral + "')::regclass "
+                + "UNION ALL "
+                + "SELECT i.inhrelid FROM pg_inherits i JOIN tree t ON i.inhparent = t.oid"
+                + ") SELECT oid FROM tree LOOP "
+                + "EXECUTE format('ALTER TABLE %s REPLICA IDENTITY FULL', rel); "
+                + "END LOOP; END $$";
     }
 
     boolean slotExists(Source source, String sourceDatabase, String name) {

@@ -28,6 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.ArgumentMatchers.startsWith;
@@ -298,7 +299,10 @@ class RdsIntegrationLoaderTest {
 
         loader(false).submit(integration, "orders", "orders_dw", LOAD_ID);
 
-        InOrder order = inOrder(containers);
+        InOrder order = inOrder(replicator, containers);
+        order.verify(replicator).drain(integration, "orders");
+        order.verify(containers).queryPostgres(eq("container-1"), eq("postgres"), eq("orders"),
+                argThat(sql -> sql.contains("REPLICA IDENTITY FULL")));
         order.verify(containers).queryPostgres("container-1", "postgres", "orders",
                 "CREATE PUBLICATION " + name + " FOR TABLE \"public\".\"items\" "
                         + "WITH (publish_via_partition_root = true)");
@@ -319,7 +323,7 @@ class RdsIntegrationLoaderTest {
         verify(containers, never()).queryPostgres(anyString(), anyString(), anyString(),
                 startsWith("CREATE PUBLICATION"));
         verify(integrations).finishDestination(integration, "orders", "orders_dw", LOAD_ID, null);
-        verifyNoInteractions(replicator);
+        verify(replicator, never()).start(any(), anyString(), anyString(), anyString());
     }
 
     @Test
@@ -335,7 +339,7 @@ class RdsIntegrationLoaderTest {
                 anyString());
         verify(containers, times(2)).queryPostgres(anyString(), anyString(), anyString(),
                 startsWith("SELECT pg_drop_replication_slot"));
-        verifyNoInteractions(replicator);
+        verify(replicator, never()).start(any(), anyString(), anyString(), anyString());
     }
 
     @Test
@@ -349,7 +353,7 @@ class RdsIntegrationLoaderTest {
         verify(writer, never()).loadTable(anyString(), anyString(), anyString(), any(), any());
         verify(containers, times(2)).queryPostgres(anyString(), anyString(), anyString(),
                 startsWith("SELECT pg_drop_replication_slot"));
-        verifyNoInteractions(replicator);
+        verify(replicator, never()).start(any(), anyString(), anyString(), anyString());
     }
 
     @Test
@@ -367,6 +371,6 @@ class RdsIntegrationLoaderTest {
                 startsWith("SELECT pg_drop_replication_slot"));
         order.verify(integrations).finishDestination(eq(integration), eq("orders"), eq("orders_dw"), eq(LOAD_ID),
                 eq("target down"));
-        verifyNoInteractions(replicator);
+        verify(replicator, never()).start(any(), anyString(), anyString(), anyString());
     }
 }

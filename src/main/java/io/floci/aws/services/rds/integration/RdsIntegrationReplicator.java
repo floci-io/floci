@@ -33,11 +33,13 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -70,6 +72,8 @@ public class RdsIntegrationReplicator implements Resettable {
     private final Duration pollInterval;
     private final Duration retryDelay;
     private final Set<String> running = ConcurrentHashMap.newKeySet();
+    private final ConcurrentHashMap<String, ReentrantLock> destinationLocks = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, Set<Thread>> destinationThreads = new ConcurrentHashMap<>();
     /** Bumped by a reset, so a loop started before it stops. */
     private final AtomicLong generation = new AtomicLong();
 
@@ -105,6 +109,8 @@ public class RdsIntegrationReplicator implements Resettable {
         final String name;
         /** The tables replicated, by schema and name; read from the source's catalog when the loop starts. */
         Map<String, ReplicatedSourceTable> tables;
+        /** Commit LSN applied to the target whose slot advance has not yet succeeded. */
+        String pendingAdvanceLsn;
 
         Replication(Integration integration, String sourceDatabase, String databaseName, String loadId) {
             this.integration = integration;
@@ -132,15 +138,54 @@ public class RdsIntegrationReplicator implements Resettable {
             return;
         }
         long startedIn = generation.get();
+        String destKey = destinationKey(integration, sourceDatabase);
         Replication replication = new Replication(integration, sourceDatabase, databaseName, loadId);
         workers.execute(() -> {
+            Thread current = Thread.currentThread();
+            Set<Thread> threads = destinationThreads.computeIfAbsent(destKey,
+                    ignored -> ConcurrentHashMap.newKeySet());
+            threads.add(current);
             try {
                 RequestScopes.runAs(integration.getAccountId(), integration.getRegion(),
                         () -> run(replication, startedIn));
             } finally {
+                threads.remove(current);
+                if (threads.isEmpty()) {
+                    destinationThreads.remove(destKey, threads);
+                }
                 running.remove(key);
             }
         });
+    }
+
+    /**
+     * Interrupts any running replication loop for {@code sourceDatabase} and waits until any in-flight target
+     * write or slot advance finishes, so a replacement load cannot be overwritten by an older worker.
+     */
+    void drain(Integration integration, String sourceDatabase) {
+        String destKey = destinationKey(integration, sourceDatabase);
+        Set<Thread> threads = destinationThreads.get(destKey);
+        if (threads != null) {
+            for (Thread thread : threads) {
+                thread.interrupt();
+            }
+        }
+        ReentrantLock lock = destinationLock(integration, sourceDatabase);
+        lock.lock();
+        try {
+            // Wait for any in-flight write or advance to finish.
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private ReentrantLock destinationLock(Integration integration, String sourceDatabase) {
+        return destinationLocks.computeIfAbsent(destinationKey(integration, sourceDatabase),
+                ignored -> new ReentrantLock());
+    }
+
+    private static String destinationKey(Integration integration, String sourceDatabase) {
+        return integration.getIntegrationArn() + "\u0000" + sourceDatabase;
     }
 
     /** Starts again the replication of each loaded destination, which a restart stopped. */
@@ -210,6 +255,16 @@ public class RdsIntegrationReplicator implements Resettable {
             return Poll.STOPPED;
         }
         Source source = null;
+        if (replication.pendingAdvanceLsn != null) {
+            try {
+                source = sources.source(integration);
+            } catch (RuntimeException e) {
+                LOG.warnv(e, "Integration {0} could not reach the source of {1}; trying again",
+                        integration.getIntegrationArn(), replication.sourceDatabase);
+                return Poll.RETRY;
+            }
+            return advancePending(replication, source);
+        }
         StagedChanges changes;
         try {
             source = sources.source(integration);
@@ -237,8 +292,34 @@ public class RdsIntegrationReplicator implements Resettable {
             if (staged.isEmpty()) {
                 return Poll.IDLE;
             }
-            writer.applyRowChanges(integration.getAccountId(), integration.getTargetArn(), replication.databaseName,
-                    sink -> lastCommitLsn[0] = translate(replication, staged, sink));
+            ReentrantLock lock = destinationLock(integration, replication.sourceDatabase);
+            lock.lock();
+            try {
+                if (!integrations.isReplicating(integration, replication.sourceDatabase, replication.databaseName,
+                        replication.loadId)) {
+                    if (!integrations.exists(integration)) {
+                        release(replication);
+                    }
+                    return Poll.STOPPED;
+                }
+                writer.applyRowChanges(integration.getAccountId(), integration.getTargetArn(),
+                        replication.databaseName, sink -> lastCommitLsn[0] = translate(replication, staged, sink));
+                if (lastCommitLsn[0] == null) {
+                    // A peek does not consume the slot, so returning APPLIED would re-peek the same batch in a tight
+                    // loop.
+                    LOG.warnv("Integration {0} read changes of {1} that hold no committed transaction; trying again",
+                            integration.getIntegrationArn(), replication.sourceDatabase);
+                    return Poll.RETRY;
+                }
+                replication.pendingAdvanceLsn = lastCommitLsn[0];
+                if (!integrations.isReplicating(integration, replication.sourceDatabase, replication.databaseName,
+                        replication.loadId)) {
+                    return Poll.STOPPED;
+                }
+                return advanceCommitted(replication, source);
+            } finally {
+                lock.unlock();
+            }
         } catch (TranslationException e) {
             fail(replication, source, "could not read the source's changes: " + e.getMessage());
             return Poll.STOPPED;
@@ -250,21 +331,37 @@ public class RdsIntegrationReplicator implements Resettable {
             fail(replication, source, message(e));
             return Poll.STOPPED;
         }
-        if (lastCommitLsn[0] == null) {
-            // A peek does not consume the slot, so returning APPLIED would re-peek the same batch in a tight loop.
-            LOG.warnv("Integration {0} read changes of {1} that hold no committed transaction; trying again",
-                    integration.getIntegrationArn(), replication.sourceDatabase);
-            return Poll.RETRY;
-        }
+    }
+
+    private Poll advancePending(Replication replication, Source source) {
+        Integration integration = replication.integration;
+        ReentrantLock lock = destinationLock(integration, replication.sourceDatabase);
+        lock.lock();
         try {
-            sources.advance(source, replication.sourceDatabase, replication.name, lastCommitLsn[0]);
+            if (!integrations.isReplicating(integration, replication.sourceDatabase, replication.databaseName,
+                    replication.loadId)) {
+                if (!integrations.exists(integration)) {
+                    release(replication);
+                }
+                return Poll.STOPPED;
+            }
+            return advanceCommitted(replication, source);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private Poll advanceCommitted(Replication replication, Source source) {
+        try {
+            sources.advance(source, replication.sourceDatabase, replication.name, replication.pendingAdvanceLsn);
+            replication.pendingAdvanceLsn = null;
+            return Poll.APPLIED;
         } catch (RuntimeException e) {
-            // The changes are applied again from the slot's old position, which leaves the same rows.
+            // The batch is already committed on the target; retry advancing the slot directly without replaying.
             LOG.warnv(e, "Integration {0} could not advance replication slot {1}; trying again",
-                    integration.getIntegrationArn(), replication.name);
+                    replication.integration.getIntegrationArn(), replication.name);
             return Poll.RETRY;
         }
-        return Poll.APPLIED;
     }
 
     private void fail(Replication replication, Source source, String failure) {
@@ -411,19 +508,46 @@ public class RdsIntegrationReplicator implements Resettable {
 
     private static List<RowChange> update(ReplicatedSourceTable table, Relation relation, Update update) {
         Map<String, Value> row = row(relation, update.row());
+        Map<String, Value> oldRow = update.oldRow() != null ? row(relation, update.oldRow()) : null;
+        if (oldRow != null) {
+            for (Map.Entry<String, Value> entry : row.entrySet()) {
+                if (entry.getValue().kind() == Value.Kind.UNCHANGED) {
+                    Value prior = oldRow.get(entry.getKey());
+                    if (prior != null && prior.kind() != Value.Kind.UNCHANGED) {
+                        entry.setValue(prior);
+                    }
+                }
+            }
+        }
         boolean partial = row.values().stream().anyMatch(value -> value.kind() == Value.Kind.UNCHANGED);
         List<RowChange> changes = new ArrayList<>();
         if (partial) {
-            Map<String, Value> keyRow = update.oldRow() != null ? row(relation, update.oldRow()) : row;
+            Map<String, Value> keyRow = oldRow != null ? oldRow : row;
             changes.add(new RowChange(RowChange.Kind.UPDATE, table.target(), values(table, row), keys(table, keyRow)));
             return changes;
         }
-        if (update.oldRow() != null) {
-            changes.add(new RowChange(RowChange.Kind.DELETE, table.target(), List.of(),
-                    keys(table, row(relation, update.oldRow()))));
+        if (oldRow != null) {
+            List<ColumnValue> oldKeys = keys(table, oldRow);
+            List<ColumnValue> newKeys = keys(table, row);
+            if (!sameKeyValues(oldKeys, newKeys)) {
+                changes.add(new RowChange(RowChange.Kind.DELETE, table.target(), List.of(), oldKeys));
+            }
         }
         changes.add(upsert(table, row));
         return changes;
+    }
+
+    private static boolean sameKeyValues(List<ColumnValue> first, List<ColumnValue> second) {
+        if (first.size() != second.size()) {
+            return false;
+        }
+        for (int i = 0; i < first.size(); i++) {
+            if (!Objects.equals(first.get(i).column(), second.get(i).column())
+                    || !Objects.equals(first.get(i).text(), second.get(i).text())) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static RowChange upsert(ReplicatedSourceTable table, Map<String, Value> row) {
@@ -473,5 +597,12 @@ public class RdsIntegrationReplicator implements Resettable {
     @Override
     public void clear() {
         generation.incrementAndGet();
+        for (Set<Thread> threads : destinationThreads.values()) {
+            for (Thread thread : threads) {
+                thread.interrupt();
+            }
+        }
+        destinationThreads.clear();
+        destinationLocks.clear();
     }
 }

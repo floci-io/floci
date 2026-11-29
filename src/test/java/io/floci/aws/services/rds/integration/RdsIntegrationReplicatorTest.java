@@ -52,6 +52,7 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -199,6 +200,45 @@ class RdsIntegrationReplicatorTest {
         assertEquals(RowChange.Kind.UPDATE, update.kind());
         assertThat(update.values(), contains(new ColumnValue("id", ID_VALUE, "1")));
         assertThat(update.keys(), contains(new ColumnValue("id", ID_VALUE, "1")));
+    }
+
+    @Test
+    void anUpdateWithReplicaIdentityFullMergesUnchangedToastFromOldRow() {
+        transaction(() -> message(new PgOutputBytes().type('U').int32(ITEMS)
+                .byte1('O').int16(2).text("1").text("huge-toast")
+                .byte1('N').int16(2).text("1").byte1('u')));
+
+        poll();
+
+        List<RowChange> applied = applied();
+        assertThat(applied.stream().map(RowChange::kind).toList(), contains(RowChange.Kind.UPSERT));
+        assertThat(applied.get(0).values(), contains(new ColumnValue("id", ID_VALUE, "1"),
+                new ColumnValue("name", NAME_VALUE, "huge-toast")));
+    }
+
+    @Test
+    void twoKeyMovesWithUnchangedToastPreserveFullRowsForSafeReplay() {
+        transaction(() -> {
+            message(new PgOutputBytes().type('U').int32(ITEMS)
+                    .byte1('O').int16(2).text("1").text("toast-A")
+                    .byte1('N').int16(2).text("2").byte1('u'));
+            message(new PgOutputBytes().type('U').int32(ITEMS)
+                    .byte1('O').int16(2).text("3").text("toast-B")
+                    .byte1('N').int16(2).text("1").byte1('u'));
+        });
+
+        poll();
+
+        List<RowChange> applied = applied();
+        assertThat(applied.stream().map(RowChange::kind).toList(), contains(
+                RowChange.Kind.DELETE, RowChange.Kind.UPSERT,
+                RowChange.Kind.DELETE, RowChange.Kind.UPSERT));
+        assertThat(applied.get(0).keys(), contains(new ColumnValue("id", ID_VALUE, "1")));
+        assertThat(applied.get(1).values(), contains(new ColumnValue("id", ID_VALUE, "2"),
+                new ColumnValue("name", NAME_VALUE, "toast-A")));
+        assertThat(applied.get(2).keys(), contains(new ColumnValue("id", ID_VALUE, "3")));
+        assertThat(applied.get(3).values(), contains(new ColumnValue("id", ID_VALUE, "1"),
+                new ColumnValue("name", NAME_VALUE, "toast-B")));
     }
 
     @Test
@@ -513,5 +553,77 @@ class RdsIntegrationReplicatorTest {
 
         verify(integrations).isReplicating(integration, "orders", "orders_dw", "load-resumed");
         verify(integrations, never()).isReplicating(eq(integration), eq("failed"), eq("failed_dw"), anyString());
+    }
+
+    @Test
+    void retriesAdvanceDirectlyWithoutReapplyingCommittedBatch() {
+        transaction(() -> message(new PgOutputBytes().type('I').int32(ITEMS).byte1('N').int16(2).text("1")
+                .text("widget")));
+        doThrow(new IllegalStateException("source busy")).doNothing()
+                .when(sources).advance(source, "orders", name, "0/1A0");
+        RdsIntegrationReplicator replicator = replicator();
+        Replication replication = new Replication(integration, "orders", "orders_dw", LOAD_ID);
+
+        assertEquals(Poll.RETRY, replicator.poll(replication));
+        assertEquals(Poll.APPLIED, replicator.poll(replication));
+
+        verify(sources).peekChanges(source, "orders", name, RdsIntegrationReplicator.BATCH_CHANGES);
+        verify(writer).applyRowChanges(eq("000000000000"), eq(TARGET_ARN), eq("orders_dw"), any(Consumer.class));
+        verify(sources, times(2)).advance(source, "orders", name, "0/1A0");
+    }
+
+    @Test
+    void skipsWritingAndAdvancingWhenDestinationIsReplacedDuringPeek() {
+        transaction(() -> message(new PgOutputBytes().type('I').int32(ITEMS).byte1('N').int16(2).text("1")
+                .text("widget")));
+        when(integrations.isReplicating(integration, "orders", "orders_dw", LOAD_ID)).thenReturn(true, false);
+
+        assertEquals(Poll.STOPPED, poll());
+
+        verify(writer, never()).applyRowChanges(anyString(), anyString(), anyString(), any(Consumer.class));
+        verify(sources, never()).advance(any(), anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void drainWaitsForAnInFlightApplyBeforeReturning() throws Exception {
+        transaction(() -> message(new PgOutputBytes().type('I').int32(ITEMS).byte1('N').int16(2).text("1")
+                .text("widget")));
+        CountDownLatch inApply = new CountDownLatch(1);
+        CountDownLatch releaseApply = new CountDownLatch(1);
+        CountDownLatch drainDone = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            inApply.countDown();
+            boolean interrupted = false;
+            try {
+                while (releaseApply.getCount() > 0) {
+                    try {
+                        releaseApply.await(5, TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        interrupted = true;
+                    }
+                }
+            } finally {
+                if (interrupted) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            return null;
+        }).when(writer).applyRowChanges(anyString(), anyString(), anyString(), any(Consumer.class));
+        Executor asyncWorkers = task -> Thread.ofVirtual().start(task);
+        RdsIntegrationReplicator asyncReplicator = new RdsIntegrationReplicator(integrations, sources, writer, false,
+                asyncWorkers, Duration.ZERO, Duration.ZERO);
+        asyncReplicator.start(integration, "orders", "orders_dw", LOAD_ID);
+        assertTrue(inApply.await(5, TimeUnit.SECONDS));
+
+        Thread drainer = Thread.ofVirtual().start(() -> {
+            asyncReplicator.drain(integration, "orders");
+            drainDone.countDown();
+        });
+        assertFalse(drainDone.await(100, TimeUnit.MILLISECONDS));
+
+        when(integrations.isReplicating(integration, "orders", "orders_dw", LOAD_ID)).thenReturn(false);
+        releaseApply.countDown();
+        drainer.join(5000);
+        assertTrue(drainDone.await(5, TimeUnit.SECONDS));
     }
 }
