@@ -20,6 +20,7 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
@@ -390,11 +391,11 @@ class S3CopySimulatorTest {
 
     @BeforeEach
     void setUp() throws IOException {
-        listener = new ServerSocket(0);
+        listener = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
         simClient = new Socket("localhost", listener.getLocalPort());
         testClient = listener.accept();
 
-        ServerSocket backendListener = new ServerSocket(0);
+        ServerSocket backendListener = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
         simBackend = new Socket("localhost", backendListener.getLocalPort());
         testBackend = backendListener.accept();
         backendListener.close();

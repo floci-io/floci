@@ -22,6 +22,7 @@ import org.mockito.Mockito;
 
 import java.io.Closeable;
 import java.io.IOException;
+import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.file.Files;
@@ -91,7 +92,7 @@ class DocDbContainerManagerTest {
     void tryStartReturnsTheHandleOnceADaemonIsReachable() throws IOException, InterruptedException {
         // Real loopback socket standing in for the Mongo backend's port: the manager's
         // readiness probe only needs a successful TCP connect.
-        try (ServerSocket serverSocket = new ServerSocket(0)) {
+        try (ServerSocket serverSocket = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
             Thread acceptor = new Thread(() -> {
                 try (Socket socket = serverSocket.accept()) {
                     socket.getInputStream().read(new byte[1]);
@@ -120,7 +121,7 @@ class DocDbContainerManagerTest {
 
     @Test
     void startLabelsContainerWithResourceIdentity() throws IOException {
-        try (ServerSocket serverSocket = new ServerSocket(0)) {
+        try (ServerSocket serverSocket = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
             Thread acceptor = new Thread(() -> {
                 try (Socket socket = serverSocket.accept()) {
                     socket.getInputStream().read(new byte[1]);
@@ -169,7 +170,7 @@ class DocDbContainerManagerTest {
 
     @Test
     void sameNamedClustersHaveIndependentContainersAcrossAccountsAndRegions() throws IOException {
-        try (ServerSocket backend = new ServerSocket(0)) {
+        try (ServerSocket backend = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
             ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
             List<String> names = new ArrayList<>();
             doAnswer(call -> {
@@ -203,7 +204,7 @@ class DocDbContainerManagerTest {
 
     @Test
     void aClusterWithAVolumeKeepsItsDataInANamedVolumeOfItsOwn() throws IOException {
-        try (ServerSocket backend = new ServerSocket(0)) {
+        try (ServerSocket backend = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
             ContainerLifecycleManager lifecycle = backedBy(backend);
             ContainerBuilder.Builder builder = mock(ContainerBuilder.Builder.class, Mockito.RETURNS_SELF);
             DocDbContainerManager manager = newManager(lifecycle, builder, storage("persistent", null, false));
@@ -218,7 +219,7 @@ class DocDbContainerManagerTest {
 
     @Test
     void aClusterWithAVolumeKeepsItsDataUnderTheHostPersistentPath(@TempDir Path hostPath) throws IOException {
-        try (ServerSocket backend = new ServerSocket(0)) {
+        try (ServerSocket backend = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
             ContainerLifecycleManager lifecycle = backedBy(backend);
             ContainerBuilder.Builder builder = mock(ContainerBuilder.Builder.class, Mockito.RETURNS_SELF);
             DocDbContainerManager manager = newManager(lifecycle, builder,
@@ -236,7 +237,7 @@ class DocDbContainerManagerTest {
 
     @Test
     void aClusterWithoutAVolumeMountsNothing() throws IOException {
-        try (ServerSocket backend = new ServerSocket(0)) {
+        try (ServerSocket backend = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
             ContainerLifecycleManager lifecycle = backedBy(backend);
             ContainerBuilder.Builder builder = mock(ContainerBuilder.Builder.class, Mockito.RETURNS_SELF);
             DocDbContainerManager manager = newManager(lifecycle, builder, storage("memory", null, false));
@@ -251,7 +252,7 @@ class DocDbContainerManagerTest {
 
     @Test
     void aStartThatCannotFinishRemovesTheContainerItStarted() throws IOException {
-        try (ServerSocket backend = new ServerSocket(0)) {
+        try (ServerSocket backend = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
             ContainerLifecycleManager lifecycle = backedBy(backend);
             ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
             ContainerBuilder.Builder builder = mock(ContainerBuilder.Builder.class, Mockito.RETURNS_SELF);
@@ -297,7 +298,7 @@ class DocDbContainerManagerTest {
 
     @Test
     void aStartThatShutdownOvertakesRemovesItsContainer() throws IOException {
-        try (ServerSocket backend = new ServerSocket(0)) {
+        try (ServerSocket backend = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
             ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
             AtomicReference<DocDbContainerManager> shutDownBy = new AtomicReference<>();
             when(lifecycle.createAndStart(any())).thenAnswer(call -> {

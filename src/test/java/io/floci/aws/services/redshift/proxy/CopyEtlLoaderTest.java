@@ -9,6 +9,7 @@ import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.io.ByteArrayOutputStream;
+import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
@@ -34,7 +35,7 @@ class CopyEtlLoaderTest {
         CopyStatementParser.S3CopyFrom spec = (CopyStatementParser.S3CopyFrom) CopyStatementParser.parse(
                 "COPY events FROM 's3://bucket/data'");
         ByteArrayOutputStream copied = new ByteArrayOutputStream();
-        try (ServerSocket listener = new ServerSocket(0);
+        try (ServerSocket listener = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
                 Socket client = new Socket("localhost", listener.getLocalPort()); Socket server = listener.accept()) {
             client.setSoTimeout(5000);
             server.setSoTimeout(5000);
@@ -98,7 +99,7 @@ class CopyEtlLoaderTest {
         CopyStatementParser.S3CopyFrom spec = (CopyStatementParser.S3CopyFrom) CopyStatementParser.parse(
                 "COPY events FROM 's3://bucket/data'");
         List<CopyLoadError> errors = new ArrayList<>();
-        try (ServerSocket listener = new ServerSocket(0);
+        try (ServerSocket listener = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
                 Socket client = new Socket("localhost", listener.getLocalPort()); Socket server = listener.accept()) {
             client.setSoTimeout(5000);
             server.setSoTimeout(5000);
@@ -168,7 +169,7 @@ class CopyEtlLoaderTest {
         CopyStatementParser.S3CopyFrom spec = (CopyStatementParser.S3CopyFrom) CopyStatementParser.parse(
                 "COPY events FROM 's3://bucket/data' GZIP IGNOREALLERRORS");
         List<CopyLoadError> errors = new ArrayList<>();
-        try (ServerSocket listener = new ServerSocket(0);
+        try (ServerSocket listener = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
                 Socket client = new Socket("localhost", listener.getLocalPort()); Socket server = listener.accept()) {
             client.setSoTimeout(5000);
             server.setSoTimeout(5000);
@@ -264,7 +265,7 @@ class CopyEtlLoaderTest {
         CopyStatementParser.S3CopyFrom spec = (CopyStatementParser.S3CopyFrom) CopyStatementParser.parse(
                 "COPY events FROM 's3://bucket/data' " + options);
         List<CopyLoadError> errors = new ArrayList<>();
-        try (ServerSocket listener = new ServerSocket(0);
+        try (ServerSocket listener = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
                 Socket client = new Socket("localhost", listener.getLocalPort()); Socket server = listener.accept()) {
             client.setSoTimeout(5000);
             server.setSoTimeout(5000);

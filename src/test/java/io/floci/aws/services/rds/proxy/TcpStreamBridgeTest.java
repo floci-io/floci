@@ -7,6 +7,7 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
@@ -18,8 +19,8 @@ class TcpStreamBridgeTest {
 
     @Test
     void relaysBytesInBothDirections() throws Exception {
-        try (ServerSocket listener = new ServerSocket(0);
-             Socket client = new Socket("127.0.0.1", listener.getLocalPort());
+        try (ServerSocket listener = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
+             Socket client = new Socket(listener.getInetAddress(), listener.getLocalPort());
              Socket backend = listener.accept()) {
             Thread relay = Thread.ofVirtual().start(() -> TcpStreamBridge.relay(client, backend));
             OutputStream clientOutput = client.getOutputStream();

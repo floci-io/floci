@@ -49,6 +49,11 @@ class ParallelLocksInventoryTest {
             PORT_HOLDING_APIS + "|localhost:[0-9]{4}|127\\.0\\.0\\.1:[0-9]{4}|getLocalPort");
     private static final Pattern PORTS_LOCK = Pattern.compile(
             "@ResourceLock\\(\\s*(?:value\\s*=\\s*)?ParallelLocks\\.PORTS\\b");
+    private static final Pattern SHARED_PORTS_LOCK = Pattern.compile(
+            "@ResourceLock\\(\\s*value\\s*=\\s*ParallelLocks\\.PORTS\\s*,\\s*mode\\s*=\\s*ResourceAccessMode\\.READ\\b");
+    /** A port-0 listener with no address: a ServerSocket, a JDK HttpServer's address, or a Vert.x server. */
+    private static final Pattern WILDCARD_LISTENER = Pattern.compile(
+            "new ServerSocket\\(\\s*0\\s*\\)|new InetSocketAddress\\(\\s*0\\s*\\)|\\.listen\\(\\s*0\\s*\\)");
     private static final Pattern BUILDS_THE_CONFIG_MAPPING = Pattern.compile("withMapping\\(\\s*EmulatorConfig\\.class");
     private static final Pattern CONFIG_MAPPING_LOCK = Pattern.compile(
             "@ResourceLock\\(\\s*(?:value\\s*=\\s*)?ParallelLocks\\.CONFIG_MAPPING\\b");
@@ -81,6 +86,35 @@ class ParallelLocksInventoryTest {
                 + "@ResourceLock(ParallelLocks.PORTS): "
                 + missing + ". Use the default mode when the class releases a port and binds or dials it later, "
                 + "ResourceAccessMode.READ otherwise.");
+    }
+
+    /**
+     * Classes on the shared ports lock run beside each other. On macOS a listener bound to the wildcard address does
+     * not keep another socket from binding 127.0.0.1 on the same port, and a loopback dial then reaches that other
+     * socket, so the class's own {@code accept()} waits for good. A listener bound to the loopback address cannot be
+     * shadowed that way. Checked in the class and in a src/test/java helper it names, such as {@link FakeRespServer}.
+     */
+    @Test
+    void everyPlainClassOnTheSharedPortsLockBindsItsListenersToLoopback() {
+        Map<String, String> sources = sources(TESTS);
+        Set<String> wildcardHelpers = new TreeSet<>();
+        sources.forEach((name, source) -> {
+            if (!isTestClass(name) && WILDCARD_LISTENER.matcher(source).find()) {
+                wildcardHelpers.add(name);
+            }
+        });
+        Pattern helpers = wildcardHelpers.isEmpty() ? null
+                : Pattern.compile("\\b(?:" + String.join("|", wildcardHelpers) + ")\\b");
+        Set<String> wildcard = new TreeSet<>();
+        sources.forEach((name, source) -> {
+            if (isTestClass(name) && SHARED_PORTS_LOCK.matcher(source).find()
+                    && (WILDCARD_LISTENER.matcher(source).find()
+                    || (helpers != null && helpers.matcher(source).find()))) {
+                wildcard.add(name);
+            }
+        });
+        assertTrue(wildcard.isEmpty(), "Plain test classes on the shared ports lock with a listener on the wildcard "
+                + "address: " + wildcard + ". Bind it to InetAddress.getLoopbackAddress().");
     }
 
     @Test
