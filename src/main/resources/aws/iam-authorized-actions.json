@@ -1801,5 +1801,17 @@
       "GetBucketCors": "s3:GetBucketCORS",
       "PutBucketCors": "s3:PutBucketCORS"
     }
+  },
+  "companions": {
+    "sts": {
+      "AssumeRole": [
+        {
+          "action": "sts:SetSourceIdentity",
+          "member": "SourceIdentity",
+          "carried": "aws:SourceIdentity",
+          "callerPolicyWhenChained": true
+        }
+      ]
+    }
   }
 }

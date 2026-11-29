@@ -3387,7 +3387,8 @@ As with passed roles, an operation Floci does not serve is in the table too.
   under the further spellings the RDS, DocumentDB, Neptune, ElastiCache and Redshift handlers read.
   IAM's and STS's are read as those handlers read them, through the one Query list reader:
   `Tags.member.N` or the bare `Tags.N`, at every number sent, in the order of the numbers, so a key
-  sent twice keeps the later number's value, as the session or the resource does.
+  sent twice keeps the later number's value, as the resource does; an `AssumeRole` naming a key twice
+  is refused (see [STS](sts.md#session-tags)).
   EC2's are read from every tag specification, under `TagSpecification` or `TagSpecifications`, as EC2
   applies either, to the first that names no resource type. SQS's are read from `Tag.N.Key` and
   `Tag.N.Value` over the Query protocol. The tagging action is also checked for tags under any other
@@ -4112,6 +4113,12 @@ floci populates:
   matches: a `Deny` on `DateLessThan` `aws:TokenIssueTime` refuses the sessions issued before that
   time and leaves later sessions and long-term keys alone. A session stored by an earlier floci
   version, which did not record its issue time, carries no value for it.
+- `aws:SourceIdentity`: the source identity an `AssumeRole` session was minted with, on every request
+  it makes and every session assumed from it, as the IAM user guide gives it: "after a source identity
+  is set, the aws:SourceIdentity key is present in all subsequent requests made during the role
+  session". The key is the one the generated `iam-authorized-actions.json` gives the value its
+  operation sets. Absent for a session minted with none and for every long-term key. See
+  [STS](sts.md#source-identity).
 - `aws:CurrentTime` and `aws:EpochTime`: the time of the request, which the guide says "is always
   included in the request context": `aws:CurrentTime` as an ISO 8601 date, `aws:EpochTime` as
   whole seconds since January 1, 1970, so it matches the `Date` and the `Numeric` operators.
@@ -4232,9 +4239,11 @@ floci populates:
   the role's trust policy reads them (see [STS](sts.md)); `sts:ExternalId` is absent when the request passes none.
   The actions and request members come from the same `request-condition-keys.json`.
   `AssumeRoleWithWebIdentity` and `AssumeRoleWithSAML` are not signed, so no identity-based policy is
-  evaluated for them. `sts:SourceIdentity` and `sts:TransitiveTagKeys` are not populated for `AssumeRole`:
-  source identity is not modelled, and the tag key is not in this file for the action, which is what fills
-  the context here. The tags the request passes are its `aws:RequestTag/<key>` and `aws:TagKeys`, from
+  evaluated for them. `sts:SourceIdentity` is the `SourceIdentity` an `AssumeRole` passes, or the one its
+  calling session carries on, read through this file from the IAM user guide's page on source identity, and
+  setting one needs `sts:SetSourceIdentity` as well (see [STS](sts.md#source-identity)).
+  `sts:TransitiveTagKeys` is not populated for `AssumeRole`: the key is not in this file for the action,
+  which is what fills the context here. The tags the request passes are its `aws:RequestTag/<key>` and `aws:TagKeys`, from
   `iam-tag-on-create.json`, for the caller's policies and the role's trust policy alike. A session's own
   tags are modelled, and reach a policy as `aws:PrincipalTag/<key>`; `sts:TransitiveTagKeys` reaches the
   role's trust policy, which the STS handler reads with a context of its own (see

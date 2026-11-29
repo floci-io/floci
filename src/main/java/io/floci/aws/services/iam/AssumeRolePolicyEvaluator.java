@@ -116,6 +116,18 @@ public class AssumeRolePolicyEvaluator {
     }
 
     /**
+     * Whether the trust policy lets this caller perform {@code action} on the role beside the assume: an action the
+     * generated {@code iam-authorized-actions.json} gives the assume for a value it sets
+     * ({@code sts:SetSourceIdentity}), read on the same document, with the same principals and the same conditions
+     * as the assume itself.
+     */
+    public boolean allowsCompanion(String action, String trustPolicyDocument, IamService.CallerArns caller,
+                                   String callerAccount, Map<String, List<String>> requestContext) {
+        TrustDecision decision = decide(action, trustPolicyDocument, caller, callerAccount, requestContext);
+        return decision == TrustDecision.ALLOW || decision == TrustDecision.ALLOW_ACCOUNT;
+    }
+
+    /**
      * Returns true if {@code trustPolicyDocument} lets some principal of {@code account} assume the
      * role: the account itself, through its root, or a principal of it that an Allow names, each
      * decided by {@link #decide} with its conditions and Deny statements. It answers for a service

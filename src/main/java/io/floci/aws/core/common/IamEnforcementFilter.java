@@ -9,6 +9,8 @@ import io.floci.aws.services.cloudwatch.metrics.OtlpMetricsController;
 import io.floci.aws.services.iam.AccessDeniedMessages;
 import io.floci.aws.services.iam.AccessDeniedMessages.PolicyType;
 import io.floci.aws.services.iam.IamActionRegistry;
+import io.floci.aws.services.iam.IamAuthorizedActions;
+import io.floci.aws.services.iam.IamAuthorizedActions.Companion;
 import io.floci.aws.services.iam.IamCloudTrailEvents;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
@@ -586,6 +588,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             conditionContext = conditionContext == null ? new HashMap<>() : new HashMap<>(conditionContext);
             callerArns.get().putPrincipalKeys(conditionContext);
         }
+        List<Companion> companions = IamAuthorizedActions.companions(resolvedOperation.operation());
+        conditionContext = withCarriedValues(companions, action, ctx, conditionContext);
         // Internal transfers bypass customer policies only for a registered session scope in a tagged bucket.
         if (isScratchTransfer(ctx, credentialScope, action, resources, akid, callerArns.orElse(null))) {
             return;
@@ -600,7 +604,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         for (Map<String, List<String>> target : remainingTargets) {
             Map<String, List<String>> targetContext = new HashMap<>(target);
             callerArns.ifPresent(arns -> arns.putPrincipalKeys(targetContext));
-            targetContexts.addAll(IamConditionContextResolver.withRequestTags(targetContext, requestTags));
+            targetContexts.addAll(IamConditionContextResolver.withRequestTags(
+                    withCarriedValues(companions, action, ctx, targetContext), requestTags));
         }
 
         RequestPrincipal principal = RequestPrincipal.caller(callerArns.orElse(null));
@@ -645,6 +650,28 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 action, resolvedOperation.operation(), tagOnCreate.get(), credentialScope, resources, region,
                 accountId, akid)) {
             return;
+        }
+        // An operation setting a value needs the action the generated table gives it for that as well, on the
+        // resources the operation is checked on and with its keys: an AssumeRole passing a SourceIdentity, or made
+        // by a session carrying one, needs sts:SetSourceIdentity, since "to specify a source identity, principals
+        // (IAM users and roles) must have permissions to sts:SetSourceIdentity", and when chaining it is "required in
+        // both the permissions policy of the principal who is assuming the role and in the role trust policy".
+        // A caller that is itself a role session needs it of its own permissions as well, a trust policy naming its
+        // role not standing in for them, when the table says so (Companion#callerPolicyWhenChained).
+        boolean roleSession = callerArns.map(arns -> CallerArns.TYPE_ASSUMED_ROLE.equals(arns.principalType()))
+                .orElse(false);
+        for (Companion companion : companions) {
+            boolean sets = IamConditionContextResolver.namesMember(ctx, companion.member())
+                    || (conditionContext != null && conditionContext.containsKey(companion.carried()));
+            if (sets && roleSession && companion.callerPolicyWhenChained()
+                    && abortIfOwnPolicyDenies(ctx, caller, companion.action(), credentialScope, resources,
+                    targetContexts, akid)) {
+                return;
+            }
+            if (sets && abortIfDenied(ctx, caller, principal, companion.action(), action, credentialScope, resources,
+                    targetContexts, region, accountId, akid)) {
+                return;
+            }
         }
 
         // Tagged group creation requires either tagging permission, using the same resolved
@@ -1117,6 +1144,47 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                                   String region, String accountId, String akid) {
         return abortIfDenied(ctx, caller, principal, action, action, credentialScope, resources, targetContexts,
                 region, accountId, akid);
+    }
+
+    /**
+     * Checks {@code action} against the caller's own policies alone, its identity-based policies with its boundary,
+     * session policy and SCPs, no resource's policy granting it, on each resource with each context. Returns true when
+     * the request was aborted.
+     */
+    private boolean abortIfOwnPolicyDenies(ContainerRequestContext ctx, CallerContext caller, String action,
+                                           String credentialScope, List<String> resources,
+                                           List<Map<String, List<String>>> targetContexts, String akid) {
+        for (String resource : resources) {
+            for (Map<String, List<String>> context : targetContexts) {
+                if (evaluator.evaluate(caller, null, action, resource, context) == Decision.DENY) {
+                    LOG.infov("IAM enforcement DENY: akid={0} action={1} resource={2}", akid, action, resource);
+                    ctx.abortWith(accessDeniedForRequest(action, credentialScope, ctx, resource));
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * {@code context} with each value the caller carries that the operation's request would set, where the request
+     * does not set it: a chained AssumeRole's source identity is its {@code sts:SourceIdentity} as well as the
+     * caller's {@code aws:SourceIdentity}, "both the aws:SourceIdentity and sts:SourceIdentity keys are present in
+     * the request context".
+     */
+    private static Map<String, List<String>> withCarriedValues(List<Companion> companions, String action,
+                                                               ContainerRequestContext ctx,
+                                                               Map<String, List<String>> context) {
+        Map<String, List<String>> carried = context;
+        for (Companion companion : companions) {
+            List<String> value = carried == null ? null : carried.get(companion.carried());
+            if (value != null && !value.isEmpty()
+                    && !IamConditionContextResolver.namesMember(ctx, companion.member())) {
+                carried = IamConditionContextResolver.withCarriedMember(carried, action, companion.member(),
+                        value.getFirst());
+            }
+        }
+        return carried;
     }
 
     /**

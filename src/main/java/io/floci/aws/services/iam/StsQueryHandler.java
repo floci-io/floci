@@ -45,8 +45,10 @@ import java.time.Instant;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -187,6 +189,10 @@ public class StsQueryHandler {
         if (validation != null) {
             return validation;
         }
+        Response duplicateTags = refuseDuplicateTagKeys(params);
+        if (duplicateTags != null) {
+            return duplicateTags;
+        }
         MfaOutcome mfa = authenticateMfa(params);
         if (mfa.denial() != null) {
             return mfa.denial();
@@ -211,8 +217,24 @@ public class StsQueryHandler {
         // tagging the session for these as well as for the tags the request passes.
         Map<String, String> inheritedTags = inheritedTransitiveTags("AssumeRole");
 
+        // The source identity the session is minted with: the one the request passes, or the one the calling session
+        // carries, which "persists when a role is used to assume another role" and "cannot be changed during the role
+        // session". A chained request passing another is refused before the trust policy is read, as AWS refuses it
+        // even where the target's trust would not allow the value.
+        Optional<IamAuthorizedActions.Companion> sourceIdentityKey = sourceIdentityCompanion();
+        String carriedIdentity = sourceIdentityKey
+                .map(key -> iamService.callerCarriedKeys(callerAccessKeyId()).get(key.carried()))
+                .orElse(null);
+        String passedIdentity = getParam(params, SOURCE_IDENTITY);
+        if (passedIdentity != null && carriedIdentity != null && !passedIdentity.equals(carriedIdentity)) {
+            return AwsQueryResponse.error("ValidationError",
+                    "The source identity is already set for this assume role session", AwsNamespaces.STS, 400);
+        }
+        String sourceIdentity = passedIdentity != null ? passedIdentity : carriedIdentity;
+
         IamRole role = iamService.findRole(accountId, roleName).orElse(null);
-        Response trustDenied = enforceTrustPolicy(roleArn, role, accountId, params, mfa, inheritedTags);
+        Response trustDenied = enforceTrustPolicy(roleArn, role, accountId, params, mfa, inheritedTags,
+                sourceIdentity);
         if (trustDenied != null) {
             return trustDenied;
         }
@@ -258,6 +280,12 @@ public class StsQueryHandler {
         List<String> transitiveKeys = new ArrayList<>(inheritedTags.keySet());
         transitiveKeys.addAll(transitiveTagKeys(params));
         iamService.recordSessionTags(accessKeyId, sessionTags, transitiveKeys);
+        // Its requests carry the source identity as the key the generated table gives it, which a session assumed
+        // from this one carries on.
+        if (sourceIdentity != null) {
+            sourceIdentityKey.ifPresent(key -> iamService.recordCarriedKeys(accessKeyId,
+                    Map.of(key.carried(), sourceIdentity)));
+        }
 
         String result = new XmlBuilder()
                 .raw(credentialsXml(accessKeyId, secretKey, sessionToken, expiration))
@@ -266,8 +294,47 @@ public class StsQueryHandler {
                   .elem("AssumedRoleId", assumedRoleId)
                 .end("AssumedRoleUser")
                 .raw(sessionSizeXml("AssumeRole", assembledSession("AssumeRole", params, inheritedTags)))
+                .elem(SOURCE_IDENTITY, sourceIdentity)
                 .build();
         return Response.ok(AwsQueryResponse.envelope("AssumeRole", AwsNamespaces.STS, result)).build();
+    }
+
+    /**
+     * The AssumeRole request member and response member botocore gives a session's source identity, "the source
+     * identity specified by the principal that is calling the AssumeRole operation".
+     */
+    private static final String SOURCE_IDENTITY = "SourceIdentity";
+
+    /**
+     * What the generated {@code iam-authorized-actions.json} gives an AssumeRole setting a source identity: the action
+     * it needs beside the assume, {@code sts:SetSourceIdentity}, and the key the session's requests then carry the
+     * value as, {@code aws:SourceIdentity}. Empty were the file to give none, which leaves the value echoed and
+     * carried by no key.
+     */
+    private static Optional<IamAuthorizedActions.Companion> sourceIdentityCompanion() {
+        return IamAuthorizedActions.companions("sts:AssumeRole").stream()
+                .filter(companion -> SOURCE_IDENTITY.equals(companion.member()))
+                .findFirst();
+    }
+
+    /**
+     * An AssumeRole naming a session tag key twice, in any case, is refused as AWS refuses it, with
+     * {@code InvalidParameterValue} and "Duplicate tag keys found. Please note that Tag keys are case insensitive.",
+     * which AWS's own evaluation suite records (behavioral/sts/check_assume_role_duplicate_tag_keys_rejected.py in
+     * aws/aws-emulator-evaluation-suite, verified against sandboxed AWS accounts). The keys are read as
+     * {@link #requestTags} reads them.
+     */
+    private static Response refuseDuplicateTagKeys(MultivaluedMap<String, String> params) {
+        Set<String> keys = new HashSet<>();
+        for (AwsQueryLists.IndexedMember tag : AwsQueryLists.members(params, "Tags", null)) {
+            String key = params.getFirst(tag.prefix() + ".Key");
+            if (key != null && !keys.add(key.toLowerCase(Locale.ROOT))) {
+                return AwsQueryResponse.error("InvalidParameterValue",
+                        "Duplicate tag keys found. Please note that Tag keys are case insensitive.",
+                        AwsNamespaces.STS, 400);
+            }
+        }
+        return null;
     }
 
     /**
@@ -516,7 +583,7 @@ public class StsQueryHandler {
      */
     private Response enforceTrustPolicy(String roleArn, IamRole role, String roleAccountId,
                                         MultivaluedMap<String, String> params, MfaOutcome mfa,
-                                        Map<String, String> inheritedTags) {
+                                        Map<String, String> inheritedTags, String sourceIdentity) {
         String callerAccount = regionResolver.getAccountId();
         IamService.CallerArns caller = iamService.resolveCallerArns(callerAccessKeyId())
                 .orElseGet(() -> IamService.CallerArns.accountRoot(
@@ -564,8 +631,31 @@ public class StsQueryHandler {
         // tags page has a trust policy reading them: with aws:RequestTag "you can allow the principal to pass the
         // specified session tags, but only with the specified values", and with aws:TagKeys "pass only session tags
         // with the specified tag keys".
+        // A source identity the calling session carries on is the request's sts:SourceIdentity as well, "both the
+        // aws:SourceIdentity and sts:SourceIdentity keys are present in the request context", the first from the
+        // caller's own keys.
+        Optional<IamAuthorizedActions.Companion> sourceIdentityKey = sourceIdentityCompanion();
+        if (sourceIdentity != null) {
+            trustContext = IamConditionContextResolver.withCarriedMember(trustContext, "sts:AssumeRole",
+                    SOURCE_IDENTITY, sourceIdentity);
+        }
         List<Map<String, List<String>>> trustContexts = IamConditionContextResolver.requestContextsOfForm(
                 "sts:AssumeRole", params, trustContext);
+        // Setting the source identity needs the trust policy's permission too: "permissions for sts:SetSourceIdentity
+        // are required in both the permissions policy of the principal who is assuming the role and in the role trust
+        // policy of the target role". It is read before the assume: AWS names sts:SetSourceIdentity when a trust
+        // statement allowing both is conditioned on another sts:SourceIdentity, where the assume is not allowed either.
+        if (sourceIdentity != null && sourceIdentityKey.isPresent()) {
+            String action = sourceIdentityKey.get().action();
+            for (Map<String, List<String>> context : trustContexts) {
+                if (!trustPolicyEvaluator.allowsCompanion(action, role.getAssumeRolePolicyDocument(), caller,
+                        callerAccount, context)) {
+                    return AwsQueryResponse.error("AccessDenied", "User: " + callerArn
+                            + " is not authorized to perform: " + action + " on resource: " + roleArn,
+                            AwsNamespaces.STS, 403);
+                }
+            }
+        }
         for (Map<String, List<String>> context : trustContexts) {
             if (!trustPolicyEvaluator.allows(role.getAssumeRolePolicyDocument(), caller, callerAccount, context)) {
                 return AwsQueryResponse.error("AccessDenied", "User: " + callerArn

@@ -620,7 +620,9 @@ IAM_ACTION_RESOURCES_PATHS := src/main/resources/aws/iam-action-resources.json \
 IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.json \
 	tools/aws/regen_iam_authorized_actions.py tools/aws/test_regen_iam_authorized_actions.py \
 	src/main/resources/aws/rest-routes.json tools/aws/sources/s3-required-actions.json \
-	tools/aws/fetch_s3_required_actions.py tools/aws/test_fetch_s3_required_actions.py
+	tools/aws/fetch_s3_required_actions.py tools/aws/test_fetch_s3_required_actions.py \
+	tools/aws/sources/sts-source-identity.json tools/aws/fetch_sts_source_identity.py \
+	tools/aws/test_fetch_sts_source_identity.py
 IAM_PASSED_ROLES_PATHS := src/main/resources/aws/iam-passed-roles.json $(IAM_PASSED_ROLES_GENERATOR) \
 	tools/aws/test_regen_iam_passed_roles.py tools/aws/sources/eks-roles.json tools/aws/fetch_eks_roles.py \
 	tools/aws/test_fetch_eks_roles.py tools/aws/sources/emr-roles.json tools/aws/fetch_emr_roles.py \
@@ -649,7 +651,8 @@ REQUEST_CONDITION_KEYS_PATHS := src/main/resources/aws/request-condition-keys.js
 	tools/aws/test_fetch_eventbridge_conditions.py tools/aws/sources/eks-condition-keys.json \
 	tools/aws/fetch_eks_conditions.py tools/aws/test_fetch_eks_conditions.py \
 	tools/aws/sources/route53-condition-keys.json tools/aws/fetch_route53_conditions.py \
-	tools/aws/test_fetch_route53_conditions.py
+	tools/aws/test_fetch_route53_conditions.py tools/aws/sources/sts-source-identity.json \
+	tools/aws/fetch_sts_source_identity.py tools/aws/test_fetch_sts_source_identity.py
 DOCUMENTED_ROUTES_PATHS := src/main/resources/aws/rest-routes.json tools/aws/regen_rest_routes.py \
 	tools/aws/test_regen_rest_routes.py tools/aws/regen_partitions.py tools/aws/regen_query_services.py
 IAM_REQUEST_RESOURCES_PATHS := src/main/resources/aws/iam-request-resources.json \

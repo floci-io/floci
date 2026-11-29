@@ -7,8 +7,10 @@ import jakarta.ws.rs.core.MultivaluedMap;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -43,6 +45,9 @@ import java.util.Set;
  * the operations of those scopes a request on whose route is checked as the action its HTTP method names
  * ({@link #actionFor(String, String, String)}): API Gateway's management API is authorized as
  * {@code apigateway:GET}, {@code apigateway:POST} and so on, and {@code TagResource} is a PUT in v1 and a POST in v2.
+ * And it lists the actions an operation needs beside its own only when it sets a value ({@link #companions}): an
+ * AssumeRole passing a {@code SourceIdentity}, or made by a session carrying one, needs {@code sts:SetSourceIdentity},
+ * as the IAM user guide's page on source identity says.
  *
  * <p>A missing or malformed resource is a build defect, not a runtime condition, so loading fails
  * with {@link IllegalStateException} rather than degrading to an empty map, which would silently put
@@ -71,10 +76,24 @@ public final class IamAuthorizedActions {
      * no resource type, as {@code <namespace>:<Action>} in lower case, the operations authorized by method, as
      * {@code <namespace>:<Operation>}, the action of an operation for a request of one model's route, keyed by
      * {@code <namespace>:<Operation>@<model>}, the operations whose action a request parameter chooses, and the
-     * reference's spelling of an action named as its operation in another case.
+     * reference's spelling of an action named as its operation in another case, and the actions each operation needs
+     * beside its own when it sets a value, keyed by {@code <namespace>:<Operation>}.
      */
     record Table(Map<String, String> actions, Set<String> withoutResourceTypes, Set<String> byMethod,
-                 Map<String, String> byModel, Map<String, Versioned> versioned, Map<String, String> spellings) {
+                 Map<String, String> byModel, Map<String, Versioned> versioned, Map<String, String> spellings,
+                 Map<String, List<Companion>> companions) {
+    }
+
+    /**
+     * An action an operation needs beside its own when its request names {@code member}, or its caller carries the
+     * value that member sets as the global key {@code carried}: an AssumeRole passing a {@code SourceIdentity}, or
+     * made by a session whose requests carry {@code aws:SourceIdentity}, needs {@code sts:SetSourceIdentity}. With
+     * {@code callerPolicyWhenChained}, a caller that is itself a role session needs it of its own permissions,
+     * whatever the resource's policy grants: "when you assume a role with another role, called role chaining,
+     * permissions for sts:SetSourceIdentity are required in both the permissions policy of the principal who is
+     * assuming the role and in the role trust policy of the target role".
+     */
+    public record Companion(String action, String member, String carried, boolean callerPolicyWhenChained) {
     }
 
     /**
@@ -145,6 +164,14 @@ public final class IamAuthorizedActions {
         return action != null && Holder.TABLE.withoutResourceTypes().contains(action.toLowerCase(Locale.ROOT));
     }
 
+    /**
+     * The actions {@code operation}, as {@code <namespace>:<Operation>}, needs beside its own when it sets a value;
+     * none for an operation the file gives none.
+     */
+    public static List<Companion> companions(String operation) {
+        return Holder.TABLE.companions().getOrDefault(operation, List.of());
+    }
+
     /** The file's entries. */
     static Table parse(InputStream in) throws IOException {
         JsonNode document = MAPPER.readTree(in);
@@ -171,7 +198,28 @@ public final class IamAuthorizedActions {
         });
         return new Table(Map.copyOf(actions), withoutResourceTypes(document.path("actionsWithoutResourceTypes")),
                 byMethod(document.path("authorizedByMethod")), byModel(document.path("authorizedByModel")),
-                versioned(document.path("versioned")), spellings(document.path("spellings")));
+                versioned(document.path("versioned")), spellings(document.path("spellings")),
+                companions(document.path("companions")));
+    }
+
+    /** Each namespace's operations' companion actions, keyed {@code <namespace>:<Operation>}. */
+    private static Map<String, List<Companion>> companions(JsonNode namespaces) {
+        Map<String, List<Companion>> found = new LinkedHashMap<>();
+        namespaces.properties().forEach(namespace -> namespace.getValue().properties().forEach(operation -> {
+            List<Companion> needed = new ArrayList<>();
+            for (JsonNode companion : operation.getValue()) {
+                String member = companion.path("member").asText("");
+                String carried = companion.path("carried").asText("");
+                if (member.isEmpty() || !carried.startsWith("aws:")) {
+                    throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
+                            + operation.getKey() + " a companion naming no member or no global key");
+                }
+                needed.add(new Companion(actionOf(namespace.getKey(), operation.getKey(), companion.path("action")),
+                        member, carried, companion.path("callerPolicyWhenChained").asBoolean(false)));
+            }
+            found.put(namespace.getKey() + ":" + operation.getKey(), List.copyOf(needed));
+        }));
+        return Map.copyOf(found);
     }
 
     /** Each namespace's operations' actions for one model's requests, keyed {@code <namespace>:<Operation>@<model>}. */

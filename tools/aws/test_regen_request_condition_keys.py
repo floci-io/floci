@@ -151,6 +151,9 @@ def test_the_vendored_table_covers_its_namespaces():
     "tools/aws/sources/route53-condition-keys.json",
     "tools/aws/fetch_route53_conditions.py",
     "tools/aws/test_fetch_route53_conditions.py",
+    "tools/aws/sources/sts-source-identity.json",
+    "tools/aws/fetch_sts_source_identity.py",
+    "tools/aws/test_fetch_sts_source_identity.py",
     "tools/aws/regen_iam_passed_roles.py",
     "tools/aws/regen_partitions.py",
     "tools/aws/regen_query_services.py",
@@ -208,12 +211,15 @@ def test_eks_cluster_request_members_and_create_only_bootstrap_key():
     assert "eks:DescribeCluster" not in document["actions"]
 
 
-def test_assume_role_reads_its_session_name_and_external_id():
+def test_assume_role_reads_its_session_name_external_id_and_source_identity():
     document = json.loads(OUTPUT.read_text())
     assert document["members"]["sts:AssumeRole"] == {
-        "sts:ExternalId": ["ExternalId"], "sts:RoleSessionName": ["RoleSessionName"]}
+        "sts:ExternalId": ["ExternalId"], "sts:RoleSessionName": ["RoleSessionName"],
+        "sts:SourceIdentity": ["SourceIdentity"]}
+    # The IAM user guide names the member a source identity is passed in for AssumeRole alone: the federated
+    # operations take it from the assertion or the token.
     assert document["members"]["sts:AssumeRoleWithWebIdentity"] == {"sts:RoleSessionName": ["RoleSessionName"]}
-    assert document["actions"]["sts:AssumeRoleWithSAML"] == ["sts:RoleSessionName"]
+    assert document["actions"]["sts:AssumeRoleWithSAML"] == ["sts:RoleSessionName", "sts:SourceIdentity"]
     assert "sts:AssumeRoleWithSAML" not in document["members"]
     assert "sts:GetCallerIdentity" not in document["actions"]
 
