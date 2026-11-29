@@ -8,6 +8,7 @@ import io.floci.aws.services.acm.AcmService;
 import io.floci.aws.services.cognito.model.UserPoolDomain;
 import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -29,7 +30,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
  * Cloud or the China Regions, so one cannot be created or configured there, while a prefix domain
  * works in every partition.
  */
-@ResourceLock(ParallelLocks.PORTS)
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class CognitoCustomDomainPartitionTest {
 
     private static final String ACCOUNT = "000000000000";
