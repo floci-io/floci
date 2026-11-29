@@ -81,8 +81,9 @@ public class SchedulerScheduleCfnProvisioner implements CfnResourceProvisioner {
         if (explicitName != null && explicitName.isBlank()) {
             throw validation("Name must not be blank");
         }
+        boolean priorIsStub = CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), attributesBefore);
         NamedChange change = ctx.changes(TYPE, props, explicitName, resource.getLogicalId(),
-                64, false, UnaryOperator.identity());
+                64, false, UnaryOperator.identity(), priorIsStub);
         String name = change.name();
         String explicitGroup = optional(props, "GroupName", ctx);
         if (explicitGroup != null && explicitGroup.isBlank()) {
@@ -91,7 +92,6 @@ public class SchedulerScheduleCfnProvisioner implements CfnResourceProvisioner {
         String group = explicitGroup == null ? "default" : explicitGroup;
         ScheduleRequest request = request(props, name, group, ctx);
         String priorGroup = attributesBefore.getOrDefault(GROUP_ATTR, "default");
-        boolean priorIsStub = CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), attributesBefore);
         boolean inPlace = ctx.isUpdate() && !change.replaces() && !priorIsStub;
         boolean sameAddress = inPlace && priorGroup.equals(group);
         boolean groupMove = inPlace && !sameAddress;

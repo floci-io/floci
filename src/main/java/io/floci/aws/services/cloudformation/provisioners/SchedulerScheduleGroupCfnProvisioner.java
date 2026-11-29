@@ -45,8 +45,9 @@ public class SchedulerScheduleGroupCfnProvisioner implements CfnResourceProvisio
             ReplacementCleanup.endRollbackRetry(r);
         }
         Map<String, String> attributesBefore = Map.copyOf(r.getAttributes());
+        boolean priorIsStub = CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), attributesBefore);
         NamedChange change = ctx.changes(TYPE, props, ctx.resolveOptional(props, "Name"),
-                r.getLogicalId(), 64, false, UnaryOperator.identity());
+                r.getLogicalId(), 64, false, UnaryOperator.identity(), priorIsStub);
         String name = change.name();
         // Preserve live tags when a present property still cannot resolve to a tag list.
         boolean hasTagsProperty = props != null && props.has("Tags");
@@ -63,7 +64,7 @@ public class SchedulerScheduleGroupCfnProvisioner implements CfnResourceProvisio
         }
 
         ScheduleGroup group;
-        if (ctx.isUpdate() && !change.replaces() && !CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), attributesBefore)) {
+        if (ctx.isUpdate() && !change.replaces() && !priorIsStub) {
             group = schedulerService.getScheduleGroup(name, ctx.region());
             if (tagsAreResolvable) {
                 List<String> staleKeys = ProvisionContext.staleTagKeys(group.getTags(), tags);
