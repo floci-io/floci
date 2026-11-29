@@ -56,7 +56,7 @@ final class EksAutoModeNodeClaims {
 
     /**
      * As above; {@code attempt} past 0 derives another name, for when the first is another instance's already. The
-     * name chosen is kept in the instance's {@code karpenter.sh/nodeclaim} tag.
+     * claim is found again by its provider ID.
      */
     static String name(String pool, String instanceId, int attempt) {
         String seed = attempt == 0 ? instanceId : instanceId + "#" + attempt;
