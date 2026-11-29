@@ -6,15 +6,19 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
+import io.floci.aws.services.eventbridge.model.ApiDestination;
 import io.floci.aws.services.eventbridge.model.Archive;
+import io.floci.aws.services.eventbridge.model.ArchivedEvent;
 import io.floci.aws.services.eventbridge.model.Connection;
 import io.floci.aws.services.eventbridge.model.EventBus;
 import io.floci.aws.services.eventbridge.model.Replay;
 import io.floci.aws.services.eventbridge.model.Rule;
+import io.floci.aws.services.eventbridge.model.Target;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -36,13 +40,20 @@ class EventBridgeLegacyKeysAtLoadTest {
     private static final String ARCHIVE_KEY = "archive:" + REGION + ":billing";
     private static final String REPLAY_KEY = "replay:" + REGION + ":rerun";
     private static final String CONNECTION_KEY = "connection:" + REGION + ":saved";
+    private static final String TARGET_KEY = "target:" + REGION + ":default/nightly";
+    private static final String ARCHIVED_EVENTS_KEY = "archived:" + REGION + ":billing";
+    private static final String DESTINATION_KEY = "api-destination:" + REGION + ":hook";
 
     private final InMemoryStorage<String, EventBus> buses = new InMemoryStorage<>();
     private final InMemoryStorage<String, Rule> rules = new InMemoryStorage<>();
     private final InMemoryStorage<String, Archive> archives = new InMemoryStorage<>();
     private final InMemoryStorage<String, Replay> replays = new InMemoryStorage<>();
     private final InMemoryStorage<String, Connection> connections = new InMemoryStorage<>();
+    private final InMemoryStorage<String, List<Target>> targets = new InMemoryStorage<>();
+    private final InMemoryStorage<String, List<ArchivedEvent>> archivedEvents = new InMemoryStorage<>();
+    private final InMemoryStorage<String, ApiDestination> destinations = new InMemoryStorage<>();
 
+    /** The move runs from the service's start-up hook, over every one of its eight stores. */
     @Test
     void legacyResourcesMoveIntoTheDefaultAccountAtLoad() {
         saveLegacyResources();
@@ -50,19 +61,22 @@ class EventBridgeLegacyKeysAtLoadTest {
                 "arn:aws:events:" + REGION + ":" + OTHER + ":event-bus/orders", null, Instant.now());
         buses.put(OTHER + "/" + BUS_KEY, othersBus);
 
-        service(ACCOUNT).moveLegacyKeysToTheDefaultAccount();
+        service(ACCOUNT).init();
 
         assertEquals(Set.of(ACCOUNT + "/" + BUS_KEY, OTHER + "/" + BUS_KEY), buses.keys());
         assertEquals(Set.of(ACCOUNT + "/" + RULE_KEY), rules.keys());
         assertEquals(Set.of(ACCOUNT + "/" + ARCHIVE_KEY), archives.keys());
         assertEquals(Set.of(ACCOUNT + "/" + REPLAY_KEY), replays.keys());
         assertEquals(Set.of(ACCOUNT + "/" + CONNECTION_KEY), connections.keys());
+        assertEquals(Set.of(ACCOUNT + "/" + TARGET_KEY), targets.keys());
+        assertEquals(Set.of(ACCOUNT + "/" + ARCHIVED_EVENTS_KEY), archivedEvents.keys());
+        assertEquals(Set.of(ACCOUNT + "/" + DESTINATION_KEY), destinations.keys());
     }
 
     @Test
     void anotherAccountFindsNoLegacyResourceByNameOnceLoaded() {
         saveLegacyResources();
-        service(ACCOUNT).moveLegacyKeysToTheDefaultAccount();
+        service(ACCOUNT).init();
         EventBridgeService other = service(OTHER);
 
         assertNotFound(() -> other.describeArchive("billing", REGION));
@@ -95,6 +109,13 @@ class EventBridgeLegacyKeysAtLoadTest {
         connection.setName("saved");
         connection.setConnectionArn("arn:aws:events:" + REGION + ":" + ACCOUNT + ":connection/saved/abc");
         connections.put(CONNECTION_KEY, connection);
+        targets.put(TARGET_KEY,
+                List.of(new Target("t1", "arn:aws:sqs:" + REGION + ":" + ACCOUNT + ":queue", null, null)));
+        archivedEvents.put(ARCHIVED_EVENTS_KEY, List.of(new ArchivedEvent()));
+        ApiDestination destination = new ApiDestination();
+        destination.setName("hook");
+        destination.setArn("arn:aws:events:" + REGION + ":" + ACCOUNT + ":api-destination/hook/def");
+        destinations.put(DESTINATION_KEY, destination);
     }
 
     private static void assertNotFound(Runnable call) {
@@ -111,10 +132,13 @@ class EventBridgeLegacyKeysAtLoadTest {
         RegionResolver regions = spy(new RegionResolver(REGION, ACCOUNT));
         when(regions.getAccountId()).thenReturn(account);
         return new EventBridgeService(new AccountAwareStorageBackend<>(buses, context, ACCOUNT),
-                new AccountAwareStorageBackend<>(rules, context, ACCOUNT), new InMemoryStorage<>(),
-                new AccountAwareStorageBackend<>(archives, context, ACCOUNT), new InMemoryStorage<>(),
+                new AccountAwareStorageBackend<>(rules, context, ACCOUNT),
+                new AccountAwareStorageBackend<>(targets, context, ACCOUNT),
+                new AccountAwareStorageBackend<>(archives, context, ACCOUNT),
+                new AccountAwareStorageBackend<>(archivedEvents, context, ACCOUNT),
                 new AccountAwareStorageBackend<>(replays, context, ACCOUNT),
-                new AccountAwareStorageBackend<>(connections, context, ACCOUNT), new InMemoryStorage<>(),
+                new AccountAwareStorageBackend<>(connections, context, ACCOUNT),
+                new AccountAwareStorageBackend<>(destinations, context, ACCOUNT),
                 regions, new ObjectMapper(), null, null, null, null, null, null);
     }
 }
