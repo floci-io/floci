@@ -119,6 +119,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiFunction;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
@@ -266,10 +267,17 @@ public class EksClusterManager
     /** When each cluster's node was last started again after it exited, for {@link #MAX_NODE_RESTARTS}. */
     private final Map<String, Deque<Instant>> nodeRestarts = new ConcurrentHashMap<>();
     /**
-     * Clusters whose node was started again after it exited by itself, which the readiness poller sets up and
-     * finalizes as it does a replaced node: a started container has lost the setup executed in it.
+     * Clusters whose node was started again after it exited by itself, each with its restart's number, which the
+     * readiness poller sets up and finalizes as it does a replaced node: a started container has lost the setup
+     * executed in it. A restart during the poller's finalize has a new number, so finalizing the earlier one keeps it.
      */
-    private final Set<String> restartedNodes = ConcurrentHashMap.newKeySet();
+    private final Map<String, Long> restartedNodes = new ConcurrentHashMap<>();
+    private final AtomicLong nodeRestartNumbers = new AtomicLong();
+    /**
+     * Held while a cluster's node is started again, stopped, replaced or let go of, so an exit handled while the
+     * cluster is deleted can't bring back the node the delete removes.
+     */
+    private final StripedLocks nodeLifecycleLocks = new StripedLocks(256);
     private final Map<String, Map<String, Instance>> joinedClusterInstances = new ConcurrentHashMap<>();
     private final Map<String, Closeable> clusterLogHandles = new ConcurrentHashMap<>();
     private final List<Consumer<Instance>> nodeRegistrationListeners = new CopyOnWriteArrayList<>();
@@ -1249,6 +1257,12 @@ public class EksClusterManager
 
     /** Keep the old container stopped but recoverable until its replacement has started. */
     private boolean replaceClusterContainer(Cluster cluster, String previousType) {
+        synchronized (nodeLifecycleLocks.lockFor(clusterResourceName(cluster))) {
+            return replaceClusterContainerHoldingLock(cluster, previousType);
+        }
+    }
+
+    private boolean replaceClusterContainerHoldingLock(Cluster cluster, String previousType) {
         String oldId = cluster.getContainerId();
         int oldPort = cluster.getHostPort();
         String containerName = cluster.getDockerName();
@@ -1567,9 +1581,17 @@ public class EksClusterManager
      * cluster's workloads survive a Floci restart and are re-latched by {@link #restoreCluster}.
      */
     public void stopCluster(Cluster cluster) {
+        synchronized (nodeLifecycleLocks.lockFor(clusterResourceName(cluster))) {
+            stopClusterHoldingLock(cluster);
+        }
+    }
+
+    private void stopClusterHoldingLock(Cluster cluster) {
         String resourceName = clusterResourceName(cluster);
         abandonGuestSetup(cluster.getContainerId(), "its cluster was deleted");
+        // A cluster made again under the name starts with no restarts of its own.
         restartedNodes.remove(resourceName);
+        nodeRestarts.remove(resourceName);
         if (cluster.getContainerId() == null) {
             releaseClusterVpcLease(cluster, resourceName);
             unregisterMetadataEndpoint(cluster);
@@ -1748,13 +1770,15 @@ public class EksClusterManager
      * watched: an exit after this is no longer Floci's to bring back, and the next start adopts it.
      */
     public void detachCluster(Cluster cluster) {
-        if (cluster.getContainerId() != null) {
-            flociStoppedNodeContainers.add(cluster.getContainerId());
-        }
-        unregisterMetadataEndpoint(cluster);
-        closeQuietly(clusterLogHandles.remove(clusterResourceName(cluster)));
-        if (cluster.getContainerId() != null) {
-            LOG.infov("Leaving k3s container for cluster {0} running", cluster.getName());
+        synchronized (nodeLifecycleLocks.lockFor(clusterResourceName(cluster))) {
+            if (cluster.getContainerId() != null) {
+                flociStoppedNodeContainers.add(cluster.getContainerId());
+            }
+            unregisterMetadataEndpoint(cluster);
+            closeQuietly(clusterLogHandles.remove(clusterResourceName(cluster)));
+            if (cluster.getContainerId() != null) {
+                LOG.infov("Leaving k3s container for cluster {0} running", cluster.getName());
+            }
         }
     }
 
@@ -3551,19 +3575,26 @@ public class EksClusterManager
      * Brings back a cluster's node whose container exited without Floci stopping it: adopted again as a
      * restart adopts it, with its attached EBS volumes' devices made again, which a stopped container loses. A
      * container started again meanwhile outside Floci only gets its volumes' devices. A node that keeps exiting is
-     * left stopped after {@link #MAX_NODE_RESTARTS} in {@link #NODE_RESTART_WINDOW}.
+     * left stopped after {@link #MAX_NODE_RESTARTS} in {@link #NODE_RESTART_WINDOW}. It holds the cluster's node
+     * lifecycle lock, as stopping, replacing and letting go of the node do, so a delete waits for it or it finds the
+     * cluster deleted.
      */
     void onNodeContainerExit(Cluster cluster, String containerId, int exitCode) {
+        String resourceName = clusterResourceName(cluster);
+        synchronized (nodeLifecycleLocks.lockFor(resourceName)) {
+            onNodeContainerExitHoldingLock(cluster, resourceName, containerId, exitCode);
+        }
+    }
+
+    private void onNodeContainerExitHoldingLock(Cluster cluster, String resourceName, String containerId,
+                                                int exitCode) {
         watchedNodeContainers.remove(containerId);
         if (flociStoppedNodeContainers.remove(containerId)) {
             return;
         }
-        String resourceName = clusterResourceName(cluster);
-        synchronized (cluster) {
-            // A cluster deleted or replaced meanwhile isn't this node's any more: Floci stopped it.
-            if (!containerId.equals(cluster.getContainerId()) || activeClusters.get(resourceName) != cluster) {
-                return;
-            }
+        // A cluster deleted or replaced meanwhile isn't this node's any more: Floci stopped it.
+        if (!containerId.equals(cluster.getContainerId()) || activeClusters.get(resourceName) != cluster) {
+            return;
         }
         ContainerLiveness liveness = lifecycleManager.probeContainer(containerId);
         if (liveness == ContainerLiveness.UNKNOWN) {
@@ -3576,7 +3607,7 @@ public class EksClusterManager
                     + "devices and its setup are made again", containerId, cluster.getName());
             // Started again, it lost the NAT rules, routes and log follower set up in it, as well as the devices.
             deferGuestSetup(containerId, true);
-            restartedNodes.add(resourceName);
+            restartedNodes.put(resourceName, nodeRestartNumbers.incrementAndGet());
             restoreNodeVolumeDevices(cluster);
             watchNodeContainer(cluster, containerId);
             return;
@@ -3591,7 +3622,7 @@ public class EksClusterManager
                 containerId, cluster.getName(), String.valueOf(exitCode));
         try {
             restoreCluster(cluster);
-            restartedNodes.add(resourceName);
+            restartedNodes.put(resourceName, nodeRestartNumbers.incrementAndGet());
             restoreNodeVolumeDevices(cluster);
         } catch (RuntimeException e) {
             LOG.errorv("Could not start the k3s node of EKS cluster {0} again: {1}", cluster.getName(),
@@ -3604,12 +3635,17 @@ public class EksClusterManager
      * finalized, once its API server answers, as the readiness poller does a replaced node.
      */
     public boolean nodeRestarted(Cluster cluster) {
-        return restartedNodes.contains(clusterResourceName(cluster));
+        return nodeRestart(cluster) != 0;
     }
 
-    /** The readiness poller set up and finalized the cluster's restarted node. */
-    public void restartedNodeFinalized(Cluster cluster) {
-        restartedNodes.remove(clusterResourceName(cluster));
+    /** The number of the cluster's restart still to be set up and finalized, or 0 when there is none. */
+    public long nodeRestart(Cluster cluster) {
+        return restartedNodes.getOrDefault(clusterResourceName(cluster), 0L);
+    }
+
+    /** The readiness poller set up and finalized the cluster's restart {@code restart}; a later one stays. */
+    public void restartedNodeFinalized(Cluster cluster, long restart) {
+        restartedNodes.remove(clusterResourceName(cluster), restart);
     }
 
     private boolean nodeRestartAllowed(String resourceName) {

@@ -71,6 +71,11 @@ if starts Ec2GuestShutdownDockerNightlyIntegrationTest; then
     ecr public.ecr.aws/docker/library/alpine:latest
     pull alpine:3.21
 fi
+# EksNodeRestartDockerNightlyIntegrationTest attaches a volume to a k3s node through the same volume helper; the k3s
+# image is pulled for the /eks/ package below.
+if starts EksNodeRestartDockerNightlyIntegrationTest; then
+    pull alpine:3.21
+fi
 test_image() {
     image="$(grep -oE "$1 *= *\"[^\"]+\"" "${TEST_IMAGES:-/dev/null}" | grep -oE '"[^"]+"' | tr -d '"')"
     [ -n "$image" ] || echo "$(date -u +%H:%M:%S) prefetch skipped: TestImages.$1 not readable" >> "$PREFETCH_LOG"

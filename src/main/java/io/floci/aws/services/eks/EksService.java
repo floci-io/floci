@@ -3007,9 +3007,11 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         try {
             for (AccountAwareStorageBackend.AccountEntry<Cluster> entry : allClusterEntries()) {
                 Cluster cluster = entry.value();
-                // A node replaced, or started again after it exited by itself, is set up and finalized again.
+                // A node replaced, or started again after it exited by itself, is set up and finalized again. Only
+                // the restart read here is marked done: one during the finalize is verified by the next poll.
+                long restart = clusterManager.nodeRestart(cluster);
                 boolean replacedNode = cluster.getStatus() == ClusterStatus.ACTIVE
-                        && (cluster.isFinalizePending() || clusterManager.nodeRestarted(cluster));
+                        && (cluster.isFinalizePending() || restart != 0);
                 if (cluster.getStatus() == ClusterStatus.CREATING || replacedNode) {
                     if (clusterManager.isReady(cluster)) {
                         clusterManager.finalizeCluster(cluster);
@@ -3023,7 +3025,9 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                             cluster.setStatus(ClusterStatus.ACTIVE);
                             putCluster(cluster);
                         }
-                        clusterManager.restartedNodeFinalized(cluster);
+                        if (restart != 0) {
+                            clusterManager.restartedNodeFinalized(cluster, restart);
+                        }
                         if (replacedNode) {
                             LOG.infov("Replaced k3s node of EKS cluster {0} is ready", cluster.getName());
                         } else {

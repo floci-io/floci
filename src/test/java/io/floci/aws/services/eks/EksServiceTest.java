@@ -1661,7 +1661,7 @@ class EksServiceTest {
         EksClusterManager clusterManager = capacitySwapManager(true);
         EksService service = newService(clusterManager, false);
         Cluster cluster = activeClusterWithRunningNode(service, "restarted-node");
-        when(clusterManager.nodeRestarted(cluster)).thenReturn(true);
+        when(clusterManager.nodeRestart(cluster)).thenReturn(7L);
 
         // Its API server not answering yet, isReady (which starts the node's setup once it does) is asked again.
         service.pollClusterReadiness();
@@ -1671,10 +1671,11 @@ class EksServiceTest {
         when(clusterManager.isReady(cluster)).thenReturn(true);
         service.pollClusterReadiness();
         verify(clusterManager).finalizeCluster(cluster);
-        verify(clusterManager).restartedNodeFinalized(cluster);
+        // Only the restart read before the finalize is marked done.
+        verify(clusterManager).restartedNodeFinalized(cluster, 7L);
         assertEquals(ClusterStatus.ACTIVE, service.describeCluster("restarted-node").getStatus());
 
-        when(clusterManager.nodeRestarted(cluster)).thenReturn(false);
+        when(clusterManager.nodeRestart(cluster)).thenReturn(0L);
         service.pollClusterReadiness();
         verify(clusterManager).finalizeCluster(cluster);
     }
