@@ -136,14 +136,11 @@ class UserDataPipelineDockerIntegrationTest {
                 + "echo started\n"
                 + "exit 0\n";
 
-        long startedAt = System.nanoTime();
         UserDataPipeline.ExecutionResult result = UserDataPipeline.executeUserData(
-                dockerClient, dockerClient, containerId, "background service", script, Duration.ofSeconds(15), null,
+                dockerClient, dockerClient, containerId, "background service", script, Duration.ofSeconds(5), null,
                 null, LOG);
 
         assertTrue(result.isSuccess(), result.getFailureMessage());
-        assertTrue(Duration.ofNanos(System.nanoTime() - startedAt).toSeconds() < 15,
-                "the wrapper must not wait for a background service it started");
         assertTrue(readLog().contains("started\n"));
     }
 
