@@ -111,8 +111,8 @@ class SidecarRepositoryLeaseTest {
             assertTrue(building.await(5, TimeUnit.SECONDS));
 
             lease.beginShutdown();
-            Thread shutdown = Thread.ofVirtual().start(lease::stopManagedContainers);
-            shutdown.join(Duration.ofMillis(500));
+            Thread shutdown = Thread.ofPlatform().daemon().start(lease::stopManagedContainers);
+            awaitBlocked(shutdown);
             built.countDown();
             start.join(Duration.ofSeconds(10));
             shutdown.join(Duration.ofSeconds(10));
@@ -122,6 +122,16 @@ class SidecarRepositoryLeaseTest {
         } finally {
             server.stop(0);
         }
+    }
+
+    /** Waits for {@code thread} to block on a monitor, the key's start lock the in-flight start holds. */
+    private static void awaitBlocked(Thread thread) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (thread.getState() != Thread.State.BLOCKED && thread.isAlive() && System.nanoTime() < deadline) {
+            Thread.sleep(5);
+        }
+        assertEquals(Thread.State.BLOCKED, thread.getState(),
+                "the shutdown stop should wait on the start lock of the start still building its container");
     }
 
     private static void awaitQuietly(CountDownLatch latch) {
