@@ -135,7 +135,8 @@ class EksAutoModeComputeTest {
         // A managed instance, hidden from list and filter calls by default, as Auto Mode's are.
         verify(ec2).setInstanceOperator(eq(REGION), eq("i-1"), argThat(operator -> operator.isManaged()
                 && "eks.amazonaws.com".equals(operator.getPrincipal()) && operator.isHiddenByDefault()));
-        assertEquals(List.of("eks:eks-cluster-name=prod", "eks:kubernetes-node-pool-name=general-purpose",
+        assertEquals(List.of("eks:eks-cluster-name=prod", "aws:eks:cluster-name=prod",
+                        "eks:kubernetes-node-pool-name=general-purpose",
                         "eks:kubernetes-node-class-name=default", "kubernetes.io/cluster/prod=owned",
                         "aws:ec2:managed-launch=eks-auto"),
                 tags.getValue().stream().map(t -> t.getKey() + "=" + t.getValue()).toList());
@@ -160,9 +161,9 @@ class EksAutoModeComputeTest {
         verify(iam).addRoleToInstanceProfile(profileName.getValue(), "auto-node");
         assertEquals("arn:aws:iam::000000000000:instance-profile/eks/us-east-1/prod/" + profileName.getValue(),
                 profile.getValue());
-        // Its NodeClaim, named in the instance's tag, then the claim's launched status.
+        // Its NodeClaim, then the claim's launched status; the instance isn't tagged with it, as on AWS.
         String claim = EksAutoModeNodeClaims.name("general-purpose", "i-1");
-        verifyTaggedWithClaim("i-1", claim);
+        verifyNotTaggedWithClaim();
         verify(clusterManager).execInContainerForResult(eq("k3s-1"), argThat(cmd -> cmd.length == 3
                 && "sh".equals(cmd[0]) && cmd[2].contains("\"kind\":\"NodeClaim\"")
                 && cmd[2].contains("\"name\":\"" + claim + "\"")), anyInt());
@@ -204,23 +205,109 @@ class EksAutoModeComputeTest {
     }
 
     /**
-     * A launched instance whose derived claim name another instance of its pool has already gets another, so two
-     * nodes never share one claim.
+     * A launched instance whose derived claim name another instance's claim (found by its provider ID) has already gets
+     * another, so two nodes never share one claim.
      */
     @Test
     void aLaunchedInstanceWhoseClaimNameIsTakenGetsAnother() {
         Instance other = new Instance();
         other.setInstanceId("i-other");
         String taken = EksAutoModeNodeClaims.name("general-purpose", "i-1");
-        other.setTags(List.of(new Tag(EksAutoModeCompute.POOL_TAG, "general-purpose"),
-                new Tag(EksAutoModeCompute.NODECLAIM_TAG, taken)));
+        other.setTags(List.of(new Tag(EksAutoModeCompute.POOL_TAG, "general-purpose")));
         instancesByState(List.of(), List.of(other), List.of());
+        lists.put("nodeclaims", "{\"items\": [" + claimOf(taken, "i-other") + "]}");
 
         compute.reconcile(cluster("prod"), REGION);
 
         String claim = EksAutoModeNodeClaims.name("general-purpose", "i-1", 1);
-        verifyTaggedWithClaim("i-1", claim);
         verifyClaimMarkedLaunched(claim);
+        verifyNotTaggedWithClaim();
+    }
+
+    /**
+     * A claim whose launched status was never written keeps the name its launch chose, another derivation as a claim
+     * Auto Mode doesn't manage had the first: the next pass finds it by that name, keeps it and makes no other.
+     */
+    @Test
+    void aClaimWhoseStatusWasNeverWrittenKeepsTheNameItsLaunchChose() {
+        joinedNode("i-node", "node-1");
+        aRunningPodOn("node-1", "");
+        aReadyNode("node-1");
+        String unmanaged = EksAutoModeNodeClaims.name("general-purpose", "i-node");
+        String chosen = EksAutoModeNodeClaims.name("general-purpose", "i-node", 1);
+        lists.put("nodeclaims", "{\"items\": [{\"metadata\": {\"name\": \"" + unmanaged + "\"}, \"status\": {}}, "
+                + managedClaim(chosen, "") + "]}");
+
+        compute.reconcile(cluster("prod"), REGION);
+
+        verify(clusterManager, never()).execInContainerForResult(eq("k3s-1"), argThat(cmd -> cmd.length > 3
+                && "nodeclaim".equals(cmd[2]) && chosen.equals(cmd[3]) && ("delete".equals(cmd[1])
+                || "patch".equals(cmd[1]) && !"--subresource=status".equals(cmd[4]))), anyInt());
+        verify(clusterManager, never()).execInContainerForResult(eq("k3s-1"), argThat(cmd -> cmd.length > 2
+                && "sh".equals(cmd[0]) && cmd[2].contains("kubectl apply -f -")), anyInt());
+        verify(clusterManager, never()).execInContainerForResult(eq("k3s-1"), argThat(cmd -> cmd.length > 3
+                && "nodeclaim".equals(cmd[2]) && unmanaged.equals(cmd[3])), anyInt());
+    }
+
+    /** Claims that can't be read leave no name known to be free: the pass launches nothing, and the next one does. */
+    @Test
+    void noNodeIsLaunchedWhileTheClaimsCantBeRead() {
+        lists.put("nodeclaims", "not json");
+
+        compute.reconcile(cluster("prod"), REGION);
+
+        verify(ec2, never()).runInstances(anyString(), anyString(), anyString(), anyInt(), anyInt(), any(), anyList(),
+                anyString(), anyString(), anyList(), anyString(), anyString(), any(), any(), anyInt(), any(), any(),
+                any(), anyString(), anyBoolean(), any(), any(), any(), anyBoolean(), any(), any());
+
+        lists.put("nodeclaims", "{\"items\": []}");
+        compute.reconcile(cluster("prod"), REGION);
+
+        verifyClaimMarkedLaunched(EksAutoModeNodeClaims.name("general-purpose", "i-1"));
+    }
+
+    /**
+     * An instance's claim is the one whose provider ID names it, as Karpenter matches them, whatever its name: it is
+     * kept in step, not deleted, and no other claim is made for the instance.
+     */
+    @Test
+    void anInstancesClaimIsFoundByItsProviderId() {
+        joinedNode("i-node", "node-1");
+        aRunningPodOn("node-1", "");
+        aReadyNode("node-1");
+        lists.put("nodeclaims", "{\"items\": [" + claimOf("general-purpose-xyzzy", "i-node") + "]}");
+
+        compute.reconcile(cluster("prod"), REGION);
+
+        verify(clusterManager).execInContainerForResult(eq("k3s-1"), argThat(cmd -> cmd.length > 4
+                && "patch".equals(cmd[1]) && "general-purpose-xyzzy".equals(cmd[3])
+                && "--subresource=status".equals(cmd[4]) && cmd[cmd.length - 1].contains("\"nodeName\":\"node-1\"")),
+                anyInt());
+        verify(clusterManager, never()).execInContainerForResult("k3s-1", new String[]{"kubectl", "delete",
+                "nodeclaim", "general-purpose-xyzzy", "--ignore-not-found=true", "--wait=false"}, 15);
+        verify(clusterManager, never()).execInContainerForResult(eq("k3s-1"), argThat(cmd -> cmd.length > 2
+                && "sh".equals(cmd[0]) && cmd[2].contains("kubectl apply -f -")), anyInt());
+    }
+
+    /**
+     * An instance launched before Floci found claims by provider ID still has the karpenter.sh/nodeclaim tag, which
+     * still names its claim, one whose status was never written included.
+     */
+    @Test
+    void anInstanceLaunchedBeforeStillFindsItsClaimByItsOldTag() {
+        Instance node = joinedNode("i-node", "node-1");
+        node.setTags(List.of(new Tag(EksAutoModeCompute.POOL_TAG, "general-purpose"),
+                new Tag(EksAutoModeCompute.LEGACY_NODECLAIM_TAG, "general-purpose-legcy")));
+        aRunningPodOn("node-1", "");
+        aReadyNode("node-1");
+        lists.put("nodeclaims", "{\"items\": [" + managedClaim("general-purpose-legcy", "") + "]}");
+
+        compute.reconcile(cluster("prod"), REGION);
+
+        verify(clusterManager, never()).execInContainerForResult("k3s-1", new String[]{"kubectl", "delete",
+                "nodeclaim", "general-purpose-legcy", "--ignore-not-found=true", "--wait=false"}, 15);
+        verify(clusterManager, never()).execInContainerForResult(eq("k3s-1"), argThat(cmd -> cmd.length > 2
+                && "sh".equals(cmd[0]) && cmd[2].contains("kubectl apply -f -")), anyInt());
     }
 
     /** A running instance whose claim is missing, as when making it failed, gets it again without a new launch. */
@@ -302,11 +389,16 @@ class EksAutoModeComputeTest {
                 + "\"status\": {\"conditions\": [{\"type\": \"Ready\", \"status\": \"True\"}]}}]}");
     }
 
-    /** That instance {@code instanceId} was tagged with its NodeClaim's name, {@code claim}. */
-    private void verifyTaggedWithClaim(String instanceId, String claim) {
-        verify(ec2).createTags(eq(REGION), eq(List.of(instanceId)), argThat(tags -> tags.size() == 1
-                && EksAutoModeCompute.NODECLAIM_TAG.equals(tags.getFirst().getKey())
-                && claim.equals(tags.getFirst().getValue())));
+    /** That no instance was tagged with its NodeClaim's name, as AWS's Auto Mode instances aren't. */
+    private void verifyNotTaggedWithClaim() {
+        verify(ec2, never()).createTags(anyString(), anyList(), argThat(tags -> tags.stream()
+                .anyMatch(t -> EksAutoModeCompute.LEGACY_NODECLAIM_TAG.equals(t.getKey()))));
+    }
+
+    /** A claim Auto Mode manages whose status names {@code instanceId} as its provider. */
+    private static String claimOf(String name, String instanceId) {
+        return managedClaim(name, "").replace("\"status\": {}",
+                "\"status\": {\"providerID\": \"aws:///us-east-1a/" + instanceId + "\"}");
     }
 
     /** That {@code claim}'s status was patched to say it was launched. */

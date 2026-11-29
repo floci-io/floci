@@ -79,13 +79,18 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
     private static final ObjectMapper MAPPER = new ObjectMapper();
     /** The tags Auto Mode gives its instances (measured). */
     static final String CLUSTER_TAG = "eks:eks-cluster-name";
+    static final String AWS_CLUSTER_TAG = "aws:eks:cluster-name";
     static final String POOL_TAG = "eks:kubernetes-node-pool-name";
     /** The taint Karpenter puts on a node it is removing, so nothing more is scheduled there. */
     static final String DISRUPTED_KEY = "karpenter.sh/disrupted";
     static final String DISRUPTED_TAINT = DISRUPTED_KEY + ":NoSchedule";
     static final String NODE_CLASS_TAG = "eks:kubernetes-node-class-name";
-    /** The tag naming an instance's NodeClaim, as Karpenter tags the instances it launches. */
-    static final String NODECLAIM_TAG = "karpenter.sh/nodeclaim";
+    /**
+     * The tag that named an instance's NodeClaim before Floci found claims by their provider ID. AWS's Auto Mode
+     * instances don't carry it (measured), so Floci no longer writes it; an instance launched before still has it,
+     * and it still names that instance's claim.
+     */
+    static final String LEGACY_NODECLAIM_TAG = "karpenter.sh/nodeclaim";
     static final String MANAGED_LAUNCH_TAG = "aws:ec2:managed-launch";
     static final String MANAGED_LAUNCH = "eks-auto";
     /** The principal that manages Auto Mode's instances (measured). */
@@ -181,8 +186,8 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
         }
         Map<String, JsonNode> nodesByName = nodesByName(cluster);
         removeStrayNodes(cluster, region, nodesByName);
-        Set<String> claimsDeleted = syncNodeClaims(cluster, region, nodesByName, podList);
-        removeStoppedOfDeletedClaims(cluster, region, claimsDeleted);
+        ClaimSync claims = syncNodeClaims(cluster, region, nodesByName, podList);
+        removeStoppedOfDeletedClaims(cluster, region, claims.deletedInstances());
         // Read before the pass may stop, so a pool whose last node went shows none.
         JsonNode poolList = read(cluster, "nodepools");
         updatePoolStatus(cluster, region, poolList, launched, nodesByName);
@@ -221,7 +226,7 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
                 neverRegistered.add(instance);
                 continue;
             }
-            if (pool == null || claimsDeleted.contains(claimName(instance))) {
+            if (pool == null || claims.deletedInstances().contains(instance.getInstanceId())) {
                 // Karpenter removes the nodes of a NodePool that was deleted, or that UpdateClusterConfig dropped,
                 // and the node of a NodeClaim that was deleted, as deleting a claim is how a node is removed.
                 poolGone.add(instance);
@@ -302,6 +307,12 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
         if (withoutRoom.isEmpty()) {
             return;
         }
+        // Without the claims, a launch couldn't tell which names are taken: it waits for a pass that reads them.
+        if (!claims.read()) {
+            LOG.debugv("EKS Auto Mode compute of cluster {0} launches nothing this pass: its NodeClaims are unread",
+                    cluster.getName());
+            return;
+        }
         Map<String, JsonNode> nodeClasses = new HashMap<>();
         Set<String> subnetIds = new LinkedHashSet<>();
         for (JsonNode nodeClass : read(cluster, "nodeclasses").path("items")) {
@@ -316,7 +327,7 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
         for (Launch launch : EksAutoModeNodes.plan(List.copyOf(pools.values()), withoutRoom,
                 instanceTypes.instanceTypes(), zonesByNodeClass, daemons, region, poolUsed)) {
             try {
-                launch(cluster, region, launch, nodeClasses.get(launch.pool().nodeClass()), subnetZones,
+                launch(cluster, region, launch, claims, nodeClasses.get(launch.pool().nodeClass()), subnetZones,
                         poolItems.getOrDefault(launch.pool().name(), MAPPER.createObjectNode()));
             } catch (RuntimeException e) {
                 LOG.warnv("EKS Auto Mode pool {0} of cluster {1} launched no node for {2}: {3}",
@@ -417,7 +428,7 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
         }
     }
 
-    private void launch(Cluster cluster, String region, Launch launch, JsonNode nodeClass,
+    private void launch(Cluster cluster, String region, Launch launch, ClaimSync claims, JsonNode nodeClass,
                         Map<String, String> subnetZones, JsonNode poolItem) {
         if (nodeClass == null) {
             throw new IllegalStateException("its NodeClass " + launch.pool().nodeClass() + " isn't there");
@@ -459,34 +470,81 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
         LOG.infov("EKS Auto Mode pool {0} of cluster {1} launched {2} ({3}) for {4}", launch.pool().name(),
                 cluster.getName(), instanceId, launch.instanceType().instanceType, podNames(launch));
         Instance instance = reservation.getInstances().getFirst();
-        String claim = uniqueClaimName(cluster, region, launch.pool().name(), instanceId);
-        try {
-            ec2.createTags(region, List.of(instanceId), List.of(new Tag(NODECLAIM_TAG, claim)));
-        } catch (RuntimeException e) {
-            LOG.warnv("EKS Auto Mode instance {0} of cluster {1} wasn''t tagged with its NodeClaim: {2}", instanceId,
-                    cluster.getName(), e.getMessage());
-        }
+        // A name none of the cluster's claims and instances has, as Karpenter's generateName gives one not taken: two
+        // instances of a pool whose derived names are the same would otherwise share one claim, and deleting it
+        // would remove both nodes. Later passes find the claim by its provider ID.
+        String claim = derivedClaimName(launch.pool().name(), instanceId, claims.taken());
+        claims.taken().add(claim);
         makeNodeClaim(cluster, region, launch, instance, claim, imageId, poolItem,
                 EksAutoModeNodeClaims.requests(launch));
     }
 
-    /**
-     * A NodeClaim name for a new instance of {@code pool} that none of the cluster's other instances has, as
-     * Karpenter's {@code generateName} gives a name not taken: two instances of a pool whose derived names are the
-     * same would otherwise share one claim, and deleting it would remove both nodes.
-     */
-    private String uniqueClaimName(Cluster cluster, String region, String pool, String instanceId) {
-        Set<String> taken = new HashSet<>();
-        for (Instance other : instancesOf(cluster, region, "pending", "running", "stopping", "stopped")) {
-            if (!instanceId.equals(other.getInstanceId())) {
-                taken.add(claimName(other));
-            }
-        }
+    /** The name derived from an instance's pool and ID, another derivation while {@code taken} holds it. */
+    private static String derivedClaimName(String pool, String instanceId, Set<String> taken) {
         String name = EksAutoModeNodeClaims.name(pool, instanceId);
         for (int attempt = 1; taken.contains(name); attempt++) {
             name = EksAutoModeNodeClaims.name(pool, instanceId, attempt);
         }
         return name;
+    }
+
+    /**
+     * What a pass knows of the cluster's NodeClaims: whether it could read them, the names taken (the claims listed
+     * and the instances' claim names, {@link #claimNames}, which a launch adds to), and the instances whose claims are
+     * being deleted while they still run, whose nodes the pass removes.
+     */
+    record ClaimSync(boolean read, Set<String> taken, Set<String> deletedInstances) {
+
+        /** The claims couldn't be read: no name is known to be free, so the pass launches nothing. */
+        static ClaimSync unread() {
+            return new ClaimSync(false, new HashSet<>(), Set.of());
+        }
+    }
+
+    /**
+     * Each instance's NodeClaim name, as Karpenter matches a claim to its instance: the claim whose
+     * {@code status.providerID} names the instance ({@code aws:///<zone>/<instance-id>}); else, for an instance
+     * launched before Floci found claims so, the claim its {@link #LEGACY_NODECLAIM_TAG} names; else, for an instance
+     * whose claim has no status yet or is missing, the name derived from its pool and ID, another derivation while
+     * that one is taken, as its launch chose: by an older instance's claim, a claim Auto Mode doesn't manage, or one
+     * whose provider ID names an instance. A managed claim with no provider ID is the one its instance's launch made.
+     */
+    static Map<String, String> claimNames(JsonNode claims, List<Instance> instances) {
+        Map<String, String> byProvider = new HashMap<>();
+        for (JsonNode claim : claims.path("items")) {
+            String providerId = claim.path("status").path("providerID").asText("");
+            int slash = providerId.lastIndexOf('/');
+            if (slash >= 0 && slash < providerId.length() - 1) {
+                byProvider.putIfAbsent(providerId.substring(slash + 1), claim.path("metadata").path("name").asText());
+            }
+        }
+        Map<String, String> names = new HashMap<>();
+        for (Instance instance : instances) {
+            String name = byProvider.get(instance.getInstanceId());
+            if (name == null) {
+                name = tag(instance, LEGACY_NODECLAIM_TAG);
+            }
+            if (name != null) {
+                names.put(instance.getInstanceId(), name);
+            }
+        }
+        Set<String> taken = new HashSet<>(names.values());
+        for (JsonNode claim : claims.path("items")) {
+            if (!EksAutoModeNodeClaims.managed(claim) || !claim.path("status").path("providerID").asText("").isEmpty()) {
+                taken.add(claim.path("metadata").path("name").asText());
+            }
+        }
+        // Older instances first, as each launch chose its name with the older instances' names taken.
+        instances.stream().filter(instance -> !names.containsKey(instance.getInstanceId()))
+                .sorted(Comparator.comparing((Instance instance) -> instance.getLaunchTime(),
+                        Comparator.nullsLast(Comparator.naturalOrder())).thenComparing(Instance::getInstanceId))
+                .forEach(instance -> {
+                    String name = derivedClaimName(String.valueOf(tag(instance, POOL_TAG)), instance.getInstanceId(),
+                            taken);
+                    names.put(instance.getInstanceId(), name);
+                    taken.add(name);
+                });
+        return names;
     }
 
     /**
@@ -513,22 +571,24 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
      * termination ends it. Only the claims Auto Mode manages ({@code app.kubernetes.io/managed-by: eks}) are touched.
      * With the cluster's pods ({@code podList}, {@code null} for none, as with compute off), a claim that has lived its
      * {@code expireAfter} is deleted, and a pending or running instance of a pool whose claim is missing, as when
-     * making it failed, gets it again. Returns the names of the claims being deleted whose
-     * instance still runs, whose nodes the pass then removes.
+     * making it failed, gets it again. Returns each instance's claim name, the names taken, and the instances whose
+     * claims are being deleted while they still run, whose nodes the pass then removes.
      */
-    private Set<String> syncNodeClaims(Cluster cluster, String region, Map<String, JsonNode> nodesByName,
-                                       JsonNode podList) {
+    private ClaimSync syncNodeClaims(Cluster cluster, String region, Map<String, JsonNode> nodesByName,
+                                     JsonNode podList) {
         JsonNode claims;
         try {
             claims = read(cluster, "nodeclaims");
         } catch (RuntimeException e) {
             LOG.debugv("EKS Auto Mode NodeClaims of cluster {0} unreadable: {1}", cluster.getName(), e.getMessage());
-            return Set.of();
+            return ClaimSync.unread();
         }
         Set<String> deleted = new HashSet<>();
+        List<Instance> instances = instancesOf(cluster, region, "pending", "running", "stopping", "stopped");
+        Map<String, String> names = claimNames(claims, instances);
         Map<String, Instance> live = new HashMap<>();
-        for (Instance instance : instancesOf(cluster, region, "pending", "running", "stopping", "stopped")) {
-            live.put(claimName(instance), instance);
+        for (Instance instance : instances) {
+            live.put(names.get(instance.getInstanceId()), instance);
         }
         Set<String> listed = new HashSet<>();
         for (JsonNode claim : claims.path("items")) {
@@ -545,7 +605,7 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
                 }
                 if (claim.path("metadata").has("deletionTimestamp")) {
                     // Karpenter's finalizer holds it while its node is drained and its instance ends.
-                    deleted.add(name);
+                    deleted.add(instance.getInstanceId());
                     continue;
                 }
                 if (podList != null && EksAutoModeNodeClaims.expired(claim, clock.instant())) {
@@ -555,7 +615,7 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
                             "delete nodeclaim " + name);
                     LOG.infov("EKS Auto Mode NodeClaim {0} of cluster {1} expired after {2}", name, cluster.getName(),
                             claim.path("spec").path("expireAfter").asText());
-                    deleted.add(name);
+                    deleted.add(instance.getInstanceId());
                     continue;
                 }
                 JsonNode node = nodesByName.get(clusterManager.deriveInstanceNodeName(instance, region));
@@ -573,19 +633,21 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
         }
         if (podList != null) {
             List<Instance> unclaimed = instancesOf(cluster, region, "pending", "running").stream()
-                    .filter(i -> !listed.contains(claimName(i))).toList();
+                    .filter(i -> !listed.contains(names.get(i.getInstanceId()))).toList();
             if (!unclaimed.isEmpty()) {
-                remakeNodeClaims(cluster, region, unclaimed, EksAutoModeNodes.requestsByNode(podList));
+                remakeNodeClaims(cluster, region, unclaimed, names, EksAutoModeNodes.requestsByNode(podList));
             }
         }
-        return deleted;
+        Set<String> taken = new HashSet<>(listed);
+        taken.addAll(names.values());
+        return new ClaimSync(true, taken, deleted);
     }
 
     /**
      * Makes the NodeClaims of instances of pools that are still there whose claims are missing. A joined node's claim
      * requests what the pods bound to it request; one whose node hasn't joined requests nothing it can't know.
      */
-    private void remakeNodeClaims(Cluster cluster, String region, List<Instance> unclaimed,
+    private void remakeNodeClaims(Cluster cluster, String region, List<Instance> unclaimed, Map<String, String> names,
                                   Map<String, long[]> requestsByNode) {
         Pools pools;
         try {
@@ -602,7 +664,8 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
             }
             String zone = zone(instance);
             makeNodeClaim(cluster, region, new Launch(pool, type.get(), zone,
-                    EksAutoModeNodes.labels(type.get(), pool, zone), List.of()), instance, claimName(instance),
+                    EksAutoModeNodes.labels(type.get(), pool, zone), List.of()), instance,
+                    names.get(instance.getInstanceId()),
                     instance.getImageId(),
                     pools.items().get(pool.name()),
                     requestsByNode.get(clusterManager.deriveInstanceNodeName(instance, region)));
@@ -614,12 +677,12 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
      * out, go too: a stopped node serves no pods, so its node is deleted without a drain and its instance terminated.
      * The next pass then ends the claim.
      */
-    private void removeStoppedOfDeletedClaims(Cluster cluster, String region, Set<String> claimsDeleted) {
-        if (claimsDeleted.isEmpty()) {
+    private void removeStoppedOfDeletedClaims(Cluster cluster, String region, Set<String> deletedInstances) {
+        if (deletedInstances.isEmpty()) {
             return;
         }
         for (Instance instance : instancesOf(cluster, region, "stopping", "stopped")) {
-            if (!claimsDeleted.contains(claimName(instance))) {
+            if (!deletedInstances.contains(instance.getInstanceId())) {
                 continue;
             }
             try {
@@ -632,16 +695,6 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
                         + "removed: {2}", instance.getInstanceId(), cluster.getName(), e.getMessage());
             }
         }
-    }
-
-    /**
-     * The name of an instance's NodeClaim: its {@code karpenter.sh/nodeclaim} tag, or, for an instance without one
-     * (its tagging failed), the name derived from its pool and instance ID.
-     */
-    private static String claimName(Instance instance) {
-        String tagged = tag(instance, NODECLAIM_TAG);
-        return tagged != null ? tagged
-                : EksAutoModeNodeClaims.name(String.valueOf(tag(instance, POOL_TAG)), instance.getInstanceId());
     }
 
     /**
@@ -943,7 +996,8 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
     }
 
     private static List<Tag> tags(Cluster cluster, NodePool pool) {
-        return List.of(new Tag(CLUSTER_TAG, cluster.getName()), new Tag(POOL_TAG, pool.name()),
+        return List.of(new Tag(CLUSTER_TAG, cluster.getName()), new Tag(AWS_CLUSTER_TAG, cluster.getName()),
+                new Tag(POOL_TAG, pool.name()),
                 new Tag(NODE_CLASS_TAG, pool.nodeClass()), new Tag("kubernetes.io/cluster/" + cluster.getName(), "owned"),
                 new Tag(MANAGED_LAUNCH_TAG, MANAGED_LAUNCH));
     }
