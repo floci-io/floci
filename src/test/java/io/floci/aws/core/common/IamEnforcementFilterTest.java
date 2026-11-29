@@ -336,7 +336,8 @@ class IamEnforcementFilterTest {
     @CsvSource({
             "AWS_JSON_1_0, application/json, 400",
             "AWS_JSON_1_1, application/json, 400",
-            "REST, application/x-amz-json-1.1, 403"
+            "REST, application/x-amz-json-1.1, 403",
+            "REST, '', 403"
     })
     void denialStatusUsesTheClaimedProtocolRatherThanContentType(WireProtocol protocol, String contentType,
                                                                int expectedStatus) {
@@ -346,7 +347,8 @@ class IamEnforcementFilterTest {
         requestContext.setAccountId("000000000000");
         when(accountResolver.extractAccessKeyId(auth)).thenReturn("AKIAUSER");
         when(containerRequest.getHeaderString("Authorization")).thenReturn(auth);
-        when(containerRequest.getMediaType()).thenReturn(MediaType.valueOf(contentType));
+        when(containerRequest.getMediaType()).thenAnswer(invocation -> MediaType.valueOf(contentType));
+        when(containerRequest.getHeaderString("Content-Type")).thenReturn(contentType);
         stubClaim(containerRequest, protocol, dynamoDbDescriptor());
         when(iamService.resolveCallerContext(eq("AKIAUSER"), any())).thenReturn(CallerContext.of(List.of()));
         // A REST-claimed request resolves from its route, the others from the registry's full rules.
@@ -2310,6 +2312,19 @@ class IamEnforcementFilterTest {
             assertTrue(body.contains("<ErrorResponse><Error>"), body);
             assertTrue(body.contains("<RequestId>"), body);
         }
+    }
+
+    @Test
+    void blankContentTypePreservesTheUnrecognizedClientError() {
+        ContainerRequestContext request = mock(ContainerRequestContext.class);
+        when(request.getHeaderString("Content-Type")).thenReturn(" ");
+        when(request.getMediaType()).thenAnswer(invocation -> MediaType.valueOf(" "));
+
+        Response response = IamEnforcementFilter.unrecognizedClientResponse("logs", request);
+
+        assertEquals(403, response.getStatus());
+        assertEquals(MediaType.APPLICATION_JSON_TYPE, response.getMediaType());
+        assertEquals("UnrecognizedClientException", ((AwsErrorResponse) response.getEntity()).type());
     }
 
     @ParameterizedTest

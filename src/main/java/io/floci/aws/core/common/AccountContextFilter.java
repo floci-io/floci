@@ -270,7 +270,7 @@ public class AccountContextFilter implements ContainerRequestFilter {
                     CborErrorResponses.mediaTypeFor(contentType)));
             return;
         }
-        if (protocol == WireProtocol.AWS_QUERY || isFormEncoded(ctx.getMediaType())) {
+        if (protocol == WireProtocol.AWS_QUERY || isFormEncoded(ResteasyRequests.mediaType(ctx))) {
             ctx.abortWith(AwsQueryResponse.error("InvalidSignatureException", message, null, 400));
             return;
         }
@@ -324,7 +324,7 @@ public class AccountContextFilter implements ContainerRequestFilter {
         String message = "Service " + signingName + " has no endpoint in partition " + partitionId
                 + ": on AWS the host does not resolve there (the SDKs report an UnknownHostException). "
                 + "Floci is running with floci.partitions.strict=true.";
-        if (isFormEncoded(ctx.getMediaType())) {
+        if (isFormEncoded(ResteasyRequests.mediaType(ctx))) {
             ctx.abortWith(AwsQueryResponse.error("UnknownOperationException", message, null, 404));
             return;
         }

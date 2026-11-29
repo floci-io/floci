@@ -13,6 +13,7 @@ import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
@@ -241,12 +242,18 @@ class AccountContextFilterTest {
     }
 
     /** A label no partition publishes or admits is refused; the context still names it for the mappers. */
-    @Test
-    void anUnknownScopeRegionIsRefusedWithTheJsonSignatureError() {
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = " \t")
+    void anUnknownScopeRegionIsRefusedWithTheJsonSignatureError(String contentType) {
         ContainerRequestContext ctx = mockContext(
             "AWS4-HMAC-SHA256 Credential=AKID/20260617/polygondwanaland-west-1/sqs/aws4_request, "
                 + "SignedHeaders=host, Signature=abc",
             null);
+        when(ctx.getHeaderString("Content-Type")).thenReturn(contentType);
+        if (contentType != null) {
+            when(ctx.getMediaType()).thenAnswer(invocation -> MediaType.valueOf(contentType));
+        }
         filter.filter(ctx);
         ArgumentCaptor<Response> aborted = ArgumentCaptor.forClass(Response.class);
         verify(ctx).abortWith(aborted.capture());
