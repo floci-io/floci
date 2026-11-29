@@ -1,6 +1,8 @@
 package io.floci.aws.core.common;
 
 import jakarta.ws.rs.container.ContainerRequestContext;
+import jakarta.ws.rs.core.HttpHeaders;
+import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.UriInfo;
@@ -21,6 +23,12 @@ public final class ResteasyRequests {
     }
 
     private ResteasyRequests() {
+    }
+
+    /** A blank Content-Type has no media type. RESTEasy would try to parse the empty value. */
+    public static MediaType mediaType(ContainerRequestContext ctx) {
+        String contentType = ctx.getHeaderString(HttpHeaders.CONTENT_TYPE);
+        return contentType != null && contentType.isBlank() ? null : ctx.getMediaType();
     }
 
     /** The RESTEasy Reactive context under a JAX-RS one, or null for a synthetic context. */

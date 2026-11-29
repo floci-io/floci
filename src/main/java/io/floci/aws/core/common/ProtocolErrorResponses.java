@@ -25,7 +25,7 @@ public final class ProtocolErrorResponses {
         if (isCbor(protocol)) {
             return cbor(ctx, code, message, status);
         }
-        if (protocol == WireProtocol.AWS_QUERY || isFormEncoded(ctx.getMediaType())) {
+        if (protocol == WireProtocol.AWS_QUERY || isFormEncoded(ResteasyRequests.mediaType(ctx))) {
             return queryXml(queryCode, message, status);
         }
         return json(code, message, status);
