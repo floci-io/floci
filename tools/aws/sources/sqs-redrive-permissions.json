@@ -1,96 +1,64 @@
 {
   "_source": {
     "pages": [
-      "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-configure-dead-letter-queue-redrive.html",
-      "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_CancelMessageMoveTask.html",
-      "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_ListMessageMoveTasks.html",
-      "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_StartMessageMoveTask.html"
+      "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-configure-dead-letter-queue-redrive.html"
     ],
     "fetcher": "tools/aws/fetch_sqs_redrive_permissions.py",
     "retrieved": "2026-11-29",
-    "note": "Each row of the developer guide's table of a dead-letter queue redrive's minimum permissions, copied as it stands, with each sqs: action it names and the queue it names it of; the operation of each of the API reference's message move task pages; and each parameter sentence of those pages naming one of the queues, with its operation and parameter."
+    "note": "Each group of permissions the developer guide's steps to configure a dead-letter queue redrive give, copied as it stands, with the steps it is in, the resource its heading names and each action it lists."
   },
-  "operations": [
-    "CancelMessageMoveTask",
-    "ListMessageMoveTasks",
-    "StartMessageMoveTask"
-  ],
-  "tasks": [
+  "groups": [
     {
-      "task": "To start a message redrive",
-      "sentence": "Add the sqs:StartMessageMoveTask, sqs:ReceiveMessage, sqs:DeleteMessage, and sqs:GetQueueAttributes of the dead-letter queue. If either the dead-letter queue or the original source queue are encrypted (also known as an SSE queue), kms:Decrypt for any KMS key that has been used to encrypt the messages is also required. Add the sqs:SendMessage of the destination queue. If the destination queue is encrypted, kms:GenerateDataKey and kms:Decrypt are also required.",
-      "permissions": [
-        {
-          "action": "sqs:StartMessageMoveTask",
-          "queue": "dead-letter queue"
-        },
-        {
-          "action": "sqs:ReceiveMessage",
-          "queue": "dead-letter queue"
-        },
-        {
-          "action": "sqs:DeleteMessage",
-          "queue": "dead-letter queue"
-        },
-        {
-          "action": "sqs:GetQueueAttributes",
-          "queue": "dead-letter queue"
-        },
-        {
-          "action": "sqs:SendMessage",
-          "queue": "destination queue"
-        }
+      "section": "To configure permissions for an encrypted queue pair (a source queue with a dead-letter queue)",
+      "heading": "Permissions for the DLQ (source queue):",
+      "resource": "source queue",
+      "actions": [
+        "sqs:StartMessageMoveTask",
+        "sqs:CancelMessageMoveTask",
+        "sqs:ListMessageMoveTasks",
+        "sqs:ReceiveMessage",
+        "sqs:DeleteMessage",
+        "sqs:GetQueueAttributes",
+        "sqs:ListDeadLetterSourceQueues"
       ]
     },
     {
-      "task": "To cancel an in-progress message redrive",
-      "sentence": "Add the sqs:CancelMessageMoveTask, sqs:ReceiveMessage, sqs:DeleteMessage, and sqs:GetQueueAttributes of the dead-letter queue. If the dead-letter queue is encrypted (also known as an SSE queue), kms:Decrypt is also required.",
-      "permissions": [
-        {
-          "action": "sqs:CancelMessageMoveTask",
-          "queue": "dead-letter queue"
-        },
-        {
-          "action": "sqs:ReceiveMessage",
-          "queue": "dead-letter queue"
-        },
-        {
-          "action": "sqs:DeleteMessage",
-          "queue": "dead-letter queue"
-        },
-        {
-          "action": "sqs:GetQueueAttributes",
-          "queue": "dead-letter queue"
-        }
+      "section": "To configure permissions for an encrypted queue pair (a source queue with a dead-letter queue)",
+      "heading": "Permissions for destination queue:",
+      "resource": "destination queue",
+      "actions": [
+        "sqs:SendMessage"
       ]
     },
     {
-      "task": "To show a message move status",
-      "sentence": "Add the sqs:ListMessageMoveTasks and sqs:GetQueueAttributes of the dead-letter queue.",
-      "permissions": [
-        {
-          "action": "sqs:ListMessageMoveTasks",
-          "queue": "dead-letter queue"
-        },
-        {
-          "action": "sqs:GetQueueAttributes",
-          "queue": "dead-letter queue"
-        }
+      "section": "To configure permissions for an encrypted queue pair (a source queue with a dead-letter queue)",
+      "heading": "Permissions for KMS keys:",
+      "resource": "KMS keys",
+      "actions": [
+        "kms:Decrypt",
+        "kms:GenerateDataKey"
       ]
-    }
-  ],
-  "queues": [
-    {
-      "operation": "StartMessageMoveTask",
-      "member": "DestinationArn",
-      "queue": "destination queue",
-      "sentence": "You can use this field to specify the destination queue where you would like to redrive messages."
     },
     {
-      "operation": "StartMessageMoveTask",
-      "member": "SourceArn",
-      "queue": "dead-letter queue",
-      "sentence": "Currently, only ARNs of dead-letter queues (DLQs) whose sources are other Amazon SQS queues are accepted."
+      "section": "To configure permissions using a non-encrypted queue pair (a source queue with a dead-letter queue)",
+      "heading": "Permissions for the DLQ (source queue):",
+      "resource": "source queue",
+      "actions": [
+        "sqs:StartMessageMoveTask",
+        "sqs:CancelMessageMoveTask",
+        "sqs:ListMessageMoveTasks",
+        "sqs:ReceiveMessage",
+        "sqs:DeleteMessage",
+        "sqs:ListDeadLetterSourceQueues"
+      ]
+    },
+    {
+      "section": "To configure permissions using a non-encrypted queue pair (a source queue with a dead-letter queue)",
+      "heading": "Permissions for destination queue:",
+      "resource": "destination queue",
+      "actions": [
+        "sqs:SendMessage"
+      ]
     }
   ]
 }

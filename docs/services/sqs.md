@@ -224,9 +224,10 @@ describes. Within one account either the policy or the caller's identity policie
 and an explicit `Deny` in either refuses it. A `QueueUrl` whose path names another account is a
 cross-account call: the queue's policy and the caller's identity policies both have to allow it.
 
-A dead-letter queue redrive is checked as the
-[developer guide's](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-configure-dead-letter-queue-redrive.html)
-table of its minimum permissions gives each task, each action on the queue the table names it of:
+A dead-letter queue redrive is checked as each action the Service Reference lists it as authorized by, on the queue
+the [developer guide's](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-configure-dead-letter-queue-redrive.html)
+redrive permission steps group that action under ("Permissions for the DLQ (source queue)", "Permissions for
+destination queue"):
 
 - `StartMessageMoveTask` as `sqs:StartMessageMoveTask`, `sqs:ReceiveMessage`, `sqs:DeleteMessage` and
   `sqs:GetQueueAttributes` on the dead-letter queue its `SourceArn` names, and as `sqs:SendMessage` alone on the

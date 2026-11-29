@@ -2957,11 +2957,14 @@ new environment's, so its tags go on `application/<app>/environment/*`, and `Ass
 is checked in the account its `domain-owner` names, where its handler looks the domain up. `CopyPackageVersions` is
 checked as the CodeArtifact user guide says, which its own script vendors (`tools/aws/fetch_codeartifact_permissions.py`):
 `codeartifact:ReadFromRepository` on its source repository and `codeartifact:CopyPackageVersions` on its destination
-repository. An SQS message move task is checked as the SQS developer guide's table of a redrive's minimum permissions
-gives it, which its own script vendors with the API reference's sentences naming each queue
-(`tools/aws/fetch_sqs_redrive_permissions.py`): `StartMessageMoveTask` on its `SourceArn` as its own action and
-`sqs:ReceiveMessage`, `sqs:DeleteMessage` and `sqs:GetQueueAttributes`, and on its `DestinationArn` as
-`sqs:SendMessage`; `ListMessageMoveTasks` on its `SourceArn` as its own action and `sqs:GetQueueAttributes`. A package a request names with no `namespace` is checked with its namespace empty, as the guide writes
+repository. An SQS operation the Service Reference lists as authorized by actions beside its own is checked as each
+of them on the queue the SQS developer guide's redrive permission steps group it under, which its own script vendors
+(`tools/aws/fetch_sqs_redrive_permissions.py`): "Permissions for the DLQ (source queue)" and "Permissions for
+destination queue", each queue the member of the request its words name (`SourceArn`, `DestinationArn`), as
+CodeArtifact's destination repository is its `destinationRepository`. So `StartMessageMoveTask` is checked on its
+`SourceArn` as its own action and `sqs:ReceiveMessage`, `sqs:DeleteMessage` and `sqs:GetQueueAttributes`, and on its
+`DestinationArn` as `sqs:SendMessage`; `ListMessageMoveTasks` on its `SourceArn` as its own action and
+`sqs:GetQueueAttributes`. A package a request names with no `namespace` is checked with its namespace empty, as the guide writes
 such an ARN (`package/my_domain/my_repo/npm//react`), and a package group by its pattern percent-encoded as
 CodeArtifact writes it into the group's ARN (`/npm/team/*` is `/npm/team/%2a`): a variable the reference names
 `Encoded` and a botocore shape's name is filled from the member of that shape and encoded as its service encodes it.
