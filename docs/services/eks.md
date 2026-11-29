@@ -449,9 +449,11 @@ Floci acts on the configuration as EKS does:
   the cluster's subnets and security group) and the built-in `general-purpose` and `system` NodePools
   `computeConfig.nodePools` names, as Auto Mode makes them: on-demand c, m and r instances of generation 5 and later,
   `amd64` (`system` also `arm64`, with a `CriticalAddonsOnly` `NoSchedule` taint), expiring after 336 hours. A pool
-  `UpdateClusterConfig` drops is removed. The cluster's node carries Auto Mode's `eks.amazonaws.com/compute-type: auto`
-  label, so workloads that select Auto Mode nodes run on it. Pods it can't take get nodes of their own (see
-  [Auto Mode nodes](#auto-mode-nodes)).
+  `UpdateClusterConfig` drops is removed. In a cluster created with Auto Mode compute, the cluster's node carries Auto
+  Mode's `eks.amazonaws.com/compute-type: auto` label, so workloads that select Auto Mode nodes run on it. A cluster
+  that turns compute on later keeps its node as it was, without the label, as Auto Mode leaves the nodes a cluster
+  already has: a DaemonSet kept off Auto Mode nodes, such as the EBS CSI driver's node plugin, keeps running there. Pods
+  it can't take get nodes of their own (see [Auto Mode nodes](#auto-mode-nodes)).
 - **Block storage.** While it is on, claims of a StorageClass naming `ebs.csi.eks.amazonaws.com` are provisioned
   (see [Storage classes](#storage-classes)).
 - **Load balancing.** While it is on, Services get Network Load Balancers (see
