@@ -71,11 +71,12 @@ final class SAMLAssertionVerifier {
      * {@code roleSessionName} is null when the assertion carries no RoleSessionName attribute,
      * {@code principalTags} is empty when it carries no session tags, and
      * {@code transitiveTagKeys} is empty when it asks for none to be transitive, which is AWS's
-     * default for a session.
+     * default for a session. {@code recipient} is the sign-in endpoint the bearer confirmation was
+     * accepted for, the endpoint a trust policy tests as {@code saml:aud}.
      */
     record Verified(String issuer, String subject, String subjectType, String nameQualifier,
                     Instant expiration, List<RolePair> roles, String roleSessionName,
-                    Map<String, String> principalTags, List<String> transitiveTagKeys) {}
+                    Map<String, String> principalTags, List<String> transitiveTagKeys, String recipient) {}
     record RolePair(String roleArn, String principalArn) {}
 
     static Verified verify(String encoded, SAMLProvider provider, Instant now) throws InvalidAssertionException {
@@ -157,7 +158,7 @@ final class SAMLAssertionVerifier {
             if (confirmations == null || confirmations.getLength() == 0) {
                 throw invalid("subject confirmation missing");
             }
-            boolean validBearer = false;
+            String acceptedRecipient = null;
             for (int i = 0; i < confirmations.getLength(); i++) {
                 Element confirmation = (Element) confirmations.item(i);
                 if (!"urn:oasis:names:tc:SAML:2.0:cm:bearer".equals(confirmation.getAttribute("Method"))) {
@@ -171,11 +172,11 @@ final class SAMLAssertionVerifier {
                 Instant confirmationExpiry = instant(confirmationData.getAttribute("NotOnOrAfter"));
                 if (acceptsRecipient(provider, recipient)
                         && confirmationExpiry != null && now.isBefore(confirmationExpiry)) {
-                    validBearer = true;
+                    acceptedRecipient = recipient;
                     break;
                 }
             }
-            if (!validBearer) {
+            if (acceptedRecipient == null) {
                 throw invalid("valid bearer subject confirmation missing");
             }
 
@@ -208,7 +209,7 @@ final class SAMLAssertionVerifier {
             String nameQualifier = Base64.getEncoder().encodeToString(
                     Digests.sha1((issuer + provider.getArn()).getBytes(StandardCharsets.UTF_8)));
             return new Verified(issuer, name, subjectType, nameQualifier, notOnOrAfter, roles,
-                    roleSessionName, principalTags(attributes), transitiveTagKeys(attributes));
+                    roleSessionName, principalTags(attributes), transitiveTagKeys(attributes), acceptedRecipient);
         } catch (InvalidAssertionException e) {
             throw e;
         } catch (Exception e) {

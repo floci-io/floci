@@ -163,6 +163,37 @@ class AssumeRoleWithSamlValidationIntegrationTest {
         }
     }
 
+    /**
+     * {@code saml:aud} "Filters access by the endpoint URL to which SAML assertions are presented"
+     * (Service Authorization Reference, {@code sts:AssumeRoleWithSAML}): the recipient the assertion
+     * was accepted for, which the console trust policy tests as {@code https://signin.aws.amazon.com/saml}.
+     */
+    @Test
+    void trustPolicyTestingSamlAudAgainstTheSignInEndpointAllowsTheAssertionAddressedToIt() {
+        String role = createRoleWithCondition("{\"StringEquals\":{\"saml:aud\":\"" + COMMERCIAL_RECIPIENT + "\"}}");
+        assume(role, assertion(role, PROVIDER, Instant.now().plusSeconds(300), AUDIENCE, ISSUER, true), PROVIDER)
+                .statusCode(200);
+    }
+
+    @Test
+    void trustPolicyTestingSamlAudAgainstAnotherEndpointRefusesTheAssertion() {
+        String role = createRoleWithCondition("{\"StringEquals\":{\"saml:aud\":\"https://signin.example.test/saml\"}}");
+        assume(role, assertion(role, PROVIDER, Instant.now().plusSeconds(300), AUDIENCE, ISSUER, true), PROVIDER)
+                .statusCode(403).body(containsString("AccessDenied"));
+    }
+
+    /** The EUSC guide's own trust policy: {@code saml:aud} is the regional endpoint the assertion names. */
+    @Test
+    void anEuscTrustPolicyTestingTheRegionalSamlAudAllowsTheAssertionAddressedToIt() {
+        String recipient = "https://" + EUSC_REGION + ".signin.amazonaws-eusc.eu/saml/acs/SAMLSP4SHN3UIS2D558H46";
+        EuscFixture eusc = new EuscFixture("{\"StringEquals\":{\"saml:aud\":\"" + recipient + "\"}}");
+        try {
+            eusc.assume(assertionAddressedTo(eusc.role, eusc.provider, recipient)).statusCode(200);
+        } finally {
+            eusc.delete();
+        }
+    }
+
     @Test
     void anEuscAssertionAddressedToTheCommercialSignInOrAnotherHostIsRejected() {
         EuscFixture eusc = new EuscFixture();
@@ -187,6 +218,10 @@ class AssumeRoleWithSamlValidationIntegrationTest {
         final String role;
 
         private EuscFixture() {
+            this(null);
+        }
+
+        private EuscFixture(String condition) {
             provider = given().contentType("application/x-www-form-urlencoded")
                     .formParam("Action", "CreateSAMLProvider").formParam("Name", providerName)
                     .formParam("SAMLMetadataDocument", SamlMetadata.forEntity(ISSUER, certificateBase64))
@@ -197,7 +232,8 @@ class AssumeRoleWithSamlValidationIntegrationTest {
                     .formParam("Action", "CreateRole").formParam("RoleName", roleName)
                     .formParam("AssumeRolePolicyDocument", "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":"
                             + "\"Allow\",\"Principal\":{\"Federated\":\"" + provider + "\"},"
-                            + "\"Action\":\"sts:AssumeRoleWithSAML\"}]}")
+                            + "\"Action\":\"sts:AssumeRoleWithSAML\""
+                            + (condition == null ? "" : ",\"Condition\":" + condition) + "}]}")
                     .header("Authorization", auth("iam", EUSC_REGION)).when().post("/")
                     .then().statusCode(200)
                     .extract().xmlPath().getString("CreateRoleResponse.CreateRoleResult.Role.Arn");
