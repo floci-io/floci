@@ -1082,9 +1082,12 @@ Floci refuses it too, from `CreateStateMachine`, `UpdateStateMachine` and
 `phone` does not put a bare `phone` in scope on AWS either.
 
 Only the first step of a path is read against the top-level context, so a name in a later step,
-in a predicate, in a sort term or in an object grouping stays legal and
-`$states.input.items[value > 3]` is accepted. A lambda body keeps the context of the expression
-that defines it, so `$map($states.input.a, function($x){ b })` does name `b` at the top level.
+in a predicate, in a sort term or in a grouping expression on that path stays legal:
+`$states.input.items[value > 3]` and `$states.input.items{'k': value}` are accepted. A grouping
+expression on a bare variable is different: `$p{$string(user_id): $max(id)}` names `user_id` and
+`id` at the top level and is refused, as AWS refuses it. A lambda body keeps the context of the
+expression that defines it, so `$map($states.input.a, function($x){ b })` does name `b` at the
+top level.
 
 A JSONata expression that fails to parse, such as `{% a[1,2) %}`, is refused the same way, with
 `INVALID_JSONATA_EXPRESSION` and the parser's own message at the field's location. `$$`, the
