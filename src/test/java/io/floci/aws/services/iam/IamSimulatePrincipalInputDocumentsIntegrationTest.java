@@ -3,11 +3,14 @@ package io.floci.aws.services.iam;
 import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.xml.XmlPath;
+import io.restassured.path.xml.element.Node;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
 import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
 
 import static io.floci.aws.testing.IamSimulationRequests.answer;
 import static io.floci.aws.testing.IamSimulationRequests.strings;
@@ -40,8 +43,10 @@ class IamSimulatePrincipalInputDocumentsIntegrationTest {
     private static final String CODE = "ErrorResponse.Error.Code";
     private static final String MESSAGE = "ErrorResponse.Error.Message";
 
-    private static final String DECISION = "SimulatePrincipalPolicyResponse"
-            + ".SimulatePrincipalPolicyResult.EvaluationResults.member.EvalDecision";
+    private static final String RESULT = "SimulatePrincipalPolicyResponse"
+            + ".SimulatePrincipalPolicyResult.EvaluationResults.member";
+    private static final String DECISION = RESULT + ".EvalDecision";
+    private static final String DECISION_DETAILS = ".EvalDecisionDetails";
 
     private static final String CUSTOM_DECISION = "SimulateCustomPolicyResponse"
             + ".SimulateCustomPolicyResult.EvaluationResults.member.EvalDecision";
@@ -165,6 +170,12 @@ class IamSimulatePrincipalInputDocumentsIntegrationTest {
                 .extract().xmlPath().getString(DECISION);
     }
 
+    private static Map<String, String> decisionDetails(XmlPath result, String path) {
+        return result.getList(path + DECISION_DETAILS + ".entry", Node.class).stream()
+                .collect(Collectors.toMap(entry -> entry.getNode("key").value(),
+                        entry -> entry.getNode("value").value()));
+    }
+
     /**
      * AWS's own example for this operation: a user whose policies do not allow the action is
      * allowed it on the strength of an input document alone.
@@ -173,7 +184,9 @@ class IamSimulatePrincipalInputDocumentsIntegrationTest {
     void anInputDocumentAllowsWhatThePrincipalHasNoPolicyFor() {
         String user = createUser("input-allow");
 
-        assertEquals("implicitDeny", decision(simulate(user, "s3:PutObject")));
+        XmlPath wildcard = answer(simulate(user, "s3:PutObject"));
+        assertEquals("implicitDeny", wildcard.getString(DECISION));
+        assertEquals(List.of(), strings(wildcard, RESULT + DECISION_DETAILS));
         assertEquals("allowed", decision(simulate(user, "s3:PutObject")
                 .formParam(INPUT + "1", allow("s3:PutObject"))));
     }
@@ -281,34 +294,63 @@ class IamSimulatePrincipalInputDocumentsIntegrationTest {
         String bobWithBobsGrant = decision(simulate(david, getObject, object)
                 .formParam("CallerArn", bobArn)
                 .formParam("ResourcePolicy", objectAllowForBob));
-        String queueWithResourceAllow = decision(simulate(david, sendMessage, queue)
+        XmlPath queueWithResourceAllow = answer(simulate(david, sendMessage, queue)
                 .formParam("ResourcePolicy", queueAllowForDavid));
-        String objectWithOtherOwner = decision(simulate(david, getObject, object)
+        XmlPath objectWithOtherOwner = answer(simulate(david, getObject, object)
                 .formParam("ResourceOwner", otherOwner)
                 .formParam("ResourcePolicy", objectAllowForDavid));
-        String objectWithDefaultOwner = decision(simulate(david, getObject, object)
+        XmlPath objectWithDefaultOwner = answer(simulate(david, getObject, object)
                 .formParam("ResourcePolicy", objectAllowForDavid));
 
         attachNewPolicy(david, "input-sqs-sender", sendMessage);
-        String queueWithBothAllows = decision(simulate(david, sendMessage, queue)
+        XmlPath queueWithBothAllows = answer(simulate(david, sendMessage, queue)
                 .formParam("ResourcePolicy", queueAllowForDavid));
         String queueWithIdentityAllow = decision(simulate(david, sendMessage, queue));
+
+        XmlPath queueWithIdentityDeny = answer(simulate(david, sendMessage, queue)
+                .formParam(INPUT + "1", deny(sendMessage))
+                .formParam("ResourcePolicy", queueAllowForDavid));
+        XmlPath queueWithResourceDeny = answer(simulate(david, sendMessage, queue)
+                .formParam("ResourcePolicy", RESOURCE_POLICY.formatted("Deny", davidArn, sendMessage, queue)));
+        String putObject = "s3:PutObject";
+        XmlPath objectWithBoundary = answer(simulate(david, putObject, object)
+                .formParam("ResourceOwner", otherOwner)
+                .formParam("ResourcePolicy", RESOURCE_POLICY.formatted("Allow", davidArn, putObject, object))
+                .formParam(BOUNDARY + "1", allow("iam:*")));
+
+        record CrossAccountCase(String description, XmlPath result, String decision, Map<String, String> details) {}
+        List<CrossAccountCase> crossAccountCases = List.of(
+                new CrossAccountCase("SQS resource allow without an identity policy", queueWithResourceAllow,
+                        "implicitDeny", Map.of("IAM Policy", "implicitDeny", "Resource Policy", "allowed")),
+                new CrossAccountCase("SQS identity and resource allow", queueWithBothAllows,
+                        "allowed", Map.of("IAM Policy", "allowed", "Resource Policy", "allowed")),
+                new CrossAccountCase("S3 resource allow with a cross-account ResourceOwner", objectWithOtherOwner,
+                        "implicitDeny", Map.of("IAM Policy", "implicitDeny", "Resource Policy", "allowed")),
+                new CrossAccountCase("SQS identity deny with a resource allow", queueWithIdentityDeny,
+                        "explicitDeny", Map.of("IAM Policy", "explicitDeny", "Resource Policy", "allowed")),
+                new CrossAccountCase("SQS resource deny with an identity allow", queueWithResourceDeny,
+                        "explicitDeny", Map.of("IAM Policy", "allowed", "Resource Policy", "explicitDeny")),
+                new CrossAccountCase("S3 PutObject resource allow with a boundary", objectWithBoundary,
+                        "implicitDeny", Map.of("IAM Policy", "implicitDeny", "Resource Policy", "allowed",
+                                "Permissions Boundary Policy", "implicitDeny")));
 
         assertAll(
                 () -> assertEquals("implicitDeny", bobWithDavidsGrant,
                         "CallerArn Bob with a resource policy that grants access to David"),
                 () -> assertEquals("allowed", bobWithBobsGrant,
                         "CallerArn Bob with a resource policy that grants access to Bob"),
-                () -> assertEquals("implicitDeny", queueWithResourceAllow,
-                        "Cross-account SQS ARN with a resource allow and no identity policy"),
-                () -> assertEquals("allowed", queueWithBothAllows,
-                        "Cross-account SQS ARN with both identity and resource allows"),
-                () -> assertEquals("implicitDeny", objectWithOtherOwner,
-                        "S3 object with a resource allow and a cross-account ResourceOwner"),
-                () -> assertEquals("allowed", objectWithDefaultOwner,
+                () -> assertEquals("allowed", objectWithDefaultOwner.getString(DECISION),
                         "S3 object with a resource allow and the default ResourceOwner"),
+                () -> assertEquals(List.of(""), strings(objectWithDefaultOwner, RESULT + DECISION_DETAILS),
+                        "Same-account named resource has empty decision details"),
                 () -> assertEquals("allowed", queueWithIdentityAllow,
                         "Cross-account SQS ARN with an identity allow and no ResourcePolicy"),
+                () -> assertAll(crossAccountCases.stream().map(row -> () -> assertAll(row.description(),
+                        () -> assertEquals(row.decision(), row.result().getString(DECISION), "overall decision"),
+                        () -> assertEquals(row.details(), decisionDetails(row.result(), RESULT), "top-level details"),
+                        () -> assertEquals(row.details(),
+                                decisionDetails(row.result(), RESULT + ".ResourceSpecificResults.member"),
+                                "per-resource details")))),
                 () -> simulate(david, getObject)
                         .formParam("CallerArn", "")
                     .when().post("/").then().statusCode(400)
