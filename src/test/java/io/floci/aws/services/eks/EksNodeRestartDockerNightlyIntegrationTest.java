@@ -7,6 +7,7 @@ import io.floci.aws.services.ec2.Ec2VolumeBlockDeviceManager;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.Volume;
 import io.floci.aws.services.eks.model.Cluster;
+import io.floci.aws.services.eks.model.ClusterStatus;
 import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.EksTestNode;
 import io.floci.aws.testing.IndependentServiceSettingsProfile;
@@ -27,8 +28,6 @@ import java.util.concurrent.TimeUnit;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * An EKS cluster's k3s node on a real container: killed outside Floci, as k3s crashing ends it, it runs again as the
@@ -51,6 +50,9 @@ class EksNodeRestartDockerNightlyIntegrationTest {
 
     @Inject
     EksClusterManager eksClusterManager;
+
+    @Inject
+    EksService eksService;
 
     @Inject
     Ec2Service ec2Service;
@@ -86,6 +88,11 @@ class EksNodeRestartDockerNightlyIntegrationTest {
         }
         if (cluster != null) {
             try {
+                eksService.deleteClusterForAccount(ACCOUNT, cluster.getName());
+            } catch (Exception e) {
+                LOG.warnv("Failed to delete the test cluster: {0}", e.getMessage());
+            }
+            try {
                 eksClusterManager.stopCluster(cluster);
             } catch (Exception e) {
                 LOG.warnv("Failed to stop test cluster: {0}", e.getMessage());
@@ -98,6 +105,9 @@ class EksNodeRestartDockerNightlyIntegrationTest {
     void aNodeKilledOutsideFlociRunsAgainWithItsVolumesDevice() {
         cluster = EksTestNode.cluster(ACCOUNT, "restart-" + UUID.randomUUID().toString().substring(0, 8));
         EksTestNode.start(dockerClient, eksClusterManager, cluster, Duration.ofSeconds(120));
+        // Stored, as EksService, which handles a node's exit, only starts an existing cluster's node again.
+        cluster.setStatus(ClusterStatus.ACTIVE);
+        eksService.putClusterForAccount(ACCOUNT, cluster);
         String containerId = cluster.getContainerId();
         Instance node = eksClusterManager.listInstances(ACCOUNT, REGION).stream()
                 .filter(instance -> containerId.equals(instance.getDockerContainerId()))
@@ -119,12 +129,13 @@ class EksNodeRestartDockerNightlyIntegrationTest {
                 .until(() -> deviceCheck(containerId).exitCode() == 0);
         assertEquals(containerId, cluster.getContainerId());
         // The setup executed in the node (NAT rules, routes, log follower) is made again once its API server answers:
-        // the readiness poller asks isReady, which starts it, until the node is ready, and then finalizes it.
-        assertTrue(eksClusterManager.nodeRestarted(cluster));
-        assertTrue(eksClusterManager.awaitingGuestSetup(containerId));
-        await("restarted node set up again").atMost(Duration.ofMinutes(3)).pollInterval(Duration.ofSeconds(2))
-                .until(() -> eksClusterManager.isReady(cluster));
-        assertFalse(eksClusterManager.awaitingGuestSetup(containerId));
+        // EksService's readiness poller asks isReady, which starts it, until the node is ready, then finalizes it and
+        // marks the restart done.
+        await("restarted node set up and finalized again").atMost(Duration.ofMinutes(3))
+                .pollInterval(Duration.ofSeconds(2))
+                .until(() -> !eksClusterManager.nodeRestarted(cluster)
+                        && !eksClusterManager.awaitingGuestSetup(containerId));
+        assertEquals(ClusterStatus.ACTIVE, cluster.getStatus());
     }
 
     private ContainerExec.Result deviceCheck(String containerId) {

@@ -274,10 +274,11 @@ public class EksClusterManager
     private final Map<String, Long> restartedNodes = new ConcurrentHashMap<>();
     private final AtomicLong nodeRestartNumbers = new AtomicLong();
     /**
-     * Held while a cluster's node is started again, stopped, replaced or let go of, so an exit handled while the
-     * cluster is deleted can't bring back the node the delete removes.
+     * Takes a node container's exit that Floci didn't cause. {@link EksService} handles it under the cluster's
+     * capacity lock, which DeleteCluster and a node replacement hold, so a cluster being deleted isn't brought back;
+     * without it the node is started again at once.
      */
-    private final StripedLocks nodeLifecycleLocks = new StripedLocks(256);
+    private volatile Consumer<NodeExit> nodeExitHandler = this::restartExitedNode;
     private final Map<String, Map<String, Instance>> joinedClusterInstances = new ConcurrentHashMap<>();
     private final Map<String, Closeable> clusterLogHandles = new ConcurrentHashMap<>();
     private final List<Consumer<Instance>> nodeRegistrationListeners = new CopyOnWriteArrayList<>();
@@ -1257,12 +1258,6 @@ public class EksClusterManager
 
     /** Keep the old container stopped but recoverable until its replacement has started. */
     private boolean replaceClusterContainer(Cluster cluster, String previousType) {
-        synchronized (nodeLifecycleLocks.lockFor(clusterResourceName(cluster))) {
-            return replaceClusterContainerHoldingLock(cluster, previousType);
-        }
-    }
-
-    private boolean replaceClusterContainerHoldingLock(Cluster cluster, String previousType) {
         String oldId = cluster.getContainerId();
         int oldPort = cluster.getHostPort();
         String containerName = cluster.getDockerName();
@@ -1581,12 +1576,6 @@ public class EksClusterManager
      * cluster's workloads survive a Floci restart and are re-latched by {@link #restoreCluster}.
      */
     public void stopCluster(Cluster cluster) {
-        synchronized (nodeLifecycleLocks.lockFor(clusterResourceName(cluster))) {
-            stopClusterHoldingLock(cluster);
-        }
-    }
-
-    private void stopClusterHoldingLock(Cluster cluster) {
         String resourceName = clusterResourceName(cluster);
         abandonGuestSetup(cluster.getContainerId(), "its cluster was deleted");
         // A cluster made again under the name starts with no restarts of its own.
@@ -1770,15 +1759,13 @@ public class EksClusterManager
      * watched: an exit after this is no longer Floci's to bring back, and the next start adopts it.
      */
     public void detachCluster(Cluster cluster) {
-        synchronized (nodeLifecycleLocks.lockFor(clusterResourceName(cluster))) {
-            if (cluster.getContainerId() != null) {
-                flociStoppedNodeContainers.add(cluster.getContainerId());
-            }
-            unregisterMetadataEndpoint(cluster);
-            closeQuietly(clusterLogHandles.remove(clusterResourceName(cluster)));
-            if (cluster.getContainerId() != null) {
-                LOG.infov("Leaving k3s container for cluster {0} running", cluster.getName());
-            }
+        if (cluster.getContainerId() != null) {
+            flociStoppedNodeContainers.add(cluster.getContainerId());
+        }
+        unregisterMetadataEndpoint(cluster);
+        closeQuietly(clusterLogHandles.remove(clusterResourceName(cluster)));
+        if (cluster.getContainerId() != null) {
+            LOG.infov("Leaving k3s container for cluster {0} running", cluster.getName());
         }
     }
 
@@ -3575,20 +3562,40 @@ public class EksClusterManager
      * Brings back a cluster's node whose container exited without Floci stopping it: adopted again as a
      * restart adopts it, with its attached EBS volumes' devices made again, which a stopped container loses. A
      * container started again meanwhile outside Floci only gets its volumes' devices. A node that keeps exiting is
-     * left stopped after {@link #MAX_NODE_RESTARTS} in {@link #NODE_RESTART_WINDOW}. It holds the cluster's node
-     * lifecycle lock, as stopping, replacing and letting go of the node do, so a delete waits for it or it finds the
-     * cluster deleted.
+     * left stopped after {@link #MAX_NODE_RESTARTS} in {@link #NODE_RESTART_WINDOW}. The exit goes to the
+     * {@link #setNodeExitHandler node exit handler}, which {@link EksService} sets, as EC2 hands a guest's shutdown
+     * to {@link io.floci.aws.services.ec2.Ec2Service}.
      */
     void onNodeContainerExit(Cluster cluster, String containerId, int exitCode) {
-        String resourceName = clusterResourceName(cluster);
-        synchronized (nodeLifecycleLocks.lockFor(resourceName)) {
-            onNodeContainerExitHoldingLock(cluster, resourceName, containerId, exitCode);
+        watchedNodeContainers.remove(containerId);
+        if (flociStoppedNodeContainers.remove(containerId)) {
+            return;
+        }
+        try {
+            nodeExitHandler.accept(new NodeExit(cluster, containerId, exitCode));
+        } catch (RuntimeException e) {
+            LOG.errorv("Could not handle the exit of the k3s node of EKS cluster {0}: {1}", cluster.getName(),
+                    e.getMessage());
         }
     }
 
-    private void onNodeContainerExitHoldingLock(Cluster cluster, String resourceName, String containerId,
-                                                int exitCode) {
-        watchedNodeContainers.remove(containerId);
+    /** A node container's exit that Floci didn't cause, with its exit code. */
+    public record NodeExit(Cluster cluster, String containerId, int exitCode) {}
+
+    /** Called with each node container's exit that Floci didn't cause, so the node can be started again. */
+    void setNodeExitHandler(Consumer<NodeExit> nodeExitHandler) {
+        this.nodeExitHandler = nodeExitHandler;
+    }
+
+    /**
+     * Starts the exited node again, unless Floci stopped it meanwhile (a delete or replacement waited for by the
+     * handler), or its cluster or container isn't this one's any more.
+     */
+    public void restartExitedNode(NodeExit exit) {
+        Cluster cluster = exit.cluster();
+        String containerId = exit.containerId();
+        int exitCode = exit.exitCode();
+        String resourceName = clusterResourceName(cluster);
         if (flociStoppedNodeContainers.remove(containerId)) {
             return;
         }

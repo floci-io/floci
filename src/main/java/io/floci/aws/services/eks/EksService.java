@@ -176,6 +176,36 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         this.autoModeCleanups = autoModeCleanups;
         if (this.clusterManager != null) {
             this.clusterManager.setEc2Service(this.ec2Service);
+            this.clusterManager.setNodeExitHandler(this::onNodeExit);
+        }
+    }
+
+    /**
+     * A cluster's node container exited without Floci stopping it, k3s crashing say: its node is started again, as
+     * EKS brings its control plane back. Under the cluster's capacity lock, which DeleteCluster and the first node
+     * group's node replacement hold, so a cluster being deleted, or gone, is left alone instead of being brought back.
+     */
+    void onNodeExit(EksClusterManager.NodeExit exit) {
+        Cluster cluster = exit.cluster();
+        String accountId = allClusterEntries().stream()
+                .filter(entry -> entry.value() != null && entry.value().getArn() != null
+                        && entry.value().getArn().equals(cluster.getArn()))
+                .map(AccountAwareStorageBackend.AccountEntry::accountId).findFirst().orElse(null);
+        if (accountId == null) {
+            LOG.infov("The k3s node of EKS cluster {0} exited after its cluster was deleted; it isn''t started again",
+                    cluster.getName());
+            return;
+        }
+        String key = clusterKey(cluster);
+        synchronized (capacityLock(accountId, key)) {
+            synchronized (clustersBeingDeleted) {
+                if (isClusterDeleting(accountId, cluster) || findClusterForAccount(accountId, key).isEmpty()) {
+                    LOG.infov("The k3s node of EKS cluster {0} exited while its cluster is deleted; it isn''t "
+                            + "started again", cluster.getName());
+                    return;
+                }
+            }
+            clusterManager.restartExitedNode(exit);
         }
     }
 

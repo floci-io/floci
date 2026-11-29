@@ -134,7 +134,6 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -986,47 +985,6 @@ class EksClusterManagerTest {
             verify(lifecycleManager, times(1 + EksClusterManager.MAX_NODE_RESTARTS))
                     .adopt("cid-1", List.of(6443), Optional.empty());
             verify(lifecycleManager, times(2)).adopt("cid-2", List.of(6443), Optional.empty());
-        }
-
-        /**
-         * An exit handled while the cluster is being deleted waits for the delete, which holds the node's lifecycle
-         * lock, and then finds the cluster gone: the node the delete removed isn't made again.
-         */
-        @Test
-        void anExitDuringADeleteDoesNotBringTheNodeBack() throws Exception {
-            Cluster cluster = adoptedNode("cid-1");
-            when(lifecycleManager.probeContainer("cid-1")).thenReturn(ContainerLiveness.NOT_RUNNING);
-            CountDownLatch stopping = new CountDownLatch(1);
-            CountDownLatch release = new CountDownLatch(1);
-            Mockito.doAnswer(inv -> {
-                stopping.countDown();
-                assertTrue(release.await(10, TimeUnit.SECONDS));
-                return null;
-            }).when(lifecycleManager).stopAndRemoveStrict(eq("cid-1"), any(), anyInt(), anyBoolean());
-            ExecutorService pool = Executors.newFixedThreadPool(2);
-            try {
-                Future<?> delete = pool.submit(() -> manager.stopCluster(cluster));
-                assertTrue(stopping.await(10, TimeUnit.SECONDS));
-                AtomicReference<Thread> exiting = new AtomicReference<>();
-                Future<?> exit = pool.submit(() -> {
-                    exiting.set(Thread.currentThread());
-                    // As the watcher sees an exit of its own just before the delete stopped the node.
-                    manager.onNodeContainerExit(cluster, "cid-1", 1);
-                });
-
-                ThreadStates.awaitBlockedOrDone(exiting, exit);
-                assertEquals(Thread.State.BLOCKED, exiting.get().getState());
-
-                release.countDown();
-                delete.get(10, TimeUnit.SECONDS);
-                exit.get(10, TimeUnit.SECONDS);
-            } finally {
-                release.countDown();
-                pool.shutdownNow();
-            }
-
-            verify(lifecycleManager, times(1)).adopt("cid-1", List.of(6443), Optional.empty());
-            assertFalse(manager.nodeRestarted(cluster));
         }
 
         /** A node that keeps exiting is started again three times within ten minutes, then left stopped. */
