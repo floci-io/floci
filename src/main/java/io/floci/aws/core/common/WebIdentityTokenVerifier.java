@@ -2,6 +2,7 @@ package io.floci.aws.core.common;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -38,8 +39,14 @@ public class WebIdentityTokenVerifier {
 
     /** Tolerance for clock drift between Floci and a token minted elsewhere. */
     private static final long CLOCK_SKEW_SECONDS = 60;
-    /** The namespace AWS publishes a token's session tags under, whichever format they take. */
-    private static final String TAGS_CLAIM = "https://aws.amazon.com/tags";
+    /**
+     * The namespace AWS publishes a token's session tags under, whichever format they take: the claim the generated
+     * {@code iam-authorized-actions.json} gives AssumeRoleWithWebIdentity's session tags, from the IAM user guide's
+     * "the nested claim format uses a structure within the https://aws.amazon.com/tags namespace in the JWT". None
+     * where the file gives no such companion, and then a token passes no session tags.
+     */
+    private static final String TAGS_CLAIM = IamAuthorizedActions.sessionTags("sts:AssumeRoleWithWebIdentity")
+            .map(IamAuthorizedActions.Companion::carrier).orElse(null);
     private static final String FLATTENED_TAG_CLAIM = TAGS_CLAIM + "/principal_tags/";
     /** The nested member, and the flattened claim, naming the keys to set as transitive. */
     private static final String TRANSITIVE_KEYS = "transitive_tag_keys";
@@ -205,6 +212,9 @@ public class WebIdentityTokenVerifier {
      */
     private Map<String, String> readPrincipalTags(JsonNode claims) throws InvalidTokenException {
         Map<String, String> tags = new LinkedHashMap<>();
+        if (TAGS_CLAIM == null) {
+            return tags;
+        }
         for (Map.Entry<String, JsonNode> tag : claims.path(TAGS_CLAIM).path("principal_tags").properties()) {
             tags.put(tag.getKey(), singleValue(tag.getKey(), tag.getValue()));
         }
@@ -236,6 +246,9 @@ public class WebIdentityTokenVerifier {
      */
     private static List<String> readTransitiveTagKeys(JsonNode claims) throws InvalidTokenException {
         List<String> keys = new ArrayList<>();
+        if (TAGS_CLAIM == null) {
+            return keys;
+        }
         readTransitiveKeysInto(claims.path(TAGS_CLAIM).path(TRANSITIVE_KEYS), keys);
         readTransitiveKeysInto(claims.path(FLATTENED_TRANSITIVE_CLAIM), keys);
         return keys;

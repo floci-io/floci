@@ -1143,8 +1143,8 @@ class StsQueryHandlerTest {
         when(trust.allows(eq("{}"), eq(providerArn), eq("oidc.example.com/id/ABC"), anyMap(), eq("app"), anyMap()))
                 .thenReturn(true);
         // The token passes a session tag, which the trust policy has to permit as well.
-        when(trust.allowsTagging(eq("{}"), eq(providerArn), eq("oidc.example.com/id/ABC"), anyMap(), eq("app"),
-                anyMap()))
+        when(trust.allowsCompanion(eq("sts:TagSession"), eq("{}"), eq(providerArn), eq("oidc.example.com/id/ABC"),
+                anyMap(), eq("app"), anyMap()))
                 .thenReturn(true);
 
         StsQueryHandler handler = new StsQueryHandler(iamService, mock(AccountResolver.class),

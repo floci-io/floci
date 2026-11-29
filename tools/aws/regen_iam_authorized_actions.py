@@ -78,7 +78,12 @@ whatever the target's trust policy grants (`callerPolicyWhenChained`). AssumeRol
 which the reference lists with no authorized actions, take the value from the assertion's attribute or the token's
 claim the page names, and need the same action of a trust policy, "trust policies for all roles connected to an
 identity provider (IdP) must have the sts:SetSourceIdentity permission", where the reference's action of the
-operation's name takes the key the page says the value is present in the request as, `sts:SourceIdentity`.
+operation's name takes the key the page says the value is present in the request as, `sts:SourceIdentity`. The page on
+session tags, copied by tools/aws/fetch_sts_session_tags.py into tools/aws/sources/sts-session-tags.json, gives the
+same two operations `sts:TagSession` of a trust policy, "trust policies for all roles connected to the identity
+provider (IdP) passing tags must have the sts:TagSession permission", for the tags the assertion's
+`https://aws.amazon.com/SAML/Attributes/PrincipalTag:{TagKey}` attributes or the token's `https://aws.amazon.com/tags`
+claim pass, where the reference's action of the operation's name takes `aws:RequestTag/${TagKey}`.
 
 The file also lists, for each credential scope whose REST routes `rest-routes.json` reads, the actions
 of that namespace the reference gives no resource type, from its `Actions`. A REST request
@@ -146,7 +151,9 @@ ROUTES = REPO_ROOT / "src/main/resources/aws/rest-routes.json"
 S3_REQUIRED = REPO_ROOT / "tools/aws/sources/s3-required-actions.json"
 # The IAM user guide's page on source identity, as tools/aws/fetch_sts_source_identity.py copies it.
 SOURCE_IDENTITY = REPO_ROOT / "tools/aws/sources/sts-source-identity.json"
-CARRIED_KEY_RE = re.compile(r"^aws:[A-Za-z]+$")
+# The IAM user guide's page on session tags, as tools/aws/fetch_sts_session_tags.py copies it.
+SESSION_TAGS = REPO_ROOT / "tools/aws/sources/sts-session-tags.json"
+CARRIED_KEY_RE = re.compile(r"^aws:[A-Za-z]+(?:/\$\{TagKey\})?$")
 LEVEL_RE = re.compile(r"^([A-Z][A-Za-z0-9]+)(?: \((Bucket|Account)-level\))?$")
 SPECIFYING_RE = re.compile(r"\bspecifying (\w+) in the request")
 _S3_ACTIONS_TABLE = "https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazons3.html"
@@ -573,6 +580,11 @@ def load_source_identity(source: Path = SOURCE_IDENTITY) -> dict | None:
     return json.loads(source.read_text(encoding="utf-8")) if source.exists() else None
 
 
+def load_session_tags(source: Path = SESSION_TAGS) -> dict | None:
+    """The vendored IAM user guide page on session tags, none when the file is missing."""
+    return json.loads(source.read_text(encoding="utf-8")) if source.exists() else None
+
+
 def request_members(namespace: str) -> dict[str, set[str]]:
     """The members of each operation's request in botocore's model of the namespace."""
     data, _ = resolve_botocore_data(None)
@@ -582,7 +594,8 @@ def request_members(namespace: str) -> dict[str, set[str]]:
 
 
 def companions(documents: list[dict], page: dict | None,
-               requests: dict[str, dict[str, set[str]]] | None = None) -> dict[str, dict[str, list[dict]]]:
+               requests: dict[str, dict[str, set[str]]] | None = None,
+               session_tags: dict | None = None) -> dict[str, dict[str, list[dict]]]:
     """The actions an operation needs beside its own only when it sets a value, from the IAM user guide's page on source
     identity (`page`, `load_source_identity`): for each operation the page names the request member passing the value
     in, the action the page says setting one needs, where the reference lists it among the operation's actions, with
@@ -590,12 +603,15 @@ def companions(documents: list[dict], page: dict | None,
     allow it, which the page's sentence on role chaining says. The member must be one of the operation's request in
     botocore (`requests` by namespace, `request_members` unless given). For each operation the page names the SAML
     attribute or the token claim carrying the value of, the same action, with the attribute or claim and the key the
-    value is present in the request as."""
+    value is present in the request as. And from the page on session tags (`session_tags`, `load_session_tags`), for
+    each operation it names the attribute or claim an identity provider passes tags in, the action it says a role the
+    provider is connected to needs of its trust policy, with the reference's spelling of the key the tags are present
+    in the request as and the key the session's requests carry them as."""
+    found = _session_tag_companions(documents, session_tags)
     if not page:
-        return {}
+        return {namespace: dict(sorted(operations.items())) for namespace, operations in sorted(found.items())}
     action = page["permission"]["action"]
     namespace = action.split(":", 1)[0]
-    found = {}
     for document in documents:
         if document.get("Name") != namespace:
             continue
@@ -611,9 +627,9 @@ def companions(documents: list[dict], page: dict | None,
             if entry["member"] not in members.get(entry["operation"], set()):
                 raise ValueError(f"botocore gives {namespace}:{entry['operation']} no request member "
                                  f"{entry['member']}, which the source identity page passes the value in")
-            found.setdefault(namespace, {})[entry["operation"]] = [
+            found.setdefault(namespace, {}).setdefault(entry["operation"], []).insert(0,
                 {"action": action, "member": entry["member"], "carried": page["sessionKey"]["key"],
-                 "callerPolicyWhenChained": bool(page["permission"].get("chaining"))}]
+                 "callerPolicyWhenChained": bool(page["permission"].get("chaining"))})
         # An operation taking the value from an identity provider's assertion or token rather than a request member
         # lists no authorized actions in the reference, so the page's sentence on roles an identity provider is
         # connected to says which it needs, where the reference's action of the operation's name takes the key the
@@ -625,10 +641,40 @@ def companions(documents: list[dict], page: dict | None,
                     or action.split(":", 1)[1] not in actions:
                 continue
             source = {"attribute": entry["attribute"]} if "attribute" in entry else {"claim": entry["claim"]}
-            found.setdefault(namespace, {})[entry["operation"]] = [
+            found.setdefault(namespace, {}).setdefault(entry["operation"], []).insert(0,
                 {"action": action, **source, "key": entry["key"], "carried": page["sessionKey"]["key"],
-                 "callerPolicyWhenChained": False}]
+                 "callerPolicyWhenChained": False})
     return {namespace: dict(sorted(operations.items())) for namespace, operations in sorted(found.items())}
+
+
+def _session_tag_companions(documents: list[dict], page: dict | None) -> dict[str, dict[str, list[dict]]]:
+    """The session tag companions of `companions`: an operation the page names the attribute or claim of needs the
+    page's action where the reference's action of the operation's name takes a key of the page's request key, and
+    the namespace publishes the action. The key is the reference's spelling (`aws:RequestTag/${TagKey}`), and the key
+    the session's requests carry the tags as takes the same placeholder."""
+    if not page or not page["permission"].get("identityProvider"):
+        return {}
+    action = page["permission"]["action"]
+    namespace, name = action.split(":", 1)
+    found = {}
+    for document in documents:
+        if document.get("Name") != namespace:
+            continue
+        actions = {reference.get("Name"): reference for reference in document.get("Actions") or []}
+        if name not in actions:
+            continue
+        for entry in page["federated"]:
+            reference = actions.get(entry["operation"])
+            keys = [key for key in (reference or {}).get("ActionConditionKeys") or []
+                    if key.startswith(page["requestKey"]["key"] + "/")]
+            if len(keys) != 1:
+                continue
+            placeholder = keys[0][len(page["requestKey"]["key"]):]
+            source = {"attribute": entry["attribute"]} if "attribute" in entry else {"claim": entry["claim"]}
+            found.setdefault(namespace, {}).setdefault(entry["operation"], []).append(
+                {"action": action, **source, "key": keys[0], "carried": page["sessionKey"]["key"] + placeholder,
+                 "callerPolicyWhenChained": False})
+    return found
 
 
 def vendored_sections(documents: list[dict], page: dict | None, models: dict | None,
@@ -648,11 +694,12 @@ def vendored_sections(documents: list[dict], page: dict | None, models: dict | N
 def build(documents: list[dict], provenance: str, routed: list[str],
           methods: dict[str, dict[str, list[str]]] | None = None, page: dict | None = None,
           models: dict | None = None, query: dict[str, list[str]] | None = None,
-          source_identity: dict | None = None, requests: dict[str, dict[str, set[str]]] | None = None) -> dict:
+          source_identity: dict | None = None, requests: dict[str, dict[str, set[str]]] | None = None,
+          session_tags: dict | None = None) -> dict:
     """The vendored document; `page` is the S3 user guide's operations (`load_s3_required`), `models` the vendored
     routes' models, `query` botocore's S3 query parameters (`s3_query_parameters`, unless given), `source_identity`
-    the IAM user guide's page on source identity (`load_source_identity`) and `requests` botocore's request members
-    (`request_members`, unless given)."""
+    the IAM user guide's page on source identity (`load_source_identity`), `requests` botocore's request members
+    (`request_members`, unless given) and `session_tags` its page on session tags (`load_session_tags`)."""
     if query is None and any(document.get("Name") == "s3" for document in documents):
         query = s3_query_parameters()
     renamed = authorized_actions(documents, page, models, query)
@@ -667,7 +714,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         "actionsWithoutResourceTypes": actions_without_resource_types(documents, routed),
         "authorizedByMethod": authorized_by_method(documents, methods or {}, renamed),
         **vendored_sections(documents, page, models, query, renamed),
-        "companions": companions(documents, source_identity, requests),
+        "companions": companions(documents, source_identity, requests, session_tags),
     }
 
 
@@ -755,7 +802,7 @@ def _companion_source_holds(namespace: str, companion: dict) -> bool:
     source = fields - {"key"}
     return "key" in fields and source in ({"attribute"}, {"claim"}) \
         and str(companion[source.pop()]).startswith("https://") \
-        and str(companion["key"]).startswith(namespace + ":")
+        and str(companion["key"]).startswith((namespace + ":", "aws:"))
 
 
 def _unscoped_problems(unscoped: object, routed: list[str]) -> list[str]:
@@ -936,6 +983,15 @@ def main(argv: list[str] | None = None) -> int:
                           file=sys.stderr)
                     return 1
             source_identity = load_source_identity()
+            session_tags = load_session_tags()
+            if args.source_dir is None and session_tags is not None:
+                import fetch_sts_session_tags
+                if fetch_sts_session_tags.stale(session_tags, fetch_sts_session_tags.fetch_url(
+                        fetch_sts_session_tags.PAGE)):
+                    print(f"error: {SESSION_TAGS.relative_to(REPO_ROOT)} no longer says what "
+                          f"{fetch_sts_session_tags.PAGE} does (run tools/aws/fetch_sts_session_tags.py)",
+                          file=sys.stderr)
+                    return 1
             if args.source_dir is None and source_identity is not None:
                 import fetch_sts_source_identity
                 if fetch_sts_source_identity.stale(source_identity, fetch_sts_source_identity.fetch_url(
@@ -958,7 +1014,7 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         untrue, added = verify_against(vendored, upstream)
         sections = {**vendored_sections(documents, page, models, query, upstream),
-                    "companions": companions(documents, source_identity)}
+                    "companions": companions(documents, source_identity, None, session_tags)}
         for section, value in sections.items():
             if vendored_document.get(section, {}) != value:
                 untrue.append(f"{section} differs from what AWS gives: expected {json.dumps(value)}")
@@ -989,7 +1045,7 @@ def main(argv: list[str] | None = None) -> int:
         routed = routed_namespaces(routes)
         methods = route_methods(routes)
         document = build(documents, provenance, routed, methods, load_s3_required(), routes["models"],
-                         source_identity=load_source_identity())
+                         source_identity=load_source_identity(), session_tags=load_session_tags())
     except (OSError, ValueError) as e:
         print(f"error: could not read the Service Reference ({e})", file=sys.stderr)
         return 2

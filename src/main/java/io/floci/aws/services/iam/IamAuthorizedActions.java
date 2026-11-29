@@ -13,6 +13,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -101,7 +102,25 @@ public final class IamAuthorizedActions {
      */
     public record Companion(String action, String member, String attribute, String claim, String key,
                             String carried, boolean callerPolicyWhenChained) {
+
+        /**
+         * Whether the companion's key names each tag its value carries, under the Service Reference's
+         * {@code ${TagKey}} placeholder ({@code aws:RequestTag/${TagKey}}), as a session tag companion's does, rather
+         * than one value.
+         */
+        public boolean namesEachTag() {
+            return key != null && key.contains(TAG_KEY);
+        }
+
+        /** The SAML attribute or token claim the companion reads, its {@code {TagKey}} placeholder left off. */
+        public String carrier() {
+            String named = attribute != null ? attribute : claim;
+            return named == null ? null : named.replace("{TagKey}", "");
+        }
     }
+
+    /** The placeholder the Service Reference names a tag's key with inside a condition key. */
+    private static final String TAG_KEY = "${TagKey}";
 
     /**
      * An operation whose action is one or another by whether its request names {@code parameter}: S3's GetObject is
@@ -177,6 +196,17 @@ public final class IamAuthorizedActions {
      */
     public static List<Companion> companions(String operation) {
         return Holder.TABLE.companions().getOrDefault(operation, List.of());
+    }
+
+    /**
+     * The companion of {@code operation} reading the session tags an identity provider passes: the SAML attribute or
+     * token claim carrying them and the action a trust policy has to allow for them. Empty for an operation the file
+     * gives none.
+     */
+    public static Optional<Companion> sessionTags(String operation) {
+        return companions(operation).stream()
+                .filter(companion -> companion.member() == null && companion.namesEachTag())
+                .findFirst();
     }
 
     /** The file's entries. */

@@ -1819,6 +1819,13 @@
           "key": "sts:SourceIdentity",
           "carried": "aws:SourceIdentity",
           "callerPolicyWhenChained": false
+        },
+        {
+          "action": "sts:TagSession",
+          "attribute": "https://aws.amazon.com/SAML/Attributes/PrincipalTag:{TagKey}",
+          "key": "aws:RequestTag/${TagKey}",
+          "carried": "aws:PrincipalTag/${TagKey}",
+          "callerPolicyWhenChained": false
         }
       ],
       "AssumeRoleWithWebIdentity": [
@@ -1827,6 +1834,13 @@
           "claim": "https://aws.amazon.com/source_identity",
           "key": "sts:SourceIdentity",
           "carried": "aws:SourceIdentity",
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "sts:TagSession",
+          "claim": "https://aws.amazon.com/tags",
+          "key": "aws:RequestTag/${TagKey}",
+          "carried": "aws:PrincipalTag/${TagKey}",
           "callerPolicyWhenChained": false
         }
       ]

@@ -296,6 +296,36 @@ class StsRegisteredOidcProviderIntegrationTest {
         }
     }
 
+    /**
+     * The token's tags are request tags of the trust policy, {@code aws:RequestTag/<key>} and {@code aws:TagKeys}: a
+     * statement requiring a tag allows the token passing it and not one passing another value.
+     */
+    @Test
+    void aTokensTagsAreRequestTagsOfTheTrustPolicy() throws Exception {
+        String host = issuer.substring("https://".length());
+        String trust = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{"
+                + "\"Federated\":\"" + providerArn + "\"},\"Action\":[\"sts:AssumeRoleWithWebIdentity\","
+                + "\"sts:TagSession\"],\"Condition\":{\"StringEquals\":{\"" + host + ":sub\":\"" + SUBJECT
+                + "\",\"aws:RequestTag/Project\":\"atlas\"}}}]}";
+        Role tagged = iam.createRole(b -> b.roleName("web-tags-" + UUID.randomUUID().toString().substring(0, 8))
+                .assumeRolePolicyDocument(trust)).role();
+        try {
+            assume(tagged, token(issuer, "sts.amazonaws.com", privateKey, KEY_ID, principalTag("atlas")));
+            StsException other = assertThrows(StsException.class, () -> assume(tagged, token(issuer,
+                    "sts.amazonaws.com", privateKey, KEY_ID, principalTag("orion"))));
+            assertEquals(403, other.statusCode());
+        } finally {
+            iam.deleteRole(b -> b.roleName(tagged.roleName()));
+        }
+    }
+
+    /** The nested claim the IAM user guide gives a token's session tags in, passing Project as {@code value}. */
+    private ObjectNode principalTag(String value) {
+        ObjectNode claims = objectMapper.createObjectNode();
+        claims.putObject("https://aws.amazon.com/tags").putObject("principal_tags").putArray("Project").add(value);
+        return claims;
+    }
+
     private ObjectNode sourceIdentity(JsonNode value) {
         ObjectNode claims = objectMapper.createObjectNode();
         claims.set("https://aws.amazon.com/source_identity", value);

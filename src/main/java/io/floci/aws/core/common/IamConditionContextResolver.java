@@ -470,6 +470,24 @@ public class IamConditionContextResolver {
     }
 
     /**
+     * The tags a request passes as the keys it carries them as, {@code aws:RequestTag/<key>} and {@code aws:TagKeys},
+     * written as the caller's own policies read a tagged create's: for a trust policy an operation reads itself with
+     * tags that arrive outside the request's members, an assertion's or a token's. Empty for no tags.
+     */
+    public static Map<String, List<String>> requestTagKeys(Map<String, String> tags) {
+        return tags == null || tags.isEmpty() ? Map.of() : TagOnCreate.requestTagContext(tags);
+    }
+
+    /**
+     * The tagging action the generated tag-on-create table gives {@code operation} for the tags its request passes
+     * ({@code sts:TagSession} for an AssumeRole), or null for an operation it gives none.
+     */
+    public static String taggingAction(String operation) {
+        TagOnCreateMembers.Entry entry = TagOnCreateMembers.of(operation);
+        return entry == null ? null : entry.tagging();
+    }
+
+    /**
      * Whether the request names {@code member}: a Query form's parameter, or a JSON body's top-level member.
      */
     static boolean namesMember(ContainerRequestContext ctx, String member) {
