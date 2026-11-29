@@ -493,8 +493,9 @@ launches nodes on AWS. Floci checks every 10 seconds.
 - **Image.** The EKS optimized Amazon Linux 2023 image of the cluster's Kubernetes version and the node's
   architecture, the one a managed node group of that version runs. AWS runs its own EKS Auto Mode image, which Floci
   doesn't have. When the [image catalog](ec2.md) maps that image to one whose `kubeletRegistersNode` is on, pods
-  really run on the node. Otherwise the instance joins with the Ready node Floci registers for every joined
-  instance, and pods are scheduled to it but don't start.
+  really run on the node. Otherwise the instance joins with the Ready node Floci registers and keeps Ready for
+  every joined instance (see [Node metadata](#node-metadata-and-aws-outcome-alignment)), and pods are scheduled to
+  it but don't start.
 - **Node.** The instance joins the cluster through its EKS bootstrap user data (a nodeadm `NodeConfig`), as any
   instance does. Its kubelet flags (`--node-labels`, `--register-with-taints`) register the node with its pool's
   labels and taints, so no pod the taints keep off lands there first; Floci's own Ready node for a joined instance
@@ -984,6 +985,12 @@ For simulated workers, Floci registers a Kubernetes `Node` matching AWS conventi
 - **Node name**: Uses the instance's private DNS name (`privateDnsName`), matching AWS EKS conventions.
 - **Provider ID**: Set to `spec.providerID: aws:///<availability-zone>/<instance-id>`.
 - **Labels & Status**: Includes topology and instance-type labels, ready status, internal IP, and catalog capacity.
+- **Heartbeat**: Every 10 seconds, as a kubelet does, Floci renews the node's Lease in `kube-node-lease` (owned by
+  the node, 40 seconds long) while its instance is running, and posts Ready again if the node lifecycle controller
+  marked it not Ready (as while Floci was down). Without it, the controller would mark the node `Unknown` once its
+  `node-monitor-grace-period` had passed since it was registered (40 seconds up to Kubernetes 1.31, 50 from 1.32),
+  taint it `node.kubernetes.io/unreachable` and evict its pods 5 minutes later. A node whose
+  instance is stopped isn't renewed, so it goes not Ready, as a stopped instance's node does on EKS.
 - **EC2 persistence**: The instance remains an authentic EC2 instance reported by `DescribeInstances`.
 
 ### Guest kubelet registration

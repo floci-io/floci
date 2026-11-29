@@ -710,7 +710,7 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
     }
 
     private void apply(Cluster cluster, String json, String what) {
-        exec(cluster, List.of("sh", "-c", "echo '" + json.replace("'", "'\\''") + "' | kubectl apply -f -"), what);
+        exec(cluster, List.of(EksClusterManager.kubectlApply(json)), what);
     }
 
     /** Whether the cluster is still among the running ones, not deleted or being deleted. */

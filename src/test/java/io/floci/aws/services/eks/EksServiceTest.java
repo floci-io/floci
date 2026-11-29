@@ -93,10 +93,12 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -110,6 +112,7 @@ import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -1726,6 +1729,60 @@ class EksServiceTest {
 
         assertNull(deleteError.get());
         verify(clusterManager, never()).restartExitedNode(any());
+    }
+
+    @Test
+    void registeredNodesAreRenewedInActiveClustersOnly() {
+        EksClusterManager clusterManager = capacitySwapManager(true);
+        EksService service = newService(clusterManager, false);
+        Cluster active = activeClusterWithRunningNode(service, "renewed");
+        Cluster failing = activeClusterWithRunningNode(service, "failing");
+        Cluster creating = activeClusterWithRunningNode(service, "creating");
+        creating.setStatus(ClusterStatus.CREATING);
+        doThrow(new IllegalStateException("boom")).when(clusterManager).renewRegisteredNodes(failing);
+
+        service.renewRegisteredNodes();
+
+        // One cluster's failure doesn't stop the others, nor the next run.
+        verify(clusterManager, timeout(5000)).renewRegisteredNodes(active);
+        verify(clusterManager, timeout(5000)).renewRegisteredNodes(failing);
+        verify(clusterManager, never()).renewRegisteredNodes(creating);
+    }
+
+    /** A cluster whose renewal hangs delays no other cluster's, and isn't renewed again until its renewal is done. */
+    @Test
+    void aSlowClustersRenewalDelaysNoOtherAndIsNotQueuedBehindItself() throws Exception {
+        EksClusterManager clusterManager = capacitySwapManager(true);
+        EksService service = newService(clusterManager, false);
+        Cluster slow = activeClusterWithRunningNode(service, "slow");
+        Cluster fast = activeClusterWithRunningNode(service, "fast");
+        CountDownLatch slowStarted = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicInteger slowRenewals = new AtomicInteger();
+        AtomicInteger fastRenewals = new AtomicInteger();
+        doAnswer(invocation -> {
+            slowRenewals.incrementAndGet();
+            slowStarted.countDown();
+            assertTrue(release.await(10, TimeUnit.SECONDS));
+            return null;
+        }).when(clusterManager).renewRegisteredNodes(slow);
+        doAnswer(invocation -> fastRenewals.incrementAndGet()).when(clusterManager).renewRegisteredNodes(fast);
+        try {
+            service.renewRegisteredNodes();
+            assertTrue(slowStarted.await(5, TimeUnit.SECONDS));
+            // While the slow renewal hangs, the sweeps go on renewing the other cluster, each once its last is done.
+            await().atMost(Duration.ofSeconds(5)).pollInterval(Duration.ofMillis(50)).untilAsserted(() -> {
+                service.renewRegisteredNodes();
+                assertTrue(fastRenewals.get() >= 3);
+            });
+            assertEquals(1, slowRenewals.get());
+        } finally {
+            release.countDown();
+        }
+        await().atMost(Duration.ofSeconds(5)).pollInterval(Duration.ofMillis(50)).untilAsserted(() -> {
+            service.renewRegisteredNodes();
+            assertTrue(slowRenewals.get() >= 2);
+        });
     }
 
     @Test

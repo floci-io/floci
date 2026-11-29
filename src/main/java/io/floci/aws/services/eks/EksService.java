@@ -84,7 +84,9 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
@@ -134,6 +136,16 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
     private final jakarta.enterprise.inject.Instance<EksAutoModeCleanup> autoModeCleanups;
     private final AutoScalingService autoScaling;
     private final ScheduledExecutorService poller = Executors.newSingleThreadScheduledExecutor();
+    /**
+     * Renews the nodes Floci registered, apart from the readiness poller, so a slow readiness check or finalize
+     * doesn't delay a heartbeat; each cluster's renewal runs on a thread of its own ({@link #nodeRenewals}).
+     */
+    private final ScheduledExecutorService nodeRenewer = Executors.newSingleThreadScheduledExecutor();
+    private final ExecutorService nodeRenewals = Executors.newVirtualThreadPerTaskExecutor();
+    /** The clusters, by ARN, whose renewal still runs: the next one is skipped, not queued behind it. */
+    private final Set<String> renewingClusters = ConcurrentHashMap.newKeySet();
+    /** How often the nodes Floci registered are renewed: a kubelet renews its node Lease every 10 seconds. */
+    static final long NODE_LEASE_RENEW_SECONDS = 10;
     private final Map<String, UserDataClaim> appliedClusterUserData = new ConcurrentHashMap<>();
     private final Map<String, Object> nodeGroupCapacityLocks = new ConcurrentHashMap<>();
     private final Map<String, CompletableFuture<Boolean>> pendingFirstNodeGroups = new ConcurrentHashMap<>();
@@ -790,6 +802,8 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
     @PreDestroy
     public void shutdown() {
         poller.shutdownNow();
+        nodeRenewer.shutdownNow();
+        nodeRenewals.shutdownNow();
         if (!config.services().eks().mock()) {
             boolean keepRunning = config.services().eks().keepRunningOnShutdown();
             for (Cluster cluster : allClusters()) {
@@ -3031,6 +3045,44 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
 
     private void startReadinessPoller() {
         poller.scheduleAtFixedRate(this::pollClusterReadiness, 2, 3, TimeUnit.SECONDS);
+        nodeRenewer.scheduleAtFixedRate(this::renewRegisteredNodes, NODE_LEASE_RENEW_SECONDS,
+                NODE_LEASE_RENEW_SECONDS, TimeUnit.SECONDS);
+    }
+
+    /**
+     * Renews, every 10 seconds as a kubelet does, the nodes Floci registered in each active cluster, each cluster on
+     * a thread of its own, so a cluster whose API server is slow delays no other's heartbeat. A cluster whose last
+     * renewal still runs is skipped this time.
+     */
+    void renewRegisteredNodes() {
+        // Caught, as the readiness poller catches: a task that throws is never run again by its scheduler, and every
+        // node Floci registered would then go Unknown.
+        try {
+            for (AccountAwareStorageBackend.AccountEntry<Cluster> entry : allClusterEntries()) {
+                Cluster cluster = entry.value();
+                if (cluster == null || cluster.getStatus() != ClusterStatus.ACTIVE || cluster.getContainerId() == null
+                        || cluster.getArn() == null || !renewingClusters.add(cluster.getArn())) {
+                    continue;
+                }
+                try {
+                    nodeRenewals.execute(() -> {
+                        try {
+                            clusterManager.renewRegisteredNodes(cluster);
+                        } catch (RuntimeException e) {
+                            LOG.warnv("Could not renew the registered nodes of EKS cluster {0}: {1}",
+                                    cluster.getName(), e.getMessage());
+                        } finally {
+                            renewingClusters.remove(cluster.getArn());
+                        }
+                    });
+                } catch (RejectedExecutionException e) {
+                    // Shutting down.
+                    renewingClusters.remove(cluster.getArn());
+                }
+            }
+        } catch (Exception e) {
+            LOG.error("Error in EKS registered node renewal", e);
+        }
     }
 
     void pollClusterReadiness() {

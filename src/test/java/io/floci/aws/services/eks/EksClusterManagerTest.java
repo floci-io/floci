@@ -53,6 +53,7 @@ import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.GroupIdentifier;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceNetworkInterface;
+import io.floci.aws.services.ec2.model.InstanceState;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
 import io.floci.aws.services.ec2.model.Placement;
 import io.floci.aws.services.ec2.model.Tag;
@@ -5969,6 +5970,94 @@ class EksClusterManagerTest {
             }
             executor.shutdown();
             assertEquals(20, cluster.getJoinedInstanceIds().size());
+        }
+
+        /**
+         * The nodes Floci registered are kept Ready as a kubelet keeps its node: a running instance's node has its
+         * Lease renewed, owned by the node, and one the node lifecycle controller marked Unknown posts Ready again. A
+         * stopped instance's node, a kubelet image's, and a node not there are left alone.
+         */
+        @Test
+        void registeredNodesAreRenewedAsAKubeletRenewsThem() throws Exception {
+            Cluster cluster = clusterNamed("renew-cluster", "renew-container");
+            Instance ready = createInstance("i-ready", "us-east-1a", "t3.medium", "x86_64", "10.0.1.60");
+            Instance unknown = createInstance("i-unknown", "us-east-1a", "t3.medium", "x86_64", "10.0.1.61");
+            Instance stopped = createInstance("i-stopped", "us-east-1a", "t3.medium", "x86_64", "10.0.1.62");
+            Instance kubelet = createInstance("i-kubelet", "us-east-1a", "t3.medium", "x86_64", "10.0.1.63");
+            Instance absent = createInstance("i-absent", "us-east-1a", "t3.medium", "x86_64", "10.0.1.64");
+            kubelet.setImageId("ami-kubelet-worker");
+            for (Instance instance : List.of(ready, unknown, stopped, kubelet, absent)) {
+                instance.setState(instance == stopped ? InstanceState.stopped() : InstanceState.running());
+            }
+            doReturn(new ContainerExec.Result(0L, "", "", false)).when(manager)
+                    .execInContainerForResult(anyString(), any(), anyInt());
+            for (Instance instance : List.of(ready, unknown, stopped, kubelet, absent)) {
+                manager.joinInstance(cluster, instance);
+            }
+            String readyNode = manager.deriveInstanceNodeName(ready, "us-east-1");
+            String unknownNode = manager.deriveInstanceNodeName(unknown, "us-east-1");
+            String nodes = "{\"items\":["
+                    + node(readyNode, "uid-ready", "True") + "," + node(unknownNode, "uid-unknown", "Unknown") + ","
+                    + node(manager.deriveInstanceNodeName(stopped, "us-east-1"), "uid-stopped", "True") + ","
+                    + node(manager.deriveInstanceNodeName(kubelet, "us-east-1"), "uid-kubelet", "True") + "]}";
+            ArgumentCaptor<String[]> commands = ArgumentCaptor.forClass(String[].class);
+            doReturn(new ContainerExec.Result(0L, "", "", false)).when(manager)
+                    .execInContainerForResult(anyString(), commands.capture(), anyInt());
+            doReturn(new ContainerExec.Result(0L, nodes, "", false)).when(manager).execInContainerForResult(
+                    "renew-container", new String[]{"kubectl", "get", "nodes", "-o", "json"}, 15);
+
+            manager.renewRegisteredNodes(cluster);
+
+            List<String[]> sent = commands.getAllValues();
+            assertEquals(2, sent.size());
+            String apply = sent.get(0)[2];
+            JsonNode leases = new ObjectMapper().readTree(apply.substring(apply.indexOf('\'') + 1,
+                    apply.lastIndexOf("' | kubectl apply -f -")));
+            assertEquals("List", leases.path("kind").asText());
+            assertEquals(2, leases.path("items").size());
+            for (int i = 0; i < 2; i++) {
+                JsonNode lease = leases.path("items").get(i);
+                String name = i == 0 ? readyNode : unknownNode;
+                assertEquals("Lease", lease.path("kind").asText());
+                assertEquals(name, lease.path("metadata").path("name").asText());
+                assertEquals("kube-node-lease", lease.path("metadata").path("namespace").asText());
+                JsonNode owner = lease.path("metadata").path("ownerReferences").get(0);
+                assertEquals("Node " + name + " " + (i == 0 ? "uid-ready" : "uid-unknown"),
+                        owner.path("kind").asText() + " " + owner.path("name").asText() + " " + owner.path("uid").asText());
+                assertEquals(name, lease.path("spec").path("holderIdentity").asText());
+                assertEquals(40, lease.path("spec").path("leaseDurationSeconds").asInt());
+                assertTrue(lease.path("spec").path("renewTime").asText().matches("\\d{4}-\\d{2}-\\d{2}T[0-9:]{8}\\.\\d{6}Z"));
+            }
+            String[] patch = sent.get(1);
+            assertArrayEquals(new String[]{"kubectl", "patch", "node", unknownNode, "--subresource=status",
+                    "--type=strategic", "-p"}, Arrays.copyOf(patch, 7));
+            JsonNode condition = new ObjectMapper().readTree(patch[7]).path("status").path("conditions").get(0);
+            assertEquals("Ready True KubeletReady", condition.path("type").asText() + " "
+                    + condition.path("status").asText() + " " + condition.path("reason").asText());
+            assertTrue(condition.path("lastHeartbeatTime").isTextual());
+        }
+
+        /** A cluster whose node's API hasn't answered yet, or with no joined instance to renew, isn't asked. */
+        @Test
+        void nothingIsRenewedWithoutARunningRegisteredNode() {
+            Cluster cluster = clusterNamed("idle-cluster", "idle-container");
+            doReturn(new ContainerExec.Result(0L, "", "", false)).when(manager)
+                    .execInContainerForResult(anyString(), any(), anyInt());
+            Instance stopped = createInstance("i-stopped", "us-east-1a", "t3.medium", "x86_64", "10.0.1.65");
+            stopped.setState(InstanceState.stopped());
+            manager.joinInstance(cluster, stopped);
+            Mockito.clearInvocations(manager);
+
+            manager.renewRegisteredNodes(cluster);
+            manager.renewRegisteredNodes(clusterNamed("empty-cluster", "empty-container"));
+
+            verify(manager, never()).execInContainerForResult(anyString(), any(), anyInt());
+        }
+
+        private static String node(String name, String uid, String ready) {
+            return "{\"metadata\":{\"name\":\"" + name + "\",\"uid\":\"" + uid + "\"},\"status\":{\"conditions\":["
+                    + "{\"type\":\"MemoryPressure\",\"status\":\"False\"},{\"type\":\"Ready\",\"status\":\""
+                    + ready + "\"}]}}";
         }
 
         private Instance createInstance(String id, String zone, String type, String arch, String ip) {
