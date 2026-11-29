@@ -393,9 +393,15 @@ jobs:
           done
           gh release view "$RELEASE_TAG" > /dev/null || { echo "::error::release $RELEASE_TAG not found after 10 minutes"; exit 1; }
 
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+        with:
+          cosign-release: 'v3.1.3'
+
       - name: Write sha256sums.txt
         # A tag run lists what it built. A backfill keeps the lines of the binaries the release
-        # already has, after checking those binaries against them, and adds the new ones.
+        # already has, after verifying its sums file against its cosign bundle and those binaries
+        # against that file, and adds the new ones.
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
@@ -406,11 +412,6 @@ jobs:
             .github/scripts/release-binaries-existing.sh "$RELEASE_TAG" existing
           fi
           .github/scripts/release-binaries-sums.sh existing dist
-
-      - name: Install Cosign
-        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
-        with:
-          cosign-release: 'v3.1.3'
 
       - name: Sign the release assets
         working-directory: dist

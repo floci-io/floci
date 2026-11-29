@@ -2,7 +2,8 @@
 
 The stub serves a release whose assets are described by RELEASE_ASSETS (a JSON object of name to
 content) and fails every download when GH_DOWNLOAD_FAILS is set, so a test can tell a release with
-nothing attached from one whose assets could not be fetched.
+nothing attached from one whose assets could not be fetched. A stub cosign accepts every bundle
+unless COSIGN_REJECTS is set, and logs its arguments.
 """
 import hashlib
 import json
@@ -42,6 +43,14 @@ STUB_GH = textwrap.dedent('''\
     sys.exit(2)
     ''')
 
+STUB_COSIGN = textwrap.dedent('''\
+    #!/usr/bin/env python3
+    import os, sys
+    with open(os.environ['COSIGN_CALLS'], 'a') as log:
+        log.write(' '.join(sys.argv[1:]) + '\\n')
+    sys.exit(1 if os.environ.get('COSIGN_REJECTS') else 0)
+    ''')
+
 
 def sha256(text):
     return hashlib.sha256(text.encode()).hexdigest()
@@ -56,9 +65,15 @@ class ReleaseScriptsTest(unittest.TestCase):
         gh = bin_dir / 'gh'
         gh.write_text(STUB_GH)
         gh.chmod(0o755)
+        cosign = bin_dir / 'cosign'
+        cosign.write_text(STUB_COSIGN)
+        cosign.chmod(0o755)
         self.calls = self.tmp / 'calls.log'
         self.calls.touch()
-        self.env = dict(os.environ, PATH=f'{bin_dir}:{os.environ["PATH"]}', GH_CALLS=str(self.calls))
+        self.cosign_calls = self.tmp / 'cosign.log'
+        self.cosign_calls.touch()
+        self.env = dict(os.environ, PATH=f'{bin_dir}:{os.environ["PATH"]}', GH_CALLS=str(self.calls),
+                        COSIGN_CALLS=str(self.cosign_calls))
 
     def existing(self, assets, download_fails=False):
         env = dict(self.env, RELEASE_ASSETS=json.dumps(assets))
@@ -78,33 +93,53 @@ class ReleaseScriptsTest(unittest.TestCase):
         self.assertEqual([], sorted(p.name for p in target.iterdir()))
         self.assertNotIn('release download', self.calls.read_text())
 
-    def test_every_attached_binary_and_the_sums_file_are_downloaded_but_not_their_bundles(self):
+    def test_every_attached_binary_the_sums_file_and_its_bundle_are_downloaded_but_not_binary_bundles(self):
         assets = {'floci-aws-linux-amd64': 'a', 'floci-aws-linux-amd64.sigstore.json': 'bundle',
                   'sha256sums.txt': 'sums', 'sha256sums.txt.sigstore.json': 'bundle', 'notes.txt': 'x'}
         result, target = self.existing(assets)
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(['floci-aws-linux-amd64', 'sha256sums.txt'], sorted(p.name for p in target.iterdir()))
+        self.assertEqual(['floci-aws-linux-amd64', 'sha256sums.txt', 'sha256sums.txt.sigstore.json'],
+                         sorted(p.name for p in target.iterdir()))
 
-    def sums(self, existing, dist):
+    def sums(self, existing, dist, cosign_rejects=False):
         existing_dir, dist_dir = self.tmp / 'e', self.tmp / 'd'
         for directory, files in ((existing_dir, existing), (dist_dir, dist)):
             directory.mkdir()
             for name, content in files.items():
                 (directory / name).write_text(content)
-        result = subprocess.run([str(SUMS), str(existing_dir), str(dist_dir)], capture_output=True, text=True)
+        env = dict(self.env, COSIGN_REJECTS='1') if cosign_rejects else self.env
+        result = subprocess.run([str(SUMS), str(existing_dir), str(dist_dir)], env=env, capture_output=True,
+                                text=True)
         return result, dist_dir / 'sha256sums.txt'
 
     def test_the_sums_keep_the_lines_of_attached_binaries_and_add_the_new_ones(self):
         listed = f'{sha256("old")}  floci-aws-linux-amd64\n'
-        result, out = self.sums({'floci-aws-linux-amd64': 'old', 'sha256sums.txt': listed},
+        result, out = self.sums({'floci-aws-linux-amd64': 'old', 'sha256sums.txt': listed,
+                                 'sha256sums.txt.sigstore.json': 'bundle'},
                                 {'floci-aws-darwin-amd64': 'new'})
         self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("--certificate-identity-regexp ^https://github.com/floci-io/floci/.github/workflows/release.yml@",
+                      self.cosign_calls.read_text())
         self.assertEqual(f'{sha256("new")}  floci-aws-darwin-amd64\n{sha256("old")}  floci-aws-linux-amd64\n',
                          out.read_text())
 
     def test_an_attached_binary_that_does_not_match_its_line_stops_the_publish(self):
         listed = f'{sha256("old")}  floci-aws-linux-amd64\n'
-        result, _ = self.sums({'floci-aws-linux-amd64': 'tampered', 'sha256sums.txt': listed},
+        result, _ = self.sums({'floci-aws-linux-amd64': 'tampered', 'sha256sums.txt': listed,
+                               'sha256sums.txt.sigstore.json': 'bundle'},
+                              {'floci-aws-darwin-amd64': 'new'})
+        self.assertNotEqual(0, result.returncode)
+
+    def test_sums_whose_signature_does_not_verify_stop_the_publish(self):
+        listed = f'{sha256("old")}  floci-aws-linux-amd64\n'
+        result, _ = self.sums({'floci-aws-linux-amd64': 'old', 'sha256sums.txt': listed,
+                               'sha256sums.txt.sigstore.json': 'bundle'},
+                              {'floci-aws-darwin-amd64': 'new'}, cosign_rejects=True)
+        self.assertNotEqual(0, result.returncode)
+
+    def test_sums_without_their_bundle_stop_the_publish(self):
+        listed = f'{sha256("old")}  floci-aws-linux-amd64\n'
+        result, _ = self.sums({'floci-aws-linux-amd64': 'old', 'sha256sums.txt': listed},
                               {'floci-aws-darwin-amd64': 'new'})
         self.assertNotEqual(0, result.returncode)
 

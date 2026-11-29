@@ -4,9 +4,11 @@
 #
 #   release-binaries-sums.sh <existing> <dist>
 #
-# The existing binaries are first checked against the release's current sha256sums.txt, so a
-# backfill never vouches for a file the release did not already sign: an existing binary that is
-# missing from that file, or does not match it, stops the publish. With nothing in <existing> (a tag
+# The release's current sha256sums.txt is first verified against its cosign bundle, signed by
+# release.yml as docs/getting-started/installation.md tells users to check it, and the existing
+# binaries are then checked against that file. So a backfill never vouches for a file the release
+# did not already sign: a sums file without a bundle that verifies, or an existing binary that is
+# missing from it or does not match it, stops the publish. With nothing in <existing> (a tag
 # run) the result is plain `sha256sum floci-aws-*` over <dist>, as before.
 set -euo pipefail
 
@@ -24,6 +26,14 @@ if [ -n "$existing" ]; then
         echo "::error::the release has binaries but no sha256sums.txt; it cannot be extended safely" >&2
         exit 1
     fi
+    if [ ! -f "$EXISTING/sha256sums.txt.sigstore.json" ]; then
+        echo "::error::the release's sha256sums.txt has no cosign bundle; it cannot be extended safely" >&2
+        exit 1
+    fi
+    cosign verify-blob "$EXISTING/sha256sums.txt" --bundle "$EXISTING/sha256sums.txt.sigstore.json" \
+        --certificate-identity-regexp '^https://github.com/floci-io/floci/.github/workflows/release.yml@' \
+        --certificate-oidc-issuer https://token.actions.githubusercontent.com >&2 \
+        || { echo "::error::the release's sha256sums.txt does not verify against its cosign bundle" >&2; exit 1; }
     while IFS= read -r name; do
         grep -qE "^[0-9a-f]{64}  $name\$" "$EXISTING/sha256sums.txt" \
             || { echo "::error::$name is attached but not listed in the release's sha256sums.txt" >&2; exit 1; }
