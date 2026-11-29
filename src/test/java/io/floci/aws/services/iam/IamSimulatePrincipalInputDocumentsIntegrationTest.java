@@ -13,6 +13,7 @@ import java.util.Map;
 import java.util.stream.Collectors;
 
 import static io.floci.aws.testing.IamSimulationRequests.answer;
+import static io.floci.aws.testing.IamSimulationRequests.level;
 import static io.floci.aws.testing.IamSimulationRequests.strings;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
@@ -282,6 +283,7 @@ class IamSimulatePrincipalInputDocumentsIntegrationTest {
         String object = "arn:aws:s3:::bucket/k";
         String getObject = "s3:GetObject";
         String queue = "arn:aws:sqs:us-east-1:222222222222:q";
+        String otherQueue = "arn:aws:sqs:us-east-1:222222222222:other-q";
         String sendMessage = "sqs:SendMessage";
         String otherOwner = "arn:aws:iam::222222222222:root";
         String objectAllowForDavid = RESOURCE_POLICY.formatted("Allow", davidArn, getObject, object);
@@ -296,6 +298,9 @@ class IamSimulatePrincipalInputDocumentsIntegrationTest {
                 .formParam("ResourcePolicy", objectAllowForBob));
         XmlPath queueWithResourceAllow = answer(simulate(david, sendMessage, queue)
                 .formParam("ResourcePolicy", queueAllowForDavid));
+        XmlPath queuesWithOneResourceAllow = answer(simulate(david, sendMessage, queue)
+                .formParam("ResourceArns.member.2", otherQueue)
+                .formParam("ResourcePolicy", queueAllowForDavid));
         XmlPath objectWithOtherOwner = answer(simulate(david, getObject, object)
                 .formParam("ResourceOwner", otherOwner)
                 .formParam("ResourcePolicy", objectAllowForDavid));
@@ -305,6 +310,9 @@ class IamSimulatePrincipalInputDocumentsIntegrationTest {
         attachNewPolicy(david, "input-sqs-sender", sendMessage);
         XmlPath queueWithBothAllows = answer(simulate(david, sendMessage, queue)
                 .formParam("ResourcePolicy", queueAllowForDavid));
+        XmlPath queueWithScpDeny = answer(simulate(david, sendMessage, queue)
+                .formParam("ResourcePolicy", queueAllowForDavid)
+                .formParam(level(1), deny(sendMessage)));
         String queueWithIdentityAllow = decision(simulate(david, sendMessage, queue));
 
         XmlPath queueWithIdentityDeny = answer(simulate(david, sendMessage, queue)
@@ -334,6 +342,7 @@ class IamSimulatePrincipalInputDocumentsIntegrationTest {
                         "implicitDeny", Map.of("IAM Policy", "implicitDeny", "Resource Policy", "allowed",
                                 "Permissions Boundary Policy", "implicitDeny")));
 
+        String resources = RESULT + ".ResourceSpecificResults.member";
         assertAll(
                 () -> assertEquals("implicitDeny", bobWithDavidsGrant,
                         "CallerArn Bob with a resource policy that grants access to David"),
@@ -345,6 +354,22 @@ class IamSimulatePrincipalInputDocumentsIntegrationTest {
                         "Same-account named resource has empty decision details"),
                 () -> assertEquals("allowed", queueWithIdentityAllow,
                         "Cross-account SQS ARN with an identity allow and no ResourcePolicy"),
+                () -> assertAll("Two cross-account queues with one resource policy grant",
+                        () -> assertEquals(List.of("implicitDeny"), strings(queuesWithOneResourceAllow, DECISION)),
+                        () -> assertEquals(Map.of("IAM Policy", "implicitDeny", "Resource Policy", "implicitDeny"),
+                                decisionDetails(queuesWithOneResourceAllow, RESULT), "top-level details"),
+                        () -> assertEquals("allowed", decisionDetails(queuesWithOneResourceAllow,
+                                resources + ".find { it.EvalResourceName == '" + queue + "' }")
+                                .get("Resource Policy"), "resource policy decision for the granted queue"),
+                        () -> assertEquals("implicitDeny", decisionDetails(queuesWithOneResourceAllow,
+                                resources + ".find { it.EvalResourceName == '" + otherQueue + "' }")
+                                .get("Resource Policy"), "resource policy decision for the other queue")),
+                () -> assertAll("Cross-account queue denied by an SCP",
+                        () -> assertEquals(List.of("explicitDeny"), strings(queueWithScpDeny, DECISION)),
+                        () -> assertEquals(List.of(), strings(queueWithScpDeny, RESULT + DECISION_DETAILS),
+                                "top-level details element is absent"),
+                        () -> assertEquals(List.of(), strings(queueWithScpDeny, resources + DECISION_DETAILS),
+                                "per-resource details element is absent")),
                 () -> assertAll(crossAccountCases.stream().map(row -> () -> assertAll(row.description(),
                         () -> assertEquals(row.decision(), row.result().getString(DECISION), "overall decision"),
                         () -> assertEquals(row.details(), decisionDetails(row.result(), RESULT), "top-level details"),
