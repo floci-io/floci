@@ -52,6 +52,12 @@ Every other EventBridge V2 operation answers `UnsupportedOperation`.
 - `ListEventBuses` lists only your own buses. Floci does not share buses across accounts, so an
   `EventBusAccountId` naming another account lists none.
 - `EncryptionConfiguration.KmsKeyIdentifier` is stored and returned as given. AWS returns the key's ARN.
+  `CreateEventBus` and a CloudFormation update look the key up. A key that does not exist, or an ARN
+  of another Region, fails with `AccessDeniedException` and
+  `KMS_KEY_NOT_FOUND: The event bus's KMS key does not exist.`
+  An ARN of another account, or an AWS managed key, fails with `AccessDeniedException` and
+  `KMS_ACCESS_DENIED: The caller is not authorized to use the event bus's KMS key.`
+  An empty value is accepted. The state of the key is not checked.
 - `StorageConfiguration.RetentionPeriodInDays` is stored and returned. No default retention period
   is applied when it is omitted, and `RetentionWindowStartTime` is not returned. Events are not
   retained, so they cannot be replayed.

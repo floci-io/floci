@@ -658,6 +658,28 @@ public class EventBridgeV2EventSources implements Resettable {
         deduplication.clear();
     }
 
+    /** Refuses an event bus key that does not exist or that the caller may not use. */
+    void requireBusKey(String keyIdentifier, String region) {
+        if (keyIdentifier == null || keyIdentifier.isEmpty()) {
+            return;
+        }
+        if (AwsArnUtils.isArnFor(keyIdentifier, "kms")) {
+            AwsArnUtils.Arn arn = AwsArnUtils.parse(keyIdentifier);
+            if (arn.region().equals(region) && !arn.accountId().equals(regionResolver.getAccountId())) {
+                throw busKeyAccessDenied();
+            }
+        }
+        KmsKey key = requireKey(keyIdentifier, region);
+        if (kms.isAwsManagedKey(key.getArn())) {
+            throw busKeyAccessDenied();
+        }
+    }
+
+    private static AwsException busKeyAccessDenied() {
+        return new AwsException("AccessDeniedException",
+                "KMS_ACCESS_DENIED: The caller is not authorized to use the event bus's KMS key.", 403);
+    }
+
     private KmsKey requireKey(String keyIdentifier, String region) {
         try {
             return kms.describeKey(keyIdentifier, region);
@@ -665,7 +687,7 @@ public class EventBridgeV2EventSources implements Resettable {
             if (!"NotFoundException".equals(e.getErrorCode())) {
                 throw e;
             }
-            LOG.debugv("The KMS key of an event source was not found: {0}", e.getMessage());
+            LOG.debugv("The KMS key was not found: {0}", e.getMessage());
             throw new AwsException("AccessDeniedException",
                     "KMS_KEY_NOT_FOUND: The event bus's KMS key does not exist.", 403);
         }
