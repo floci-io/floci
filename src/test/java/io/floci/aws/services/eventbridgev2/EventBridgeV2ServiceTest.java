@@ -297,7 +297,7 @@ class EventBridgeV2ServiceTest {
 
     @ParameterizedTest
     @ValueSource(strings = {
-            "{\"TargetArn\":\"arn:aws:lambda:us-east-1:000000000000:function:f\",\"RoleArn\":\"ROLE\"}",
+            "{\"TargetArn\":\"arn:aws:lambda:eu-west-1:000000000000:function:f\",\"RoleArn\":\"ROLE\"}",
             "{\"TargetArn\":\"arn:aws:sqs:us-east-1:111111111111:other\",\"RoleArn\":\"ROLE\"}",
             "{\"TargetArn\":\"QUEUE\",\"RoleArn\":\"ROLE\",\"LambdaParameters\":{}}",
             "{\"TargetArn\":\"QUEUE\",\"RoleArn\":\"not-a-role\"}",
@@ -628,10 +628,11 @@ class EventBridgeV2ServiceTest {
         assertEquals(List.of("1", "2", "3"), results.stream().map(EventBridgeV2Service.PutEventsResult::sequenceNumber)
                 .toList());
         ArgumentCaptor<SubscriberV2> delivered = ArgumentCaptor.forClass(SubscriberV2.class);
-        ArgumentCaptor<PublishedEvent> event = ArgumentCaptor.forClass(PublishedEvent.class);
-        verify(delivery, times(1)).deliver(delivered.capture(), event.capture());
+        ArgumentCaptor<List<PublishedEvent>> events = ArgumentCaptor.captor();
+        verify(delivery, times(1)).deliver(delivered.capture(), events.capture());
         assertEquals(large.getArn(), delivered.getValue().getArn());
-        JsonNode data = event.getValue().data();
+        assertEquals(1, events.getValue().size());
+        JsonNode data = events.getValue().getFirst().data();
         assertEquals("0", data.path("version").asText());
         assertEquals(results.getFirst().eventId(), data.path("id").asText());
         assertEquals("Order Placed", data.path("detail-type").asText());
@@ -640,8 +641,9 @@ class EventBridgeV2ServiceTest {
         assertEquals(REGION, data.path("region").asText());
         assertEquals("2026-10-28T12:00:00Z", data.path("time").asText());
         assertEquals(750, data.path("detail").path("total").asInt());
-        assertEquals("application/eventbridge+json", event.getValue().systemMetadata().path("ContentType").asText());
-        assertEquals("1", event.getValue().systemMetadata().path("aws:SequenceNumber").asText());
+        PublishedEvent published = events.getValue().getFirst();
+        assertEquals("application/eventbridge+json", published.systemMetadata().path("ContentType").asText());
+        assertEquals("1", published.systemMetadata().path("aws:SequenceNumber").asText());
     }
 
     @Test
@@ -680,8 +682,10 @@ class EventBridgeV2ServiceTest {
         service.createSubscriber(json(subscriberRequest("fifo", bus, ",\"Type\":\"FIFO\"")), REGION);
         List<Long> delivered = Collections.synchronizedList(new ArrayList<>());
         doAnswer(invocation -> {
-            PublishedEvent event = invocation.getArgument(1);
-            delivered.add(Long.parseLong(event.systemMetadata().path("aws:SequenceNumber").asText()));
+            List<PublishedEvent> events = invocation.getArgument(1);
+            for (PublishedEvent event : events) {
+                delivered.add(Long.parseLong(event.systemMetadata().path("aws:SequenceNumber").asText()));
+            }
             Thread.yield();
             return null;
         }).when(delivery).deliver(any(), any());

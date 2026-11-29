@@ -20,7 +20,7 @@ The AWS CLI calls it `aws eventsv2` and the SDKs `EventBridgeV2`.
 | `DescribeEventBus` | Return an event bus's name, description, configuration, state and times |
 | `DeleteEventBus` | Delete an event bus that has no subscribers or event sources that are not revoked |
 | `ListEventBuses` | List the Region's event buses in name order, filtered by name prefix, a page at a time |
-| `CreateSubscriber` | Create a subscriber that delivers the events its filters match to an Amazon SQS queue |
+| `CreateSubscriber` | Create a subscriber that delivers the events its filters match to an Amazon SQS queue or an AWS Lambda function |
 | `DescribeSubscriber` | Return a subscriber's target, filters, transformer, delivery settings, state and times |
 | `ListSubscribers` | List the Region's subscribers, or one event bus's, filtered by name prefix, a page at a time |
 | `UpdateSubscriber` | Change a subscriber's settings, keeping those the request leaves out |
@@ -58,9 +58,10 @@ Every other EventBridge V2 operation answers `UnsupportedOperation`.
 
 ## Subscribers and filters
 
-A subscriber delivers each event to one target. Floci delivers to an **Amazon SQS queue** in your
-account. Any other target type is refused with `InvalidInputException`, as is a parameter block other
-than `SqsParameters`.
+A subscriber delivers each event to one target. Floci delivers to an **Amazon SQS queue** or an
+**AWS Lambda function** in your account and Region. The `TargetArn` of a function may carry a qualifier.
+Any other target type is refused with `InvalidInputException`, as is a parameter block that does not
+belong to the target: `SqsParameters` for a queue and `LambdaParameters` for a function.
 
 `FilterConfiguration.Filters` holds at most one EventBridge pattern for each scope, and an event must
 match every filter. A subscriber without a `FilterConfiguration` receives every event on the bus.
@@ -88,10 +89,19 @@ A matcher Floci does not evaluate, such as `cidr` or `anything-but` with `numeri
   take a literal, or an expression that is a path into the event, such as
   `{% $events.SystemMetadata.EventGroupId %}` or `{% $events.SystemMetadata."aws:EventId" %}`. Other
   JSONata is refused when the subscriber is created.
-- Delivery is immediate, one message per event, in the bus's sequence order, also across concurrent
-  `PutEvents` requests. A delivery that fails, for example to a queue that
-  does not exist, is logged and the event is dropped: `RetryPolicy` and `OnFailureConfiguration` are
-  stored but not applied, and neither is `BatchConfiguration`.
+- A queue gets one message per event at once, in the bus's sequence order, also across concurrent
+  `PutEvents` requests. A delivery that fails, for example to a queue or a function that does not
+  exist, is logged and its events are dropped: `RetryPolicy` and `OnFailureConfiguration` are stored
+  but not applied.
+- A function receives a JSON array of events, each in the form `Transformer.Type` gives. The events one
+  `PutEvents` call, webhook event or AWS service event makes for the subscriber go in one invocation, in
+  sequence order. `BatchConfiguration.MaxBatchSize`, 10 when not set, caps the events in an invocation.
+  `MaxBatchWindowInSeconds` is stored but not applied.
+- `LambdaParameters.Qualifier` and `DurableExecutionName` take a literal or a path into the event, as
+  `SqsParameters` do, and are resolved for each event. A batch ends where either changes. Both are passed
+  to Invoke. `InvocationType` `EVENT` invokes the function asynchronously. `REQUEST_RESPONSE`, the
+  default, invokes it synchronously. A subscriber's invocations run in order and never hold up `PutEvents`.
+  `TenantId` and `InvocationTimeoutSeconds` are stored but not applied.
 - A `STOPPED` subscriber receives nothing. `StartingPosition` `POINT_IN_TIME` is stored but delivers
   from the latest event, since events are not retained.
 - The `RoleArn` is checked for shape only; delivery does not assume it.

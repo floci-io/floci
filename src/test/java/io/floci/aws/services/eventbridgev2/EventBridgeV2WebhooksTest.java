@@ -81,9 +81,11 @@ class EventBridgeV2WebhooksTest {
         EventBridgeV2Delivery delivery = mock(EventBridgeV2Delivery.class);
         doAnswer(call -> {
             SubscriberV2 subscriber = call.getArgument(0);
-            PublishedEvent event = call.getArgument(1);
-            delivered.add(event);
-            deliveredBodies.add(subscriber.getName() + "=" + EventBridgeV2Delivery.body(subscriber, event));
+            List<PublishedEvent> events = call.getArgument(1);
+            for (PublishedEvent event : events) {
+                delivered.add(event);
+                deliveredBodies.add(subscriber.getName() + "=" + EventBridgeV2Delivery.body(subscriber, event));
+            }
             return null;
         }).when(delivery).deliver(any(), any());
         clock = new ManualClock(Instant.parse("2026-11-25T06:00:00.123Z"));

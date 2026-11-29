@@ -602,9 +602,10 @@ class AwsServiceEventSourcesTest {
         service.forwardServiceEvent(bus, ruleName, event);
         service.forwardServiceEvent(bus, ruleName, event);
 
-        ArgumentCaptor<PublishedEvent> delivered = ArgumentCaptor.forClass(PublishedEvent.class);
+        ArgumentCaptor<List<PublishedEvent>> delivered = ArgumentCaptor.captor();
         verify(delivery, times(1)).deliver(any(), delivered.capture());
-        PublishedEvent published = delivered.getValue();
+        assertEquals(1, delivered.getValue().size());
+        PublishedEvent published = delivered.getValue().getFirst();
         assertEquals(json(event), published.data());
         assertEquals(json("{}"), published.metadata());
         assertEquals(List.of("EventGroupId", "DeduplicationId", "ContentType", "aws:IngestionTime", "aws:Source",
