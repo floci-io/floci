@@ -4608,6 +4608,33 @@ class Ec2ServiceTest {
     }
 
     @Test
+    void describeImagesReturnsCatalogImageUnderRequestedAlias() {
+        Ec2ImageCatalog imageCatalog = new Ec2ImageCatalog();
+        Ec2Service service = new Ec2Service(mockConfig(true), mock(Ec2ContainerManager.class),
+                mock(Ec2PortForwardManager.class),
+                new AmiImageResolver(imageCatalog), imageCatalog, new Ec2InstanceTypeCatalog(),
+                new InMemoryStorageFactory());
+
+        List<Image> byAlias = service.describeImages("us-east-1", List.of("ami-ubuntu2004"), List.of());
+        assertEquals(1, byAlias.size());
+        assertEquals("ami-ubuntu2004", byAlias.getFirst().getImageId());
+
+        List<Image> byId = service.describeImages("us-east-1", List.of("ami-0abcdef1234567892"), List.of());
+        assertEquals(1, byId.size());
+        assertEquals("ami-0abcdef1234567892", byId.getFirst().getImageId());
+        assertEquals(byId.getFirst().getName(), byAlias.getFirst().getName());
+
+        List<String> both = service.describeImages(
+                        "us-east-1", List.of("ami-ubuntu2004", "ami-0abcdef1234567892"), List.of()).stream()
+                .map(Image::getImageId)
+                .toList();
+        assertEquals(List.of("ami-ubuntu2004", "ami-0abcdef1234567892"), both);
+
+        assertTrue(service.describeImages("us-east-1", List.of(), List.of()).stream()
+                .noneMatch(image -> "ami-ubuntu2004".equals(image.getImageId())));
+    }
+
+    @Test
     void describeImagesResolvesUnknownLaunchableAmiId() {
         Ec2ImageCatalog imageCatalog = new Ec2ImageCatalog();
         Ec2Service service = new Ec2Service(mockConfig(true), mock(Ec2ContainerManager.class),

@@ -10140,7 +10140,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 // matching still runs on the materialized image so AWS aliases such as amazon/self
                 // are resolved against the real owner account id consistently with registered images.
                 .filter(img -> matchesImageFilters(img, filters))
-                .map(Ec2ImageCatalog.CatalogImage::toImage)
+                .flatMap(img -> catalogImagesUnderRequestedIds(img, imageIds))
                 .filter(img -> matchesImageOwners(img, owners))
                 .collect(Collectors.toList());
         List<Image> createdImages = registeredImages.scan(k -> true).stream()
@@ -10157,6 +10157,25 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         images.addAll(createdImages);
         addFallbackLaunchableImages(region, images, imageIds, owners, filters);
         return images;
+    }
+
+    // A caller that names an image looks for that id in the answer (the aws provider reports
+    // "couldn't find resource" otherwise), so a catalog entry reached through an alias is returned
+    // under the alias, once per requested id. An unfiltered listing keeps the entry's own id.
+    private Stream<Image> catalogImagesUnderRequestedIds(Ec2ImageCatalog.CatalogImage catalogImage,
+                                                         List<String> imageIds) {
+        if (imageIds == null || imageIds.isEmpty()) {
+            return Stream.of(catalogImage.toImage());
+        }
+        List<String> idsAndAliases = catalogImage.idsAndAliases();
+        return imageIds.stream()
+                .distinct()
+                .filter(idsAndAliases::contains)
+                .map(requestedId -> {
+                    Image image = catalogImage.toImage();
+                    image.setImageId(requestedId);
+                    return image;
+                });
     }
 
     // RunInstances launches an unrecognised AMI id by falling back to the catalog default image (see
