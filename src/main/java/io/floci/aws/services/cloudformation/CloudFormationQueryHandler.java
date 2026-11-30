@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsQueryResponse;
 import io.floci.aws.core.common.RequestContext;
+import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.services.cloudformation.model.ChangeSet;
@@ -564,6 +565,16 @@ public class CloudFormationQueryHandler {
     private Response describeStackResource(MultivaluedMap<String, String> params, String region) {
         String stackName = params.getFirst("StackName");
         String logicalId = params.getFirst("LogicalResourceId");
+        List<String> missing = new ArrayList<>();
+        if (stackName == null) {
+            missing.add(SmithyValidationErrors.notNull("stackName"));
+        }
+        if (logicalId == null) {
+            missing.add(SmithyValidationErrors.notNull("logicalResourceId"));
+        }
+        if (!missing.isEmpty()) {
+            return xmlError("ValidationError", SmithyValidationErrors.message(missing), 400);
+        }
         try {
             CloudFormationService.StackResourcesView view =
                     cfnService.describeStackResourcesView(stackName, null, null, region);
