@@ -267,4 +267,26 @@ class CloudWatchErrorMessagesIntegrationTest {
         assertRefusal("GetDashboard", form("DashboardName", present), 404, "ResourceNotFound",
                 "Dashboard " + present + " does not exist");
     }
+
+    /** DeleteDashboards refuses an empty list, and more than 100 names without deleting any of them. */
+    @Test
+    void deleteDashboardsRefusesAnEmptyOrOversizedList() throws Exception {
+        ObjectNode empty = JSON.createObjectNode();
+        empty.putArray("DashboardNames");
+        assertRefusal("DeleteDashboards", form(), empty, 400, "InvalidParameterValue",
+                "Field DashboardNames is required and has to contain at least 1 element.\n");
+        String present = unique("delete-oversized-");
+        cw("PutDashboard", "DashboardName", present, "DashboardBody", "{\"widgets\":[]}")
+                .when().post("/").then().statusCode(200);
+        Map<String, String> names = new LinkedHashMap<>();
+        ObjectNode oversized = JSON.createObjectNode();
+        for (int i = 1; i <= 101; i++) {
+            String name = i == 101 ? present : "absent-" + i;
+            names.put("DashboardNames.member." + i, name);
+            oversized.withArray("DashboardNames").add(name);
+        }
+        assertRefusal("DeleteDashboards", names, oversized, 400, "InvalidParameterValue",
+                "Field DashboardNames can contain up to 100 elements.\n");
+        cw("GetDashboard", "DashboardName", present).when().post("/").then().statusCode(200);
+    }
 }

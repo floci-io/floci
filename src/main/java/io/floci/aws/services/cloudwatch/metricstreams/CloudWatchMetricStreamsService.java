@@ -23,6 +23,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * CloudWatch metric streams. A stream is pure metadata here: Floci stores the definition and
@@ -39,6 +40,7 @@ public class CloudWatchMetricStreamsService {
 
     /** ListMetricStreams documents MaxResults as 1 to 500. */
     private static final int MAX_PAGE = 500;
+    private static final Pattern VALID_NAME = Pattern.compile("[A-Za-z0-9_-]+");
 
     private final StorageBackend<String, MetricStream> streamStore;
     private final RegionResolver regionResolver;
@@ -102,7 +104,7 @@ public class CloudWatchMetricStreamsService {
     public MetricStream getMetricStream(String name, String region) {
         requireParameter(name, "Name");
         // The allowed characters come from the suite's check, not from the model, which gives only a length.
-        if (!name.matches("[A-Za-z0-9_-]+")) {
+        if (!VALID_NAME.matcher(name).matches()) {
             throw new AwsException("InvalidParameterValue", "Invalid Name", 400);
         }
         return streamStore.get(key(region, name)).orElseThrow(CloudWatchMetricStreamsService::notFound);
@@ -229,8 +231,7 @@ public class CloudWatchMetricStreamsService {
      * with, so an unknown ARN here reads the same way an unknown name does: no message.
      */
     private MetricStream requireStream(String resourceArn, String region) {
-        return findByArn(resourceArn, region).orElseThrow(() ->
-                notFound());
+        return findByArn(resourceArn, region).orElseThrow(CloudWatchMetricStreamsService::notFound);
     }
 
     private Optional<MetricStream> findByArn(String resourceArn, String region) {

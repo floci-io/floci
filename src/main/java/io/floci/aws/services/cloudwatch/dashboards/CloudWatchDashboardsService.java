@@ -55,6 +55,7 @@ public class CloudWatchDashboardsService {
 
     private static final int MAX_NAME_LENGTH = 255;
     // PutDashboard's DashboardName documentation: valid characters are A-Z, a-z, 0-9, "-", and "_".
+    private static final int MAX_DELETE_NAMES = 100;
     private static final Pattern VALID_NAME = Pattern.compile("[A-Za-z0-9_-]+");
 
     /** Separates the Region from the name in the keys dashboards were stored under before. */
@@ -295,7 +296,10 @@ public class CloudWatchDashboardsService {
      */
     public void deleteDashboards(List<String> dashboardNames, String region) {
         if (dashboardNames == null || dashboardNames.isEmpty()) {
-            throw new AwsException("InvalidParameterValue", "DashboardNames is required.", 400);
+            throw new AwsException("InvalidParameterValue", "Field DashboardNames is required and has to contain at least 1 element.\n", 400);
+        }
+        if (dashboardNames.size() > MAX_DELETE_NAMES) {
+            throw new AwsException("InvalidParameterValue", "Field DashboardNames can contain up to 100 elements.\n", 400);
         }
         dashboardNames.forEach(dashboardStore::delete);
         LOG.debugv("DeleteDashboards: {0} in {1}", dashboardNames, region);
