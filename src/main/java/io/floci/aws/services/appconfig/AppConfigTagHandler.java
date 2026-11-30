@@ -53,6 +53,8 @@ public class AppConfigTagHandler implements TagHandler {
         return switch (ref.type()) {
             case "application" -> service.getApplicationTags(ref.id());
             case "environment" -> service.getEnvironmentTags(ref.applicationId(), ref.id());
+            case "configurationprofile" -> service.getConfigurationProfileTags(ref.applicationId(), ref.id());
+            case "deploymentstrategy" -> service.getDeploymentStrategyTags(ref.id());
             default -> Map.of();
         };
     }
@@ -60,20 +62,24 @@ public class AppConfigTagHandler implements TagHandler {
     @Override
     public void tagResource(String region, String arn, Map<String, String> tags) {
         ResourceRef ref = parseArn(arn);
-        if ("application".equals(ref.type())) {
-            service.tagApplication(ref.id(), tags);
-        } else if ("environment".equals(ref.type())) {
-            service.tagEnvironment(ref.applicationId(), ref.id(), tags);
+        switch (ref.type()) {
+            case "application" -> service.tagApplication(ref.id(), tags);
+            case "environment" -> service.tagEnvironment(ref.applicationId(), ref.id(), tags);
+            case "configurationprofile" -> service.tagConfigurationProfile(ref.applicationId(), ref.id(), tags);
+            case "deploymentstrategy" -> service.tagDeploymentStrategy(ref.id(), tags);
+            default -> { }
         }
     }
 
     @Override
     public void untagResource(String region, String arn, List<String> tagKeys) {
         ResourceRef ref = parseArn(arn);
-        if ("application".equals(ref.type())) {
-            service.untagApplication(ref.id(), tagKeys);
-        } else if ("environment".equals(ref.type())) {
-            service.untagEnvironment(ref.applicationId(), ref.id(), tagKeys);
+        switch (ref.type()) {
+            case "application" -> service.untagApplication(ref.id(), tagKeys);
+            case "environment" -> service.untagEnvironment(ref.applicationId(), ref.id(), tagKeys);
+            case "configurationprofile" -> service.untagConfigurationProfile(ref.applicationId(), ref.id(), tagKeys);
+            case "deploymentstrategy" -> service.untagDeploymentStrategy(ref.id(), tagKeys);
+            default -> { }
         }
     }
 

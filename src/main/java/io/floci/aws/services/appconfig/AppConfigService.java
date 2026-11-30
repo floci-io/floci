@@ -299,6 +299,7 @@ public class AppConfigService {
 
     public ConfigurationProfile createConfigurationProfile(String applicationIdentifier, Map<String, Object> request) {
         String appId = resolveApplication(applicationIdentifier).getId();
+        Map<String, String> tags = requestTags(request);
         ConfigurationProfile profile = new ConfigurationProfile();
         profile.setId(shortId(7));
         profile.setApplicationId(appId);
@@ -307,6 +308,7 @@ public class AppConfigService {
         profile.setLocationUri((String) request.get("LocationUri"));
         String type = (String) request.get("Type");
         profile.setType(type == null && "hosted".equals(profile.getLocationUri()) ? "AWS.Freeform" : type);
+        profile.getTags().putAll(tags);
         profileStore.put(profile.getId(), profile);
         return profile;
     }
@@ -490,6 +492,7 @@ public class AppConfigService {
     // ──────────────────────────── Deployment Strategy ────────────────────────────
 
     public DeploymentStrategy createDeploymentStrategy(Map<String, Object> request) {
+        Map<String, String> tags = requestTags(request);
         DeploymentStrategy strategy = new DeploymentStrategy();
         strategy.setId(shortId(7));
         strategy.setName((String) request.get("Name"));
@@ -499,6 +502,7 @@ public class AppConfigService {
         strategy.setFinalBakeTimeInMinutes((Integer) request.getOrDefault("FinalBakeTimeInMinutes", 0));
         strategy.setGrowthType((String) request.getOrDefault("GrowthType", "LINEAR"));
         strategy.setReplicateTo((String) request.getOrDefault("ReplicateTo", "NONE"));
+        strategy.getTags().putAll(tags);
         strategyStore.put(strategy.getId(), strategy);
         return strategy;
     }
@@ -972,6 +976,57 @@ public class AppConfigService {
         Environment env = copy(getEnvironment(appId, envId));
         tagKeys.forEach(env.getTags()::remove);
         environmentStore.put(env.getId(), env);
+    }
+
+    public Map<String, String> getConfigurationProfileTags(String appId, String profileId) {
+        return getConfigurationProfile(appId, profileId).getTags();
+    }
+
+    public synchronized void tagConfigurationProfile(String appId, String profileId, Map<String, String> tags) {
+        ConfigurationProfile profile = copy(getConfigurationProfile(appId, profileId));
+        profile.getTags().putAll(tags);
+        profileStore.put(profile.getId(), profile);
+    }
+
+    public synchronized void untagConfigurationProfile(String appId, String profileId, List<String> tagKeys) {
+        ConfigurationProfile profile = copy(getConfigurationProfile(appId, profileId));
+        tagKeys.forEach(profile.getTags()::remove);
+        profileStore.put(profile.getId(), profile);
+    }
+
+    /** A stored deployment strategy's tags; a predefined strategy holds none. */
+    public Map<String, String> getDeploymentStrategyTags(String id) {
+        return strategyStore.get(id).map(DeploymentStrategy::getTags).orElseGet(() -> {
+            getDeploymentStrategy(id);
+            return Map.of();
+        });
+    }
+
+    /** Tags a stored deployment strategy. A predefined one is AWS's own, so Floci keeps no tags for it. */
+    public synchronized void tagDeploymentStrategy(String id, Map<String, String> tags) {
+        DeploymentStrategy strategy = storedDeploymentStrategy(id);
+        if (strategy != null) {
+            strategy.getTags().putAll(tags);
+            strategyStore.put(strategy.getId(), strategy);
+        }
+    }
+
+    public synchronized void untagDeploymentStrategy(String id, List<String> tagKeys) {
+        DeploymentStrategy strategy = storedDeploymentStrategy(id);
+        if (strategy != null) {
+            tagKeys.forEach(strategy.getTags()::remove);
+            strategyStore.put(strategy.getId(), strategy);
+        }
+    }
+
+    /** A copy of the stored strategy {@code id} to change, null for a predefined one; unknown ids are not found. */
+    private DeploymentStrategy storedDeploymentStrategy(String id) {
+        Optional<DeploymentStrategy> stored = strategyStore.get(id);
+        if (stored.isEmpty()) {
+            getDeploymentStrategy(id);
+            return null;
+        }
+        return copy(stored.get());
     }
 
     /**
