@@ -506,7 +506,7 @@ public class CognitoOAuthController {
 
     private boolean isClientOfPool(String clientId, String poolId) {
         try {
-            return poolId.equals(cognitoService.findClientById(clientId).getUserPoolId());
+            return poolId.equals(cognitoService.describeUserPoolClient(clientId).getUserPoolId());
         } catch (AwsException e) {
             return false;
         }
@@ -627,7 +627,7 @@ public class CognitoOAuthController {
         }
         UserPoolClient client;
         try {
-            client = cognitoService.findClientById(clientId);
+            client = cognitoService.describeUserPoolClient(clientId);
         } catch (AwsException e) {
             return oauthError("invalid_client", "Client not found");
         }
@@ -713,7 +713,7 @@ public class CognitoOAuthController {
     private UserPoolClient clientOfDomain(String clientId, String domainPoolId) {
         UserPoolClient client;
         try {
-            client = cognitoService.findClientById(clientId);
+            client = cognitoService.describeUserPoolClient(clientId);
         } catch (AwsException e) {
             return null;
         }
@@ -848,7 +848,7 @@ public class CognitoOAuthController {
     private AuthorizationCheck lookUpClient(ContainerRequestContext requestContext, String clientId) {
         UserPoolClient client;
         try {
-            client = cognitoService.findClientById(clientId);
+            client = cognitoService.describeUserPoolClient(clientId);
         } catch (AwsException e) {
             return AuthorizationCheck.rejected(oauthError("invalid_client", "Client not found"));
         }
@@ -987,7 +987,7 @@ public class CognitoOAuthController {
      */
     private Response signInPage(ContainerRequestContext requestContext, AuthorizationRequest request,
                                 Response.Status status, String error, List<String> fields) {
-        UserPoolClient client = cognitoService.findClientById(request.clientId());
+        UserPoolClient client = cognitoService.describeUserPoolClient(request.clientId());
         if (client.getSupportedIdentityProviders().isEmpty() && error == null) {
             error = "No sign-in providers are enabled for this application. Contact your administrator.";
         }

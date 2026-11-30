@@ -195,7 +195,7 @@ final class CognitoAuthFlowHandler {
 
     Map<String, Object> initiateAuth(String clientId, String authFlow, Map<String, String> authParameters,
                                       Map<String, String> clientMetadata) {
-        UserPoolClient client = service.findClientById(clientId);
+        UserPoolClient client = service.describeUserPoolClient(clientId);
         UserPool pool = service.describeUserPool(client.getUserPoolId());
 
         return switch (authFlow) {
@@ -330,7 +330,7 @@ final class CognitoAuthFlowHandler {
 
     Map<String, Object> respondToAuthChallenge(String clientId, String challengeName, String session,
                                                 Map<String, String> responses, Map<String, String> clientMetadata) {
-        UserPoolClient client = service.findClientById(clientId);
+        UserPoolClient client = service.describeUserPoolClient(clientId);
         UserPool pool = service.describeUserPool(client.getUserPoolId());
         return processChallenge(pool, client, challengeName, session, responses, clientMetadata);
     }
