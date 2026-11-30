@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsNamespaces;
 import io.floci.aws.core.common.XmlParser;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
+import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -253,8 +254,8 @@ class CloudFrontManagementProtocolTest {
             {"put", "realtime-log-config", "<UpdateRealtimeLogConfigRequest" + ns + "/>"},
         };
         for (String[] c : calls) {
-            var req = given().contentType("application/xml").body(c[2]).when();
-            (c[0].equals("put") ? req.put(API + c[1]) : req.post(API + c[1])).then()
+            RequestSpecification req = given().contentType("application/xml").body(c[2]);
+            (c[0].equals("put") ? req.when().put(API + c[1]) : req.when().post(API + c[1])).then()
                 .statusCode(400)
                 .body(hasXPath("//*[local-name()='Code']/text()", equalTo("InvalidArgument")))
                 .body(hasXPath("//*[local-name()='Message']/text()",
