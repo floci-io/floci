@@ -383,20 +383,15 @@ public class EfsService implements Resettable {
     /**
      * The tags of the caller's file system or access point of the id, as a copy taken under the lock its tag changes
      * hold, so a concurrent change is seen whole or not at all; empty when EFS holds no such resource in the Region or
-     * the one it holds has another ARN than {@code arn}.
+     * the one it holds has another ARN than {@code arn}. The resource is found before its lock is taken, so an id or a
+     * Region EFS holds nothing of leaves no lock behind.
      */
     public Map<String, String> storedTags(String region, String resourceId, String arn) {
+        if (tagsOf(region, resourceId, arn) == null) {
+            return Map.of();
+        }
         synchronized (lockFor(regionKey(region, resourceId))) {
-            List<Tag> tags;
-            if (resourceId.startsWith("fs-")) {
-                tags = findFileSystem(region, resourceId).filter(fs -> arn.equals(fs.getFileSystemArn()))
-                        .map(FileSystem::getTags).orElse(null);
-            } else if (resourceId.startsWith("fsap-")) {
-                tags = findAccessPoint(region, resourceId).filter(ap -> arn.equals(ap.getAccessPointArn()))
-                        .map(AccessPointDescription::getTags).orElse(null);
-            } else {
-                tags = null;
-            }
+            List<Tag> tags = tagsOf(region, resourceId, arn);
             Map<String, String> found = new LinkedHashMap<>();
             for (Tag tag : tags == null ? List.<Tag>of() : tags) {
                 if (tag.getKey() != null) {
@@ -405,6 +400,19 @@ public class EfsService implements Resettable {
             }
             return found;
         }
+    }
+
+    /** The stored tag list of the file system or access point of the id and ARN; null for none EFS holds. */
+    private List<Tag> tagsOf(String region, String resourceId, String arn) {
+        if (resourceId.startsWith("fs-")) {
+            return findFileSystem(region, resourceId).filter(fs -> arn.equals(fs.getFileSystemArn()))
+                    .map(FileSystem::getTags).orElse(null);
+        }
+        if (resourceId.startsWith("fsap-")) {
+            return findAccessPoint(region, resourceId).filter(ap -> arn.equals(ap.getAccessPointArn()))
+                    .map(AccessPointDescription::getTags).orElse(null);
+        }
+        return null;
     }
 
     private List<Tag> getResourceTags(String region, String resourceId) {

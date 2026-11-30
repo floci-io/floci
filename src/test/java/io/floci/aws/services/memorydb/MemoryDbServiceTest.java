@@ -175,6 +175,36 @@ class MemoryDbServiceTest {
         assertFalse(service.listTags(arn).containsKey("env"));
     }
 
+    /**
+     * Each map of tags MemoryDB answers is a copy: changing it leaves the stored tags as they are, and a later tag
+     * change leaves an earlier answer as it was, so IAM's read of them ({@code storedTags}) can neither change them nor
+     * see them change under it.
+     */
+    @Test
+    void theTagsAnsweredAreCopiesOfTheStoredOnes() {
+        User userSpec = new User();
+        userSpec.setName("copy-user");
+        userSpec.setAuthMode(AuthMode.PASSWORD);
+        userSpec.setPasswords(List.of("passwordpassword1"));
+        userSpec.setAccessString("on ~* +@all");
+        userSpec.setTags(new LinkedHashMap<>(Map.of("team", "red")));
+        String arn = service.createUser(userSpec, "us-east-1").getArn();
+
+        Map<String, String> listed = service.listTags(arn);
+        Map<String, String> stored = service.storedTags(arn);
+        Map<String, String> tagged = service.tagResource(arn, Map.of("env", "dev"));
+        Map<String, String> untagged = service.untagResource(arn, List.of("env"));
+        for (Map<String, String> answer : List.of(listed, stored, tagged, untagged)) {
+            answer.put("forged", "yes");
+        }
+
+        assertEquals(Map.of("team", "red"), service.listTags(arn));
+        assertEquals(Map.of("team", "red"), service.storedTags(arn));
+        service.tagResource(arn, Map.of("later", "change"));
+        assertEquals(Map.of("team", "red", "forged", "yes"), listed);
+        assertEquals(Map.of("team", "red", "env", "dev", "forged", "yes"), tagged);
+    }
+
     @Test
     void usersAndAclsKeepCreateTagsAndCanBeTagged() {
         User userSpec = new User();

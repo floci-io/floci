@@ -1,12 +1,10 @@
 package io.floci.aws.services.configservice;
 
 import io.floci.aws.core.common.AwsArnUtils;
-import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.StoredResourceArns;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -42,24 +40,16 @@ public class ConfigStoredResourceArns implements StoredResourceArns {
     /**
      * {@inheritDoc}
      *
-     * <p>The tags of the rule, aggregator, conformance pack or other resource the ARN names, as {@code
-     * ListTagsForResource} reads them: under the lock the resource's tag changes hold, so a concurrent change is seen
-     * whole or not at all, and none for a resource Config does not hold in the ARN's Region.
+     * <p>The tags of the rule, conformance pack, aggregation authorization or configuration recorder the ARN names, as
+     * Config holds them ({@link AwsConfigService#heldTags}); none for another kind, which Config keeps no resource of,
+     * so tags {@code TagResource} stored on an ARN with nothing behind it never satisfy an {@code aws:ResourceTag}
+     * condition.
      */
     @Override
     public Map<String, String> storedTags(String arn) {
         if (!AwsArnUtils.isArnFor(arn, "config")) {
             return Map.of();
         }
-        Map<String, String> found = new LinkedHashMap<>();
-        try {
-            for (Map<String, String> tag : config.listTagsForResource(AwsArnUtils.parse(arn).region(), arn)) {
-                found.put(tag.get("Key"), tag.get("Value"));
-            }
-        } catch (AwsException expected) {
-            // A resource the service does not hold has no stored tags for IAM to read.
-            return Map.of();
-        }
-        return StoredResourceArns.withEmptyValues(found);
+        return StoredResourceArns.withEmptyValues(config.heldTags(AwsArnUtils.parse(arn).region(), arn));
     }
 }

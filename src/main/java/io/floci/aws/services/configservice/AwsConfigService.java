@@ -34,6 +34,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -1016,6 +1017,54 @@ public class AwsConfigService {
             tagMap.put(t.get("Key"), t.get("Value"));
         }
         tags.put(arn, tagMap); // write back the in-place inner-map mutation
+    }
+
+    /**
+     * The tags of the rule, conformance pack, aggregation authorization or configuration recorder the ARN names, by
+     * key, the kinds whose resource this service holds and checks before it tags one; empty for any other kind, whose
+     * tags {@code TagResource} keeps without a resource behind them, and for a resource this service does not hold. The
+     * resource is found without creating any Region's state, and its lock, the one its tag changes hold, is taken only
+     * once it is found, so an ARN of any Region leaves nothing behind and a concurrent change is seen whole.
+     */
+    public Map<String, String> heldTags(String region, String arn) {
+        String resource = AwsArnUtils.resourceIfArnFor(arn, "config").orElse("");
+        String[] parts = resource.split("/", -1);
+        String lockKey = switch (parts[0]) {
+            case "config-rule" -> {
+                Map<String, ConfigRule> rules = configRules.get(region);
+                yield rules == null ? null : rules.values().stream()
+                        .filter(rule -> arn.equals(rule.configRuleArn()))
+                        .map(rule -> ruleKey(region, rule.configRuleName()))
+                        .findFirst().orElse(null);
+            }
+            case "conformance-pack" -> {
+                Map<String, ConformancePack> packs = conformancePacks.get(region);
+                String packName = parts.length > 1 ? parts[1] : "";
+                ConformancePack pack = packs == null ? null : packs.get(packName);
+                yield pack != null && arn.equals(pack.conformancePackArn())
+                        ? conformancePackLockKey(region, packName) : null;
+            }
+            case "aggregation-authorization" -> {
+                Map<String, AggregationAuthorization> authorizations = aggregationAuthorizations.get(region);
+                String authorizedAccountId = parts.length == 3 ? parts[1] : "";
+                String authorizedAwsRegion = parts.length == 3 ? parts[2] : "";
+                AggregationAuthorization authorization = authorizations == null ? null
+                        : authorizations.get(authorizationKey(authorizedAccountId, authorizedAwsRegion));
+                yield authorization != null && arn.equals(authorization.aggregationAuthorizationArn())
+                        ? authorizationLockKey(region, authorizedAccountId, authorizedAwsRegion) : null;
+            }
+            case "configuration-recorder" -> {
+                ConfigurationRecorder recorder = configurationRecorders.get(region);
+                yield recorder != null && arn.equals(recorder.arn()) ? recorderLockKey(region) : null;
+            }
+            default -> null;
+        };
+        if (lockKey == null) {
+            return Map.of();
+        }
+        synchronized (lockFor(lockKey)) {
+            return new LinkedHashMap<>(tags.getOrDefault(arn, Map.of()));
+        }
     }
 
     private <T> T onTaggableResource(String region, String arn, Supplier<T> action) {

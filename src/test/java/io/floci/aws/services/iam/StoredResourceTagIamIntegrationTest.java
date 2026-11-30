@@ -121,7 +121,7 @@ class StoredResourceTagIamIntegrationTest {
                 {"CreatorRequestId":"%s","Name":"%s","RuleType":"SYSTEM","DomainName":"%s.example.com",
                  "Tags":[{"Key":"team","Value":"%s"}]}""".formatted(suffix(), team + "-" + suffix(), team, team),
                 authorization).statusCode(200).extract().path("ResolverRule.Id");
-        cleanup.register(() -> Route53ResolverRequests.call("DeleteResolverRule",
+        cleanup.register(() -> Route53ResolverRequests.call(endpoint.getPort(), "DeleteResolverRule",
                 "{\"ResolverRuleId\":\"" + id + "\"}", authorization));
         return id;
     }
