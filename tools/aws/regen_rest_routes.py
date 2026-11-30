@@ -21,6 +21,10 @@ route requiring all a request carries being its operation (`shared_routes`). The
 otherwise. Supported shared-controller alternatives are generated beside the modeled URI, with
 member-location overrides for the bare route, and its own method where that is not the operation's.
 These alternatives describe existing Floci compatibility paths, not additional botocore operations.
+A route SDKs built on an older model still send beside the current one is a legacy alternative
+(`LEGACY_ROUTES`), vendored in `sources/<model>-legacy-routes.json` next to this generator: each
+names its operation, its own method where that is not the operation's, and the members its path
+holds none of, checked as the operation's action.
 
 The models are botocore's `<model>/<apiVersion>/service-2.json` (Apache-2.0,
 https://github.com/boto/botocore), the latest API version of each, located as
@@ -142,6 +146,14 @@ DOCUMENTED: dict[str, dict[str, str]] = {
         "type": "Iceberg REST Catalog API",
     },
 }
+
+# The legacy routes SDKs built on an older model still send beside the current one, one alternative to the
+# operation that serves them, vendored here as the generator's source: botocore's sesv2 model served
+# `GET /v2/email/identities` and `GET /v2/email/configuration-sets` until it moved the list operations to the
+# POST `/v2/email/list-*` routes it serves now, and an SDK built on the model before that move sends the legacy
+# GETs still. A legacy route is checked as its operation's action, the members its path holds none of.
+LEGACY_ROUTES: dict[str, dict[str, list[dict[str, str]]]] = json.loads(
+    (Path(__file__).resolve().parent / "sources" / "sesv2-legacy-routes.json").read_text(encoding="utf-8"))["models"]
 
 # A definition link: https://github.com/<owner>/<repo>/blob/<ref>/<path>#L<line>, the line of the operation's method.
 DEFINITION_LINK = re.compile(r"https://github\.com/([^/\s]+)/([^/\s]+)/blob/([^/\s]+)/(\S+?)\\?#L(\d+)")
@@ -363,9 +375,15 @@ def build(models: dict[str, dict], provenance: str, documented: dict[str, dict] 
                 # span them or the route matches no tag request at all.
                 request_uri = re.sub(r"\{([^}]*[Aa]rn[^}]*)}", r"{\1+}", request_uri)
             route = {"method": http["method"], "requestUri": request_uri}
+            legacy = LEGACY_ROUTES.get(name, {}).get(operation, [])
+            if legacy:
+                route["alternatives"] = [legacy_alternative(each, http["method"]) for each in legacy]
             if operation in shared:
-                route["alternatives"] = [bare_tags_route(http["method"])]
+                route.setdefault("alternatives", []).append(bare_tags_route(http["method"]))
             operations[operation] = route
+        unknown = set(LEGACY_ROUTES.get(name, {})) - set(operations)
+        if unknown:
+            raise SystemExit(f"error: {name} holds no operation the legacy routes name: {', '.join(sorted(unknown))}")
         routes[name] = {
             "credentialScope": MODELS[name],
             "apiVersion": model["metadata"]["apiVersion"],
@@ -476,6 +494,18 @@ def load_rulesets(data: Path) -> tuple[dict[str, dict], dict | None]:
                 break
     partitions = data / "partitions.json"
     return rulesets, json.loads(partitions.read_text(encoding="utf-8")) if partitions.is_file() else None
+
+
+def legacy_alternative(legacy: dict[str, str], modelled_method: str) -> dict:
+    """The alternative a legacy route is checked as: the members its path holds none of, its own method where that
+    is not the operation's."""
+    if not legacy["requestUri"].startswith("/"):
+        raise SystemExit(f"error: the legacy route {legacy['requestUri']} does not name an absolute path")
+    if legacy["method"] not in METHODS:
+        raise SystemExit(f"error: the legacy route {legacy['requestUri']} names the method {legacy['method']} "
+                         f"no REST request carries")
+    alternative = {"requestUri": legacy["requestUri"], "located": {}}
+    return alternative if legacy["method"] == modelled_method else {"method": legacy["method"], **alternative}
 
 
 def bare_tags_route(method: str) -> dict:

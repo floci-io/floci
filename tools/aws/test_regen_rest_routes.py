@@ -71,6 +71,7 @@ def test_a_model_that_is_not_rest_is_refused():
 
 def test_check_passes_on_a_fresh_generation_and_fails_on_a_stale_one(tmp_path, monkeypatch):
     monkeypatch.setattr(r, "DOCUMENTED", {})
+    monkeypatch.setattr(r, "LEGACY_ROUTES", {})
     for name in r.MODELS:
         directory = tmp_path / "data" / name / "2020-01-01"
         directory.mkdir(parents=True)
@@ -273,6 +274,57 @@ def test_an_alternative_is_keyed_by_its_own_method():
                                  PutTags=("PUT", "/tags"))}, "test")
 
 
+def test_a_legacy_route_is_an_alternative_keyed_by_its_own_method(monkeypatch):
+    # The sesv2 model moved its list operations to the POST /v2/email/list-* routes; an SDK built on the model
+    # before that move sends the legacy GETs still, checked as the same actions (floci-io/floci#9818).
+    monkeypatch.setattr(r, "LEGACY_ROUTES", {"sesv2": {
+        "ListEmailIdentities": [{"method": "GET", "requestUri": "/v2/email/identities"}],
+        "ListConfigurationSets": [{"method": "GET", "requestUri": "/v2/email/configuration-sets"}]}})
+    doc = r.build({"sesv2": model("rest-json", "2019-09-27", ListEmailIdentities=("POST", "/v2/email/list-identities"),
+                                  ListConfigurationSets=("POST", "/v2/email/list-configuration-sets"),
+                                  CreateEmailIdentity=("POST", "/v2/email/identities"))}, "botocore test")
+    operations = doc["models"]["sesv2"]["operations"]
+    assert operations["ListEmailIdentities"] == {
+        "method": "POST", "requestUri": "/v2/email/list-identities",
+        "alternatives": [{"method": "GET", "requestUri": "/v2/email/identities", "located": {}}]}
+    assert operations["ListConfigurationSets"] == {
+        "method": "POST", "requestUri": "/v2/email/list-configuration-sets",
+        "alternatives": [{"method": "GET", "requestUri": "/v2/email/configuration-sets", "located": {}}]}
+    assert "alternatives" not in operations["CreateEmailIdentity"]
+    assert json.loads(r.render(doc)) == doc
+
+
+def test_a_legacy_route_of_the_operations_own_method_says_nothing_but_its_path(monkeypatch):
+    monkeypatch.setattr(r, "LEGACY_ROUTES", {"sesv2": {
+        "ListContactLists": [{"method": "GET", "requestUri": "/v2/email/contact-lists"}]}})
+    doc = r.build({"sesv2": model("rest-json", "2019-09-27",
+                                  ListContactLists=("GET", "/v2/email/current-contact-lists"))}, "test")
+    assert doc["models"]["sesv2"]["operations"]["ListContactLists"]["alternatives"] == [
+        {"requestUri": "/v2/email/contact-lists", "located": {}}]
+
+
+def test_a_legacy_route_that_names_no_absolute_path_or_an_unknown_method_is_refused(monkeypatch):
+    monkeypatch.setattr(r, "LEGACY_ROUTES", {"sesv2": {
+        "ListEmailIdentities": [{"method": "GET", "requestUri": "v2/email/identities"}]}})
+    with pytest.raises(SystemExit, match="does not name an absolute path"):
+        r.build({"sesv2": model("rest-json", "2019-09-27",
+                                ListEmailIdentities=("POST", "/v2/email/list-identities"))}, "test")
+    monkeypatch.setattr(r, "LEGACY_ROUTES", {"sesv2": {
+        "ListEmailIdentities": [{"method": "FETCH", "requestUri": "/v2/email/identities"}]}})
+    with pytest.raises(SystemExit, match="no REST request carries"):
+        r.build({"sesv2": model("rest-json", "2019-09-27",
+                                ListEmailIdentities=("POST", "/v2/email/list-identities"))}, "test")
+
+
+def test_legacy_routes_naming_no_operation_of_the_model_are_refused(monkeypatch):
+    # An operation the model stopped serving leaves its legacy route stale: the generation says so.
+    monkeypatch.setattr(r, "LEGACY_ROUTES", {"sesv2": {
+        "ListIdentities": [{"method": "GET", "requestUri": "/v2/email/identities"}]}})
+    with pytest.raises(SystemExit, match="sesv2 holds no operation the legacy routes name"):
+        r.build({"sesv2": model("rest-json", "2019-09-27",
+                                ListEmailIdentities=("POST", "/v2/email/list-identities"))}, "test")
+
+
 def test_a_label_its_controller_lets_span_slashes_keeps_the_models_one_segment():
     # API Gateway v2's controller serves /v2/tags/{resourceArn: .+} and EKS's its access entries under
     # {principalArn: .+}, so an ARN sent unencoded reaches them; the routes keep the model's labels all the same, and
@@ -405,6 +457,7 @@ def test_a_link_that_anchors_no_method_or_a_page_with_no_row_of_the_type_is_refu
 
 def test_check_carries_the_documented_routes_over_and_verify_compares_them_with_the_page(tmp_path, monkeypatch):
     monkeypatch.setattr(r, "DOCUMENTED", {"glue-iceberg-rest": GLUE})
+    monkeypatch.setattr(r, "LEGACY_ROUTES", {})
     for name in r.MODELS:
         directory = tmp_path / "data" / name / "2020-01-01"
         directory.mkdir(parents=True)
