@@ -497,7 +497,10 @@ launches nodes on AWS. Floci checks every 10 seconds.
   the node's `certificateAuthority` carries both the cluster's CA and the client CA k3s signs the API server's
   kubelet certificate with (EKS's one CA signs both), and Floci approves the kubelet's
   `kubernetes.io/kubelet-serving` CertificateSigningRequest when it names only that node and its instance's ID,
-  private DNS name or private address, as EKS approves it. Otherwise the instance joins with the Ready node Floci registers and keeps Ready for
+  private DNS name or private address, as EKS approves it. Such a node offers its instance type's CPU and memory, as
+  an Auto Mode node does: a guest shares the Docker host's kernel, so its kubelet sees the host's CPUs and memory,
+  and the node's `NodeConfig` reserves the difference as `systemReserved` (Floci's own setting, read from the Docker
+  host; none when the host is no bigger than the type), with nodeadm's usual reservations on top. Otherwise the instance joins with the Ready node Floci registers and keeps Ready for
   every joined instance (see [Node metadata](#node-metadata-and-aws-outcome-alignment)), and pods are scheduled to
   it but don't start.
 - **Node.** The instance joins the cluster through its EKS bootstrap user data (a nodeadm `NodeConfig`), as any

@@ -17,6 +17,16 @@ class EksNodeCapacityTest {
     private static final long MIB = 1024L * 1024L;
     private final Ec2InstanceTypeCatalog catalog = new Ec2InstanceTypeCatalog();
 
+    /** A node reserves the host's size beyond its instance type's, and nothing on a host smaller than it. */
+    @Test
+    void hostGapIsTheHostsSizeBeyondTheInstanceTypes() {
+        CatalogInstanceType type = catalog.find("c7a.large").orElseThrow();
+
+        assertEquals(new EksNodeCapacity.Reserved(6000, 24576 - type.memoryMib),
+                EksNodeCapacity.hostGap(type, 24576 * MIB, 8));
+        assertEquals(new EksNodeCapacity.Reserved(0, 0), EksNodeCapacity.hostGap(type, 2048 * MIB, 1));
+    }
+
     @Test
     void reservationsFollowTheAppliedLimitAndTheInstancePodDensity() {
         CatalogInstanceType type = catalog.find("m5.large").orElseThrow();

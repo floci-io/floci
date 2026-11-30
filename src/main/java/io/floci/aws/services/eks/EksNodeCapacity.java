@@ -26,6 +26,20 @@ final class EksNodeCapacity {
         }
     }
 
+    /** CPU (millicores) and memory (MiB) a kubelet reserves for the system. */
+    record Reserved(int cpuMilli, long memoryMib) {
+    }
+
+    /**
+     * What a kubelet on a node of {@code type} reserves so it offers the instance type's size: a guest shares the
+     * Docker host's kernel, so its kubelet sees the host's CPUs and memory as its capacity, and the difference to the
+     * type is the system's. A host smaller than the type reserves nothing.
+     */
+    static Reserved hostGap(CatalogInstanceType type, long hostMemoryBytes, int hostCpus) {
+        return new Reserved(Math.max(0, (hostCpus - type.vcpu) * 1000),
+                Math.max(0, hostMemoryBytes / MIB - type.memoryMib));
+    }
+
     static Limits explicitCeilingWithoutHostInfo(int maxMemoryMib, int vcpus) {
         return new Limits((long) Math.max(0, maxMemoryMib) * MIB, vcpus,
                 0, 0, 0, 0, 0, false, false);

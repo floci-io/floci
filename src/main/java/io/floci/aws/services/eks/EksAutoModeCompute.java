@@ -740,7 +740,8 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
         // The instance joins over the cluster's VPC, where the endpoint published on the host isn't reachable.
         String userData = nodeConfig(cluster, launch,
                 clusterManager.vpcApiServerEndpoint(cluster).orElse(cluster.getEndpoint()),
-                certificateAuthorities(cluster, clusterManager.kubeletClientCertificateAuthority(cluster).orElse(null)));
+                certificateAuthorities(cluster, clusterManager.kubeletClientCertificateAuthority(cluster).orElse(null)),
+                clusterManager.hostReservation(launch.instanceType()).orElse(null));
         Reservation reservation = ec2.runInstances(region, imageId, launch.instanceType().instanceType, 1, 1, null,
                 ids(nodeClass.path("securityGroupSelectorTerms")), subnet, UUID.randomUUID().toString(),
                 tags(cluster, launch.pool()), userData, profileArn, null, null, 0, null, null, null,
@@ -1351,9 +1352,12 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
      * the node under the instance ID with its pool's labels and taints, so a pod the pool's taints keep off never
      * lands there first. Its {@code apiServerEndpoint} is the one given, the API server's address in the cluster's
      * VPC when it has one, and its {@code certificateAuthority} the base64 encoded PEM given, which the kubelet trusts
-     * for the API server and for the clients it serves.
+     * for the API server and for the clients it serves. Its kubelet reserves {@code reserved} for the system, the
+     * Docker host's size beyond the instance type's (none when null), so the node offers the type's CPU and memory,
+     * as an Auto Mode node does; nodeadm adds its own reservations for the kubelet, as on AWS.
      */
-    static String nodeConfig(Cluster cluster, Launch launch, String apiServerEndpoint, String certificateAuthority) {
+    static String nodeConfig(Cluster cluster, Launch launch, String apiServerEndpoint, String certificateAuthority,
+                             EksNodeCapacity.Reserved reserved) {
         StringBuilder yaml = new StringBuilder("""
                 apiVersion: node.eks.aws/v1alpha1
                 kind: NodeConfig
@@ -1372,7 +1376,13 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
         }
         // nodeadm names the node by its instance ID, as Auto Mode's are named and authenticated, not its private DNS name.
         yaml.append("  featureGates:\n    InstanceIdNodeName: true\n");
-        yaml.append("  kubelet:\n    flags:\n");
+        yaml.append("  kubelet:\n");
+        if (reserved != null && (reserved.cpuMilli() > 0 || reserved.memoryMib() > 0)) {
+            yaml.append("    config:\n      systemReserved:\n");
+            yaml.append("        cpu: ").append(reserved.cpuMilli()).append("m\n");
+            yaml.append("        memory: ").append(reserved.memoryMib()).append("Mi\n");
+        }
+        yaml.append("    flags:\n");
         yaml.append("    - --node-labels=").append(String.join(",", launch.labels().entrySet().stream()
                 .map(e -> e.getKey() + "=" + e.getValue()).toList())).append('\n');
         if (!launch.pool().taints().isEmpty()) {
