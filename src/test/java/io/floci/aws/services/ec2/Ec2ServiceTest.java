@@ -9718,6 +9718,32 @@ class Ec2ServiceTest {
     }
 
     @Test
+    void peeringAttachmentResponsesAreCopiesOfTheStoredRecord() {
+        Ec2Service service = prefixListService();
+        String requester = service.createTransitGateway("us-east-1", "a", null, List.of()).getTransitGatewayId();
+        String accepter = service.createTransitGateway("us-east-1", "b", null, List.of()).getTransitGatewayId();
+        TransitGatewayPeeringAttachment created = service.createTransitGatewayPeeringAttachment("us-east-1",
+                requester, accepter, "000000000000", "us-east-1", null, List.of(new Tag("owner", "first")));
+        String id = created.getTransitGatewayAttachmentId();
+        created.setState("tampered");
+        created.setTags(null);
+        TransitGatewayPeeringAttachment described = service.describeTransitGatewayPeeringAttachments(
+                "us-east-1", List.of(id), Map.of()).getFirst();
+        assertEquals("pendingAcceptance", described.getState());
+        assertEquals(List.of("first"), described.getTags().stream().map(Tag::getValue).toList());
+        described.setState("tampered");
+
+        TransitGatewayPeeringAttachment deleted = service.deleteTransitGatewayPeeringAttachment("us-east-1", id);
+        assertEquals(List.of("first"), deleted.getTags().stream().map(Tag::getValue).toList());
+        deleted.setTags(List.of(new Tag("leak", "x")));
+        deleted.setState("tampered");
+
+        TransitGatewayPeeringAttachment repeat = service.deleteTransitGatewayPeeringAttachment("us-east-1", id);
+        assertEquals("deleted", repeat.getState());
+        assertEquals(List.of(), repeat.getTags());
+    }
+
+    @Test
     void aDeletedPeeringAttachmentStaysDescribableButHoldsNothing() {
         Ec2Service service = prefixListService();
         String requester = service.createTransitGateway("us-east-1", "a", null, List.of()).getTransitGatewayId();

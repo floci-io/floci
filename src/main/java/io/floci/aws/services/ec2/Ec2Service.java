@@ -3746,16 +3746,18 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 // A repeat delete is a no-op, as on AWS; answer with the caller's own tags, not the stored copy.
                 return withStoredTags(owned.attachment(), region);
             }
-            TransitGatewayPeeringAttachment attachment = withStoredTags(owned.attachment(), region);
+            TransitGatewayPeeringAttachment attachment = owned.attachment();
             // Kept, like a rejected one, so the provider's delete waiter can still see "deleted".
             attachment.setState("deleted");
             savePeeringAttachment(owned);
+            TransitGatewayPeeringAttachment deleteView = withStoredTags(attachment, region);
             // Tags are per account and per region, so each side keeps its own; both go with the attachment.
             TransitGatewayPeeringAttachment.TgwInfo requester = attachment.getRequesterTgwInfo();
             TransitGatewayPeeringAttachment.TgwInfo accepter = attachment.getAccepterTgwInfo();
             removeTags(requester.getOwnerId(), requester.getRegion(), attachmentId);
             removeTags(accepter.getOwnerId(), accepter.getRegion(), attachmentId);
-            return attachment;
+            // Read before the tags above go, so the caller's own are in the answer.
+            return deleteView;
         }
     }
 
@@ -3828,8 +3830,16 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     private TransitGatewayPeeringAttachment withStoredTags(TransitGatewayPeeringAttachment attachment, String region) {
-        attachment.setTags(new ArrayList<>(tagsOf(region, attachment.getTransitGatewayAttachmentId()).orElse(List.of())));
-        return attachment;
+        // A copy, so one account's tags never reach the stored record another account reads.
+        TransitGatewayPeeringAttachment view = new TransitGatewayPeeringAttachment();
+        view.setTransitGatewayAttachmentId(attachment.getTransitGatewayAttachmentId());
+        view.setRequesterTgwInfo(attachment.getRequesterTgwInfo());
+        view.setAccepterTgwInfo(attachment.getAccepterTgwInfo());
+        view.setDynamicRouting(attachment.getDynamicRouting());
+        view.setState(attachment.getState());
+        view.setCreationTime(attachment.getCreationTime());
+        view.setTags(new ArrayList<>(tagsOf(region, attachment.getTransitGatewayAttachmentId()).orElse(List.of())));
+        return view;
     }
 
     private static AwsException peeringAttachmentNotFound(String attachmentId) {
