@@ -831,21 +831,34 @@ holding the driver and its executors, or a command or a script. The cluster itse
   image steps run in. floci.services.emr.pig.enabled adds Apache Pig to it.").
 * **Trino**: no AWS image carries Trino, so Floci runs it on a cluster whose `Applications` name it only with
   `trino.enabled` on (`FLOCI_SERVICES_EMR_TRINO_ENABLED=true`), off by default, as its image is the Trino project's,
-  about 1 GB to pull. The cluster's primary node then runs Trino's coordinator, which runs the queries too, as a cluster
-  of one node's does, in a container of its own that shares the node's network, as a daemon of the node: from
-  `trino.image`, `trinodb/trino:%s` by default, `%s` the Trino version the release's page in the Release Guide gives
-  without AWS's `-amzn-N` suffix (446 for `emr-7.5.0`), with `trino.memory-mb` of memory, 2048 by default, 80% of which
-  the image gives Trino's heap. It listens on 8889: "By default, Amazon EMR configures the Presto web interface on the
-  Presto coordinator to use port 8889 (for PrestoDB and Trino)", or on the `http-server.http.port` of the cluster's
-  `trino-config`, which changes "Trino's config.properties file": its properties go there after Floci's, a coordinator
-  that runs the queries too. EMR installs `hive-client` and `hcatalog-server` with Trino, so the cluster's image has
-  Hive and its primary node runs Hive's metastore service, as on a cluster with HCatalog (see **Storage**), and Trino's
+  about 1 GB to pull. The cluster's primary node then runs Trino's coordinator, in a container of its own that shares
+  the node's network, as a daemon of the node, and each of the core and task nodes Floci runs (`yarn-max-worker-nodes`)
+  a Trino worker the same way, EMR's "coordinator-worker model, where each component has a specialized role in query
+  execution", up to `trino.max-workers`, 4 by default, core nodes first, 0 running none: from `trino.image`,
+  `trinodb/trino:%s` by default, `%s` the Trino version the release's page in the Release Guide gives without AWS's
+  `-amzn-N` suffix (446 for `emr-7.5.0`), the coordinator with `trino.memory-mb` of memory and each worker with
+  `trino.worker-memory-mb`, 2048 by default each, 80% of which the image gives Trino's heap. The coordinator runs the
+  queries too only on a cluster with no workers as it starts, as Trino's deployment guide has a coordinator with workers
+  run none (`node-scheduler.include-coordinator`), and a query it is asked before it has learnt of a worker waits for
+  one, as Trino's `query-manager.required-workers`, 1, has it, about 20 seconds after Trino starts (measured on Trino
+  446). It listens on 8889: "By default, Amazon EMR configures the Presto web interface on the Presto coordinator to
+  use port 8889 (for PrestoDB and Trino)", or on the `http-server.http.port` of the cluster's `trino-config`, which
+  changes "Trino's config.properties file": its properties go there after Floci's, on the coordinator and on each
+  worker, as "configuration properties must be set on the coordinator and all worker nodes". A worker finds the
+  coordinator on the primary node at that port, is reached at its node's host name (`node.internal-address`), as the
+  node's addresses include a link-local one, and has the cluster's `trino-node`, `trino-log`, `trino-env`, catalogs,
+  exchange manager and password authenticator, as the coordinator does, its catalogs' metastore on the primary node. It
+  starts and goes with its node, a resize's among them; one whose node leaves goes at once, a query's tasks on it
+  failing, as Floci shuts no worker down gracefully. EMR installs `hive-client` and `hcatalog-server` with Trino, so
+  the cluster's image has Hive and its primary node runs Hive's metastore service, as on a cluster with HCatalog (see
+  **Storage**), and Trino's
   `hive` catalog is that metastore, its warehouse in the cluster's HDFS and its tables' S3 locations on Floci's S3.
   From `emr-7.14.0` on, "When you select Trino as the only application at launch, Amazon EMR no longer starts YARN and
   HDFS. To add Hadoop and HDFS to a Trino cluster, these applications will need to be explicitly added to the list of
   applications at cluster launch": a cluster whose `Applications` name Trino alone runs neither, its primary node the
-  metastore EMR still installs with Trino, and Trino, and its core and task nodes nothing, as Floci runs no Trino
-  workers. Its metastore's warehouse is still in HDFS, so a schema there needs a location of its own, in S3: a
+  metastore EMR still installs with Trino, and Trino, and its core and task nodes nothing, as Floci runs Trino workers
+  only on the core and task nodes it runs for YARN and HDFS. Its metastore's warehouse is still in HDFS, so a schema
+  there needs a location of its own, in S3: a
   `CREATE SCHEMA` without one fails, "Call From ... failed on connection exception" (measured on Hive 3.1.3). A bare
   `trino-exchange-manager` spools in HDFS too, so on such a cluster its `exchange.base-directories` names S3. With
   `trino-connector-hive` setting `hive.metastore` to `glue`, as the Release Guide's "Launch an Amazon EMR cluster with
@@ -874,27 +887,32 @@ holding the driver and its executors, or a command or a script. The cluster itse
   password-authenticator.properties file", makes Trino's password authenticator, which a `trino-config`
   `http-server.authentication.type` of `PASSWORD` turns on, as the Release Guide's "Using LDAP authentication for Presto
   on Amazon EMR" has it for Trino. The files its `file.password-file`, `ldap.ssl.keystore.path` and
-  `ldap.ssl.truststore.path` (or that one's older name, `ldap.ssl-trust-certificate`) name are copied into Trino's
-  container, readable by its `trino` user, from the image the cluster's bootstrap actions left, as EMR's Trino finds
-  what they wrote on the primary node it runs on; one that image does not hold stays as Trino's own image has it. Trino
-  reads each into its memory, so one larger than the `trino.memory-mb` its container gets, or than the Docker host's
-  memory where a `trino.memory-mb` of 0 sets no limit, is refused, and Trino does not start, before Floci reads any of
-  it. Trino
-  refuses to start with authentication on and no shared secret for its internal communication, so Floci gives it a new
-  one each time it starts, unless `trino-config` names one, as EMR "automatically configures a shared secret key for
-  secure internal communication between cluster nodes ... and you can override the configuration with your own secret
-  key". Trino takes a password only over HTTPS, and answers a request over plain HTTP with a `403`, with a password or
+  `ldap.ssl.truststore.path` (or that one's older name, `ldap.ssl-trust-certificate`) name are copied into the
+  coordinator's container, readable by its `trino` user, from the image the cluster's bootstrap actions left, as EMR's
+  Trino finds what they wrote on the primary node it runs on, and into a worker's from the image its node's own
+  bootstrap actions left, else that one, as a worker with `PASSWORD` and no password authenticator does not start
+  ("file does not exist: etc/password-authenticator.properties", measured on Trino 446); one that image does not hold
+  stays as Trino's own image has it. Trino reads each into its memory, so one larger than the `trino.memory-mb` or
+  `trino.worker-memory-mb` its container gets, or than the Docker host's memory where 0 sets no limit, is refused, and
+  that Trino does not start, before Floci reads any of it. Trino refuses to start with authentication on and no shared
+  secret for its internal communication, and its nodes sign their requests to each other with it, so Floci makes one
+  each time the coordinator starts, which its workers then share, unless `trino-config` names one, as EMR
+  "automatically configures a shared secret key for secure internal communication between cluster nodes ... and you can
+  override the configuration with your own secret key"; it is in each Trino container's environment, as the rest of
+  their configuration is. Trino takes a password only over HTTPS, and answers a request over plain HTTP with a `403`,
+  with a password or
   without (measured on Trino 446), so a client sends one through Floci with its TLS on (see below), and a step's
   `trino-cli`, which reaches Trino over plain HTTP, gets that `403` (see **Known limitations**). Trino reaches S3 and
-  Glue as the cluster's EC2 instance profile's role, with a
+  Glue as the cluster's EC2 instance profile's role, each node with a
   session of its own, as the metastore does. A step runs `trino-cli`, as the Release Guide's "Start the Trino CLI by
   running trino-cli" does on the primary node, through `command-runner.jar`: the CLI of the same Trino, which Floci
   copies into the cluster's image from Trino's image as it makes it, on the image's Java 17, connects to the coordinator
   unless the step names a `--server` of its own. As the cluster becomes ready, its bootstrap done, Floci starts its
   primary node, with its HDFS and Trino, in the background, steps or none, as an application UI link does, the cluster
   `WAITING` or `RUNNING` meanwhile; Trino is ready once its image's health check, which asks Trino's `/v1/info`
-  whether it is still starting and takes no credentials, has passed for ten seconds, within three minutes, as Trino
-  runs a query that reads a catalog once it has learnt that its node serves the catalog. A step that comes
+  whether it is still starting and takes no credentials, has passed for ten seconds on the coordinator and on each
+  worker, within three minutes each, as Trino runs a query that reads a catalog once it has learnt that a node serves
+  the catalog; a worker a resize starts joins as it becomes ready. A step that comes
   first starts them itself and waits for Trino, a Trino that does not answer failing the step; the cluster's next steps
   have it at once. Clients outside the cluster reach it through Floci, on a host of the cluster's own,
   `http://<cluster-id>.emr-trino.<floci-host>:<port>`, as EMR's reach Trino's port on the primary node: Trino's CLI with
@@ -1204,9 +1222,11 @@ its `STARTING` event, has its events sent after the rest of that call's.
 | `FLOCI_SERVICES_EMR_PIG_ENABLED` | `false` | Add Apache Pig, downloaded once per release's image, to a `docker` cluster whose `Applications` name Pig, so its Pig steps run (see [Running steps](#running-steps)) |
 | `FLOCI_SERVICES_EMR_PIG_URLS` | `https://dlcdn.apache.org/pig/pig-0.18.0/pig-0.18.0.tar.gz,https://archive.apache.org/dist/pig/pig-0.18.0/pig-0.18.0.tar.gz` | Where Floci downloads Pig's binary distribution from, the first that answers; a mirror names its own |
 | `FLOCI_SERVICES_EMR_PIG_SHA256` | `6845adb936a3c3bcc71451765953cae4103e410ba2f6c5a47cc9becade0a434a`, `pig-0.18.0.tar.gz`'s | The SHA-256 the download must have; set it with another distribution |
-| `FLOCI_SERVICES_EMR_TRINO_ENABLED` | `false` | Run Trino's coordinator on the primary node of a `docker` cluster whose `Applications` name Trino, with `trino-cli` for its steps (see [Running steps](#running-steps)) |
+| `FLOCI_SERVICES_EMR_TRINO_ENABLED` | `false` | Run Trino's coordinator on the primary node of a `docker` cluster whose `Applications` name Trino, and its workers on the core and task nodes, with `trino-cli` for its steps (see [Running steps](#running-steps)) |
 | `FLOCI_SERVICES_EMR_TRINO_IMAGE` | `trinodb/trino:%s` | The image Trino runs from, `%s` the Trino version of the cluster's release; one with no `%s` serves every release |
-| `FLOCI_SERVICES_EMR_TRINO_MEMORY_MB` | `2048` | The memory of Trino's container, in MiB, 80% of which is its heap |
+| `FLOCI_SERVICES_EMR_TRINO_MEMORY_MB` | `2048` | The memory of Trino's coordinator's container, in MiB, 80% of which is its heap |
+| `FLOCI_SERVICES_EMR_TRINO_MAX_WORKERS` | `4` | The most Trino workers a cluster runs, one on each core or task node Floci runs, core nodes first; 0 runs none, the coordinator then running the queries itself |
+| `FLOCI_SERVICES_EMR_TRINO_WORKER_MEMORY_MB` | `2048` | The memory of each Trino worker's container, in MiB, 80% of which is its heap |
 | `FLOCI_SERVICES_EMR_RECONCILE_CONTAINERS_ON_STARTUP` | `true` | Remove the step drivers and bootstrap containers a previous run of this Floci left on the Docker daemon, and the images bootstrap actions left for clusters that are gone or have ended, when the EMR service starts; turn it off when two Floci instances share a daemon with the same port and no resource namespace |
 
 ## Release catalogue

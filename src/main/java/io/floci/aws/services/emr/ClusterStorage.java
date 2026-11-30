@@ -129,7 +129,9 @@ public interface ClusterStorage {
     }
 
     /**
-     * Trino's coordinator on a cluster's primary node: the {@code image} it runs from, the memory its container gets,
+     * Trino on a cluster: its coordinator on the primary node, and its workers on the core and task nodes, no more than
+     * {@code maxWorkers} of them, each container getting {@code workerMemoryMb}. The {@code image} they run from, the
+     * memory the coordinator's container gets,
      * the cluster's {@code trino-connector-<catalog>} properties by catalog, which its catalogs get after Floci's (see
      * {@link EmrTrino#catalogs}), its {@code trino-config} properties, which its {@code config.properties} gets after
      * Floci's (see {@link EmrTrino#config}), its {@code trino-node} and {@code trino-log} properties, which its
@@ -138,13 +140,20 @@ public interface ClusterStorage {
      * {@code trino-exchange-manager} properties, null where it has none, which make its exchange manager (see
      * {@link EmrTrino#exchangeManager}), its {@code trino-password-authenticator} properties, which make its password
      * authenticator, and the image its bootstrap actions left, null where it has none, from which the files those
-     * properties name are copied into Trino's container ({@link EmrTrino#authenticatorFiles}), as EMR's Trino finds
-     * what they wrote on the primary node it runs on. It reaches S3 and Glue as the metastore does.
+     * properties name are copied into the coordinator's container ({@link EmrTrino#authenticatorFiles}), as EMR's
+     * Trino finds what they wrote on the primary node it runs on, and into a worker's from its node's own, else that
+     * one. Every node reaches S3 and Glue as the metastore does.
      */
     record Trino(String image, int memoryMb, Map<String, Map<String, String>> connectors, Map<String, String> config,
                  Map<String, String> node, Map<String, String> log, Map<String, String> environment,
                  Map<String, String> exchangeManager, Map<String, String> passwordAuthenticator,
-                 String bootstrapImage) {
+                 String bootstrapImage, int maxWorkers, int workerMemoryMb) {
+
+        /** These nodes' first {@code maxWorkers}, the core nodes first, as they come, each of which runs a worker. */
+        List<Node> workers(Yarn yarn) {
+            List<Node> nodes = yarn != null ? yarn.nodes() : List.of();
+            return List.copyOf(nodes.subList(0, Math.max(0, Math.min(maxWorkers, nodes.size()))));
+        }
     }
 
     /**

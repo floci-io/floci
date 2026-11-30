@@ -39,9 +39,12 @@ import java.io.OutputStream;
 import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -205,6 +208,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     // seconds (DiscoveryNodeManager), and Trino says it has started, and runs a query with no catalog, before then:
     // twice that, from the first time it says so.
     private static final Duration TRINO_SETTLE = Duration.ofSeconds(10);
+    // What a Trino worker's container is named after its node's.
+    private static final String WORKER_SUFFIX = "-trino";
     // How long a node being decommissioned may take before it goes anyway: EMR's default for a graceful one, "3600s
     // (one hour)", and a minute more for the ResourceManager's own timeout to pass first.
     private static final Duration GRACEFUL_DECOMMISSION = Duration.ofHours(1);
@@ -570,8 +575,14 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     // The Trino containers this process has started, which a reset or a shutdown removes before the primary nodes whose
     // network they share.
     private final Set<String> runningTrino = ConcurrentHashMap.newKeySet();
-    // Those of them that have become ready, which a later step finds running and has at once.
+    // Those of them that have become ready, coordinators and workers, which a later step finds running and has at once.
     private final Set<String> readyTrino = ConcurrentHashMap.newKeySet();
+    // For each cluster whose Trino coordinator this process started, what its workers start from.
+    private final Map<String, TrinoCluster> trinoClusters = new ConcurrentHashMap<>();
+    // The shared secret each Trino worker this process started was given, by container name.
+    private final Map<String, String> workerSecrets = new ConcurrentHashMap<>();
+    // Where each cluster's Trino gets its shared secret from.
+    private final SecureRandom secrets = new SecureRandom();
     // What each cluster's last step started its nodes from, which a resize starts new ones from.
     private final Map<String, NodeRequest> nodeRequests = new ConcurrentHashMap<>();
     // For each cluster, the nodes being decommissioned, by container name.
@@ -927,10 +938,10 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                 awaitNodes(nodeRequest, nodes, deadline, teardown, stopped);
                 nodeRequests.put(clusterId, nodeRequest);
             }
-            // After the nodes, whose wait has the HDFS's deadline, as Trino's has its own.
+            // After the nodes, whose wait has the HDFS's deadline, as Trino's has its own, its workers on them.
             if (trino != null) {
-                trino(clusterId, accountId, region, containerId, trinoImageId, hiveMetastore.role(), trino, teardown,
-                        stopped);
+                trino(clusterId, accountId, region, containerId, host, trinoImageId, hiveMetastore.role(), trino,
+                        trino.workers(yarn), teardown, stopped);
             }
             SparkJobRunner.Storage storage = volumes(clusterId).withHdfs(host, address(clusterId, containerId), name);
             if (hiveMetastore != null) {
@@ -967,6 +978,11 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                 NodeRequest request = known.resizedTo(yarn.get());
                 nodeRequests.put(clusterId, request);
                 reconcileNodes(request, teardown);
+                // Trino's workers follow the nodes, where the cluster's Trino runs, and join it as they become ready.
+                TrinoCluster run = trinoClusters.get(clusterId);
+                if (run != null && readyTrino.contains(trinoName(clusterId))) {
+                    trinoWorkers(clusterId, run.trino().workers(request.yarn()), teardown);
+                }
             }
         } catch (RuntimeException e) {
             LOG.warnv(e, "Could not resize the nodes of EMR cluster {0}: {1}", clusterId, e.getMessage());
@@ -1325,6 +1341,10 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     // Removes a node's container and, when asked, its volume; a removal Docker refuses leaves it known, so the next
     // reset or shutdown tries again. Whether it has gone.
     private boolean removeNode(String name, boolean withVolume) {
+        // Its Trino worker first, which shares its network.
+        if (!removeTrinoKnown(workerName(name))) {
+            return false;
+        }
         try {
             lifecycleManager.removeIfExistsStrict(name);
         } catch (RuntimeException e) {
@@ -1601,23 +1621,22 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         return containerId;
     }
 
-    // Trino's coordinator beside the metastore on cluster clusterId's primary node, the container primary, in a
-    // container of its own that shares that node's network, as a daemon of the node does, reaching Floci's S3 and Glue
-    // with a session for role, as the metastore does: one there is kept when it runs on this primary node with a
-    // session of this process's, else another starts. Until it has become ready it is waited for, as the step that
-    // asks runs trino-cli at once.
-    private void trino(String clusterId, String accountId, String region, String primary, String imageId, String role,
-                       Trino trino, long teardown, BooleanSupplier stopped) {
+    // Trino's coordinator beside the metastore on cluster clusterId's primary node, the container primary, named host,
+    // in a container of its own that shares that node's network, as a daemon of the node does, reaching Floci's S3 and
+    // Glue with a session for role, as the metastore does, and a worker on each of workers, core and task nodes, the
+    // same way (trinoWorkers): one there is kept when it runs on this primary node with a session of this process's,
+    // else another starts, with a shared secret of its own, which its workers then share. Until the coordinator and
+    // each worker have become ready they are waited for, as the step that asks runs trino-cli at once: one an earlier
+    // step or a resize started too, which has not passed its health check yet.
+    private void trino(String clusterId, String accountId, String region, String primary, String host, String imageId,
+                       String role, Trino trino, List<Node> workers, long teardown, BooleanSupplier stopped) {
         String name = trinoName(clusterId);
         String network = CONTAINER_NETWORK_PREFIX
                 + lifecycleManager.getDockerClient().inspectContainerCmd(primary).exec().getId();
-        boolean current = trinoCurrent(name, network);
-        if (current && readyTrino.contains(name)) {
-            // It became ready for an earlier step, and runs on.
-            return;
-        }
-        if (!current) {
+        if (!trinoCurrent(name, network) || !trinoClusters.containsKey(clusterId)) {
             removeTrino(name);
+            TrinoCluster run = new TrinoCluster(accountId, region, host, role, trino, imageId, newSecret());
+            trinoClusters.put(clusterId, run);
             String endpoint = flociEndpointOn(hdfsName(clusterId));
             Optional<SessionCreds> credentials = roleCredentials.forRole(role, accountId, name);
             sessions.put(name, new MetastoreSession(accountId,
@@ -1625,37 +1644,15 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             // Known before it starts, so a teardown while it starts removes it.
             runningTrino.add(name);
             try {
-                ContainerBuilder.Builder spec = containerBuilder.newContainer(imageId)
-                        .withName(name)
-                        .withNetworkMode(network)
-                        .withMemoryMb(trino.memoryMb())
-                        .withEntrypoint(List.of("/bin/bash", "-c", EmrTrino.ENTRYPOINT))
-                        .withEnv(awsEnv.sdkBaselineEnv(region, Optional.empty(), endpoint, credentials, accountId))
-                        // After Floci's AWS settings, which an export may change as its trino-env.sh would, and before
-                        // the files Floci writes, which it may not: Docker keeps the last of a variable given twice.
-                        .withEnv(trino.environment().entrySet().stream()
-                                .map(variable -> variable.getKey() + "=" + variable.getValue()).toList())
-                        .withEnv(EmrTrino.CONFIG_VARIABLE, EmrTrino.properties(EmrTrino.config(trino.config())))
-                        .withEnv(EmrTrino.NODE_VARIABLE, EmrTrino.properties(trino.node()))
-                        .withEnv(EmrTrino.LOG_VARIABLE, EmrTrino.properties(trino.log()))
-                        .withEnv(EmrTrino.PASSWORD_AUTHENTICATOR_VARIABLE,
-                                EmrTrino.properties(trino.passwordAuthenticator()))
-                        .withJavaTrustStore()
-                        .withLogRotation()
-                        .withLabels(labels(clusterId, accountId, region, EmrTrino.COMPONENT));
-                EmrTrino.catalogs(trino.connectors(), endpoint, region).forEach((catalog, properties) ->
+                ContainerBuilder.Builder spec = trinoSpec(clusterId, run, name, network, trino.memoryMb(), endpoint,
+                                credentials.orElse(null))
+                        .withEnv(EmrTrino.CONFIG_VARIABLE, EmrTrino.properties(EmrTrino.config(trino.config(),
+                                !workers.isEmpty(), run.secret())))
+                        .withEnv(EmrTrino.NODE_VARIABLE, EmrTrino.properties(trino.node()));
+                EmrTrino.catalogs(trino.connectors(), "localhost", endpoint, region).forEach((catalog, properties) ->
                         spec.withEnv(EmrTrino.CATALOG_PREFIX + catalog, EmrTrino.properties(properties)));
-                if (trino.exchangeManager() != null) {
-                    spec.withEnv(EmrTrino.EXCHANGE_VARIABLE, EmrTrino.properties(EmrTrino.exchangeManager(
-                            trino.exchangeManager(), endpoint, region)));
-                }
-                List<String> files = EmrTrino.authenticatorFiles(trino.passwordAuthenticator());
-                if (files.isEmpty() || trino.bootstrapImage() == null) {
-                    lifecycleManager.createAndStart(spec.build());
-                } else {
-                    lifecycleManager.createAndStart(spec.build(), container -> copyAuthenticatorFiles(clusterId,
-                            accountId, region, container, trino.bootstrapImage(), files, trino.memoryMb()));
-                }
+                startTrino(clusterId, run, spec, trino.bootstrapImage(), trino.memoryMb(),
+                        "Trino of EMR cluster " + clusterId, "trino.memory-mb");
             } catch (RuntimeException e) {
                 releaseSession(name);
                 throw e;
@@ -1664,8 +1661,159 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             stopIfStopped(clusterId, teardown, stopped);
             LOG.infov("Started the Trino of EMR cluster {0}", clusterId);
         }
-        awaitTrino(clusterId, name, teardown, stopped);
-        readyTrino.add(name);
+        // Started before the coordinator is waited for, so that they start as it does.
+        trinoWorkers(clusterId, workers, teardown);
+        if (!readyTrino.contains(name)) {
+            awaitTrino(clusterId, name, "Trino of EMR cluster " + clusterId, teardown, stopped);
+            readyTrino.add(name);
+        }
+        // A query the coordinator is asked before it has learnt of any worker waits for one, as Trino's
+        // query-manager.required-workers, 1, has it.
+        for (Node node : workers) {
+            String worker = workerName(nodeName(clusterId, node));
+            if (runningTrino.contains(worker) && !readyTrino.contains(worker)) {
+                awaitTrino(clusterId, worker, workerWho(clusterId, node.host()), teardown, stopped);
+                readyTrino.add(worker);
+            }
+        }
+    }
+
+    // A worker on each of nodes, cluster clusterId's core and task nodes that run one, in a container of its own that
+    // shares the node's network, as a daemon of the node does, reaching Floci's S3 and Glue with a session for the
+    // cluster's role, as the coordinator does: one there is kept when it runs on that node's container now, with the
+    // shared secret of the coordinator now running and a session of this process's, else another starts; one on a node
+    // no longer among them goes, as its node is decommissioned or leaves. None where this process runs no coordinator
+    // for the cluster. One it starts has yet to become ready.
+    private void trinoWorkers(String clusterId, List<Node> nodes, long teardown) {
+        TrinoCluster run = trinoClusters.get(clusterId);
+        if (run == null) {
+            return;
+        }
+        Set<String> wanted = new HashSet<>();
+        for (Node node : nodes) {
+            String nodeName = nodeName(clusterId, node);
+            String name = workerName(nodeName);
+            wanted.add(name);
+            String network;
+            try {
+                network = CONTAINER_NETWORK_PREFIX
+                        + lifecycleManager.getDockerClient().inspectContainerCmd(nodeName).exec().getId();
+            } catch (NotFoundException e) {
+                // Its node did not start: it runs no worker either.
+                LOG.warnv("Node {0} of EMR cluster {1} runs no Trino worker, as its container is not there",
+                        node.host(), clusterId);
+                continue;
+            }
+            if (trinoCurrent(name, network) && run.secret().equals(workerSecrets.get(name))) {
+                continue;
+            }
+            removeTrino(name);
+            startWorker(clusterId, run, node, name, network);
+            if (teardowns.get() != teardown) {
+                // A teardown that looked for it before Docker made it has passed it by.
+                removeTrinoKnown(name);
+                return;
+            }
+        }
+        for (String name : List.copyOf(runningTrino)) {
+            if (workerOf(clusterId, name) && !wanted.contains(name)) {
+                removeTrinoKnown(name);
+            }
+        }
+    }
+
+    // Cluster clusterId's Trino worker on node, its node's container sharing network: as the coordinator, but a worker
+    // finding it on the primary node, at the address of its node's host, with the memory a worker gets, its catalogs'
+    // metastore on the primary node, the files its password authenticator names copied from the image its node's own
+    // bootstrap actions left, else the cluster's.
+    private void startWorker(String clusterId, TrinoCluster run, Node node, String name, String network) {
+        Trino trino = run.trino();
+        String endpoint = flociEndpointOn(hdfsName(clusterId));
+        Optional<SessionCreds> credentials = roleCredentials.forRole(run.role(), run.accountId(), name);
+        sessions.put(name, new MetastoreSession(run.accountId(),
+                credentials.map(SessionCreds::accessKeyId).orElse(null), endpoint));
+        // Known before it starts, so a teardown while it starts removes it.
+        runningTrino.add(name);
+        workerSecrets.put(name, run.secret());
+        try {
+            ContainerBuilder.Builder spec = trinoSpec(clusterId, run, name, network, trino.workerMemoryMb(), endpoint,
+                            credentials.orElse(null))
+                    .withEnv(EmrTrino.CONFIG_VARIABLE, EmrTrino.properties(EmrTrino.workerConfig(trino.config(),
+                            run.host(), run.secret())))
+                    .withEnv(EmrTrino.NODE_VARIABLE, EmrTrino.properties(EmrTrino.workerNode(trino.node(),
+                            node.host())));
+            EmrTrino.catalogs(trino.connectors(), run.host(), endpoint, run.region()).forEach((catalog, properties) ->
+                    spec.withEnv(EmrTrino.CATALOG_PREFIX + catalog, EmrTrino.properties(properties)));
+            startTrino(clusterId, run, spec, node.image() != null ? node.image() : trino.bootstrapImage(),
+                    trino.workerMemoryMb(), workerWho(clusterId, node.host()), "trino.worker-memory-mb");
+        } catch (RuntimeException e) {
+            releaseSession(name);
+            workerSecrets.remove(name);
+            throw e;
+        }
+        LOG.infov("Started the Trino worker of EMR cluster {0} on node {1}", clusterId, node.host());
+    }
+
+    // A Trino container named so, the coordinator's or a worker's, from the cluster's Trino image in network with
+    // memoryMb, reaching Floci's S3 and Glue at endpoint with credentials, null where there are none, with what every
+    // node of the cluster's Trino has: its environment, log properties, exchange manager and password authenticator.
+    // Its configuration, node properties and catalogs are its own, the caller's to add.
+    private ContainerBuilder.Builder trinoSpec(String clusterId, TrinoCluster run, String name, String network,
+                                               int memoryMb, String endpoint, SessionCreds credentials) {
+        Trino trino = run.trino();
+        ContainerBuilder.Builder spec = containerBuilder.newContainer(run.imageId())
+                .withName(name)
+                .withNetworkMode(network)
+                .withMemoryMb(memoryMb)
+                .withEntrypoint(List.of("/bin/bash", "-c", EmrTrino.ENTRYPOINT))
+                .withEnv(awsEnv.sdkBaselineEnv(run.region(), Optional.empty(), endpoint,
+                        Optional.ofNullable(credentials), run.accountId()))
+                // After Floci's AWS settings, which an export may change as its trino-env.sh would, and before the
+                // files Floci writes, which it may not: Docker keeps the last of a variable given twice.
+                .withEnv(trino.environment().entrySet().stream()
+                        .map(variable -> variable.getKey() + "=" + variable.getValue()).toList())
+                .withEnv(EmrTrino.LOG_VARIABLE, EmrTrino.properties(trino.log()))
+                .withEnv(EmrTrino.PASSWORD_AUTHENTICATOR_VARIABLE, EmrTrino.properties(trino.passwordAuthenticator()))
+                .withJavaTrustStore()
+                .withLogRotation()
+                .withLabels(labels(clusterId, run.accountId(), run.region(), EmrTrino.COMPONENT));
+        if (trino.exchangeManager() != null) {
+            // The same NameNode on every node, as a worker spools to the files the coordinator names.
+            String namenode = EmrTrino.namenode(run.host());
+            spec.withEnv(EmrTrino.EXCHANGE_VARIABLE, EmrTrino.properties(EmrTrino.exchangeManager(
+                            trino.exchangeManager(), namenode, endpoint, run.region())))
+                    .withEnv(EmrTrino.EXCHANGE_SITE_VARIABLE, EmrTrino.exchangeSite(namenode));
+        }
+        return spec;
+    }
+
+    // Starts a Trino container from spec, the files its password authenticator names copied in first from image, where
+    // there is one, none larger than memoryMb, the setting named so, lets the container read: who names it, as "Trino
+    // of EMR cluster j-1".
+    private void startTrino(String clusterId, TrinoCluster run, ContainerBuilder.Builder spec, String image,
+                            int memoryMb, String who, String setting) {
+        List<String> files = EmrTrino.authenticatorFiles(run.trino().passwordAuthenticator());
+        if (files.isEmpty() || image == null) {
+            lifecycleManager.createAndStart(spec.build());
+        } else {
+            lifecycleManager.createAndStart(spec.build(), container -> copyAuthenticatorFiles(clusterId,
+                    run.accountId(), run.region(), container, image, files, memoryMb, who, setting));
+        }
+    }
+
+    // A new shared secret for a cluster's Trino nodes, as EMR "automatically configures a shared secret key": 32
+    // random bytes, in Base64. It is in each Trino container's environment, as the rest of their configuration is.
+    private String newSecret() {
+        byte[] bytes = new byte[32];
+        secrets.nextBytes(bytes);
+        return Base64.getEncoder().encodeToString(bytes);
+    }
+
+    // What a cluster's Trino workers start from: the account and Region of the cluster, its primary node's host, the
+    // role its nodes reach S3 and Glue with, its Trino, the image Trino runs from, and the shared secret of the
+    // coordinator now running.
+    private record TrinoCluster(String accountId, String region, String host, String role, Trino trino,
+                                String imageId, String secret) {
     }
 
     // The files the cluster's password authenticator names, copied into container, its Trino's, made and not started,
@@ -1678,7 +1826,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     // start. The image is read in a container made from it and never started, labelled as the cluster's Trino, so that
     // a Floci that stops while it copies sweeps it with that Trino.
     private void copyAuthenticatorFiles(String clusterId, String accountId, String region, String container,
-                                        String image, List<String> files, int memoryMb) {
+                                        String image, List<String> files, int memoryMb, String who, String setting) {
         DockerClient docker = lifecycleManager.getDockerClient();
         String source = docker.createContainerCmd(image)
                 .withLabels(labels(clusterId, accountId, region, EmrTrino.COMPONENT)).exec().getId();
@@ -1689,8 +1837,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                 try {
                     copied = ContainerFiles.copy(docker, source, file, container, 0644, maxBytes);
                 } catch (IllegalArgumentException e) {
-                    throw new IllegalArgumentException("The Trino of EMR cluster " + clusterId + " cannot read " + file
-                            + " into the memory its container gets (trino.memory-mb): " + e.getMessage(), e);
+                    throw new IllegalArgumentException("The " + who + " cannot read " + file
+                            + " into the memory its container gets (" + setting + "): " + e.getMessage(), e);
                 }
                 if (!copied) {
                     LOG.infov("The image the bootstrap actions of EMR cluster {0} left holds no {1}, which its"
@@ -1736,6 +1884,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     private void removeTrino(String name) {
         lifecycleManager.removeIfExistsStrict(name);
         releaseSession(name);
+        workerSecrets.remove(name);
         runningTrino.remove(name);
         readyTrino.remove(name);
     }
@@ -1752,18 +1901,18 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         }
     }
 
-    // Waits for the Trino container named so to have said it has started for TRINO_SETTLE, within TRINO_START_TIMEOUT
-    // (EmrTrino.READY_CHECK): until its node manager has learnt that it serves its catalogs, a query that reads one
-    // fails "No nodes available to run query", one with none running already.
-    private void awaitTrino(String clusterId, String name, long teardown, BooleanSupplier stopped) {
+    // Waits for the Trino container named so, the coordinator's or a worker's, who names it, to have said it has
+    // started for TRINO_SETTLE, within TRINO_START_TIMEOUT (EmrTrino.READY_CHECK): until the coordinator's node
+    // manager has learnt that a node serves its catalogs, a query that reads one fails "No nodes available to run
+    // query", one with none running already.
+    private void awaitTrino(String clusterId, String name, String who, long teardown, BooleanSupplier stopped) {
         long deadline = nanoTime.getAsLong() + TRINO_START_TIMEOUT.toNanos();
         long answering = Long.MIN_VALUE;
         while (teardowns.get() == teardown && !stopped.getAsBoolean()) {
             // Docker refuses an exec into a container that has stopped, so that is looked at first.
             if (lifecycleManager.probeContainer(name) == ContainerLiveness.NOT_RUNNING) {
-                logTrinoOutput(clusterId, name);
-                throw new IllegalStateException("The Trino of EMR cluster " + clusterId
-                        + " stopped before it was ready");
+                logTrinoOutput(who, name);
+                throw new IllegalStateException("The " + who + " stopped before it was ready");
             }
             ContainerExec.Result check;
             try {
@@ -1787,28 +1936,45 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                 return;
             }
             if (now >= deadline) {
-                logTrinoOutput(clusterId, name);
-                throw new IllegalStateException("The Trino of EMR cluster " + clusterId + " did not start within "
+                logTrinoOutput(who, name);
+                throw new IllegalStateException("The " + who + " did not start within "
                         + TRINO_START_TIMEOUT.toSeconds() + " seconds");
             }
             try {
                 Thread.sleep(HDFS_POLL_INTERVAL.toMillis());
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
-                throw new IllegalStateException("Stopped waiting for the Trino of EMR cluster " + clusterId, e);
+                throw new IllegalStateException("Stopped waiting for the " + who, e);
             }
         }
         stopIfStopped(clusterId, teardown, stopped);
     }
 
-    // What a Trino that did not become ready last wrote, in Floci's log, as its container goes with its cluster.
-    private void logTrinoOutput(String clusterId, String name) {
-        LOG.warnv("The Trino of EMR cluster {0} did not become ready. It last wrote:\n{1}", clusterId,
+    // What a Trino that did not become ready, who names it, last wrote, in Floci's log, as its container goes with its
+    // cluster.
+    private void logTrinoOutput(String who, String name) {
+        LOG.warnv("The {0} did not become ready. It last wrote:\n{1}", who,
                 lifecycleManager.lastLogLines(name, NODE_LOG_LINES, NODE_LOG_READ));
     }
 
     private String trinoName(String clusterId) {
         return ContainerStorageHelper.dockerName(config, SERVICE + "-" + clusterId + "-trino");
+    }
+
+    // The container of the Trino worker on the core or task node whose container is named nodeName.
+    private static String workerName(String nodeName) {
+        return nodeName + WORKER_SUFFIX;
+    }
+
+    // Whether the container named so is one of cluster clusterId's Trino workers.
+    private boolean workerOf(String clusterId, String name) {
+        return name.startsWith(ContainerStorageHelper.dockerName(config, SERVICE + "-" + clusterId + "-node-"))
+                && name.endsWith(WORKER_SUFFIX);
+    }
+
+    // What names the Trino worker on the node named host in messages.
+    private static String workerWho(String clusterId, String host) {
+        return "Trino worker on node " + host + " of EMR cluster " + clusterId;
     }
 
     // The subnet of a cluster's own network, which exists, as Docker says it: where it is known, the cluster's nodes join
@@ -2246,7 +2412,15 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         nodeRequests.remove(clusterId);
         draining.remove(clusterId);
         departed.remove(clusterId);
+        trinoClusters.remove(clusterId);
+        // Its Trino workers first, which share their nodes' networks, those this process knows even where Docker
+        // lists no node, then any that goes with its node.
         boolean nodesGone = true;
+        for (String name : List.copyOf(runningTrino)) {
+            if (workerOf(clusterId, name)) {
+                nodesGone &= removeTrinoKnown(name);
+            }
+        }
         try {
             for (String node : nodeContainers(clusterId).keySet()) {
                 nodesGone &= removeNode(node, true);
@@ -2289,6 +2463,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         nodeRequests.clear();
         draining.clear();
         departed.clear();
+        trinoClusters.clear();
+        // Each node with its Trino worker, which shares its network.
         for (String name : List.copyOf(runningNodes)) {
             removeNode(name, false);
         }

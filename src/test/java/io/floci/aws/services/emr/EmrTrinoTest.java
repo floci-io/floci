@@ -16,7 +16,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
-import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -30,9 +29,8 @@ class EmrTrinoTest {
 
     private static final String ENDPOINT = "http://floci:4566";
     private static final String SERVER = "http://ip-10-0-0-1.ec2.internal:8889";
-    // The line of a shared secret the entrypoint makes: 32 random bytes in Base64.
-    private static final Pattern SHARED_SECRET =
-            Pattern.compile("internal-communication\\.shared-secret=[A-Za-z0-9+/]{43}=\n");
+    private static final String PRIMARY = "ip-10-0-0-1.ec2.internal";
+    private static final String NAMENODE = EmrTrino.namenode(PRIMARY);
 
     @Test
     void theImageIsOfTheTrinoTheReleaseShips() {
@@ -47,7 +45,7 @@ class EmrTrinoTest {
 
     @Test
     void theHiveCatalogIsTheClustersMetastoreOnFlocisS3() {
-        Map<String, String> catalog = EmrTrino.catalog("hive", Map.of(), ENDPOINT, "us-east-1");
+        Map<String, String> catalog = EmrTrino.catalog("hive", Map.of(), "localhost", ENDPOINT, "us-east-1");
 
         assertEquals(List.of("connector.name=hive", "hive.metastore.uri=thrift://localhost:9083",
                 "fs.native-s3.enabled=true", "fs.hadoop.enabled=true", "s3.endpoint=" + ENDPOINT,
@@ -62,7 +60,7 @@ class EmrTrinoTest {
         classification.put("hive.metastore.glue.catalogid", "111122223333");
         classification.put("s3.path-style-access", "false");
 
-        Map<String, String> catalog = EmrTrino.catalog("hive", classification, ENDPOINT, "eu-west-1");
+        Map<String, String> catalog = EmrTrino.catalog("hive", classification, "localhost", ENDPOINT, "eu-west-1");
 
         assertEquals(List.of("connector.name=hive", "hive.metastore=glue", "hive.metastore.glue.region=eu-west-1",
                 "hive.metastore.glue.endpoint-url=" + ENDPOINT, "fs.native-s3.enabled=true",
@@ -75,7 +73,7 @@ class EmrTrinoTest {
     void deltaIsTrinosDeltaLakeConnectorOnTheClustersMetastoreAsTheGuidesTutorialHasIt() {
         // "trino-connector-delta" with "hive.metastore.uri":"thrift://localhost:9083" and no connector of its own.
         Map<String, String> catalog = EmrTrino.catalog("delta", Map.of("hive.metastore.uri",
-                "thrift://localhost:9083"), ENDPOINT, "us-east-1");
+                "thrift://localhost:9083"), "localhost", ENDPOINT, "us-east-1");
 
         assertEquals("delta_lake", catalog.get("connector.name"));
         assertEquals("thrift://localhost:9083", catalog.get("hive.metastore.uri"));
@@ -83,17 +81,17 @@ class EmrTrinoTest {
         // Its INSERT INTO a table in S3, which Trino makes only so; the classification may say otherwise.
         assertEquals("true", catalog.get("delta.enable-non-concurrent-writes"));
         assertEquals("false", EmrTrino.catalog("delta", Map.of("delta.enable-non-concurrent-writes", "false"),
-                ENDPOINT, "us-east-1").get("delta.enable-non-concurrent-writes"));
+                "localhost", ENDPOINT, "us-east-1").get("delta.enable-non-concurrent-writes"));
     }
 
     @Test
     void icebergIsOnFlocisGlueWithItsCatalogTypeGlueElseOnTheClustersMetastore() {
         Map<String, String> glue = EmrTrino.catalog("iceberg", Map.of("connector.name", "iceberg",
-                "iceberg.catalog.type", "glue"), ENDPOINT, "us-east-1");
-        Map<String, String> metastore = EmrTrino.catalog("iceberg", Map.of("connector.name", "iceberg"), ENDPOINT,
-                "us-east-1");
-        Map<String, String> rest = EmrTrino.catalog("iceberg", Map.of("iceberg.catalog.type", "rest"), ENDPOINT,
-                "us-east-1");
+                "iceberg.catalog.type", "glue"), "localhost", ENDPOINT, "us-east-1");
+        Map<String, String> metastore = EmrTrino.catalog("iceberg", Map.of("connector.name", "iceberg"), "localhost",
+                ENDPOINT, "us-east-1");
+        Map<String, String> rest = EmrTrino.catalog("iceberg", Map.of("iceberg.catalog.type", "rest"), "localhost",
+                ENDPOINT, "us-east-1");
 
         assertEquals("glue", glue.get("iceberg.catalog.type"));
         assertEquals(ENDPOINT, glue.get("hive.metastore.glue.endpoint-url"));
@@ -110,12 +108,13 @@ class EmrTrinoTest {
 
     @Test
     void aCatalogNotInS3IsItsConnectorAndTheClassificationsPropertiesAlone() {
-        assertEquals(Map.of("connector.name", "tpch"), EmrTrino.catalog("tpch", Map.of(), ENDPOINT, "us-east-1"));
-        assertEquals(Map.of("connector.name", "raptor_legacy"), EmrTrino.catalog("raptor", Map.of(), ENDPOINT,
-                "us-east-1"));
+        assertEquals(Map.of("connector.name", "tpch"),
+                EmrTrino.catalog("tpch", Map.of(), "localhost", ENDPOINT, "us-east-1"));
+        assertEquals(Map.of("connector.name", "raptor_legacy"), EmrTrino.catalog("raptor", Map.of(), "localhost",
+                ENDPOINT, "us-east-1"));
         assertEquals(Map.of("connector.name", "postgresql", "connection-url", "jdbc:postgresql://db:5432/app"),
-                EmrTrino.catalog("postgresql", Map.of("connection-url", "jdbc:postgresql://db:5432/app"), ENDPOINT,
-                        "us-east-1"));
+                EmrTrino.catalog("postgresql", Map.of("connection-url", "jdbc:postgresql://db:5432/app"), "localhost",
+                        ENDPOINT, "us-east-1"));
     }
 
     @Test
@@ -124,33 +123,85 @@ class EmrTrinoTest {
         connectors.put("tpch", Map.of());
         connectors.put("hive", Map.of("hive.metastore", "glue"));
 
-        Map<String, Map<String, String>> catalogs = EmrTrino.catalogs(connectors, ENDPOINT, "us-east-1");
+        Map<String, Map<String, String>> catalogs = EmrTrino.catalogs(connectors, "localhost", ENDPOINT, "us-east-1");
 
         assertEquals(List.of("hive", "tpch"), List.copyOf(catalogs.keySet()));
         assertEquals("glue", catalogs.get("hive").get("hive.metastore"));
-        assertEquals(List.of("hive"), List.copyOf(EmrTrino.catalogs(Map.of(), ENDPOINT, "us-east-1").keySet()));
+        assertEquals(List.of("hive"),
+                List.copyOf(EmrTrino.catalogs(Map.of(), "localhost", ENDPOINT, "us-east-1").keySet()));
     }
 
     @Test
     void theCoordinatorRunsTheQueriesTooOnEmrsPortOrTheOneTrinoConfigNames() {
-        // Clients through Floci reach it on a host of the cluster's own, over the scheme they used.
+        // Clients through Floci reach it on a host of the cluster's own, over the scheme they used, and EMR
+        // "automatically configures a shared secret key for secure internal communication between cluster nodes".
         assertEquals(List.of("coordinator=true", "node-scheduler.include-coordinator=true",
                 "http-server.http.port=8889", "discovery.uri=http://localhost:8889",
-                "http-server.process-forwarded=true"),
-                List.of(EmrTrino.properties(EmrTrino.config(Map.of())).split("\n")));
+                "http-server.process-forwarded=true", "internal-communication.shared-secret=s3cret"),
+                List.of(EmrTrino.properties(EmrTrino.config(Map.of(), false, "s3cret")).split("\n")));
         // "To change the port, use the presto-config configuration classification to set the http-server.http.port
         // property", trino-config for Trino: its discovery follows.
         Map<String, String> moved = EmrTrino.config(Map.of("http-server.http.port", "8890",
-                "query.max-memory", "1GB"));
+                "query.max-memory", "1GB"), false, "s3cret");
         assertEquals(List.of("coordinator=true", "node-scheduler.include-coordinator=true",
                 "http-server.http.port=8890", "discovery.uri=http://localhost:8890",
-                "http-server.process-forwarded=true", "query.max-memory=1GB"),
+                "http-server.process-forwarded=true", "internal-communication.shared-secret=s3cret",
+                "query.max-memory=1GB"),
                 List.of(EmrTrino.properties(moved).split("\n")));
         assertEquals(8890, EmrTrino.port(moved));
         assertEquals(8889, EmrTrino.port(Map.of("http-server.http.port", "eighty")));
         assertEquals("http://ip-10-0-0-1.ec2.internal:8890", EmrTrino.server("ip-10-0-0-1.ec2.internal", 8890));
         // Its image's own health check, which asks the port config.properties names, without credentials.
         assertEquals(List.of("/usr/lib/trino/bin/health-check"), EmrTrino.READY_CHECK);
+    }
+
+    @Test
+    void aCoordinatorWithWorkersLeavesTheQueriesToThem() {
+        // Trino's deployment guide: a coordinator of a cluster with workers runs none of their work, as AWS's
+        // "coordinator-worker model, where each component has a specialized role in query execution" has it.
+        assertEquals("false", EmrTrino.config(Map.of(), true, "s3cret").get("node-scheduler.include-coordinator"));
+        // The cluster's trino-config says otherwise, if it does.
+        assertEquals("true", EmrTrino.config(Map.of("node-scheduler.include-coordinator", "true"), true, "s3cret")
+                .get("node-scheduler.include-coordinator"));
+    }
+
+    @Test
+    void aSharedSecretTheClusterGivesIsTrinosOwn() {
+        // "you can override the configuration with your own secret key", on every node.
+        Map<String, String> own = Map.of("internal-communication.shared-secret", "mine");
+
+        assertEquals("mine", EmrTrino.config(own, true, "s3cret").get(EmrTrino.SHARED_SECRET));
+        assertEquals("mine", EmrTrino.workerConfig(own, PRIMARY, "s3cret").get(EmrTrino.SHARED_SECRET));
+    }
+
+    @Test
+    void aWorkerFindsTheCoordinatorOnThePrimaryNodeAndTakesTheClustersTrinoConfig() {
+        assertEquals(List.of("coordinator=false", "http-server.http.port=8889",
+                "discovery.uri=http://ip-10-0-0-1.ec2.internal:8889", "internal-communication.shared-secret=s3cret"),
+                List.of(EmrTrino.properties(EmrTrino.workerConfig(Map.of(), PRIMARY, "s3cret")).split("\n")));
+        // "configuration properties must be set on the coordinator and all worker nodes": a port of the cluster's own
+        // is every node's, the coordinator's discovery with it.
+        Map<String, String> classification = new LinkedHashMap<>();
+        classification.put("http-server.http.port", "8890");
+        classification.put("query.max-memory-per-node", "512MB");
+        assertEquals(List.of("coordinator=false", "http-server.http.port=8890",
+                "discovery.uri=http://ip-10-0-0-1.ec2.internal:8890", "internal-communication.shared-secret=s3cret",
+                "query.max-memory-per-node=512MB"),
+                List.of(EmrTrino.properties(EmrTrino.workerConfig(classification, PRIMARY, "s3cret")).split("\n")));
+    }
+
+    @Test
+    void aWorkerIsReachedAtItsNodesHostTheClustersTrinoNodeAfter() {
+        // Not at whichever of the node's addresses Trino would pick, a link-local one among them.
+        assertEquals(List.of("node.internal-address=ip-10-0-0-2.ec2.internal", "node.environment=production"),
+                List.of(EmrTrino.properties(EmrTrino.workerNode(Map.of("node.environment", "production"),
+                        "ip-10-0-0-2.ec2.internal")).split("\n")));
+    }
+
+    @Test
+    void aWorkersCatalogsReachTheMetastoreOnThePrimaryNode() {
+        assertEquals("thrift://ip-10-0-0-1.ec2.internal:9083",
+                EmrTrino.catalogs(Map.of(), PRIMARY, ENDPOINT, "us-east-1").get("hive").get("hive.metastore.uri"));
     }
 
     @Test
@@ -174,18 +225,21 @@ class EmrTrinoTest {
         // "To use the default settings, set the following configuration:
         // { "Classification": "trino-exchange-manager" }"
         assertEquals(List.of("exchange-manager.name=hdfs",
-                "exchange.base-directories=hdfs://localhost:8020/user/trino/trino-exchange/",
+                "exchange.base-directories=hdfs://ip-10-0-0-1.ec2.internal:8020/user/trino/trino-exchange/",
                 "hdfs.config.resources=/etc/trino/exchange-core-site.xml"),
-                List.of(EmrTrino.properties(EmrTrino.exchangeManager(Map.of(), ENDPOINT, "us-east-1")).split("\n")));
+                List.of(EmrTrino.properties(EmrTrino.exchangeManager(Map.of(), NAMENODE, ENDPOINT, "us-east-1"))
+                        .split("\n")));
         // "Set exchange.use-local-hdfs to true. Set exchange.base-directories to the custom directory location in
         // HDFS", a property the Trino project's Trino does not take; the HDFS settings EMR lists go on.
         Map<String, String> custom = new LinkedHashMap<>();
         custom.put("exchange.use-local-hdfs", "true");
         custom.put("exchange.base-directories", "/exchange");
         custom.put("exchange.hdfs.block-size", "8MB");
-        assertEquals(List.of("exchange-manager.name=hdfs", "exchange.base-directories=hdfs://localhost:8020/exchange",
+        assertEquals(List.of("exchange-manager.name=hdfs",
+                "exchange.base-directories=hdfs://ip-10-0-0-1.ec2.internal:8020/exchange",
                 "hdfs.config.resources=/etc/trino/exchange-core-site.xml", "exchange.hdfs.block-size=8MB"),
-                List.of(EmrTrino.properties(EmrTrino.exchangeManager(custom, ENDPOINT, "us-east-1")).split("\n")));
+                List.of(EmrTrino.properties(EmrTrino.exchangeManager(custom, NAMENODE, ENDPOINT, "us-east-1"))
+                        .split("\n")));
     }
 
     @Test
@@ -199,7 +253,8 @@ class EmrTrinoTest {
                 "exchange.base-directories=s3://spool-a/exchange,s3://spool-b/exchange",
                 "exchange.s3.endpoint=" + ENDPOINT, "exchange.s3.region=eu-west-1",
                 "exchange.s3.path-style-access=false", "exchange.sink-buffers-per-partition=4"),
-                List.of(EmrTrino.properties(EmrTrino.exchangeManager(s3, ENDPOINT, "eu-west-1")).split("\n")));
+                List.of(EmrTrino.properties(EmrTrino.exchangeManager(s3, NAMENODE, ENDPOINT, "eu-west-1"))
+                        .split("\n")));
     }
 
     @Test
@@ -213,7 +268,7 @@ class EmrTrinoTest {
     @Test
     void theEntrypointWritesTheConfigurationNodeLogAndCatalogsFlociGivesAloneAndANodeIdTrinoTakes(@TempDir Path etc)
             throws Exception {
-        String config = EmrTrino.properties(EmrTrino.config(Map.of()));
+        String config = EmrTrino.properties(EmrTrino.config(Map.of(), false, "s3cret"));
         Map<String, String> environment = new LinkedHashMap<>();
         environment.put(EmrTrino.CONFIG_VARIABLE, config);
         environment.put(EmrTrino.NODE_VARIABLE, "node.environment=production");
@@ -223,10 +278,8 @@ class EmrTrinoTest {
 
         runEntrypoint(etc, environment);
 
-        // A shared secret for Trino's internal communication after Floci's configuration, which EMR configures too.
-        String written = Files.readString(etc.resolve("config.properties"));
-        assertTrue(written.startsWith(config + "\n"), written);
-        assertTrue(SHARED_SECRET.matcher(written.substring(config.length() + 1)).matches(), written);
+        // Floci's configuration, the cluster's shared secret in it.
+        assertEquals(config + "\n", Files.readString(etc.resolve("config.properties")));
         try (Stream<Path> catalogs = Files.list(etc.resolve("catalog"))) {
             assertEquals(List.of("hive.properties", "iceberg.properties"),
                     catalogs.map(path -> path.getFileName().toString()).sorted().toList());
@@ -256,26 +309,6 @@ class EmrTrinoTest {
     }
 
     @Test
-    void aSharedSecretTheClusterGivesIsTrinosOwnElseTrinoGetsANewOneEachStart(@TempDir Path first,
-                                                                              @TempDir Path second) throws Exception {
-        // "you can override the configuration with your own secret key"
-        Path own = first.resolve("own");
-        Files.createDirectories(own);
-        String config = EmrTrino.properties(EmrTrino.config(Map.of("internal-communication.shared-secret", "mine")));
-
-        runEntrypoint(own, Map.of(EmrTrino.CONFIG_VARIABLE, config));
-        runEntrypoint(first, Map.of(EmrTrino.CONFIG_VARIABLE, ""));
-        runEntrypoint(second, Map.of(EmrTrino.CONFIG_VARIABLE, ""));
-
-        assertEquals(config + "\n", Files.readString(own.resolve("config.properties")));
-        String once = Files.readString(first.resolve("config.properties"));
-        String again = Files.readString(second.resolve("config.properties"));
-        assertTrue(SHARED_SECRET.matcher(once.substring(1)).matches(), once);
-        assertTrue(SHARED_SECRET.matcher(again.substring(1)).matches(), again);
-        assertFalse(once.equals(again), once);
-    }
-
-    @Test
     void theEntrypointWritesThePasswordAuthenticatorTheClusterGives(@TempDir Path etc) throws Exception {
         String authenticator = "password-authenticator.name=file\nfile.password-file=/home/hadoop/password.db";
 
@@ -286,14 +319,16 @@ class EmrTrinoTest {
 
     @Test
     void theEntrypointWritesTheExchangeManagerTheClusterGives(@TempDir Path etc) throws Exception {
-        String exchange = EmrTrino.properties(EmrTrino.exchangeManager(Map.of(), ENDPOINT, "us-east-1"));
+        String exchange = EmrTrino.properties(EmrTrino.exchangeManager(Map.of(), NAMENODE, ENDPOINT, "us-east-1"));
 
-        runEntrypoint(etc, Map.of(EmrTrino.EXCHANGE_VARIABLE, exchange));
+        runEntrypoint(etc, Map.of(EmrTrino.EXCHANGE_VARIABLE, exchange, EmrTrino.EXCHANGE_SITE_VARIABLE,
+                EmrTrino.exchangeSite(NAMENODE)));
 
         assertEquals(exchange + "\n", Files.readString(etc.resolve("exchange-manager.properties")));
         // The Hadoop configuration its hdfs.config.resources names, the cluster's NameNode its default file system.
-        assertEquals("<configuration><property><name>fs.defaultFS</name><value>hdfs://localhost:8020</value>"
-                + "</property></configuration>\n", Files.readString(etc.resolve("exchange-core-site.xml")));
+        assertEquals("<configuration><property><name>fs.defaultFS</name>"
+                + "<value>hdfs://ip-10-0-0-1.ec2.internal:8020</value></property></configuration>\n",
+                Files.readString(etc.resolve("exchange-core-site.xml")));
     }
 
     @Test
