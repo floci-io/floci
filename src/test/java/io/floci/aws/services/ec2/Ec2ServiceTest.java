@@ -9705,6 +9705,19 @@ class Ec2ServiceTest {
     }
 
     @Test
+    void aRepeatPeeringDeleteDoesNotReturnTheDeletedTags() {
+        Ec2Service service = prefixListService();
+        String requester = service.createTransitGateway("us-east-1", "a", null, List.of()).getTransitGatewayId();
+        String accepter = service.createTransitGateway("us-east-1", "b", null, List.of()).getTransitGatewayId();
+        String id = service.createTransitGatewayPeeringAttachment("us-east-1", requester, accepter,
+                "000000000000", "us-east-1", null, List.of()).getTransitGatewayAttachmentId();
+        service.createTags("us-east-1", List.of(id), List.of(new Tag("owner", "first")));
+        service.deleteTransitGatewayPeeringAttachment("us-east-1", id);
+
+        assertEquals(List.of(), service.deleteTransitGatewayPeeringAttachment("us-east-1", id).getTags());
+    }
+
+    @Test
     void aDeletedPeeringAttachmentStaysDescribableButHoldsNothing() {
         Ec2Service service = prefixListService();
         String requester = service.createTransitGateway("us-east-1", "a", null, List.of()).getTransitGatewayId();

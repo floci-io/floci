@@ -3743,7 +3743,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         synchronized (lockFor(attachmentId)) {
             OwnedPeeringAttachment owned = getRequiredPeeringAttachment(region, attachmentId, true);
             if ("deleted".equals(owned.attachment().getState())) {
-                return owned.attachment(); // a repeat delete is a no-op, as on AWS
+                // A repeat delete is a no-op, as on AWS; answer with the caller's own tags, not the stored copy.
+                return withStoredTags(owned.attachment(), region);
             }
             TransitGatewayPeeringAttachment attachment = withStoredTags(owned.attachment(), region);
             // Kept, like a rejected one, so the provider's delete waiter can still see "deleted".
