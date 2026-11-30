@@ -1381,6 +1381,51 @@ class DynamoDbServiceTest {
                 "target should receive source's value when source exists");
     }
 
+    private String copyAfterUpdate(boolean withTopLevelDotted, String expression, String... namePairs) {
+        String region = "eu-west-1";
+        createUsersTable(region);
+        ObjectNode seeded = item("userId", "u-dot");
+        seeded.set("a", mapAttributeValue("b", "nested"));
+        if (withTopLevelDotted) {
+            seeded.set("a.b", attributeValue("S", "top"));
+        }
+        service.putItem("Users", seeded, region);
+
+        ObjectNode names = mapper.createObjectNode();
+        names.put("#t", "copy");
+        for (int i = 0; i < namePairs.length; i += 2) {
+            names.put(namePairs[i], namePairs[i + 1]);
+        }
+        ObjectNode values = null;
+        if (expression.contains(":d")) {
+            values = mapper.createObjectNode();
+            values.set(":d", attributeValue("S", "default"));
+        }
+        service.updateItem("Users", userIdKey("u-dot"), null, expression, names, values, null, region);
+
+        return service.getItem("Users", userIdKey("u-dot"), region).get("copy").get("S").asText();
+    }
+
+    @Test
+    void updateItemSetCopiesAttributeWhoseAliasedNameHoldsADot() {
+        assertEquals("top", copyAfterUpdate(true, "SET #t = #s", "#s", "a.b"));
+    }
+
+    @Test
+    void updateItemIfNotExistsChecksAttributeWhoseAliasedNameHoldsADot() {
+        assertEquals("top", copyAfterUpdate(true, "SET #t = if_not_exists(#s, :d)", "#s", "a.b"));
+    }
+
+    @Test
+    void updateItemIfNotExistsUsesFallbackWhenDottedAliasedAttributeIsAbsent() {
+        assertEquals("default", copyAfterUpdate(false, "SET #t = if_not_exists(#s, :d)", "#s", "a.b"));
+    }
+
+    @Test
+    void updateItemSetCopiesNestedPathBuiltFromAliasedSegments() {
+        assertEquals("nested", copyAfterUpdate(true, "SET #t = #m.#k", "#m", "a", "#k", "b"));
+    }
+
     @Test
     void updateItemSetIfNotExistsUsesFallbackWhenCheckAttrAbsentAndAttrNameDiffers() {
         String region = "eu-west-1";
