@@ -1,6 +1,7 @@
 package io.floci.aws.services.eks;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import io.floci.aws.core.common.Pem;
 import org.bouncycastle.asn1.ASN1ObjectIdentifier;
 import org.bouncycastle.asn1.ASN1OctetString;
 import org.bouncycastle.asn1.pkcs.Attribute;
@@ -13,10 +14,8 @@ import org.bouncycastle.asn1.x509.Extension;
 import org.bouncycastle.asn1.x509.Extensions;
 import org.bouncycastle.asn1.x509.GeneralName;
 import org.bouncycastle.asn1.x509.GeneralNames;
-import org.bouncycastle.openssl.PEMParser;
 import org.bouncycastle.pkcs.PKCS10CertificationRequest;
 
-import java.io.StringReader;
 import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -91,11 +90,8 @@ final class EksAutoModeServingCertificates {
         return serverAuth;
     }
 
-    private static PKCS10CertificationRequest parse(String request) throws Exception {
-        String pem = new String(Base64.getDecoder().decode(request), StandardCharsets.UTF_8);
-        try (PEMParser parser = new PEMParser(new StringReader(pem))) {
-            return (PKCS10CertificationRequest) parser.readObject();
-        }
+    private static PKCS10CertificationRequest parse(String request) {
+        return Pem.parseCertificateRequest(new String(Base64.getDecoder().decode(request), StandardCharsets.UTF_8));
     }
 
     /**
