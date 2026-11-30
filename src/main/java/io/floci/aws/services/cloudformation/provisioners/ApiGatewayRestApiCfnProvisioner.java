@@ -939,6 +939,10 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
             req.put("authorizerId", authorizerId);
         }
         req.put("apiKeyRequired", Boolean.parseBoolean(ctx.resolveOrDefault(props, "ApiKeyRequired", "false")));
+        String operationName = ctx.resolveOptional(props, "OperationName");
+        if (operationName != null) {
+            req.put("operationName", operationName);
+        }
         String requestValidatorId = ctx.resolveOptional(props, "RequestValidatorId");
         if (requestValidatorId != null) {
             req.put("requestValidatorId", requestValidatorId);

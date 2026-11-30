@@ -627,6 +627,18 @@ class ApiGatewayRestApiCfnProvisionerTest {
     }
 
     @Test
+    void methodPassesItsOperationName() throws Exception {
+        StackResource r = resource("AWS::ApiGateway::Method", "Get");
+        provisioner.provision(r, props("""
+                {"RestApiId": "api-1", "ResourceId": "res-1", "HttpMethod": "GET", "OperationName": "listPets"}
+                """), ctx());
+
+        ArgumentCaptor<Map<String, Object>> request = ArgumentCaptor.forClass(Map.class);
+        verify(api).putMethodReplacing(eq("us-east-1"), eq("api-1"), eq("res-1"), eq("GET"), request.capture());
+        assertEquals("listPets", request.getValue().get("operationName"));
+    }
+
+    @Test
     void modelPublishesItsNameAndIsDeletedByName() throws Exception {
         StackResource r = resource("AWS::ApiGateway::Model", "Item");
         provisioner.provision(r, props("""

@@ -682,13 +682,17 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         return putMethod(region, apiId, resourceId, httpMethod, request, true);
     }
 
-    private MethodConfig putMethod(String region, String apiId, String resourceId, String httpMethod, Map<String, Object> request, boolean replace) {
+    private synchronized MethodConfig putMethod(String region, String apiId, String resourceId, String httpMethod, Map<String, Object> request, boolean replace) {
         ApiGatewayResource resource = getResource(region, apiId, resourceId);
         if (!replace && resource.getResourceMethods().containsKey(httpMethod.toUpperCase())) {
             throw new AwsException("ConflictException", "Method already exists for this resource", 409);
         }
+        Object operationName = request.get("operationName");
+        if (operationName != null && !(operationName instanceof String)) {
+            throw new AwsException("BadRequestException", "Invalid operationName: must be a string", 400);
+        }
         MethodConfig method = new MethodConfig();
-        method.setOperationName((String) request.get("operationName"));
+        method.setOperationName((String) operationName);
         method.setHttpMethod(httpMethod.toUpperCase());
         method.setAuthorizationType((String) request.getOrDefault("authorizationType", "NONE"));
         method.setAuthorizerId((String) request.get("authorizerId"));

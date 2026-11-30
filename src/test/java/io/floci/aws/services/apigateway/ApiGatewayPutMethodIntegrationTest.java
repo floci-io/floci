@@ -80,4 +80,13 @@ class ApiGatewayPutMethodIntegrationTest {
                 .body("authorizationType", equalTo("NONE"))
                 .body("operationName", equalTo("first"));
     }
+
+    @Test
+    void nonStringOperationNameIsBadRequest() {
+        String[] r = newResource();
+        given().contentType(ContentType.JSON)
+                .body("{\"authorizationType\":\"NONE\",\"operationName\":5}")
+                .put(url(r)).then().statusCode(400)
+                .body("__type", containsString("BadRequestException"));
+    }
 }
