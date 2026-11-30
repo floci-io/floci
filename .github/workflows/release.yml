@@ -1,9 +1,9 @@
 name: Release
 
 # Triggered when a version tag (e.g. 1.2.3) is pushed.
-# Builds native (amd64 + arm64) Docker images and pushes them to Docker Hub
-# and Amazon ECR Public, and publishes standalone floci-aws binaries for Linux,
-# macOS and Windows as GitHub Release assets.
+# Builds native (amd64 + arm64) Docker images, pushes them to Docker Hub and
+# copies them to Amazon ECR Public by digest, and publishes standalone floci-aws
+# binaries for Linux, macOS and Windows as GitHub Release assets.
 #
 # Published tags:
 #   Native:  floci/floci:1.2.3        floci/floci:latest
@@ -18,10 +18,17 @@ name: Release
 # Run by hand from main (Actions > Release > Run workflow) it backfills an existing release: it
 # builds the standalone binaries the release lacks (or the ones named), from the tag's source, and
 # attaches them signed and attested exactly as a tag run does, with sha256sums.txt rewritten to
-# cover every binary. A backfill never pushes or signs images and never creates a release.
+# cover every binary. A backfill never builds or pushes images and never creates a release.
 #   gh workflow run release.yml --ref main -f tag=2.5.0                    # what is missing
 #   gh workflow run release.yml --ref main -f tag=2.5.0 -f platforms=darwin-amd64 -f replace=true
 # .github/scripts/release-binaries-plan.sh decides what to build; run it locally for a dry run.
+#
+# With images=true the dispatch also repairs the release's images without rebuilding them: given the
+# three digests the release's own run pushed (its log names each), it checks Docker Hub still serves
+# them, copies them to public ECR by digest (moving a latest tag only when Docker Hub's already
+# points at that release) and signs them. platforms=none skips the binaries:
+#   gh workflow run release.yml --ref main -f tag=2.6.0 -f platforms=none -f images=true \
+#     -f native_digest=sha256:... -f baseline_digest=sha256:... -f compat_digest=sha256:...
 
 on:
   push:
@@ -34,7 +41,7 @@ on:
         required: true
         type: string
       platforms:
-        description: missing, all, or a comma list of linux-amd64, linux-arm64, linux-arm64-baseline, darwin-amd64, windows-amd64
+        description: missing, all, none, or a comma list of linux-amd64, linux-arm64, linux-arm64-baseline, darwin-amd64, windows-amd64
         required: false
         type: string
         default: missing
@@ -43,6 +50,23 @@ on:
         required: false
         type: boolean
         default: false
+      images:
+        description: Copy the release's images to public ECR and sign them, without rebuilding (pair with platforms=none for images only; needs the three digests below)
+        required: false
+        type: boolean
+        default: false
+      native_digest:
+        description: With images, the sha256 digest the release run pushed for x.y.z (its log, `pushing manifest for docker.io/floci/floci:x.y.z@sha256:...`)
+        required: false
+        type: string
+      baseline_digest:
+        description: With images, the sha256 digest the release run pushed for x.y.z-baseline
+        required: false
+        type: string
+      compat_digest:
+        description: With images, the sha256 digest the release run pushed for x.y.z-compat
+        required: false
+        type: string
 
 # Only the jobs that need an OIDC token request one: push-native (assume the
 # AWS role for ECR Public) and sign-images (that, plus a Fulcio certificate).
@@ -445,10 +469,9 @@ jobs:
 
     permissions:
       contents: read
-      id-token: write
 
-    # Consumed by sign-images. Each is the digest of the pushed manifest index,
-    # which is what cosign signs; the tags above are mutable, the digests are not.
+    # Consumed by mirror-ecr and sign-images. Each is the digest of the pushed manifest index, which
+    # is what both copy and sign: the tags are mutable, the digests are not.
     outputs:
       native-digest: ${{ steps.native.outputs.digest }}
       baseline-digest: ${{ steps.baseline.outputs.digest }}
@@ -463,7 +486,8 @@ jobs:
 
       - name: Set created timestamp
         id: created
-        run: echo "created=$(date -u +'%Y-%m-%dT%H:%M:%SZ')" >> "$GITHUB_OUTPUT"
+        # The release commit's time, not the clock, so rebuilding a tag reproduces its labels.
+        run: echo "created=$(TZ=UTC git log -1 --date=format-local:'%Y-%m-%dT%H:%M:%SZ' --format=%cd)" >> "$GITHUB_OUTPUT"
 
       - name: Set SOURCE_DATE_EPOCH
         id: source_date
@@ -497,17 +521,7 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
-        with:
-          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
-          aws-region: us-east-1
-
-      - name: Login to Amazon ECR Public
-        uses: aws-actions/amazon-ecr-login@03f1aad4c6c7ffd436567f42f9384779290529bd # v2.1.7
-        with:
-          registry-type: public
-
+      # Docker Hub only: mirror-ecr copies each image to public ECR by digest afterwards.
       - name: Build and push native multi-arch image
         id: native
         uses: ./.github/actions/push-zstd-image
@@ -520,8 +534,6 @@ jobs:
           tags: |
             floci/floci:${{ steps.version.outputs.version }}
             floci/floci:latest
-            public.ecr.aws/floci/floci:${{ steps.version.outputs.version }}
-            public.ecr.aws/floci/floci:latest
           build-args: |
             VERSION=${{ steps.version.outputs.version }}
           labels: |
@@ -557,8 +569,6 @@ jobs:
           tags: |
             floci/floci:${{ steps.version.outputs.version }}-baseline
             floci/floci:latest-baseline
-            public.ecr.aws/floci/floci:${{ steps.version.outputs.version }}-baseline
-            public.ecr.aws/floci/floci:latest-baseline
           build-args: |
             VERSION=${{ steps.version.outputs.version }}
           labels: |
@@ -581,8 +591,6 @@ jobs:
           tags: |
             floci/floci:${{ steps.version.outputs.version }}-compat
             floci/floci:latest-compat
-            public.ecr.aws/floci/floci:${{ steps.version.outputs.version }}-compat
-            public.ecr.aws/floci/floci:latest-compat
           build-args: |
             VERSION=${{ steps.version.outputs.version }}
           labels: |
@@ -593,32 +601,87 @@ jobs:
             build-date=${{ steps.created.outputs.created }}
             vcs-ref=${{ github.sha }}
 
-  # ── Sign the published images ────────────────────────────────────────────
-  # Kept out of push-native on purpose: a Fulcio or Rekor outage mid-push would
-  # otherwise leave `latest` updated while -baseline and -compat never publish,
-  # and recovery would mean rebuilding everything. Signing only reads digests
-  # that are already in the registries, so this job can be rerun on its own.
-  sign-images:
-    name: Sign published images
-    needs: push-native
+  # ── Check the images on Docker Hub ───────────────────────────────────────
+  # The digests always come from a release run: push-native's outputs on a tag run, the three
+  # dispatch inputs (copied from the release run's log) on a repair. Docker Hub tags are mutable,
+  # so this refuses unless each one still points at exactly its digest; sign-images and mirror-ecr
+  # both wait for it. Needs no AWS access and joins no queue, so an AWS failure or a busy release
+  # never holds back signing the Docker Hub images.
+  verify-images:
+    name: Check the release's images on Docker Hub
+    needs: [plan, push-native]
+    if: >-
+      ${{ always() &&
+      ((github.event_name == 'push' && needs.push-native.result == 'success') ||
+      (github.event_name == 'workflow_dispatch' && inputs.images && needs.plan.result == 'success')) }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
+
+    permissions:
+      contents: read
+
+    outputs:
+      verified: ${{ steps.verify.outputs.verified }}
+
+    env:
+      VERSION: ${{ inputs.tag || github.ref_name }}
+      NATIVE_DIGEST: ${{ github.event_name == 'push' && needs.push-native.outputs.native-digest || inputs.native_digest }}
+      BASELINE_DIGEST: ${{ github.event_name == 'push' && needs.push-native.outputs.baseline-digest || inputs.baseline_digest }}
+      COMPAT_DIGEST: ${{ github.event_name == 'push' && needs.push-native.outputs.compat-digest || inputs.compat_digest }}
+
+    steps:
+      # The signing identity docs/configuration/docker-images.md verifies is release.yml at a tag or
+      # at main, so only main's copy of this workflow may repair a release.
+      - name: Refuse a dispatch from another branch
+        if: github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::an images dispatch runs from main only, not ${GITHUB_REF}"
+          exit 1
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Check Docker Hub serves the digests the release run built
+        id: verify
+        run: .github/scripts/release-images-mirror.sh verify
+
+  # ── Copy the images to public ECR ────────────────────────────────────────
+  # push-native pushes to Docker Hub only; this copies each verified digest to public ECR, so both
+  # registries serve the same digest and a failed copy is rerun without rebuilding anything. Public
+  # ECR dropped a blob upload mid-push on 2.6.0, so the script retries each copy. A dispatch with
+  # images=true runs this job (and sign-images) for an existing release.
+  # No concurrency group across releases: GitHub keeps one pending job per group and cancels an
+  # older pending one, which would silently drop a release's copy. The latest tags stay safe
+  # without one: the script reads Docker Hub's latest right before each move, and an older
+  # release's digest is not there once a newer release has pushed.
+  mirror-ecr:
+    name: Copy images to public ECR
+    needs: [push-native, verify-images]
+    if: ${{ always() && needs.verify-images.outputs.verified == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     permissions:
       contents: read
       id-token: write
 
-    steps:
-      - name: Install Cosign
-        # Keyless signing: the job's GitHub Actions OIDC token exchanges for a
-        # short-lived Fulcio certificate and the signature is recorded in Rekor's
-        # transparency log. No signing key to generate, store, or rotate.
-        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
-        with:
-          cosign-release: 'v3.1.3'
+    env:
+      VERSION: ${{ inputs.tag || github.ref_name }}
+      NATIVE_DIGEST: ${{ github.event_name == 'push' && needs.push-native.outputs.native-digest || inputs.native_digest }}
+      BASELINE_DIGEST: ${{ github.event_name == 'push' && needs.push-native.outputs.baseline-digest || inputs.baseline_digest }}
+      COMPAT_DIGEST: ${{ github.event_name == 'push' && needs.push-native.outputs.compat-digest || inputs.compat_digest }}
 
-      # cosign writes each signature back to the registry beside the image it
-      # signs, so both destinations need a logged-in session here as well.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
       - uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
@@ -635,21 +698,83 @@ jobs:
         with:
           registry-type: public
 
-      - name: Sign images and their provenance/SBOM attestations
-        # --recursive signs the pushed index and every manifest it references,
-        # which includes the provenance/sbom attestation manifests BuildKit
-        # attaches, not just the per-platform images. Those attestations are
-        # unsigned in-toto JSON rather than cosign's own DSSE envelope, so a
-        # consumer verifies them with `cosign verify` against the attestation
-        # manifest's own digest (found via `docker buildx imagetools inspect`),
-        # not `cosign verify-attestation`.
-        env:
-          DIGESTS: >-
-            ${{ needs.push-native.outputs.native-digest }}
-            ${{ needs.push-native.outputs.baseline-digest }}
-            ${{ needs.push-native.outputs.compat-digest }}
+      - name: Copy the images by digest
+        run: .github/scripts/release-images-mirror.sh copy
+
+  # ── Sign the published images ────────────────────────────────────────────
+  # Kept out of push-native on purpose: a Fulcio or Rekor outage mid-push would
+  # otherwise leave `latest` updated while -baseline and -compat never publish,
+  # and recovery would mean rebuilding everything. Signing only reads digests
+  # that are already in the registries, so this job can be rerun on its own.
+  sign-images:
+    name: Sign published images
+    needs: [push-native, verify-images, mirror-ecr]
+    # The Docker Hub images are signed once verify-images checked their digests, whatever happened
+    # to the copies; the public ECR copies only when every copy succeeded (a signature lands in the
+    # registry beside its image, so a missing copy cannot carry one).
+    if: ${{ always() && needs.verify-images.outputs.verified == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    permissions:
+      contents: read
+      id-token: write
+
+    # The digests verify-images checked: push-native's for a tag run, the dispatch inputs for a repair.
+    env:
+      DIGESTS: >-
+        ${{ github.event_name == 'push' && needs.push-native.outputs.native-digest || inputs.native_digest }}
+        ${{ github.event_name == 'push' && needs.push-native.outputs.baseline-digest || inputs.baseline_digest }}
+        ${{ github.event_name == 'push' && needs.push-native.outputs.compat-digest || inputs.compat_digest }}
+
+    steps:
+      - name: Install Cosign
+        # Keyless signing: the job's GitHub Actions OIDC token exchanges for a
+        # short-lived Fulcio certificate and the signature is recorded in Rekor's
+        # transparency log. No signing key to generate, store, or rotate.
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+        with:
+          cosign-release: 'v3.1.3'
+
+      - uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      # --recursive signs the pushed index and every manifest it references,
+      # which includes the provenance/sbom attestation manifests BuildKit
+      # attaches, not just the per-platform images. Those attestations are
+      # unsigned in-toto JSON rather than cosign's own DSSE envelope, so a
+      # consumer verifies them with `cosign verify` against the attestation
+      # manifest's own digest (found via `docker buildx imagetools inspect`),
+      # not `cosign verify-attestation`. cosign writes each signature back to
+      # the registry beside the image it signs.
+      - name: Sign the Docker Hub images and their provenance/SBOM attestations
         run: |
           for digest in $DIGESTS; do
             cosign sign --yes --recursive "floci/floci@${digest}"
+          done
+
+      - name: Configure AWS credentials
+        if: needs.mirror-ecr.result == 'success'
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: us-east-1
+
+      - name: Login to Amazon ECR Public
+        if: needs.mirror-ecr.result == 'success'
+        uses: aws-actions/amazon-ecr-login@03f1aad4c6c7ffd436567f42f9384779290529bd # v2.1.7
+        with:
+          registry-type: public
+
+      - name: Sign the public ECR copies
+        if: needs.mirror-ecr.result == 'success'
+        run: |
+          for digest in $DIGESTS; do
             cosign sign --yes --recursive "public.ecr.aws/floci/floci@${digest}"
           done
+
+      - name: Report unsigned public ECR copies
+        if: needs.mirror-ecr.result != 'success'
+        run: echo "::warning::the public ECR copies are unsigned because a copy failed; rerun this release with an images=true dispatch"

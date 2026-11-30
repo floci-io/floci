@@ -5,9 +5,10 @@
 #   EVENT=workflow_dispatch TAG=2.5.0 PLATFORMS=missing [REPLACE=false] [REF=refs/heads/main] \
 #     GH_REPO=floci-io/floci                        release-binaries-plan.sh   # a backfill
 #
-# PLATFORMS is `missing` (the binaries the release does not have yet), `all`, or a comma list of
-# linux-amd64, linux-arm64, linux-arm64-baseline, darwin-amd64, windows-amd64. A named platform the
-# release already carries is refused unless REPLACE=true; `missing` never replaces anything.
+# PLATFORMS is `missing` (the binaries the release does not have yet), `all`, `none` (no binaries:
+# a dispatch that only repairs the release's images), or a comma list of linux-amd64, linux-arm64,
+# linux-arm64-baseline, darwin-amd64, windows-amd64. A named platform the release already carries is
+# refused unless REPLACE=true; `missing` and `none` never replace anything.
 #
 # Writes key=value lines to $GITHUB_OUTPUT (stdout when unset, so it doubles as a dry run):
 #   linux_amd64, linux_arm64, linux_arm64_baseline, darwin_amd64, windows_amd64  true|false
@@ -83,6 +84,8 @@ case "$PLATFORMS" in
     all)
         selected=("${ALL[@]}")
         ;;
+    none)
+        ;;
     *)
         IFS=',' read -ra requested <<< "$PLATFORMS"
         for p in "${requested[@]}"; do
@@ -94,7 +97,7 @@ case "$PLATFORMS" in
         ;;
 esac
 
-if [ "$PLATFORMS" != missing ] && [ "$REPLACE" != true ]; then
+if [ "$PLATFORMS" != missing ] && [ "$PLATFORMS" != none ] && [ "$REPLACE" != true ]; then
     for p in "${selected[@]}"; do
         if is_attached "$p"; then
             fail "$TAG already has $(asset_name "$p"); run with replace=true to rebuild and overwrite it"
@@ -115,7 +118,7 @@ fi
     done
 } >> "$SUMMARY"
 
-if [ ${#selected[@]} -eq 0 ]; then
+if [ ${#selected[@]} -eq 0 ] && [ "$PLATFORMS" != none ]; then
     echo "$TAG already has every standalone binary; nothing to build" >&2
 fi
 emit "${selected[@]:-}"
