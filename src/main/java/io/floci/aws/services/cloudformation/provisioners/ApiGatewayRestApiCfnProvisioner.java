@@ -13,6 +13,7 @@ import io.floci.aws.services.apigateway.model.Authorizer;
 import io.floci.aws.services.apigateway.model.Deployment;
 import io.floci.aws.services.apigateway.model.EndpointConfiguration;
 import io.floci.aws.services.apigateway.model.EndpointType;
+import io.floci.aws.services.apigateway.model.MethodSetting;
 import io.floci.aws.services.apigateway.model.Model;
 import io.floci.aws.services.apigateway.model.RequestValidator;
 import io.floci.aws.services.apigateway.model.RestApi;
@@ -74,6 +75,11 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
     /** Where a {@link Location} names a stage: the stage name in place of the resource id. */
     private static final String STAGE_KIND = "STAGE";
     private static final Map<String, String> ACCESS_LOG_FIELDS = Map.of("DestinationArn", "destinationArn", "Format", "format");
+    private static final Map<String, String> METHOD_SETTING_FIELDS = Map.of(
+            "CacheDataEncrypted", "cacheDataEncrypted", "CacheTtlInSeconds", "cacheTtlInSeconds",
+            "CachingEnabled", "cachingEnabled", "DataTraceEnabled", "dataTraceEnabled",
+            "LoggingLevel", "loggingLevel", "MetricsEnabled", "metricsEnabled",
+            "ThrottlingBurstLimit", "throttlingBurstLimit", "ThrottlingRateLimit", "throttlingRateLimit");
     private static final String STAGE_SNAPSHOT_ATTR = CfnRollback.APIGW_STAGE_UPDATE_SNAPSHOT_ATTR;
     /** The stage a RestApiId change left on the old API, owed a delete once the update commits. */
     private static final String STAGE_CLEANUP_ATTR = "__FlociApiGatewayStageCleanup";
@@ -1089,6 +1095,12 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         if (!logs.isEmpty()) {
             req.put("accessLogSettings", logs);
         }
+        Map<String, MethodSetting> methods = new HashMap<>();
+        methodSettingEntries(props, ctx.engine()).forEach((key, entry) -> methods.put(key,
+                objectMapper.convertValue(methodSettingFields(entry, ctx.engine()), MethodSetting.class)));
+        if (!methods.isEmpty()) {
+            req.put("methodSettings", methods);
+        }
         apiGatewayService.createStage(region, apiId, req);
         r.setPhysicalId(stageName);
         recordLocation(r, ctx, new Location(apiId, stageName, STAGE_KIND));
@@ -1140,8 +1152,55 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         ObjectNode snapshot = objectMapper.createObjectNode().put("region", ctx.region())
                 .put("apiId", apiId).put("stageName", stageName);
         ObjectNode undo = snapshot.putObject("stagePatch");
-        apiGatewayService.updateStageForStack(ctx.region(), apiId, stageName, changes).forEach(undo::put);
+        Map<String, ObjectNode> methods = new HashMap<>();
+        methodSettingEntries(props, ctx.engine()).forEach((key, entry) ->
+                methods.put(key, methodSettingFields(entry, ctx.engine())));
+        methodSettingEntries(ctx.priorProperties(), ctx.priorEngine()).forEach((key, previous) -> {
+            ObjectNode fields = methods.get(key);
+            if (fields == null) {
+                methods.put(key, null);
+            } else {
+                METHOD_SETTING_FIELDS.forEach((property, field) -> {
+                    if (previous.hasNonNull(property) && !fields.has(field)) {
+                        fields.putNull(field);
+                    }
+                });
+            }
+        });
+        apiGatewayService.updateStageForStack(ctx.region(), apiId, stageName, changes, methods).forEach(undo::put);
         r.getAttributes().put(STAGE_SNAPSHOT_ATTR, snapshot.toString());
+    }
+
+    private static Map<String, JsonNode> methodSettingEntries(JsonNode props, CloudFormationTemplateEngine engine) {
+        JsonNode entries = engine.resolvePropertyShape(props == null ? null : props.get("MethodSettings"));
+        Map<String, JsonNode> result = new HashMap<>();
+        if (entries == null || entries.isNull() || entries.isMissingNode()) {
+            return result;
+        }
+        CfnPropertyTypes.requireType("MethodSettings", entries, JsonNodeType.ARRAY);
+        for (JsonNode raw : entries) {
+            JsonNode entry = engine.resolvePropertyShape(raw);
+            CfnPropertyTypes.requireType("MethodSettings entry", entry, JsonNodeType.OBJECT);
+            String resource = engine.resolve(entry.path("ResourcePath"));
+            String method = engine.resolve(entry.path("HttpMethod"));
+            if (resource.isBlank() || method.isBlank()) {
+                throw new AwsException("ValidationError", "MethodSettings requires ResourcePath and HttpMethod", 400);
+            }
+            String path = "/".equals(resource) ? "~1" : resource.startsWith("/") ? resource.substring(1) : resource;
+            result.put(path + "/" + method, entry);
+        }
+        return result;
+    }
+
+    private ObjectNode methodSettingFields(JsonNode entry, CloudFormationTemplateEngine engine) {
+        ObjectNode fields = objectMapper.createObjectNode();
+        METHOD_SETTING_FIELDS.forEach((property, field) -> {
+            JsonNode value = engine.resolveNodeOmittingNoValue(entry.get(property));
+            if (value != null && !value.isNull() && !value.isMissingNode()) {
+                fields.set(field, value);
+            }
+        });
+        return fields;
     }
 
     private static Map<String, String> accessLogSettings(JsonNode props, ProvisionContext ctx) {

@@ -28,7 +28,6 @@ AWS::ApiGateway::Stage	CacheClusterSize	accepted and ignored
 AWS::ApiGateway::Stage	CanarySetting	accepted and ignored
 AWS::ApiGateway::Stage	ClientCertificateId	accepted and ignored
 AWS::ApiGateway::Stage	DocumentationVersion	accepted and ignored
-AWS::ApiGateway::Stage	MethodSettings	accepted and ignored
 AWS::ApiGateway::Stage	Tags	accepted and ignored
 AWS::ApiGateway::Stage	TracingEnabled	accepted and ignored
 AWS::ApiGateway::Stage	Variables	accepted and ignored
