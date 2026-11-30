@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.JsonNodeType;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.apigateway.ApiGatewayService;
@@ -72,6 +73,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
     private static final String REQUEST_VALIDATOR_KIND = "REQUEST_VALIDATOR";
     /** Where a {@link Location} names a stage: the stage name in place of the resource id. */
     private static final String STAGE_KIND = "STAGE";
+    private static final Map<String, String> ACCESS_LOG_FIELDS = Map.of("DestinationArn", "destinationArn", "Format", "format");
     private static final String STAGE_SNAPSHOT_ATTR = CfnRollback.APIGW_STAGE_UPDATE_SNAPSHOT_ATTR;
     /** The stage a RestApiId change left on the old API, owed a delete once the update commits. */
     private static final String STAGE_CLEANUP_ATTR = "__FlociApiGatewayStageCleanup";
@@ -1083,6 +1085,10 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         req.put("deploymentId", ctx.resolveOptional(props, "DeploymentId"));
         req.put("description", ctx.resolveOptional(props, "Description"));
 
+        Map<String, String> logs = accessLogSettings(props, ctx);
+        if (!logs.isEmpty()) {
+            req.put("accessLogSettings", logs);
+        }
         apiGatewayService.createStage(region, apiId, req);
         r.setPhysicalId(stageName);
         recordLocation(r, ctx, new Location(apiId, stageName, STAGE_KIND));
@@ -1105,38 +1111,56 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    /**
-     * Patches the stage to the template: a declared DeploymentId or Description is set, a dropped
-     * Description is cleared (the patch has no remove, so an empty value, which the service reads as
-     * cleared) and a dropped DeploymentId is kept, since the patch has no remove for
-     * it. Stage variables, method settings and the other fields are not touched.
-     */
-    private void updateStageInPlace(StackResource r, JsonNode props, ProvisionContext ctx, String apiId,
-                                    Stage live) {
-        ObjectNode snapshot = objectMapper.createObjectNode();
-        snapshot.put("region", ctx.region());
-        snapshot.put("apiId", apiId);
-        snapshot.put("stageName", live.getStageName());
-        snapshot.put("deploymentId", live.getDeploymentId());
-        snapshot.put("description", live.getDescription());
-        r.getAttributes().put(STAGE_SNAPSHOT_ATTR, snapshot.toString());
-
-        String deploymentId = ctx.resolveOptional(props, "DeploymentId");
+    private void updateStageInPlace(StackResource r, JsonNode props, ProvisionContext ctx, String apiId, Stage live) {
+        Map<String, String> changes = new HashMap<>();
+        String deployment = ctx.resolveOptional(props, "DeploymentId");
         String description = ctx.resolveOptional(props, "Description");
-        String desiredDescription = description != null ? description
-                : ctx.droppedProperties(props).contains("Description") ? null : live.getDescription();
-        List<Map<String, String>> ops = new ArrayList<>();
-        if (deploymentId != null && !deploymentId.equals(live.getDeploymentId())) {
-            ops.add(replacePatchOp("/deploymentId", deploymentId));
+        if (deployment != null) {
+            changes.put("/deploymentId", deployment);
         }
-        if (!Objects.equals(live.getDescription(), desiredDescription)) {
-            ops.add(replacePatchOp("/description", desiredDescription == null ? "" : desiredDescription));
+        if (description != null || ctx.droppedProperties(props).contains("Description")) {
+            changes.put("/description", "".equals(description) ? null : description);
         }
-        if (!ops.isEmpty()) {
-            apiGatewayService.updateStage(ctx.region(), apiId, live.getStageName(), ops);
+        Map<String, String> logs = accessLogSettings(props, ctx);
+        logs.forEach((field, value) -> changes.put("/accessLogSettings/" + field, value));
+        if (logs.size() < ACCESS_LOG_FIELDS.size() && ctx.priorProperties() != null) {
+            // Only a drop needs the old shape. Its member payloads may no longer resolve.
+            JsonNode priorLogs = ctx.priorEngine().resolvePropertyShape(ctx.priorProperties().get("AccessLogSetting"));
+            if (priorLogs != null) {
+                ACCESS_LOG_FIELDS.forEach((property, field) -> {
+                    if (priorLogs.hasNonNull(property)) {
+                        changes.putIfAbsent("/accessLogSettings/" + field, null);
+                    }
+                });
+            }
         }
-        r.setPhysicalId(live.getStageName());
-        recordLocation(r, ctx, new Location(apiId, live.getStageName(), STAGE_KIND));
+        String stageName = live.getStageName();
+        r.setPhysicalId(stageName);
+        recordLocation(r, ctx, new Location(apiId, stageName, STAGE_KIND));
+        ObjectNode snapshot = objectMapper.createObjectNode().put("region", ctx.region())
+                .put("apiId", apiId).put("stageName", stageName);
+        ObjectNode undo = snapshot.putObject("stagePatch");
+        apiGatewayService.updateStageForStack(ctx.region(), apiId, stageName, changes).forEach(undo::put);
+        r.getAttributes().put(STAGE_SNAPSHOT_ATTR, snapshot.toString());
+    }
+
+    private static Map<String, String> accessLogSettings(JsonNode props, ProvisionContext ctx) {
+        JsonNode node = ctx.engine().resolvePropertyShape(props == null ? null : props.get("AccessLogSetting"));
+        Map<String, String> fields = new HashMap<>();
+        if (node != null && !node.isNull() && !node.isMissingNode()) {
+            CfnPropertyTypes.requireType("AccessLogSetting", node, JsonNodeType.OBJECT);
+            ACCESS_LOG_FIELDS.forEach((property, field) -> {
+                JsonNode value = ctx.engine().resolveNodeOmittingNoValue(node.get(property));
+                if (value != null && !value.isNull() && !value.isMissingNode()) {
+                    if (value.isContainerNode()) {
+                        throw CfnPropertyTypes.templateMismatch("AccessLogSetting." + property, "String",
+                                value.isArray() ? "JSONArray" : "JSONObject");
+                    }
+                    fields.put(field, value.asText());
+                }
+            });
+        }
+        return fields;
     }
 
     /**
@@ -1153,7 +1177,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
     /**
      * Puts the stage back after a failed stack update: deletes the one the update created because
      * the prior was gone, or the one a RestApiId change made on the new API (the stage on the old API
-     * was never touched), or writes the snapshot of a patched stage back whole. Spent only once it
+     * was never touched), or restores the fields changed by a patch. Spent only once it
      * succeeded, so a failure can be retried.
      */
     private boolean rollbackStageUpdate(StackResource resource, JsonNode snapshot) {
@@ -1172,11 +1196,14 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
             resource.getAttributes().put(LOCATIONS_ATTR, recorded.toString());
             ReplacementCleanup.rollback(resource, (type, physicalId, regionName) -> { });
         } else {
-            Stage prior = new Stage();
-            prior.setStageName(stageName);
-            prior.setDeploymentId(CfnRollback.snapshotText(snapshot, "deploymentId"));
-            prior.setDescription(CfnRollback.snapshotText(snapshot, "description"));
-            apiGatewayService.restoreStage(region, apiId, prior);
+            Map<String, String> fields = new HashMap<>();
+            if (snapshot.has("stagePatch")) {
+                snapshot.path("stagePatch").properties().forEach(entry -> fields.put(entry.getKey(), entry.getValue().textValue()));
+            } else {
+                fields.put("/deploymentId", CfnRollback.snapshotText(snapshot, "deploymentId"));
+                fields.put("/description", CfnRollback.snapshotText(snapshot, "description"));
+            }
+            apiGatewayService.restoreStage(region, apiId, stageName, fields);
         }
         resource.getAttributes().remove(STAGE_SNAPSHOT_ATTR);
         resource.getAttributes().remove(STAGE_CLEANUP_ATTR);

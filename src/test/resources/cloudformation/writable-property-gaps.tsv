@@ -23,7 +23,6 @@ AWS::ApiGateway::RestApi	Policy	accepted and ignored
 AWS::ApiGateway::RestApi	SecurityPolicy	accepted and ignored
 AWS::ApiGateway::RestApi	Tags	accepted and ignored
 AWS::ApiGateway::RestApi	Version	accepted and ignored
-AWS::ApiGateway::Stage	AccessLogSetting	accepted and ignored
 AWS::ApiGateway::Stage	CacheClusterEnabled	accepted and ignored
 AWS::ApiGateway::Stage	CacheClusterSize	accepted and ignored
 AWS::ApiGateway::Stage	CanarySetting	accepted and ignored
