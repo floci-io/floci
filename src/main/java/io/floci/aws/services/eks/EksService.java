@@ -1191,8 +1191,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         return (region == null || region.isBlank()
                 ? findAuthenticationCluster(accountId, name)
                 : findAuthenticationCluster(accountId, region, name))
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                        "No cluster found for name: " + name, 404));
+                .orElseThrow(() -> clusterNotFound(name));
     }
 
     /** The Region of {@code cluster}, from its ARN. */
@@ -1286,7 +1285,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         Boolean publicAccess = storedPublic;
         Boolean privateAccess = storedPrivate;
         List<String> cidrs = storedCidrs;
-        String egressMode = requestedVpc == null ? null : requestedVpc.getControlPlaneEgressMode();
+        String egressMode = requestedVpc == null ? null : requireEgressMode(requestedVpc.getControlPlaneEgressMode());
         boolean vpcChanged = requestedVpc != null && requireVpcResourcesChange(requestedVpc, vpc);
         // A resourcesVpcConfig naming none of the VPC resources or the egress mode is about endpoints.
         boolean endpointRequested = requestedVpc != null && (requestedVpc.getEndpointPublicAccess() != null
@@ -1417,11 +1416,16 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             }
         });
         if (!saved[0]) {
-            throw new AwsException("ResourceNotFoundException", "No cluster found for name: " + name, 404);
+            throw clusterNotFound(name);
         }
         if (updates.isEmpty()) {
+            if (requestedVpc != null && (requestedVpc.getSubnetIds() != null || requestedVpc.getSecurityGroupIds() != null)) {
+                throw new AwsException("InvalidParameterException", "Cluster is already at the desired configuration with "
+                        + "subnetIds: " + requestedVpc.getSubnetIds() + " and securityGroupIds: "
+                        + requestedVpc.getSecurityGroupIds(), 400);
+            }
             throw new AwsException("InvalidParameterException", "UpdateClusterConfig supports resourcesVpcConfig, "
-                    + "logging, accessConfig.authenticationMode, upgradePolicy.supportType and the EKS Auto Mode "
+                    + "deletionProtection, logging, accessConfig.authenticationMode, upgradePolicy.supportType and the EKS Auto Mode "
                     + "configuration only", 400);
         }
         if (nextAutoMode != null && StorageConfig.blockStorageOn(nextAutoMode.storage()) != blockStorageWasOn
@@ -1744,6 +1748,16 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         return !cluster.isExplicitVersion() || EksVersionCalendar.inStandardSupport(cluster.getVersion(), Instant.now());
     }
 
+    private static final List<String> EGRESS_MODES = List.of("AWS_MANAGED", "CUSTOMER_ROUTED", "CUSTOMER_ISOLATED");
+
+    private static String requireEgressMode(String mode) {
+        if (mode != null && !EGRESS_MODES.contains(mode)) {
+            throw new AwsException("InvalidParameterException", "Invalid controlPlaneEgressMode '" + mode
+                    + "'. Valid values: AWS_MANAGED | CUSTOMER_ROUTED | CUSTOMER_ISOLATED", 400);
+        }
+        return mode;
+    }
+
     private static String requireSupportType(String supportType) {
         if (!UpgradePolicy.SUPPORT_TYPES.contains(supportType)) {
             throw new AwsException("InvalidParameterException",
@@ -1765,11 +1779,15 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         }
     }
 
+    /** The error every operation answers a cluster it does not hold with. */
+    private static AwsException clusterNotFound(String name) {
+        return new AwsException("ResourceNotFoundException", "No cluster found for name: " + name + ".", 404);
+    }
+
     /** The cluster {@code name} in the request's Region. */
     public Cluster describeCluster(String name) {
         Cluster cluster = storage.get(requestClusterKey(name))
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                        "No cluster found for name: " + name, 404));
+                .orElseThrow(() -> clusterNotFound(name));
         if (cluster.getLogging() == null) {
             cluster.setLogging(defaultLogging());
         }
@@ -1864,7 +1882,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
 
     private Cluster requireInRequestRegion(Cluster cluster, String name) {
         if (!regionResolver.getRegion().equals(resolveClusterRegion(cluster))) {
-            throw new AwsException("ResourceNotFoundException", "No cluster found for name: " + name, 404);
+            throw clusterNotFound(name);
         }
         return cluster;
     }
@@ -1888,8 +1906,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         // cluster only once the lock is held: a delete that waited may find it gone.
         synchronized (capacityLock(regionResolver.getAccountId(), requestClusterKey(name))) {
             Cluster cluster = storage.get(requestClusterKey(name))
-                    .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                            "No cluster found for name: " + name, 404));
+                    .orElseThrow(() -> clusterNotFound(name));
             if (inRequestRegion) {
                 requireInRequestRegion(cluster, name);
             }
@@ -2659,6 +2676,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             requireValidPublicAccessCidrs(request.getPublicAccessCidrs(), ipFamily);
             response.setPublicAccessCidrs(
                     request.getPublicAccessCidrs() != null ? request.getPublicAccessCidrs() : DEFAULT_PUBLIC_ACCESS_CIDRS);
+            response.setControlPlaneEgressMode(requireEgressMode(request.getControlPlaneEgressMode()));
         } else {
             response.setSubnetIds(List.of());
             response.setSecurityGroupIds(List.of());
@@ -2666,6 +2684,10 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             response.setEndpointPublicAccess(Boolean.TRUE);
             response.setEndpointPrivateAccess(Boolean.FALSE);
             response.setPublicAccessCidrs(DEFAULT_PUBLIC_ACCESS_CIDRS);
+        }
+        // AWS reports AWS_MANAGED for a cluster that named no mode.
+        if (response.getControlPlaneEgressMode() == null) {
+            response.setControlPlaneEgressMode("AWS_MANAGED");
         }
         return response;
     }

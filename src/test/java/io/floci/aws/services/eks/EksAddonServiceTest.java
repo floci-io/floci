@@ -261,6 +261,26 @@ class EksAddonServiceTest {
                 fixture.service.delete(fixture.cluster, "kube-proxy", false));
     }
 
+    @Test
+    void updatesAreListedWhateverTheClustersStatus() {
+        Fixture fixture = fixture();
+        fixture.service.recordUpdate(fixture.cluster, "LoggingUpdate", List.of(), null);
+        fixture.cluster.setStatus(ClusterStatus.UPDATING);
+
+        assertEquals(1, fixture.service.listUpdateIds(fixture.cluster, null, null, null, null).items().size());
+    }
+
+    @Test
+    void hasAddonFindsAnInstalledAddonWhateverTheCaseOfTheName() {
+        Fixture fixture = fixture();
+        fixture.cluster.setVersion("1.29");
+        fixture.service.create(fixture.cluster, new CreateAddonRequest(
+                "eks-pod-identity-agent", null, null, null, null, null, null, null));
+
+        assertTrue(fixture.service.hasAddon(fixture.cluster, " EKS-Pod-Identity-Agent "));
+        assertFalse(fixture.service.hasAddon(fixture.cluster, "coredns"));
+    }
+
     /** The node asks whether the agent is stored when it starts, which can be while the cluster is not ACTIVE. */
     @Test
     void anAddonIsInstalledWhileItIsStoredWhateverTheClustersStatus() {

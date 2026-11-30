@@ -406,7 +406,6 @@ public class EksAddonService {
      */
     public PaginatedResult<String> listUpdateIds(Cluster cluster, String addonName, String nodegroupName,
                                                  Integer maxResults, String nextToken) {
-        requireActiveCluster(cluster);
         String p = prefix(cluster);
         boolean clusterLevel = addonName == null || addonName.isBlank();
         List<String> ids = nodegroupName != null && !nodegroupName.isBlank() ? List.of()
@@ -418,6 +417,10 @@ public class EksAddonService {
                         .toList();
         return Pagination.paginate(ids, Function.identity(), maxResults, nextToken, DEFAULT_PAGE_SIZE,
                 MAX_PAGE_SIZE, "InvalidParameterException");
+    }
+
+    public boolean hasAddon(Cluster cluster, String addonName) {
+        return storage.get(prefix(cluster) + addonName.trim().toLowerCase(Locale.ROOT)).isPresent();
     }
 
     public Update describeUpdate(Cluster cluster, String updateId, String addonName) {

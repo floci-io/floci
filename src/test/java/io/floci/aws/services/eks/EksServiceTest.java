@@ -1468,6 +1468,83 @@ class EksServiceTest {
     }
 
     @Test
+    void aClusterNotHeldIsReportedWithAFullStop() {
+        AwsException e = assertThrows(AwsException.class, () -> eksService.describeCluster("no-such-cluster"));
+        assertEquals("No cluster found for name: no-such-cluster.", e.getMessage());
+        e = assertThrows(AwsException.class, () -> eksService.updateClusterConfig("no-such-cluster",
+                new UpdateClusterConfigRequest(null, null, null, new UpgradePolicy("EXTENDED"), null)));
+        assertEquals("No cluster found for name: no-such-cluster.", e.getMessage());
+    }
+
+    @Test
+    void createClusterKeepsTheControlPlaneEgressModeAndReportsAwsManagedWhenNoneWasGiven() {
+        CreateClusterRequest plain = new CreateClusterRequest();
+        plain.setName("egress-default");
+        plain.setRoleArn("arn:aws:iam::000000000000:role/eks-role");
+        assertEquals("AWS_MANAGED", eksService.createCluster(plain).getResourcesVpcConfig().getControlPlaneEgressMode());
+
+        ResourcesVpcConfig vpc = new ResourcesVpcConfig();
+        vpc.setControlPlaneEgressMode("CUSTOMER_ISOLATED");
+        CreateClusterRequest isolated = new CreateClusterRequest();
+        isolated.setName("egress-isolated");
+        isolated.setRoleArn("arn:aws:iam::000000000000:role/eks-role");
+        isolated.setResourcesVpcConfig(vpc);
+        eksService.createCluster(isolated);
+        assertEquals("CUSTOMER_ISOLATED",
+                eksService.describeCluster("egress-isolated").getResourcesVpcConfig().getControlPlaneEgressMode());
+    }
+
+    @Test
+    void aControlPlaneEgressModeOutsideTheModelledSetIsRefusedOnCreateAndUpdate() {
+        ResourcesVpcConfig vpc = new ResourcesVpcConfig();
+        vpc.setControlPlaneEgressMode("PUBLIC");
+        CreateClusterRequest bad = new CreateClusterRequest();
+        bad.setName("egress-bad");
+        bad.setRoleArn("arn:aws:iam::000000000000:role/eks-role");
+        bad.setResourcesVpcConfig(vpc);
+        assertEquals("InvalidParameterException",
+                assertThrows(AwsException.class, () -> eksService.createCluster(bad)).getErrorCode());
+
+        CreateClusterRequest ok = new CreateClusterRequest();
+        ok.setName("egress-ok");
+        ok.setRoleArn("arn:aws:iam::000000000000:role/eks-role");
+        eksService.createCluster(ok);
+        AwsException e = assertThrows(AwsException.class, () -> eksService.updateClusterConfig("egress-ok",
+                vpcUpdate(vpc)));
+        assertEquals("InvalidParameterException", e.getErrorCode());
+        assertTrue(e.getMessage().contains("controlPlaneEgressMode"), e.getMessage());
+    }
+
+    @Test
+    void resubmittingTheStoredSubnetsAloneIsReportedAsAlreadyAtTheDesiredConfiguration() {
+        EksAddonService addons = mock(EksAddonService.class);
+        EksService service = serviceRecordingUpdates(addons);
+        ResourcesVpcConfig created = new ResourcesVpcConfig();
+        created.setSubnetIds(List.of(defaultSubnet("a"), defaultSubnet("b")));
+        CreateClusterRequest create = new CreateClusterRequest();
+        create.setName("vpc-same");
+        create.setRoleArn("arn:aws:iam::000000000000:role/eks-role");
+        create.setResourcesVpcConfig(created);
+        service.createCluster(create);
+
+        ResourcesVpcConfig same = new ResourcesVpcConfig();
+        same.setSubnetIds(List.of(defaultSubnet("a"), defaultSubnet("b")));
+        AwsException e = assertThrows(AwsException.class, () -> service.updateClusterConfig("vpc-same", vpcUpdate(same)));
+        assertTrue(e.getMessage().startsWith("Cluster is already at the desired configuration"), e.getMessage());
+    }
+
+    @Test
+    void anUpdateThatChangesNothingNamedNamesDeletionProtectionAmongWhatIsSupported() {
+        CreateClusterRequest create = new CreateClusterRequest();
+        create.setName("empty-update");
+        create.setRoleArn("arn:aws:iam::000000000000:role/eks-role");
+        eksService.createCluster(create);
+        AwsException e = assertThrows(AwsException.class, () -> eksService.updateClusterConfig("empty-update",
+                new UpdateClusterConfigRequest(null, null, null, null, null)));
+        assertTrue(e.getMessage().contains("deletionProtection"), e.getMessage());
+    }
+
+    @Test
     void updateClusterConfigAppliesChangedSubnetsAndSecurityGroups() {
         EksAddonService addons = mock(EksAddonService.class);
         EksService service = serviceRecordingUpdates(addons);

@@ -13,6 +13,7 @@ import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsInAnyOrder;
+import static org.hamcrest.Matchers.endsWith;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.hasSize;
@@ -380,9 +381,19 @@ class EksEncryptionLoggingIntegrationTest {
             given().queryParam("maxResults", 1).queryParam("nextToken", token)
                     .when().get("/clusters/" + name + "/updates").then().statusCode(200)
                     .body("updateIds", hasSize(1)).body("$", not(hasKey("nextToken")));
-            given().queryParam("addonName", "vpc-cni").when().get("/clusters/" + name + "/updates").then()
-                    .statusCode(200).body("updateIds", hasSize(0));
             given().when().get("/clusters/no-such-" + UUID.randomUUID() + "/updates").then().statusCode(404)
+                    .body("__type", equalTo("ResourceNotFoundException"))
+                    .body("message", endsWith("."));
+            given().queryParam("nodegroupName", "ng").queryParam("addonName", "vpc-cni")
+                    .when().get("/clusters/" + name + "/updates").then().statusCode(400)
+                    .body("__type", equalTo("InvalidParameterException"))
+                    .body("message", equalTo("Only one of nodegroupName, addonName and capabilityName can be specified."));
+            given().queryParam("nodegroupName", "no-such-nodegroup")
+                    .when().get("/clusters/" + name + "/updates").then().statusCode(404)
+                    .body("__type", equalTo("ResourceNotFoundException"))
+                    .body("message", equalTo("The requested resource does not exist."));
+            given().queryParam("addonName", "vpc-cni")
+                    .when().get("/clusters/" + name + "/updates").then().statusCode(404)
                     .body("__type", equalTo("ResourceNotFoundException"));
         } finally {
             deleteCluster(name);

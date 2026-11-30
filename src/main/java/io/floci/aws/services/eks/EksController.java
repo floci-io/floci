@@ -436,6 +436,16 @@ public class EksController {
                                 @QueryParam("maxResults") String maxResults,
                                 @QueryParam("nextToken") String nextToken) {
         Cluster cluster = eksService.requireClusterInRequestRegion(name);
+        boolean nodegroupNamed = nodegroupName != null && !nodegroupName.isBlank();
+        boolean addonNamed = addonName != null && !addonName.isBlank();
+        if (nodegroupNamed && addonNamed) {
+            throw new AwsException("InvalidParameterException",
+                    "Only one of nodegroupName, addonName and capabilityName can be specified.", 400);
+        }
+        if ((nodegroupNamed && !eksService.listNodeGroups(name).contains(nodegroupName))
+                || (addonNamed && !addons.hasAddon(cluster, addonName))) {
+            throw new AwsException("ResourceNotFoundException", "The requested resource does not exist.", 404);
+        }
         PaginatedResult<String> page = addons.listUpdateIds(cluster, addonName, nodegroupName,
                 Pagination.parseMaxResults(maxResults, "InvalidParameterException"), nextToken);
         return Response.ok(page.nextToken() == null
