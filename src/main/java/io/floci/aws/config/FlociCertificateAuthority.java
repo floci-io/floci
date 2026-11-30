@@ -1,5 +1,6 @@
 package io.floci.aws.config;
 
+import io.floci.aws.core.common.CertificateMaterialException;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.Pem;
 import io.floci.aws.services.acm.CertificateGenerator;
@@ -13,7 +14,6 @@ import org.bouncycastle.asn1.x509.Extension;
 import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo;
 import org.bouncycastle.asn1.x9.X962Parameters;
 import org.bouncycastle.asn1.x9.X9ObjectIdentifiers;
-import org.bouncycastle.openssl.PEMParser;
 import org.bouncycastle.operator.jcajce.JcaContentVerifierProviderBuilder;
 import org.bouncycastle.pkcs.PKCS10CertificationRequest;
 import org.bouncycastle.pkcs.jcajce.JcaPKCS10CertificationRequest;
@@ -23,7 +23,6 @@ import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
 
 import java.io.IOException;
-import java.io.StringReader;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -273,11 +272,13 @@ public final class FlociCertificateAuthority {
      * {@link IllegalArgumentException} when the PEM is not a CSR or its self-signature fails.
      */
     public X509Certificate signClientCsr(String csrPem) {
-        try (PEMParser parser = new PEMParser(new StringReader(csrPem))) {
-            Object parsed = parser.readObject();
-            if (!(parsed instanceof PKCS10CertificationRequest csr)) {
-                throw new IllegalArgumentException("certificateSigningRequest is not a PEM CERTIFICATE REQUEST");
-            }
+        PKCS10CertificationRequest csr;
+        try {
+            csr = Pem.parseCertificateRequest(csrPem);
+        } catch (CertificateMaterialException e) {
+            throw new IllegalArgumentException("certificateSigningRequest " + e.getMessage(), e);
+        }
+        try {
             requireAcceptedKey(csr.getSubjectPublicKeyInfo());
             PublicKey subjectKey = new JcaPKCS10CertificationRequest(csr).getPublicKey();
             if (!csr.isSignatureValid(new JcaContentVerifierProviderBuilder().build(subjectKey))) {
