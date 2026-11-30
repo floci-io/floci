@@ -12,6 +12,8 @@ import io.floci.aws.services.apigateway.model.Authorizer;
 import io.floci.aws.services.apigateway.model.Deployment;
 import io.floci.aws.services.apigateway.model.EndpointConfiguration;
 import io.floci.aws.services.apigateway.model.EndpointType;
+import io.floci.aws.services.apigateway.model.Model;
+import io.floci.aws.services.apigateway.model.RequestValidator;
 import io.floci.aws.services.apigateway.model.RestApi;
 import io.floci.aws.services.apigateway.model.Stage;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
@@ -49,6 +51,8 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
     private static final String DEPLOYMENT = "AWS::ApiGateway::Deployment";
     private static final String STAGE = "AWS::ApiGateway::Stage";
     private static final String AUTHORIZER = "AWS::ApiGateway::Authorizer";
+    private static final String MODEL = "AWS::ApiGateway::Model";
+    private static final String REQUEST_VALIDATOR = "AWS::ApiGateway::RequestValidator";
     /**
      * Where the entities a Resource or Method stack resource has named live, keyed by physical id:
      * the API of a Resource, and the API, resource and HTTP method of a Method. The physical id
@@ -60,6 +64,12 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
     /** Where a {@link Location} names an authorizer, in place of the HTTP method. */
     private static final String AUTHORIZER_KIND = "AUTHORIZER";
     private static final String AUTHORIZER_SNAPSHOT_ATTR = CfnRollback.APIGW_AUTHORIZER_UPDATE_SNAPSHOT_ATTR;
+    /** Where a {@link Location} names a model: the model name in place of the resource id. */
+    private static final String MODEL_KIND = "MODEL";
+    private static final String MODEL_SNAPSHOT_ATTR = CfnRollback.APIGW_MODEL_UPDATE_SNAPSHOT_ATTR;
+    private static final String VALIDATOR_SNAPSHOT_ATTR = CfnRollback.APIGW_VALIDATOR_UPDATE_SNAPSHOT_ATTR;
+    /** Where a {@link Location} names a request validator, in place of the HTTP method. */
+    private static final String REQUEST_VALIDATOR_KIND = "REQUEST_VALIDATOR";
     /** Where a {@link Location} names a stage: the stage name in place of the resource id. */
     private static final String STAGE_KIND = "STAGE";
     private static final String STAGE_SNAPSHOT_ATTR = CfnRollback.APIGW_STAGE_UPDATE_SNAPSHOT_ATTR;
@@ -81,7 +91,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public Set<String> resourceTypes() {
-        return Set.of(REST_API, RESOURCE, METHOD, DEPLOYMENT, STAGE, AUTHORIZER);
+        return Set.of(REST_API, RESOURCE, METHOD, DEPLOYMENT, STAGE, AUTHORIZER, MODEL, REQUEST_VALIDATOR);
     }
 
     @Override
@@ -93,6 +103,8 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
             case DEPLOYMENT -> provisionDeployment(r, props, ctx);
             case STAGE -> provisionStage(r, props, ctx);
             case AUTHORIZER -> provisionAuthorizer(r, props, ctx);
+            case MODEL -> provisionModel(r, props, ctx);
+            case REQUEST_VALIDATOR -> provisionRequestValidator(r, props, ctx);
             default -> throw new IllegalStateException("Unhandled type: " + r.getResourceType());
         }
     }
@@ -119,7 +131,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         } else if (METHOD.equals(resourceType)) {
             Location location = parseMethodId(physicalId);
             if (location != null) {
-                deleteLocation(physicalId, location, region);
+                deleteLocation(METHOD, physicalId, location, region);
             }
         }
     }
@@ -135,13 +147,27 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
             delete(resource.getResourceType(), physicalId, region);
             return;
         }
-        deleteLocation(physicalId, location, region);
+        deleteLocation(resource.getResourceType(), physicalId, location, region);
     }
 
-    private void deleteLocation(String physicalId, Location location, String region) {
-        if (location.stage()) {
+    /**
+     * A Method's location holds its own HTTP verb where the other kinds hold their kind, and a custom
+     * verb can spell one of them, so a Method is deleted as one whatever its verb is.
+     */
+    private void deleteLocation(String resourceType, String physicalId, Location location, String region) {
+        if (METHOD.equals(resourceType) && location.httpMethod() != null) {
+            CfnDeletes.safeDelete("API method", physicalId, () -> apiGatewayService.deleteMethod(
+                    region, location.restApiId(), location.resourceId(), location.httpMethod()), "NotFoundException");
+        } else if (location.stage()) {
             CfnDeletes.safeDelete("API stage", physicalId, () -> apiGatewayService.deleteStage(
                     region, location.restApiId(), location.resourceId()), "NotFoundException");
+        } else if (location.model()) {
+            CfnDeletes.safeDelete("API model", physicalId, () -> apiGatewayService.deleteModel(
+                    region, location.restApiId(), location.resourceId()), "NotFoundException");
+        } else if (location.requestValidator()) {
+            CfnDeletes.safeDelete("API request validator", physicalId,
+                    () -> apiGatewayService.deleteRequestValidator(
+                            region, location.restApiId(), location.resourceId()), "NotFoundException");
         } else if (location.authorizer()) {
             CfnDeletes.safeDelete("API authorizer", physicalId, () -> apiGatewayService.deleteAuthorizer(
                     region, location.restApiId(), location.resourceId()), "NotFoundException");
@@ -183,7 +209,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
 
     private void deleteMovedStage(ObjectNode record) {
         String name = record.path("name").asText();
-        deleteLocation(name, new Location(record.path("restApiId").asText(), name, STAGE_KIND),
+        deleteLocation(STAGE, name, new Location(record.path("restApiId").asText(), name, STAGE_KIND),
                 record.path("region").asText());
     }
 
@@ -205,6 +231,8 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public UpdateCleanupResult completeUpdate(StackResource resource) {
         resource.getAttributes().remove(AUTHORIZER_SNAPSHOT_ATTR);
+        resource.getAttributes().remove(MODEL_SNAPSHOT_ATTR);
+        resource.getAttributes().remove(VALIDATOR_SNAPSHOT_ATTR);
         ObjectNode pendingStage = readStageCleanup(resource);
         UpdateCleanupResult movedStage = pendingStage == null ? UpdateCleanupResult.notApplicable()
                 : CfnLifecycleRecords.completePending(resource, STAGE_CLEANUP_ATTR, STAGE_SNAPSHOT_ATTR,
@@ -221,6 +249,8 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
     public void clearUpdate(StackResource resource) {
         resource.getAttributes().remove(CfnRollback.REST_API_UPDATE_SNAPSHOT_ATTR);
         resource.getAttributes().remove(AUTHORIZER_SNAPSHOT_ATTR);
+        resource.getAttributes().remove(MODEL_SNAPSHOT_ATTR);
+        resource.getAttributes().remove(VALIDATOR_SNAPSHOT_ATTR);
         resource.getAttributes().remove(STAGE_SNAPSHOT_ATTR);
         ReplacementCleanup.clear(resource);
     }
@@ -257,6 +287,36 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
                 ? CfnRollback.updateSnapshot(resource, STAGE_SNAPSHOT_ATTR) : null;
         if (stageSnapshot != null) {
             return rollbackStageUpdate(resource, stageSnapshot);
+        }
+        JsonNode modelSnapshot = MODEL.equals(resource.getResourceType())
+                ? CfnRollback.updateSnapshot(resource, MODEL_SNAPSHOT_ATTR) : null;
+        if (modelSnapshot != null) {
+            if (CfnRollback.undoCreatedByUpdate(resource, modelSnapshot, MODEL_SNAPSHOT_ATTR, null,
+                    (createdName, region) -> deleteEntity(resource, createdName, region))) {
+                return true;
+            }
+            apiGatewayService.restoreModel(modelSnapshot.path("region").asText(),
+                    modelSnapshot.path("apiId").asText(), modelSnapshot.path("name").asText(),
+                    CfnRollback.snapshotText(modelSnapshot, "description"),
+                    CfnRollback.snapshotText(modelSnapshot, "schema"));
+            resource.getAttributes().remove(MODEL_SNAPSHOT_ATTR);
+            return true;
+        }
+        JsonNode validatorSnapshot = REQUEST_VALIDATOR.equals(resource.getResourceType())
+                ? CfnRollback.updateSnapshot(resource, VALIDATOR_SNAPSHOT_ATTR) : null;
+        if (validatorSnapshot != null) {
+            if (CfnRollback.undoCreatedByUpdate(resource, validatorSnapshot, VALIDATOR_SNAPSHOT_ATTR,
+                    "RequestValidatorId", (createdId, region) -> deleteEntity(resource, createdId, region))) {
+                return true;
+            }
+            apiGatewayService.updateRequestValidator(validatorSnapshot.path("region").asText(),
+                    validatorSnapshot.path("apiId").asText(), validatorSnapshot.path("validatorId").asText(),
+                    List.of(replacePatchOp("/validateRequestBody",
+                                    String.valueOf(validatorSnapshot.path("validateRequestBody").asBoolean())),
+                            replacePatchOp("/validateRequestParameters",
+                                    String.valueOf(validatorSnapshot.path("validateRequestParameters").asBoolean()))));
+            resource.getAttributes().remove(VALIDATOR_SNAPSHOT_ATTR);
+            return true;
         }
         if (ReplacementCleanup.rollback(resource,
                 (type, physicalId, region) -> deleteEntity(resource, physicalId, region))) {
@@ -296,6 +356,16 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         /** An authorizer, recorded with {@link #AUTHORIZER_KIND} where a method would name its verb. */
         boolean authorizer() {
             return AUTHORIZER_KIND.equals(httpMethod);
+        }
+
+        /** A model, recorded with {@link #MODEL_KIND} and its name as the resource id. */
+        boolean model() {
+            return MODEL_KIND.equals(httpMethod);
+        }
+
+        /** A request validator, recorded with {@link #REQUEST_VALIDATOR_KIND}. */
+        boolean requestValidator() {
+            return REQUEST_VALIDATOR_KIND.equals(httpMethod);
         }
 
         /** A stage, recorded with {@link #STAGE_KIND} and its name as the resource id. */
@@ -737,6 +807,123 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         return true;
     }
 
+    /**
+     * The name is the physical id and what a method's {@code RequestModels} names. {@code Description}
+     * and {@code Schema} update in place, keeping the model; {@code RestApiId}, {@code Name} and
+     * {@code ContentType} are create-only, so a change to one makes a new model and the old one is
+     * deleted once the update commits. A model left without a name is given an alphanumeric one, as
+     * the API requires, and keeps it across an update that does not replace it. As on AWS, a model
+     * with a name of its own cannot be replaced without a new name. An in-place update keeps a snapshot
+     * of the description and schema, which a failed stack update puts back.
+     */
+    private void provisionModel(StackResource r, JsonNode props, ProvisionContext ctx) {
+        // A snapshot describes the update in flight; one an earlier update left behind is stale.
+        r.getAttributes().remove(MODEL_SNAPSHOT_ATTR);
+        Map<String, String> attributesBefore = new HashMap<>(r.getAttributes());
+        String region = ctx.region();
+        String apiId = ctx.resolveOptional(props, "RestApiId");
+        String declared = ctx.resolveOptional(props, "Name");
+        if (declared != null) {
+            ApiGatewayService.requireModelName(declared);
+        }
+        ProvisionContext.NamedChange named = ctx.changes(MODEL, props, declared, r.getLogicalId(), 0, false,
+                generated -> generated.replaceAll("[^A-Za-z0-9]", ""));
+        String name = named.name();
+        boolean replaces = named.replaces();
+        String description = ctx.resolveOptional(props, "Description");
+        JsonNode schemaNode = props != null && props.has("Schema")
+                ? ctx.engine().resolveNode(props.get("Schema")) : null;
+        String schema = schemaNode == null || schemaNode.isNull() ? null
+                : schemaNode.isTextual() ? schemaNode.asText() : schemaNode.toString();
+        String finalName = name;
+        Model live = ctx.isUpdate() && !replaces ? findPrior("API model", finalName,
+                () -> apiGatewayService.getModel(region, apiId, finalName)) : null;
+        if (live != null) {
+            ObjectNode snapshot = objectMapper.createObjectNode();
+            snapshot.put("region", region);
+            snapshot.put("apiId", apiId);
+            snapshot.put("name", name);
+            snapshot.put("description", live.getDescription());
+            snapshot.put("schema", live.getSchema());
+            r.getAttributes().put(MODEL_SNAPSHOT_ATTR, snapshot.toString());
+            List<Map<String, String>> ops = new ArrayList<>();
+            if (description != null) {
+                ops.add(replacePatchOp("/description", description));
+            }
+            if (schema != null) {
+                ops.add(replacePatchOp("/schema", schema));
+            }
+            apiGatewayService.updateModel(region, apiId, name, ops);
+        } else {
+            Map<String, Object> req = new HashMap<>();
+            req.put("name", name);
+            req.put("description", description);
+            String contentType = ctx.resolveOptional(props, "ContentType");
+            if (contentType != null) {
+                req.put("contentType", contentType);
+            }
+            if (schema != null) {
+                req.put("schema", schema);
+            }
+            apiGatewayService.createModel(region, apiId, req);
+        }
+        r.setPhysicalId(name);
+        if (live == null && ctx.isUpdate() && !replaces) {
+            // The model the update started from is gone, so this one is the update's to undo.
+            CfnRollback.recordCreatedByUpdate(r, ctx, MODEL_SNAPSHOT_ATTR);
+        }
+        recordLocation(r, ctx, new Location(apiId, name, MODEL_KIND));
+        ReplacementCleanup.record(r, ctx, attributesBefore);
+    }
+
+    /**
+     * {@code ValidateRequestBody} and {@code ValidateRequestParameters} update in place, keeping the id
+     * a method names; {@code RestApiId} and {@code Name} are create-only, so a change to one makes a
+     * new validator and the old one is deleted once the update commits. An in-place update keeps a
+     * snapshot of the two flags, which a failed stack update puts back.
+     */
+    private void provisionRequestValidator(StackResource r, JsonNode props, ProvisionContext ctx) {
+        r.getAttributes().remove(VALIDATOR_SNAPSHOT_ATTR);
+        Map<String, String> attributesBefore = new HashMap<>(r.getAttributes());
+        String region = ctx.region();
+        String apiId = ctx.resolveOptional(props, "RestApiId");
+        boolean body = Boolean.TRUE.equals(ctx.resolveOptionalBoolean(props, "ValidateRequestBody"));
+        boolean parameters = Boolean.TRUE.equals(ctx.resolveOptionalBoolean(props, "ValidateRequestParameters"));
+        PropertyChanges changes = ctx.isUpdate() ? ctx.changes(REQUEST_VALIDATOR, props) : null;
+        boolean replaces = changes != null && changes.requiresReplacement();
+        RequestValidator live = ctx.isUpdate() && !replaces ? findPrior("API request validator",
+                ctx.priorPhysicalId(),
+                () -> apiGatewayService.getRequestValidator(region, apiId, ctx.priorPhysicalId())) : null;
+        String validatorId;
+        if (live != null) {
+            ObjectNode snapshot = objectMapper.createObjectNode();
+            snapshot.put("region", region);
+            snapshot.put("apiId", apiId);
+            snapshot.put("validatorId", live.getId());
+            snapshot.put("validateRequestBody", live.isValidateRequestBody());
+            snapshot.put("validateRequestParameters", live.isValidateRequestParameters());
+            r.getAttributes().put(VALIDATOR_SNAPSHOT_ATTR, snapshot.toString());
+            validatorId = ctx.priorPhysicalId();
+            apiGatewayService.updateRequestValidator(region, apiId, validatorId, List.of(
+                    replacePatchOp("/validateRequestBody", String.valueOf(body)),
+                    replacePatchOp("/validateRequestParameters", String.valueOf(parameters))));
+        } else {
+            Map<String, Object> req = new HashMap<>();
+            req.put("name", ctx.resolveOptional(props, "Name"));
+            req.put("validateRequestBody", body);
+            req.put("validateRequestParameters", parameters);
+            validatorId = apiGatewayService.createRequestValidator(region, apiId, req).getId();
+        }
+        r.setPhysicalId(validatorId);
+        r.getAttributes().put("RequestValidatorId", validatorId);
+        if (live == null && ctx.isUpdate() && !replaces) {
+            // The validator the update started from is gone, so this one is the update's to undo.
+            CfnRollback.recordCreatedByUpdate(r, ctx, VALIDATOR_SNAPSHOT_ATTR);
+        }
+        recordLocation(r, ctx, new Location(apiId, validatorId, REQUEST_VALIDATOR_KIND));
+        ReplacementCleanup.record(r, ctx, attributesBefore);
+    }
+
     private void provisionMethod(StackResource r, JsonNode props, ProvisionContext ctx) {
         Map<String, String> attributesBefore = new HashMap<>(r.getAttributes());
         String region = ctx.region();
@@ -752,6 +939,13 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
             req.put("authorizerId", authorizerId);
         }
         req.put("apiKeyRequired", Boolean.parseBoolean(ctx.resolveOrDefault(props, "ApiKeyRequired", "false")));
+        String requestValidatorId = ctx.resolveOptional(props, "RequestValidatorId");
+        if (requestValidatorId != null) {
+            req.put("requestValidatorId", requestValidatorId);
+        }
+        if (props != null && props.has("RequestModels")) {
+            req.put("requestModels", resolveStringMap(props, "RequestModels", engine));
+        }
 
         apiGatewayService.putMethod(region, apiId, resourceId, httpMethod, req);
         // putMethod upper-cases the method, so a change of case alone names the same method. The
@@ -972,7 +1166,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         String stageName = snapshot.path("stageName").asText();
         String movedFrom = CfnRollback.snapshotText(snapshot, "movedFromApiId");
         if (movedFrom != null) {
-            deleteLocation(stageName, new Location(apiId, stageName, STAGE_KIND), region);
+            deleteLocation(STAGE, stageName, new Location(apiId, stageName, STAGE_KIND), region);
             ObjectNode recorded = objectMapper.createObjectNode();
             recorded.set(stageName, locationNode(new Location(movedFrom, stageName, STAGE_KIND)));
             resource.getAttributes().put(LOCATIONS_ATTR, recorded.toString());

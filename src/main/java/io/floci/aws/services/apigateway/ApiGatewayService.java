@@ -2511,8 +2511,29 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
 
     // ──────────────────────────── Models ────────────────────────────
 
-    public Model createModel(String region, String apiId, Map<String, Object> request) {
+    /** A model name is alphanumeric, which the API and a stack's Model both require. */
+    public static void requireModelName(String name) {
+        if (name == null || !name.matches("[A-Za-z0-9]+")) {
+            throw new AwsException("BadRequestException",
+                    "Invalid model name specified: " + name + " (it must be alphanumeric)", 400);
+        }
+    }
+
+    public synchronized Model createModel(String region, String apiId, Map<String, Object> request) {
         getRestApi(region, apiId);
+        String name = (String) request.get("name");
+        requireModelName(name);
+        if (modelStore.get(modelKey(region, apiId, name)).isPresent()) {
+            throw new AwsException("ConflictException", "Model name already exists for this REST API", 409);
+        }
+        return storeModel(region, apiId, request);
+    }
+
+    /**
+     * Writes the model the request describes, replacing one of the same name. An OpenAPI import takes
+     * its model names from the schema names, which need not be alphanumeric.
+     */
+    private Model storeModel(String region, String apiId, Map<String, Object> request) {
         Model model = new Model();
         model.setId(shortId(6));
         model.setName((String) request.get("name"));
@@ -2571,6 +2592,17 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         model.setContentType(newContentType);
         modelStore.put(modelKey(region, apiId, modelName), model);
         return model;
+    }
+
+    /**
+     * Puts the description and schema a model had back, a null one included, which a patch cannot
+     * express. For the stack rollback only.
+     */
+    public void restoreModel(String region, String apiId, String modelName, String description, String schema) {
+        Model model = getModel(region, apiId, modelName);
+        model.setDescription(description);
+        model.setSchema(schema);
+        modelStore.put(modelKey(region, apiId, modelName), model);
     }
 
     public String getModelTemplate(String region, String apiId, String modelName) {
@@ -4731,7 +4763,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                 } catch (JsonProcessingException e) {
                     modelReq.put("schema", "{}");
                 }
-                createModel(region, apiId, modelReq);
+                storeModel(region, apiId, modelReq);
             }
         }
 
