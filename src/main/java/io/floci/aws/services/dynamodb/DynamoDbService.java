@@ -1541,10 +1541,14 @@ public class DynamoDbService {
                                     for (String setType : new String[]{"SS", "NS", "BS"}) {
                                         if (curAttr.has(setType) && value.has(setType)) {
                                             Set<String> removeSet = new HashSet<>();
-                                            for (JsonNode v : value.get(setType)) removeSet.add(v.asText());
+                                            for (JsonNode v : value.get(setType)) {
+                                                removeSet.add(setMemberKey(setType, v));
+                                            }
                                             ArrayNode newArr = objectMapper.createArrayNode();
                                             for (JsonNode v : curAttr.get(setType)) {
-                                                if (!removeSet.contains(v.asText())) newArr.add(v);
+                                                if (!removeSet.contains(setMemberKey(setType, v))) {
+                                                    newArr.add(v);
+                                                }
                                             }
                                             if (newArr.isEmpty()) {
                                                 item.remove(attrName);
@@ -1577,8 +1581,12 @@ public class DynamoDbService {
                                                 item.set(attrName, value);
                                             } else {
                                                 Set<String> existingSet = new LinkedHashSet<>();
-                                                for (JsonNode v : curAttr.get(setType)) existingSet.add(v.asText());
-                                                for (JsonNode v : value.get(setType)) existingSet.add(v.asText());
+                                                for (JsonNode v : curAttr.get(setType)) {
+                                                    existingSet.add(setMemberKey(setType, v));
+                                                }
+                                                for (JsonNode v : value.get(setType)) {
+                                                    existingSet.add(setMemberKey(setType, v));
+                                                }
                                                 ArrayNode newArr = objectMapper.createArrayNode();
                                                 for (String s : existingSet) newArr.add(s);
                                                 ((ObjectNode) curAttr).set(setType, newArr);
@@ -4166,8 +4174,8 @@ public class DynamoDbService {
                 return addValue;
             }
             Set<String> combined = new LinkedHashSet<>();
-            existingValue.get("NS").forEach(n -> combined.add(n.asText()));
-            addValue.get("NS").forEach(n -> combined.add(n.asText()));
+            existingValue.get("NS").forEach(n -> combined.add(setMemberKey("NS", n)));
+            addValue.get("NS").forEach(n -> combined.add(setMemberKey("NS", n)));
             ArrayNode arrayNode = result.putArray("NS");
             combined.forEach(arrayNode::add);
             return result;
@@ -4270,10 +4278,13 @@ public class DynamoDbService {
 
         if (deleteValue.has("NS") && existingValue.has("NS")) {
             Set<String> toRemove = new LinkedHashSet<>();
-            deleteValue.get("NS").forEach(n -> toRemove.add(n.asText()));
+            deleteValue.get("NS").forEach(n -> toRemove.add(setMemberKey("NS", n)));
             List<String> remaining = new ArrayList<>();
             existingValue.get("NS").forEach(n -> {
-                if (!toRemove.contains(n.asText())) remaining.add(n.asText());
+                String member = setMemberKey("NS", n);
+                if (!toRemove.contains(member)) {
+                    remaining.add(member);
+                }
             });
             if (remaining.isEmpty()) return null;
             ArrayNode arrayNode = result.putArray("NS");
@@ -4296,6 +4307,11 @@ public class DynamoDbService {
 
         // DELETE on non-set types or mismatched set types is a no-op per DynamoDB spec
         return existingValue;
+    }
+
+    /** Set members compare as text, except number-set members, which compare by numeric value. */
+    private static String setMemberKey(String setType, JsonNode member) {
+        return "NS".equals(setType) ? DynamoDbNumberUtils.validateAndNormalize(member.asText()) : member.asText();
     }
 
     String resolveAttributeName(String nameOrPlaceholder, JsonNode exprAttrNames) {
@@ -5237,34 +5253,10 @@ public class DynamoDbService {
             case "NULL" -> attrValue == null;
             case "NOT_NULL" -> attrValue != null;
             case "BEGINS_WITH" -> actual != null && compareValue != null && actual.startsWith(compareValue);
-            case "CONTAINS" -> {
-                if (attrValue == null || compareAttr == null) yield false;
-                if (attrValue.has("S") && compareAttr.has("S")) {
-                    yield attrValue.get("S").asText().contains(compareAttr.get("S").asText());
-                }
-                if (attrValue.has("SS") && compareAttr.has("S")) {
-                    String target = compareAttr.get("S").asText();
-                    for (JsonNode elem : attrValue.get("SS")) { if (target.equals(elem.asText())) yield true; }
-                    yield false;
-                }
-                if (attrValue.has("NS") && compareAttr.has("N")) {
-                    String target = compareAttr.get("N").asText();
-                    for (JsonNode elem : attrValue.get("NS")) { if (target.equals(elem.asText())) yield true; }
-                    yield false;
-                }
-                yield false;
-            }
-            case "NOT_CONTAINS" -> {
-                if (attrValue == null || compareAttr == null) yield true;
-                if (attrValue.has("S") && compareAttr.has("S"))
-                    yield !attrValue.get("S").asText().contains(compareAttr.get("S").asText());
-                if (attrValue.has("SS") && compareAttr.has("S")) {
-                    String target = compareAttr.get("S").asText();
-                    for (JsonNode elem : attrValue.get("SS")) { if (target.equals(elem.asText())) yield false; }
-                    yield true;
-                }
-                yield true;
-            }
+            case "CONTAINS" -> attrValue != null && compareAttr != null
+                    && ExpressionEvaluator.contains(attrValue, compareAttr);
+            case "NOT_CONTAINS" -> attrValue == null || compareAttr == null
+                    || !ExpressionEvaluator.contains(attrValue, compareAttr);
             case "IN" -> {
                 if (actual == null || avl == null) yield false;
                 for (JsonNode v : avl) { if (actual.equals(extractScalarValue(v))) yield true; }

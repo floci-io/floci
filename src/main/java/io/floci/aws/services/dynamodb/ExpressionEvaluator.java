@@ -945,7 +945,11 @@ final class ExpressionEvaluator {
 
         JsonNode searchAttrValue = resolveAttributeValue(searchOperand, item, exprAttrNames, exprAttrValues);
         if (searchAttrValue == null) return false;
+        return contains(attrNode, searchAttrValue);
+    }
 
+    // Shared with the legacy CONTAINS and NOT_CONTAINS operators.
+    static boolean contains(JsonNode attrNode, JsonNode searchAttrValue) {
         // List membership
         if (attrNode.has("L")) {
             for (JsonNode element : attrNode.get("L")) {
