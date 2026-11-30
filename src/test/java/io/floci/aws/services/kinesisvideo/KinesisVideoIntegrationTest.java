@@ -133,12 +133,37 @@ class KinesisVideoIntegrationTest {
 
         post("/deleteStream", "{\"StreamARN\":\"" + arn + "\",\"CurrentVersion\":\"stale1\"}")
                 .then().statusCode(400)
-                .body("__type", equalTo("VersionMismatchException"));
+                .body("__type", equalTo("VersionMismatchException"))
+                .body("message", equalTo("The provided stream version does not match the existing stream version."));
 
         String version = post("/describeStream", "{\"StreamARN\":\"" + arn + "\"}")
                 .then().statusCode(200).extract().path("StreamInfo.Version");
         post("/deleteStream", "{\"StreamARN\":\"" + arn + "\",\"CurrentVersion\":\"" + version + "\"}")
                 .then().statusCode(200);
+    }
+
+    @Test
+    void describeStream_withNeitherOrBothNameAndArn_returnsInvalidArgument() {
+        String arn = post("/createStream", "{\"StreamName\":\"camera-1\"}")
+                .then().statusCode(200).extract().path("StreamARN");
+        String expected = "One of StreamName or StreamARN must be provided, but not both.";
+
+        post("/describeStream", "{}")
+                .then().statusCode(400)
+                .body("__type", equalTo("InvalidArgumentException"))
+                .body("message", equalTo(expected));
+        post("/describeStream", "{\"StreamName\":\"camera-1\",\"StreamARN\":\"" + arn + "\"}")
+                .then().statusCode(400)
+                .body("__type", equalTo("InvalidArgumentException"))
+                .body("message", equalTo(expected));
+    }
+
+    @Test
+    void listStreams_undecodableNextToken_returnsInvalidArgument() {
+        post("/listStreams", "{\"NextToken\":\"IA==\"}")
+                .then().statusCode(400)
+                .body("__type", equalTo("InvalidArgumentException"))
+                .body("message", equalTo("The NextToken provided is not valid."));
     }
 
     @Test

@@ -95,21 +95,17 @@ public class KinesisVideoService implements Resettable {
         KinesisVideoStream stream = findByArn(region, accountId, streamArn);
         if (currentVersion != null && !currentVersion.equals(stream.version())) {
             throw new AwsException("VersionMismatchException",
-                    "The version of the stream " + stream.streamName() + " does not match the CurrentVersion.", 400);
+                    "The provided stream version does not match the existing stream version.", 400);
         }
         streams.deleteForAccount(accountId, key(region, stream.streamName()));
     }
 
     public KinesisVideoStream describeStream(String region, String accountId, String streamName, String streamArn) {
-        if (streamName == null && streamArn == null) {
-            throw invalidArgument("Either StreamName or StreamARN must be specified.");
+        if ((streamName == null) == (streamArn == null)) {
+            throw invalidArgument("One of StreamName or StreamARN must be provided, but not both.");
         }
         if (streamArn != null) {
-            KinesisVideoStream stream = findByArn(region, accountId, streamArn);
-            if (streamName != null && !streamName.equals(stream.streamName())) {
-                throw notFound();
-            }
-            return stream;
+            return findByArn(region, accountId, streamArn);
         }
         return streams.getForAccount(accountId, key(region, streamName)).orElseThrow(KinesisVideoService::notFound);
     }
@@ -170,7 +166,9 @@ public class KinesisVideoService implements Resettable {
         return streamNameOf(streamArn).orElseThrow(() -> invalidArgument("StreamARN is invalid."));
     }
 
-    /** The stream name a Kinesis Video stream ARN ({@code stream/<name>/<creationTime>}) carries; empty for any other. */
+    /**
+     * The stream name a Kinesis Video stream ARN ({@code stream/<name>/<creationTime>}) carries; empty for any other.
+     */
     private static Optional<String> streamNameOf(String streamArn) {
         AwsArnUtils.Arn arn;
         try {
@@ -198,10 +196,10 @@ public class KinesisVideoService implements Resettable {
         try {
             streamName = new String(Base64.getDecoder().decode(token), StandardCharsets.UTF_8);
         } catch (IllegalArgumentException e) {
-            throw invalidArgument("NextToken is invalid.");
+            throw invalidArgument("The NextToken provided is not valid.");
         }
         if (!NAME_PATTERN.matcher(streamName).matches()) {
-            throw invalidArgument("NextToken is invalid.");
+            throw invalidArgument("The NextToken provided is not valid.");
         }
         return streamName;
     }

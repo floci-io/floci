@@ -107,10 +107,19 @@ class KinesisVideoServiceTest {
 
     @Test
     void describeStream_withoutNameOrArn_throwsInvalidArgument() {
-        assertInvalidArgument(() -> service.describeStream(REGION, ACCOUNT, null, null));
+        assertInvalidArgument(() -> service.describeStream(REGION, ACCOUNT, null, null),
+                "One of StreamName or StreamARN must be provided, but not both.");
         assertInvalidArgument(() -> service.describeStream(REGION, ACCOUNT, null, "not-an-arn"));
         assertInvalidArgument(() -> service.describeStream(REGION, ACCOUNT, null,
                 "arn:aws:kinesisvideo:us-east-1:111111111111:channel/camera-1/1"));
+    }
+
+    @Test
+    void describeStream_withBothNameAndArn_throwsInvalidArgumentEvenWhenTheyAgree() {
+        KinesisVideoStream stream = service.createStream(REGION, ACCOUNT, request("camera-1"));
+
+        assertInvalidArgument(() -> service.describeStream(REGION, ACCOUNT, "camera-1", stream.streamArn()),
+                "One of StreamName or StreamARN must be provided, but not both.");
     }
 
     @Test
@@ -139,6 +148,7 @@ class KinesisVideoServiceTest {
         AwsException error = assertThrows(AwsException.class,
                 () -> service.deleteStream(REGION, ACCOUNT, stream.streamArn(), "stale1"));
         assertEquals("VersionMismatchException", error.getErrorCode());
+        assertEquals("The provided stream version does not match the existing stream version.", error.getMessage());
         assertEquals(stream, service.describeStream(REGION, ACCOUNT, "camera-1", null));
     }
 
@@ -185,8 +195,10 @@ class KinesisVideoServiceTest {
 
     @Test
     void listStreams_invalidNextToken_throwsInvalidArgument() {
-        assertInvalidArgument(() -> service.listStreams(REGION, ACCOUNT, null, "not a token", null));
-        assertInvalidArgument(() -> service.listStreams(REGION, ACCOUNT, null, "IA==", null));
+        assertInvalidArgument(() -> service.listStreams(REGION, ACCOUNT, null, "not a token", null),
+                "The NextToken provided is not valid.");
+        assertInvalidArgument(() -> service.listStreams(REGION, ACCOUNT, null, "IA==", null),
+                "The NextToken provided is not valid.");
     }
 
     private static KinesisVideoService.CreateStreamRequest request(String streamName) {
@@ -201,6 +213,13 @@ class KinesisVideoServiceTest {
         AwsException error = assertThrows(AwsException.class, call::run);
         assertEquals("InvalidArgumentException", error.getErrorCode());
         assertEquals(400, error.getHttpStatus());
+    }
+
+    private static void assertInvalidArgument(Runnable call, String message) {
+        AwsException error = assertThrows(AwsException.class, call::run);
+        assertEquals("InvalidArgumentException", error.getErrorCode());
+        assertEquals(400, error.getHttpStatus());
+        assertEquals(message, error.getMessage());
     }
 
     private static void assertNotFound(Runnable call) {
