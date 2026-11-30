@@ -4065,9 +4065,12 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                 if ("replace".equals(opType)) {
                     if ("/authorizationType".equals(path)) nextAuthType = value;
                     else if ("/authorizerId".equals(path)) nextAuthorizerId = value;
-                }
-                if ("replace".equals(opType) && "/authorizationScopes".equals(path)) {
-                    parseAuthorizationScopes(value);
+                    else if ("/authorizationScopes".equals(path)) parseAuthorizationScopes(value);
+                    else if (path.startsWith("/authorizationScopes/")) {
+                        // The path names one scope, not the set, so there is nothing to replace.
+                        throw new AwsException("BadRequestException",
+                                "Invalid patch operation specified. Must be 'add'|'remove'|'replace'", 400);
+                    }
                 }
                 if ("/apiKeyRequired".equals(path)) {
                     if (!"replace".equals(opType)) {
@@ -4113,13 +4116,17 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                     }
                     continue;
                 }
-                if (path.startsWith("/authorizationScopes/")) {
-                    String scope = unescapeJsonPointer(path.substring("/authorizationScopes/".length()));
+                // One scope is addressed either in the path or, as terraform-provider-aws sends it, in value.
+                boolean bareScope = "/authorizationScopes".equals(path) && value != null
+                        && ("add".equals(opType) || "remove".equals(opType));
+                if (bareScope || path.startsWith("/authorizationScopes/")) {
+                    String scope = bareScope ? value
+                            : unescapeJsonPointer(path.substring("/authorizationScopes/".length()));
                     List<String> scopes = new ArrayList<>(method.getAuthorizationScopes() == null
                             ? List.of() : method.getAuthorizationScopes());
                     if ("remove".equals(opType)) {
                         scopes.remove(scope);
-                    } else if (("add".equals(opType) || "replace".equals(opType)) && !scopes.contains(scope)) {
+                    } else if ("add".equals(opType) && !scopes.contains(scope)) {
                         scopes.add(scope);
                     }
                     method.setAuthorizationScopes(scopes);

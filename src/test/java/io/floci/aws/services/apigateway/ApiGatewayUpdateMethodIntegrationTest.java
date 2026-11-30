@@ -5,8 +5,11 @@ import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.Test;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.anyOf;
 import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.nullValue;
 
 @QuarkusTest
 class ApiGatewayUpdateMethodIntegrationTest {
@@ -102,9 +105,9 @@ class ApiGatewayUpdateMethodIntegrationTest {
                         + "\"providerARNs\":[\"arn:aws:cognito-idp:us-east-1:000000000000:userpool/us-east-1_abc\"],"
                         + "\"identitySource\":\"method.request.header.Authorization\"}")
                 .post("/restapis/" + apiId + "/authorizers").then().statusCode(201).extract().path("id");
-        patch(url, "{\"op\":\"replace\",\"path\":\"/authorizationType\",\"value\":\"CUSTOM\"},"
+        patch(url, "{\"op\":\"replace\",\"path\":\"/authorizationType\",\"value\":\"COGNITO_USER_POOLS\"},"
                 + "{\"op\":\"replace\",\"path\":\"/authorizerId\",\"value\":\"" + authorizerId + "\"}")
-                .statusCode(200).body("authorizationType", equalTo("CUSTOM"));
+                .statusCode(200).body("authorizationType", equalTo("COGNITO_USER_POOLS"));
     }
 
     @Test
@@ -114,6 +117,25 @@ class ApiGatewayUpdateMethodIntegrationTest {
                 + "{\"op\":\"add\",\"path\":\"/authorizationScopes/b\"}").statusCode(200);
         patch(url, "{\"op\":\"remove\",\"path\":\"/authorizationScopes/a\"}").statusCode(200);
         given().get(url).then().body("authorizationScopes", contains("b"));
+    }
+
+    @Test
+    void testAuthorizationScopeInValueAddedAndRemoved() {
+        String url = newMethod();
+        patch(url, "{\"op\":\"add\",\"path\":\"/authorizationScopes\",\"value\":\"x\"}").statusCode(200);
+        given().get(url).then().body("authorizationScopes", contains("x"));
+        patch(url, "{\"op\":\"remove\",\"path\":\"/authorizationScopes\",\"value\":\"x\"}").statusCode(200);
+        given().get(url).then().body("authorizationScopes", anyOf(nullValue(), empty()));
+    }
+
+    @Test
+    void testReplaceOnOneScopeRefusedAndNothingApplied() {
+        String url = newMethod();
+        patch(url, "{\"op\":\"replace\",\"path\":\"/apiKeyRequired\",\"value\":\"true\"},"
+                + "{\"op\":\"replace\",\"path\":\"/authorizationScopes/a\",\"value\":\"a\"}")
+                .statusCode(400);
+        given().get(url).then().body("apiKeyRequired", equalTo(false))
+                .body("authorizationScopes", anyOf(nullValue(), empty()));
     }
 
     @Test
