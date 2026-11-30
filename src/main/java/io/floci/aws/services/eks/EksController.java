@@ -63,11 +63,12 @@ public class EksController {
 
 
     private static final List<String> UPDATE_CONFIG_FAMILIES =
-            List.of("resourcesVpcConfig", "logging", "accessConfig", "upgradePolicy");
+            List.of("resourcesVpcConfig", "logging", "accessConfig", "upgradePolicy", "deletionProtection");
     /** The members that together make one EKS Auto Mode update. */
     private static final List<String> AUTO_MODE_MEMBERS = List.of("computeConfig", "storageConfig", "kubernetesNetworkConfig");
     private static final Set<String> UPDATE_CONFIG_MEMBERS = Set.of("name", "clientRequestToken", "resourcesVpcConfig",
-            "logging", "accessConfig", "upgradePolicy", "computeConfig", "storageConfig", "kubernetesNetworkConfig");
+            "logging", "accessConfig", "upgradePolicy", "computeConfig", "storageConfig", "kubernetesNetworkConfig",
+            "deletionProtection");
 
     private final EksService eksService;
     private final EksAccessEntryService accessEntries;
@@ -425,6 +426,21 @@ public class EksController {
             case "serviceIpv4Cidr" -> value.asText().equals(current.getServiceIpv4Cidr());
             default -> false;
         };
+    }
+
+    @GET
+    @Path("/clusters/{name}/updates")
+    public Response listUpdates(@PathParam("name") String name,
+                                @QueryParam("addonName") String addonName,
+                                @QueryParam("nodegroupName") String nodegroupName,
+                                @QueryParam("maxResults") String maxResults,
+                                @QueryParam("nextToken") String nextToken) {
+        Cluster cluster = eksService.requireClusterInRequestRegion(name);
+        PaginatedResult<String> page = addons.listUpdateIds(cluster, addonName, nodegroupName,
+                Pagination.parseMaxResults(maxResults, "InvalidParameterException"), nextToken);
+        return Response.ok(page.nextToken() == null
+                ? Map.of("updateIds", page.items())
+                : Map.of("updateIds", page.items(), "nextToken", page.nextToken())).build();
     }
 
     @GET

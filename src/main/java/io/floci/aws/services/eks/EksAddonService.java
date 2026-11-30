@@ -32,6 +32,7 @@ import org.jboss.logging.Logger;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -397,6 +398,26 @@ public class EksAddonService {
         return updatesStorage.scan(k -> k.startsWith(p)).stream()
                 .filter(stored -> stored.request() != null && token.equals(stored.request().clientRequestToken()))
                 .findFirst();
+    }
+
+    /**
+     * The ids of the updates made to the cluster itself (no {@code addonName}) or to one add-on, oldest first.
+     * Updates to node groups are not recorded, so a node group filter matches none.
+     */
+    public PaginatedResult<String> listUpdateIds(Cluster cluster, String addonName, String nodegroupName,
+                                                 Integer maxResults, String nextToken) {
+        requireActiveCluster(cluster);
+        String p = prefix(cluster);
+        boolean clusterLevel = addonName == null || addonName.isBlank();
+        List<String> ids = nodegroupName != null && !nodegroupName.isBlank() ? List.of()
+                : updatesStorage.scan(key -> key.startsWith(p)).stream()
+                        .filter(u -> clusterLevel ? u.addonName() == null : addonName.trim().equalsIgnoreCase(u.addonName()))
+                        .map(StoredUpdate::update)
+                        .sorted(Comparator.comparingDouble(Update::createdAt).thenComparing(Update::id))
+                        .map(Update::id)
+                        .toList();
+        return Pagination.paginate(ids, Function.identity(), maxResults, nextToken, DEFAULT_PAGE_SIZE,
+                MAX_PAGE_SIZE, "InvalidParameterException");
     }
 
     public Update describeUpdate(Cluster cluster, String updateId, String addonName) {

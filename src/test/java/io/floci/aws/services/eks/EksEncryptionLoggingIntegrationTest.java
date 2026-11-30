@@ -279,9 +279,8 @@ class EksEncryptionLoggingIntegrationTest {
             // members UpdateClusterConfig does not support here: another ipFamily (the cluster's own is accepted
             // unchanged, as the Terraform AWS provider sends it)
             "{\"kubernetesNetworkConfig\":{\"ipFamily\":\"ipv6\"}}|400|InvalidParameterException|null",
-            "{\"deletionProtection\":true}|400|InvalidParameterException|null",
             "{\"deletionProtection\":true,\"logging\":{\"clusterLogging\":[{\"types\":[\"audit\"],\"enabled\":true}]}}"
-                    + "|400|InvalidParameterException|null",
+                    + "|400|InvalidParameterException|Only one type of update can be allowed.",
             // accessConfig: unknown mode, and a move from API_AND_CONFIG_MAP back to CONFIG_MAP
             "{\"accessConfig\":{\"authenticationMode\":\"BOGUS\"}}|400|InvalidParameterException|null",
             "{\"accessConfig\":{\"authenticationMode\":\"CONFIG_MAP\"}}|400|InvalidParameterException|null"
@@ -355,6 +354,60 @@ class EksEncryptionLoggingIntegrationTest {
                             + "update the cluster to a version in standard support to change the supportType"));
             given().when().get("/clusters/" + name).then().statusCode(200)
                     .body("cluster.upgradePolicy.supportType", equalTo("EXTENDED"));
+        } finally {
+            deleteCluster(name);
+        }
+    }
+
+    @Test
+    void listUpdatesPagesTheIdsOfTheUpdatesMadeToTheCluster() {
+        String name = createClusterFrom("it-list-updates-" + UUID.randomUUID(), "");
+        try {
+            given().when().get("/clusters/" + name + "/updates").then().statusCode(200)
+                    .body("updateIds", hasSize(0));
+            String first = given().contentType(JSON).body("{" + LOGGING_AUDIT_ON + "}")
+                    .when().post("/clusters/" + name + "/update-config")
+                    .then().statusCode(200).extract().path("update.id");
+            String second = given().contentType(JSON).body("{\"upgradePolicy\":{\"supportType\":\"STANDARD\"}}")
+                    .when().post("/clusters/" + name + "/update-config")
+                    .then().statusCode(200).extract().path("update.id");
+            given().when().get("/clusters/" + name + "/updates").then().statusCode(200)
+                    .body("updateIds", containsInAnyOrder(first, second)).body("$", not(hasKey("nextToken")));
+            String token = given().queryParam("maxResults", 1)
+                    .when().get("/clusters/" + name + "/updates").then().statusCode(200)
+                    .body("updateIds", hasSize(1)).body("nextToken", notNullValue())
+                    .extract().path("nextToken");
+            given().queryParam("maxResults", 1).queryParam("nextToken", token)
+                    .when().get("/clusters/" + name + "/updates").then().statusCode(200)
+                    .body("updateIds", hasSize(1)).body("$", not(hasKey("nextToken")));
+            given().queryParam("addonName", "vpc-cni").when().get("/clusters/" + name + "/updates").then()
+                    .statusCode(200).body("updateIds", hasSize(0));
+            given().when().get("/clusters/no-such-" + UUID.randomUUID() + "/updates").then().statusCode(404)
+                    .body("__type", equalTo("ResourceNotFoundException"));
+        } finally {
+            deleteCluster(name);
+        }
+    }
+
+    @Test
+    void deletionProtectionRefusesDeleteClusterUntilAnUpdateTurnsItOff() {
+        String name = createClusterFrom("it-delete-protected-" + UUID.randomUUID(), ",\"deletionProtection\":true");
+        try {
+            given().when().get("/clusters/" + name).then().statusCode(200)
+                    .body("cluster.deletionProtection", equalTo(true));
+            given().when().delete("/clusters/" + name).then().statusCode(400)
+                    .body("__type", equalTo("InvalidRequestException"))
+                    .body("message", equalTo("Cluster " + name + " cannot be deleted while DeletionProtection is enabled."));
+            given().when().get("/clusters/" + name).then().statusCode(200)
+                    .body("cluster.status", equalTo("ACTIVE"));
+            given().contentType(JSON).body("{\"deletionProtection\":false}")
+                    .when().post("/clusters/" + name + "/update-config")
+                    .then().statusCode(200).body("update.type", equalTo("DeletionProtectionUpdate"))
+                    .body("update.params[0].type", equalTo("DeletionProtection"))
+                    .body("update.params[0].value", equalTo("false"));
+            given().when().get("/clusters/" + name).then().statusCode(200)
+                    .body("cluster.deletionProtection", equalTo(false));
+            given().when().delete("/clusters/" + name).then().statusCode(200);
         } finally {
             deleteCluster(name);
         }

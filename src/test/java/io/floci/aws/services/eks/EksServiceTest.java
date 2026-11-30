@@ -1451,6 +1451,143 @@ class EksServiceTest {
         assertEquals("EXTENDED", mapper.valueToTree(stored).path("upgradePolicy").path("supportType").asText());
     }
 
+    private EksService serviceRecordingUpdates(EksAddonService addons) {
+        when(addons.recordUpdate(any(), anyString(), any(), any(), any())).thenReturn(
+                new Update("u", "Successful", "VpcConfigUpdate", List.of(), 0, List.of()));
+        return new EksService(storageFactory, testConfig(), regionResolver, null, ec2Service,
+                new EksOidcService(storageFactory, new ObjectMapper()), mock(EksAccessEntryService.class),
+                mock(EksPodIdentityAssociationService.class), addons);
+    }
+
+    private static String defaultSubnet(String zone) {
+        return Ec2Service.defaultSubnetId("us-east-1", zone, "000000000000");
+    }
+
+    private static UpdateClusterConfigRequest vpcUpdate(ResourcesVpcConfig vpc) {
+        return new UpdateClusterConfigRequest(vpc, null, null, null, null);
+    }
+
+    @Test
+    void updateClusterConfigAppliesChangedSubnetsAndSecurityGroups() {
+        EksAddonService addons = mock(EksAddonService.class);
+        EksService service = serviceRecordingUpdates(addons);
+        ResourcesVpcConfig created = new ResourcesVpcConfig();
+        created.setSubnetIds(List.of(defaultSubnet("a"), defaultSubnet("b")));
+        created.setSecurityGroupIds(List.of("sg-1"));
+        CreateClusterRequest create = new CreateClusterRequest();
+        create.setName("vpc-update");
+        create.setRoleArn("arn:aws:iam::000000000000:role/eks-role");
+        create.setResourcesVpcConfig(created);
+        service.createCluster(create);
+
+        ResourcesVpcConfig requested = new ResourcesVpcConfig();
+        requested.setSubnetIds(List.of(defaultSubnet("b"), defaultSubnet("c")));
+        requested.setSecurityGroupIds(List.of("sg-2", "sg-3"));
+        service.updateClusterConfig("vpc-update", vpcUpdate(requested));
+
+        verify(addons).recordUpdate(any(), eq("VpcConfigUpdate"), eq(List.of(
+                new UpdateParam("Subnets", "[\"" + defaultSubnet("b") + "\",\"" + defaultSubnet("c") + "\"]"),
+                new UpdateParam("SecurityGroups", "[\"sg-2\",\"sg-3\"]"))), any(), any());
+        ResourcesVpcConfig stored = service.describeCluster("vpc-update").getResourcesVpcConfig();
+        assertEquals(List.of(defaultSubnet("b"), defaultSubnet("c")), stored.getSubnetIds());
+        assertEquals(List.of("sg-2", "sg-3"), stored.getSecurityGroupIds());
+        assertEquals(Ec2Service.defaultVpcId("us-east-1", "000000000000"), stored.getVpcId());
+    }
+
+    @Test
+    void updateClusterConfigRefusesSubnetsAndSecurityGroupsEksRefusesAndChangesNothing() {
+        EksAddonService addons = mock(EksAddonService.class);
+        EksService service = serviceRecordingUpdates(addons);
+        ResourcesVpcConfig created = new ResourcesVpcConfig();
+        created.setSubnetIds(List.of(defaultSubnet("a"), defaultSubnet("b")));
+        CreateClusterRequest create = new CreateClusterRequest();
+        create.setName("vpc-refuse");
+        create.setRoleArn("arn:aws:iam::000000000000:role/eks-role");
+        create.setResourcesVpcConfig(created);
+        service.createCluster(create);
+        String otherVpc = ec2Service.createVpc("us-east-1", "10.9.0.0/16", false).getVpcId();
+        String foreignSubnet = ec2Service.createSubnet("us-east-1", otherVpc, "10.9.1.0/24", "us-east-1a").getSubnetId();
+
+        List<ResourcesVpcConfig> refused = new ArrayList<>();
+        for (List<String> subnets : List.of(List.of(defaultSubnet("a")), List.of(defaultSubnet("a"), "subnet-nope"),
+                List.of(defaultSubnet("a"), foreignSubnet))) {
+            ResourcesVpcConfig vpc = new ResourcesVpcConfig();
+            vpc.setSubnetIds(subnets);
+            refused.add(vpc);
+        }
+        ResourcesVpcConfig tooManyGroups = new ResourcesVpcConfig();
+        tooManyGroups.setSecurityGroupIds(List.of("sg-1", "sg-2", "sg-3", "sg-4", "sg-5", "sg-6"));
+        refused.add(tooManyGroups);
+        for (ResourcesVpcConfig vpc : refused) {
+            AwsException e = assertThrows(AwsException.class,
+                    () -> service.updateClusterConfig("vpc-refuse", vpcUpdate(vpc)));
+            assertEquals("InvalidParameterException", e.getErrorCode());
+        }
+        assertEquals(List.of(defaultSubnet("a"), defaultSubnet("b")),
+                service.describeCluster("vpc-refuse").getResourcesVpcConfig().getSubnetIds());
+        verify(addons, never()).recordUpdate(any(), anyString(), any(), any(), any());
+    }
+
+    @Test
+    void updateClusterConfigSetsTheControlPlaneEgressModeAndNeverMovesBackToAwsManaged() {
+        EksAddonService addons = mock(EksAddonService.class);
+        EksService service = serviceRecordingUpdates(addons);
+        CreateClusterRequest create = new CreateClusterRequest();
+        create.setName("egress-update");
+        create.setRoleArn("arn:aws:iam::000000000000:role/eks-role");
+        service.createCluster(create);
+
+        ResourcesVpcConfig routed = new ResourcesVpcConfig();
+        routed.setControlPlaneEgressMode("CUSTOMER_ROUTED");
+        service.updateClusterConfig("egress-update", vpcUpdate(routed));
+        verify(addons).recordUpdate(any(), eq("ControlPlaneEgressUpdate"),
+                eq(List.of(new UpdateParam("ControlPlaneEgressMode", "CUSTOMER_ROUTED"))), any(), any());
+        assertEquals("CUSTOMER_ROUTED",
+                service.describeCluster("egress-update").getResourcesVpcConfig().getControlPlaneEgressMode());
+
+        ResourcesVpcConfig back = new ResourcesVpcConfig();
+        back.setControlPlaneEgressMode("AWS_MANAGED");
+        AwsException e = assertThrows(AwsException.class,
+                () -> service.updateClusterConfig("egress-update", vpcUpdate(back)));
+        assertEquals("InvalidParameterException", e.getErrorCode());
+        assertEquals("CUSTOMER_ROUTED",
+                service.describeCluster("egress-update").getResourcesVpcConfig().getControlPlaneEgressMode());
+
+        ResourcesVpcConfig mixed = new ResourcesVpcConfig();
+        mixed.setControlPlaneEgressMode("CUSTOMER_ISOLATED");
+        mixed.setEndpointPrivateAccess(true);
+        e = assertThrows(AwsException.class, () -> service.updateClusterConfig("egress-update", vpcUpdate(mixed)));
+        assertEquals("Only one type of update can be allowed.", e.getMessage());
+    }
+
+    @Test
+    void deleteClusterIsRefusedWhileDeletionProtectionIsOnAndUpdateClusterConfigTurnsItOff() {
+        EksAddonService addons = mock(EksAddonService.class);
+        EksService service = serviceRecordingUpdates(addons);
+        CreateClusterRequest create = new CreateClusterRequest();
+        create.setName("protected");
+        create.setRoleArn("arn:aws:iam::000000000000:role/eks-role");
+        create.setDeletionProtection(true);
+        service.createCluster(create);
+        assertTrue(service.describeCluster("protected").isDeletionProtection());
+
+        AwsException e = assertThrows(AwsException.class, () -> service.deleteCluster("protected"));
+        assertEquals("InvalidRequestException", e.getErrorCode());
+        assertEquals("Cluster protected cannot be deleted while DeletionProtection is enabled.", e.getMessage());
+        assertEquals(ClusterStatus.ACTIVE, service.describeCluster("protected").getStatus());
+
+        UpdateClusterConfigRequest off = new UpdateClusterConfigRequest(null, null, null, null, null, null, null,
+                null, false);
+        service.updateClusterConfig("protected", off);
+        verify(addons).recordUpdate(any(), eq("DeletionProtectionUpdate"),
+                eq(List.of(new UpdateParam("DeletionProtection", "false"))), any(), any());
+        assertFalse(service.describeCluster("protected").isDeletionProtection());
+        e = assertThrows(AwsException.class, () -> service.updateClusterConfig("protected", off));
+        assertEquals("InvalidParameterException", e.getErrorCode());
+
+        assertEquals(ClusterStatus.DELETING, service.deleteCluster("protected").getStatus());
+    }
+
     @Test
     void updateClusterConfigRecordsTheUpgradePolicyAsJsonAndRefusesAnUnknownSupportType() {
         EksAddonService addons = mock(EksAddonService.class);

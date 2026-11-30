@@ -185,6 +185,13 @@ public class Cluster {
     @JsonProperty("upgradePolicy")
     private UpgradePolicy upgradePolicy;
 
+    /** Whether DeleteCluster is refused; a cluster stored before Floci kept it reports false. */
+    @JsonProperty("deletionProtection")
+    private boolean deletionProtection;
+
+    public boolean isDeletionProtection() { return deletionProtection; }
+    public void setDeletionProtection(boolean deletionProtection) { this.deletionProtection = deletionProtection; }
+
     /** A cluster stored before Floci kept the policy reports EKS's default, which existing clusters were given too. */
     public UpgradePolicy getUpgradePolicy() { return upgradePolicy == null ? UpgradePolicy.DEFAULT : upgradePolicy; }
     public void setUpgradePolicy(UpgradePolicy upgradePolicy) { this.upgradePolicy = upgradePolicy; }
@@ -359,6 +366,7 @@ public class Cluster {
         c.computeConfig = this.computeConfig;
         c.storageConfig = this.storageConfig;
         c.upgradePolicy = this.upgradePolicy;
+        c.deletionProtection = this.deletionProtection;
         return c;
     }
 }

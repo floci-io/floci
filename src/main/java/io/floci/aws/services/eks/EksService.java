@@ -96,6 +96,7 @@ import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 @ApplicationScoped
 public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaunchListener {
@@ -997,6 +998,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         cluster.setCreatedWithAutoModeCompute(EksClusterManager.computeOn(cluster));
         cluster.setStorageConfig(request.getStorageConfig());
         cluster.setUpgradePolicy(upgradePolicy);
+        cluster.setDeletionProtection(Boolean.TRUE.equals(request.getDeletionProtection()));
         cluster.setArn(arn);
         cluster.setAccountId(accountId);
         cluster.setCreatedAt(Instant.now());
@@ -1253,9 +1255,10 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         Cluster cluster = requireClusterInRequestRegion(name);
         EksAddonService.requireActiveCluster(cluster);
         if (request == null || (request.resourcesVpcConfig() == null && request.logging() == null
-                && request.accessConfig() == null && request.upgradePolicy() == null && !request.changesAutoMode())) {
+                && request.accessConfig() == null && request.upgradePolicy() == null && !request.changesAutoMode()
+                && request.deletionProtection() == null)) {
             throw new AwsException("InvalidParameterException", "UpdateClusterConfig supports resourcesVpcConfig, "
-                    + "logging, accessConfig, upgradePolicy and the EKS Auto Mode configuration only", 400);
+                    + "logging, accessConfig, upgradePolicy, deletionProtection and the EKS Auto Mode configuration only", 400);
         }
         String token = request.clientRequestToken();
         if (token != null && !token.isBlank()) {
@@ -1283,10 +1286,22 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         Boolean publicAccess = storedPublic;
         Boolean privateAccess = storedPrivate;
         List<String> cidrs = storedCidrs;
+        String egressMode = requestedVpc == null ? null : requestedVpc.getControlPlaneEgressMode();
+        boolean vpcChanged = requestedVpc != null && requireVpcResourcesChange(requestedVpc, vpc);
+        // A resourcesVpcConfig naming none of the VPC resources or the egress mode is about endpoints.
+        boolean endpointRequested = requestedVpc != null && (requestedVpc.getEndpointPublicAccess() != null
+                || requestedVpc.getEndpointPrivateAccess() != null || requestedVpc.getPublicAccessCidrs() != null
+                || (requestedVpc.getSubnetIds() == null && requestedVpc.getSecurityGroupIds() == null
+                        && egressMode == null));
         if (requestedVpc != null) {
-            requireSameMembers("subnetIds", requestedVpc.getSubnetIds(), vpc == null ? null : vpc.getSubnetIds());
-            requireSameMembers("securityGroupIds", requestedVpc.getSecurityGroupIds(),
-                    vpc == null ? null : vpc.getSecurityGroupIds());
+            if (egressMode != null && "AWS_MANAGED".equals(egressMode)
+                    && vpc != null && "CUSTOMER_ROUTED".equals(vpc.getControlPlaneEgressMode())) {
+                throw new AwsException("InvalidParameterException", "controlPlaneEgressMode cannot be changed back to "
+                        + "AWS_MANAGED once the cluster is set to CUSTOMER_ROUTED", 400);
+            }
+            if (Stream.of(endpointRequested, vpcChanged, egressMode != null).filter(b -> b).count() > 1) {
+                throw new AwsException("InvalidParameterException", "Only one type of update can be allowed.", 400);
+            }
             publicAccess = requestedVpc.getEndpointPublicAccess() != null
                     ? requestedVpc.getEndpointPublicAccess() : publicAccess;
             privateAccess = requestedVpc.getEndpointPrivateAccess() != null
@@ -1296,7 +1311,14 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             requireValidPublicAccessCidrs(requestedVpc.getPublicAccessCidrs(),
                     stored == null || stored.getIpFamily() == null ? "ipv4" : stored.getIpFamily());
             cidrs = requestedVpc.getPublicAccessCidrs() != null ? requestedVpc.getPublicAccessCidrs() : cidrs;
-            requireEndpointChange(vpc != null, storedPublic, storedPrivate, storedCidrs, publicAccess, privateAccess, cidrs);
+            if (endpointRequested) {
+                requireEndpointChange(vpc != null, storedPublic, storedPrivate, storedCidrs, publicAccess, privateAccess, cidrs);
+            }
+        }
+        Boolean requestedProtection = request.deletionProtection();
+        if (requestedProtection != null && requestedProtection == cluster.isDeletionProtection()) {
+            throw new AwsException("InvalidParameterException",
+                    "No changes needed for the deletionProtection provided", 400);
         }
         Logging logging = request.logging() == null || request.logging().getClusterLogging() == null
                 ? null : buildLogging(mergedLogging(cluster.getLogging(), request.logging()));
@@ -1332,7 +1354,32 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         saveClusterIfNotDeleting(accountId, clusterKey(cluster), current -> {
             saved[0] = true;
             ResourcesVpcConfig currentVpc = current.getResourcesVpcConfig();
-            if (requestedVpc != null && currentVpc != null) {
+            if (vpcChanged && currentVpc != null) {
+                List<UpdateParam> params = new ArrayList<>();
+                if (requestedVpc.getSubnetIds() != null) {
+                    currentVpc.setSubnetIds(requestedVpc.getSubnetIds());
+                    params.add(new UpdateParam("Subnets", json(requestedVpc.getSubnetIds())));
+                }
+                if (requestedVpc.getSecurityGroupIds() != null) {
+                    currentVpc.setSecurityGroupIds(requestedVpc.getSecurityGroupIds());
+                    params.add(new UpdateParam("SecurityGroups", json(requestedVpc.getSecurityGroupIds())));
+                }
+                updates.add(addons.recordUpdate(current, "VpcConfigUpdate", params, null,
+                        updates.isEmpty() ? request : null));
+            }
+            if (egressMode != null && currentVpc != null) {
+                currentVpc.setControlPlaneEgressMode(egressMode);
+                updates.add(addons.recordUpdate(current, "ControlPlaneEgressUpdate",
+                        List.of(new UpdateParam("ControlPlaneEgressMode", egressMode)), null,
+                        updates.isEmpty() ? request : null));
+            }
+            if (requestedProtection != null) {
+                current.setDeletionProtection(requestedProtection);
+                updates.add(addons.recordUpdate(current, "DeletionProtectionUpdate",
+                        List.of(new UpdateParam("DeletionProtection", String.valueOf(requestedProtection))), null,
+                        updates.isEmpty() ? request : null));
+            }
+            if (endpointRequested && currentVpc != null) {
                 currentVpc.setEndpointPublicAccess(finalPublicAccess);
                 currentVpc.setEndpointPrivateAccess(finalPrivateAccess);
                 currentVpc.setPublicAccessCidrs(finalCidrs);
@@ -1414,8 +1461,10 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                         && Objects.equals(a.getSecurityGroupIds(), b.getSecurityGroupIds())
                         && Objects.equals(a.getEndpointPublicAccess(), b.getEndpointPublicAccess())
                         && Objects.equals(a.getEndpointPrivateAccess(), b.getEndpointPrivateAccess())
-                        && Objects.equals(a.getPublicAccessCidrs(), b.getPublicAccessCidrs());
-        return sameVpc && Objects.equals(existing.logging(), request.logging())
+                        && Objects.equals(a.getPublicAccessCidrs(), b.getPublicAccessCidrs())
+                        && Objects.equals(a.getControlPlaneEgressMode(), b.getControlPlaneEgressMode());
+        return sameVpc && Objects.equals(existing.deletionProtection(), request.deletionProtection())
+                && Objects.equals(existing.logging(), request.logging())
                 && Objects.equals(existing.accessConfig(), request.accessConfig())
                 && Objects.equals(existing.upgradePolicy(), request.upgradePolicy())
                 && Objects.equals(existing.computeConfig(), request.computeConfig())
@@ -1658,11 +1707,33 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         }
     }
 
-    private static void requireSameMembers(String member, List<String> requested, List<String> current) {
-        if (requested != null && !new HashSet<>(requested).equals(new HashSet<>(current == null ? List.of() : current))) {
-            throw new AwsException("InvalidParameterException",
-                    "Floci does not support changing " + member + " through UpdateClusterConfig", 400);
+    /**
+     * Checks the subnets and security groups of an UpdateClusterConfig as EKS does (at least two subnets, all
+     * in the cluster's VPC, at most five security groups) and returns whether either list differs from the stored one.
+     */
+    private boolean requireVpcResourcesChange(ResourcesVpcConfig requested, ResourcesVpcConfig stored) {
+        List<String> subnets = requested.getSubnetIds();
+        List<String> groups = requested.getSecurityGroupIds();
+        if (subnets != null) {
+            if (subnets.size() < 2) {
+                throw new AwsException("InvalidParameterException",
+                        "resourcesVpcConfig.subnetIds must specify at least 2 subnets", 400);
+            }
+            String vpcId = validateSubnetsAndResolveVpcId(regionResolver.getRegion(), requested);
+            if (stored != null && stored.getVpcId() != null && !stored.getVpcId().isBlank()
+                    && !stored.getVpcId().equals(vpcId)) {
+                throw new AwsException("InvalidParameterException",
+                        "Subnets must be in the cluster's VPC " + stored.getVpcId(), 400);
+            }
         }
+        if (groups != null && groups.size() > 5) {
+            throw new AwsException("InvalidParameterException",
+                    "resourcesVpcConfig.securityGroupIds must specify at most 5 security groups", 400);
+        }
+        return (subnets != null && !new HashSet<>(subnets).equals(new HashSet<>(stored == null || stored.getSubnetIds() == null
+                        ? List.of() : stored.getSubnetIds())))
+                || (groups != null && !new HashSet<>(groups).equals(new HashSet<>(stored == null || stored.getSecurityGroupIds() == null
+                        ? List.of() : stored.getSecurityGroupIds())));
     }
 
     /**
@@ -1824,6 +1895,10 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             }
             if (cluster.getAccountId() == null) {
                 cluster.setAccountId(regionResolver.getAccountId());
+            }
+            if (cluster.isDeletionProtection()) {
+                throw new AwsException("InvalidRequestException",
+                        "Cluster " + name + " cannot be deleted while DeletionProtection is enabled.", 400);
             }
             return deleteClusterHoldingCapacity(name, cluster);
         }
