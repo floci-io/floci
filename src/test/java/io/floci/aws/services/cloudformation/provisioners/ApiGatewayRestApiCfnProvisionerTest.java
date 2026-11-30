@@ -9,6 +9,7 @@ import io.floci.aws.services.apigateway.model.Authorizer;
 import io.floci.aws.services.apigateway.model.Deployment;
 import io.floci.aws.services.apigateway.model.EndpointConfiguration;
 import io.floci.aws.services.apigateway.model.EndpointType;
+import io.floci.aws.services.apigateway.model.RequestValidator;
 import io.floci.aws.services.apigateway.model.RestApi;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -608,6 +609,73 @@ class ApiGatewayRestApiCfnProvisionerTest {
         provisioner.delete(r, "us-east-1");
 
         verify(api).deleteMethod("us-east-1", "my-api", "d4e5f6", "X-CUSTOM");
+    }
+
+    @Test
+    void methodPassesItsRequestValidatorAndRequestModels() throws Exception {
+        StackResource r = resource("AWS::ApiGateway::Method", "Put");
+        provisioner.provision(r, props("""
+                {"RestApiId": "api-1", "ResourceId": "res-1", "HttpMethod": "PUT",
+                 "RequestValidatorId": "val-1", "RequestModels": {"application/json": "Item"}}
+                """), ctx());
+
+        ArgumentCaptor<Map<String, Object>> request = ArgumentCaptor.forClass(Map.class);
+        verify(api).putMethod(eq("us-east-1"), eq("api-1"), eq("res-1"), eq("PUT"), request.capture());
+        assertEquals("val-1", request.getValue().get("requestValidatorId"));
+        assertEquals(Map.of("application/json", "Item"), request.getValue().get("requestModels"));
+    }
+
+    @Test
+    void modelPublishesItsNameAndIsDeletedByName() throws Exception {
+        StackResource r = resource("AWS::ApiGateway::Model", "Item");
+        provisioner.provision(r, props("""
+                {"RestApiId": "api-1", "Name": "Item", "ContentType": "application/json",
+                 "Description": "an item", "Schema": {"type": "object"}}
+                """), ctx());
+
+        assertEquals("Item", r.getPhysicalId());
+        ArgumentCaptor<Map<String, Object>> request = ArgumentCaptor.forClass(Map.class);
+        verify(api).createModel(eq("us-east-1"), eq("api-1"), request.capture());
+        assertEquals("Item", request.getValue().get("name"));
+        assertEquals("application/json", request.getValue().get("contentType"));
+        assertEquals("{\"type\":\"object\"}", request.getValue().get("schema"));
+
+        provisioner.delete(r, "us-east-1");
+
+        verify(api).deleteModel("us-east-1", "api-1", "Item");
+    }
+
+    @Test
+    void modelWithoutANameGetsAnAlphanumericOne() throws Exception {
+        StackResource r = resource("AWS::ApiGateway::Model", "Item");
+        provisioner.provision(r, props("{\"RestApiId\": \"api-1\"}"), ctx());
+
+        assertTrue(r.getPhysicalId().matches("Item[0-9a-f]{12}"), r.getPhysicalId());
+        verify(api).createModel(eq("us-east-1"), eq("api-1"), anyMap());
+    }
+
+    @Test
+    void requestValidatorPublishesItsIdAndIsDeletedById() throws Exception {
+        RequestValidator created = new RequestValidator();
+        created.setId("val-1");
+        when(api.createRequestValidator(eq("us-east-1"), eq("api-1"), anyMap())).thenReturn(created);
+
+        StackResource r = resource("AWS::ApiGateway::RequestValidator", "Check");
+        provisioner.provision(r, props("""
+                {"RestApiId": "api-1", "Name": "body-only", "ValidateRequestBody": true}
+                """), ctx());
+
+        assertEquals("val-1", r.getPhysicalId());
+        assertEquals("val-1", r.getAttributes().get("RequestValidatorId"));
+        ArgumentCaptor<Map<String, Object>> request = ArgumentCaptor.forClass(Map.class);
+        verify(api).createRequestValidator(eq("us-east-1"), eq("api-1"), request.capture());
+        assertEquals("body-only", request.getValue().get("name"));
+        assertEquals(true, request.getValue().get("validateRequestBody"));
+        assertEquals(false, request.getValue().get("validateRequestParameters"));
+
+        provisioner.delete(r, "us-east-1");
+
+        verify(api).deleteRequestValidator("us-east-1", "api-1", "val-1");
     }
 
     @Test

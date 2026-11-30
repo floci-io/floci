@@ -6,6 +6,8 @@ AWS::ApiGateway::Deployment	ApiGatewayRestApiCfnProvisioner
 AWS::ApiGateway::DomainName	ApiGatewayDomainCfnProvisioner
 AWS::ApiGateway::GatewayResponse	ApiGatewayGatewayResponseCfnProvisioner
 AWS::ApiGateway::Method	ApiGatewayRestApiCfnProvisioner
+AWS::ApiGateway::Model	ApiGatewayRestApiCfnProvisioner
+AWS::ApiGateway::RequestValidator	ApiGatewayRestApiCfnProvisioner
 AWS::ApiGateway::Resource	ApiGatewayRestApiCfnProvisioner
 AWS::ApiGateway::RestApi	ApiGatewayRestApiCfnProvisioner
 AWS::ApiGateway::Stage	ApiGatewayRestApiCfnProvisioner
