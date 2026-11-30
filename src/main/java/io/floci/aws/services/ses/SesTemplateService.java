@@ -8,6 +8,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.PaginatedResult;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ses.mime.SesMimeEncoding;
@@ -302,6 +303,14 @@ public class SesTemplateService implements SesTaggable {
 
     private static AwsException invalidTemplateArn(String arn, String reason) {
         return new AwsException("InvalidParameterValue", "Invalid template ARN <" + arn + ">. " + reason, 400);
+    }
+
+    @Override
+    public List<Tag> storedTags(String name, String region, String accountId) {
+        return AccountAwareStorageBackend.readInAccount(templateStore, accountId, templateKey(region, name))
+                .map(EmailTemplate::getTags)
+                .<List<Tag>>map(ArrayList::new)
+                .orElse(List.of());
     }
 
     /** The ARN-dispatched tag operations, sharing the store behind {@code CreateEmailTemplate.Tags}. */

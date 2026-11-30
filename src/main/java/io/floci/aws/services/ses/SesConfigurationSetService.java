@@ -7,6 +7,7 @@ import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ses.model.ArchivingOptions;
@@ -375,6 +376,14 @@ public class SesConfigurationSetService implements SesTaggable {
         cs.getTrackingOptions().setCustomRedirectDomain(customRedirectDomain);
         save(cs, region);
         LOG.infov("Updated TrackingOptions on configuration set {0} in region {1}", configSetName, region);
+    }
+
+    @Override
+    public List<Tag> storedTags(String name, String region, String accountId) {
+        return AccountAwareStorageBackend.readInAccount(configSetStore, accountId, configSetKey(region, name))
+                .map(ConfigurationSet::getTags)
+                .<List<Tag>>map(ArrayList::new)
+                .orElse(List.of());
     }
 
     /** The ARN-dispatched tag operations, sharing the store behind {@code CreateConfigurationSet.Tags}. */

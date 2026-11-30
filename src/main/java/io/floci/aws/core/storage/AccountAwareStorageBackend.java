@@ -535,22 +535,7 @@ public class AccountAwareStorageBackend<V> implements StorageBackend<String, V> 
             String accountId, String key, List<String> legacyKeys,
             Predicate<V> legacyOwner, boolean includeUnscopedLegacyKeys) {
         String destinationKey = accountId + "/" + key;
-        Set<String> candidates = new LinkedHashSet<>();
-        if (includeUnscopedLegacyKeys) {
-            candidates.add(key);
-        }
-        if (legacyKeys != null) {
-            for (String legacyKey : legacyKeys) {
-                if (legacyKey == null || legacyKey.isBlank()) {
-                    continue;
-                }
-                candidates.add(accountId + "/" + legacyKey);
-                if (includeUnscopedLegacyKeys) {
-                    candidates.add(legacyKey);
-                }
-            }
-        }
-        candidates.remove(destinationKey);
+        Set<String> candidates = legacyCandidates(accountId, key, legacyKeys, includeUnscopedLegacyKeys);
 
         Optional<V> scoped = delegate.get(destinationKey);
         if (scoped.isPresent()) {
@@ -579,6 +564,54 @@ public class AccountAwareStorageBackend<V> implements StorageBackend<String, V> 
             return legacy;
         }
         return Optional.empty();
+    }
+
+    /**
+     * The value {@link #getForAccountMigratingLegacyKeys(String, String, List, Predicate)} returns, read in place: the
+     * same keys, unprefixed ones included, and the same {@code legacyOwner} check, with nothing moved or deleted. For a
+     * read that must leave the store as it is, such as the one IAM makes of a resource a request names before its
+     * handler runs. It holds the monitor the migrating lookups hold, so it never sees a value between its move's write
+     * and its delete.
+     */
+    public synchronized Optional<V> getForAccountWithLegacyKeys(
+            String accountId, String key, List<String> legacyKeys, Predicate<V> legacyOwner) {
+        Optional<V> scoped = delegate.get(accountId + "/" + key);
+        if (scoped.isPresent()) {
+            return scoped.filter(legacyOwner);
+        }
+        for (String candidateKey : legacyCandidates(accountId, key, legacyKeys, true)) {
+            Optional<V> legacy = delegate.get(candidateKey).filter(legacyOwner);
+            if (legacy.isPresent()) {
+                return legacy;
+            }
+        }
+        return Optional.empty();
+    }
+
+    /**
+     * The raw keys a value of {@code key} in the account may sit under from before keys carried the account or the
+     * scope {@code key} adds: the account's {@code legacyKeys}, and, when {@code includeUnscopedLegacyKeys},
+     * {@code key} and each legacy key unprefixed. The destination key itself is never one.
+     */
+    private static Set<String> legacyCandidates(String accountId, String key, List<String> legacyKeys,
+                                                boolean includeUnscopedLegacyKeys) {
+        Set<String> candidates = new LinkedHashSet<>();
+        if (includeUnscopedLegacyKeys) {
+            candidates.add(key);
+        }
+        if (legacyKeys != null) {
+            for (String legacyKey : legacyKeys) {
+                if (legacyKey == null || legacyKey.isBlank()) {
+                    continue;
+                }
+                candidates.add(accountId + "/" + legacyKey);
+                if (includeUnscopedLegacyKeys) {
+                    candidates.add(legacyKey);
+                }
+            }
+        }
+        candidates.remove(accountId + "/" + key);
+        return candidates;
     }
 
     public void putForAccount(String accountId, String key, V value) {

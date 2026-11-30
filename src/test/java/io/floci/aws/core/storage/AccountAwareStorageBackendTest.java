@@ -251,6 +251,34 @@ class AccountAwareStorageBackendTest {
                 raw.get("111111111111/us-west-2::resource").orElseThrow());
     }
 
+    /**
+     * The in-place lookup finds what the migrating one would, under every older key shape and only for its owner, and
+     * leaves each value where it was.
+     */
+    @Test
+    void legacyKeyLookupInPlaceFindsWhatTheMigratingOneWouldAndMovesNothing() {
+        InMemoryStorage<String, String> raw = new InMemoryStorage<>();
+        raw.put("111111111111/account-scoped", "owned");
+        raw.put("unprefixed", "owned");
+        raw.put("us-west-2::unprefixed-scoped", "owned");
+        raw.put("111111111111/us-west-2::current", "owned");
+        raw.put("111111111111/us-west-2::foreign", "other");
+        raw.put("111111111111/foreign", "owned");
+        AccountAwareStorageBackend<String> storage =
+                new AccountAwareStorageBackend<>(raw, null, "111111111111");
+        Set<String> before = Set.copyOf(raw.keys());
+
+        for (String name : List.of("account-scoped", "unprefixed", "unprefixed-scoped", "current")) {
+            assertEquals("owned", storage.getForAccountWithLegacyKeys("111111111111", "us-west-2::" + name,
+                    List.of(name), "owned"::equals).orElseThrow(), name);
+        }
+        assertTrue(storage.getForAccountWithLegacyKeys("111111111111", "us-west-2::foreign", List.of("foreign"),
+                "owned"::equals).isEmpty());
+        assertTrue(storage.getForAccountWithLegacyKeys("111111111111", "us-west-2::missing", List.of("missing"),
+                "owned"::equals).isEmpty());
+        assertEquals(before, Set.copyOf(raw.keys()));
+    }
+
     @Test
     void guardedLegacyKeyLookupDoesNotClaimWrongScope() {
         InMemoryStorage<String, String> raw = new InMemoryStorage<>();
