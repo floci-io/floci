@@ -174,6 +174,31 @@ class EksAutoModeComputeTest {
                 argThat(cmd -> List.of(cmd).contains("csr-foreign")), anyInt());
     }
 
+    /** A request that fails to be approved is left for the next pass, and the others are still approved. */
+    @Test
+    void aFailedApprovalLeavesTheOtherRequestsApproved() {
+        Cluster cluster = cluster("prod");
+        joinedNode("i-1", "i-1").setPrivateIpAddress("10.0.1.21");
+        lists.put("pods", "{\"items\": []}");
+        String subject = "CN=system:node:i-1, O=system:nodes";
+        lists.put("csr", EksAutoModeServingCertificatesTest.list(
+                EksAutoModeServingCertificatesTest.request("csr-gone", "system:node:i-1",
+                        EksAutoModeServingCertificates.SIGNER, List.of("digital signature", "server auth"), subject,
+                        EksAutoModeServingCertificatesTest.dns("i-1")),
+                EksAutoModeServingCertificatesTest.request("csr-own", "system:node:i-1",
+                        EksAutoModeServingCertificates.SIGNER, List.of("digital signature", "server auth"), subject,
+                        EksAutoModeServingCertificatesTest.dns("i-1")))
+                .toString());
+        when(clusterManager.execInContainerForResult(eq("k3s-1"),
+                eq(new String[]{"kubectl", "certificate", "approve", "csr-gone"}), anyInt()))
+                .thenReturn(new ContainerExec.Result(1, "NotFound", "", false));
+
+        compute.reconcile(cluster, REGION);
+
+        verify(clusterManager).execInContainerForResult(eq("k3s-1"),
+                eq(new String[]{"kubectl", "certificate", "approve", "csr-own"}), anyInt());
+    }
+
     @Test
     void anUnschedulablePodGetsAnInstanceOfItsPoolInTheNodeClassesSubnetWithItsProfileTagsAndBootstrap() {
         Cluster cluster = cluster("prod");

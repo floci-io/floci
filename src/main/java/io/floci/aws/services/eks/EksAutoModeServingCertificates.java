@@ -100,7 +100,8 @@ final class EksAutoModeServingCertificates {
 
     /**
      * Whether the request's subject is the node's ({@code CN=system:node:<name>}, {@code O=system:nodes}, nothing
-     * else), and it asks for at least one name, each a DNS name or address of the node's instance.
+     * else), and it asks for at least one name, each a DNS name or address of the node's instance. A request with more
+     * than one extension request is refused: Kubernetes signs the names of the first, so each must be the one checked.
      */
     private static boolean namesOnlyItself(PKCS10CertificationRequest request, Node node) throws Exception {
         X500Name subject = request.getSubject();
@@ -109,11 +110,12 @@ final class EksAutoModeServingCertificates {
                 || !NODES_GROUP.equals(only(subject, BCStyle.O))) {
             return false;
         }
-        GeneralNames names = null;
-        for (Attribute attribute : request.getAttributes(PKCSObjectIdentifiers.pkcs_9_at_extensionRequest)) {
-            Extensions extensions = Extensions.getInstance(attribute.getAttrValues().getObjectAt(0));
-            names = GeneralNames.fromExtensions(extensions, Extension.subjectAlternativeName);
+        Attribute[] attributes = request.getAttributes(PKCSObjectIdentifiers.pkcs_9_at_extensionRequest);
+        if (attributes.length != 1 || attributes[0].getAttrValues().size() != 1) {
+            return false;
         }
+        GeneralNames names = GeneralNames.fromExtensions(
+                Extensions.getInstance(attributes[0].getAttrValues().getObjectAt(0)), Extension.subjectAlternativeName);
         if (names == null || names.getNames().length == 0) {
             return false;
         }

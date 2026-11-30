@@ -458,7 +458,7 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
         // The instance joins over the cluster's VPC, where the endpoint published on the host isn't reachable.
         String userData = nodeConfig(cluster, launch,
                 clusterManager.vpcApiServerEndpoint(cluster).orElse(cluster.getEndpoint()),
-                certificateAuthorities(cluster, clusterManager.kubeletClientCertificateAuthority(cluster)));
+                certificateAuthorities(cluster, clusterManager.kubeletClientCertificateAuthority(cluster).orElse(null)));
         Reservation reservation = ec2.runInstances(region, imageId, launch.instanceType().instanceType, 1, 1, null,
                 ids(nodeClass.path("securityGroupSelectorTerms")), subnet, UUID.randomUUID().toString(),
                 tags(cluster, launch.pool()), userData, profileArn, null, null, 0, null, null, null,
@@ -717,7 +717,8 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
 
     /**
      * Approves the serving certificate requests of the cluster's Auto Mode nodes that name only their own instance, as
-     * EKS does, so the API server reaches their kubelets for logs, exec and port-forward.
+     * EKS does, so the API server reaches their kubelets for logs, exec and port-forward. A request that can't be
+     * read or approved is logged and left for the next pass, the rest of this one going on.
      */
     private void approveServingCertificates(Cluster cluster, String region, List<Instance> launched) {
         Map<String, EksAutoModeServingCertificates.Node> nodes = new HashMap<>();
@@ -731,8 +732,21 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
                     : Set.of(instance.getPrivateIpAddress());
             nodes.put(name, new EksAutoModeServingCertificates.Node(name, dnsNames, addresses));
         }
-        for (String request : EksAutoModeServingCertificates.approvable(read(cluster, "csr"), nodes)) {
-            exec(cluster, List.of("kubectl", "certificate", "approve", request), "certificate approve " + request);
+        List<String> approvable;
+        try {
+            approvable = EksAutoModeServingCertificates.approvable(read(cluster, "csr"), nodes);
+        } catch (RuntimeException e) {
+            LOG.warnv("EKS Auto Mode couldn''t read the certificate requests of cluster {0}: {1}", cluster.getName(),
+                    e.getMessage());
+            return;
+        }
+        for (String request : approvable) {
+            try {
+                exec(cluster, List.of("kubectl", "certificate", "approve", request), "certificate approve " + request);
+            } catch (RuntimeException e) {
+                LOG.warnv("EKS Auto Mode couldn''t approve certificate request {0} of cluster {1}: {2}", request,
+                        cluster.getName(), e.getMessage());
+            }
         }
     }
 
@@ -1032,18 +1046,18 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
     /**
      * The CAs an Auto Mode node trusts, base64 encoded as {@code certificateAuthority} takes them: the cluster's, and
      * the client CA that signs the API server's certificate for kubelets, which EKS's one CA also signs. Null when the
-     * cluster has no CA yet.
+     * cluster has no CA yet; the cluster's alone when {@code kubeletClientCa} is null.
      */
-    static String certificateAuthorities(Cluster cluster, Optional<String> kubeletClientCa) {
+    static String certificateAuthorities(Cluster cluster, String kubeletClientCa) {
         if (cluster.getCertificateAuthority() == null || cluster.getCertificateAuthority().getData() == null) {
             return null;
         }
         String data = cluster.getCertificateAuthority().getData();
-        if (kubeletClientCa.isEmpty()) {
+        if (kubeletClientCa == null) {
             return data;
         }
         String clusterCa = new String(Base64.getDecoder().decode(data), StandardCharsets.UTF_8);
-        String bundle = (clusterCa.endsWith("\n") ? clusterCa : clusterCa + "\n") + kubeletClientCa.get();
+        String bundle = (clusterCa.endsWith("\n") ? clusterCa : clusterCa + "\n") + kubeletClientCa;
         return Base64.getEncoder().encodeToString(bundle.getBytes(StandardCharsets.UTF_8));
     }
 

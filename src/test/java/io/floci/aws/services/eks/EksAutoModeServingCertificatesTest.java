@@ -67,6 +67,20 @@ class EksAutoModeServingCertificatesTest {
         assertEquals(List.of(), EksAutoModeServingCertificates.approvable(requests, NODES));
     }
 
+    /**
+     * Kubernetes signs the names of a request's first extension request; one with a second, naming the node's own
+     * instance after foreign names, is refused rather than checked on either.
+     */
+    @Test
+    void aRequestWithTwoExtensionRequestsIsLeftPending() {
+        ObjectNode request = request("csr-two", "system:node:i-1", EksAutoModeServingCertificates.SIGNER, SERVING,
+                "CN=system:node:i-1, O=system:nodes", dns("i-1"));
+        request.with("spec").put("request", pkcs10("CN=system:node:i-1, O=system:nodes",
+                new GeneralName[]{dns("kubernetes.default"), ip("10.0.1.99")}, new GeneralName[]{dns("i-1")}));
+
+        assertEquals(List.of(), EksAutoModeServingCertificates.approvable(list(request), NODES));
+    }
+
     @Test
     void aRequestAlreadyDecidedIsLeftAlone() {
         ObjectNode decided = request("csr-denied", "system:node:i-1", EksAutoModeServingCertificates.SIGNER, SERVING,
@@ -91,7 +105,8 @@ class EksAutoModeServingCertificatesTest {
         ObjectNode request = MAPPER.createObjectNode();
         request.putObject("metadata").put("name", name);
         ObjectNode spec = request.putObject("spec");
-        spec.put("signerName", signer).put("username", user).put("request", pkcs10(subject, names));
+        spec.put("signerName", signer).put("username", user).put("request",
+                names.length == 0 ? pkcs10(subject) : pkcs10(subject, names));
         usages.forEach(spec.putArray("usages")::add);
         request.putObject("status");
         return request;
@@ -105,14 +120,15 @@ class EksAutoModeServingCertificatesTest {
         return new GeneralName(GeneralName.iPAddress, address);
     }
 
-    private static String pkcs10(String subject, GeneralName... names) {
+    /** A PKCS#10 request for {@code subject} with one extension request for each of {@code attributes}' names. */
+    private static String pkcs10(String subject, GeneralName[]... attributes) {
         try {
             KeyPairGenerator generator = KeyPairGenerator.getInstance("EC");
             generator.initialize(256);
             KeyPair key = generator.generateKeyPair();
             JcaPKCS10CertificationRequestBuilder builder = new JcaPKCS10CertificationRequestBuilder(
                     new X500Name(subject), key.getPublic());
-            if (names.length > 0) {
+            for (GeneralName[] names : attributes) {
                 ExtensionsGenerator extensions = new ExtensionsGenerator();
                 extensions.addExtension(Extension.subjectAlternativeName, false, new GeneralNames(names));
                 builder.addAttribute(PKCSObjectIdentifiers.pkcs_9_at_extensionRequest, extensions.generate());
