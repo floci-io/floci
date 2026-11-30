@@ -1365,27 +1365,33 @@ class EksAutoModeComputeTest {
     }
 
     /**
-     * A replacement is called off when its node may no longer go once the replacement is Ready: a pod annotated
-     * {@code karpenter.sh/do-not-disrupt} since the replacement launched keeps the old node.
+     * A pod that can't be evicted holds the old node once its replacement is Ready, as it holds a node's termination
+     * on Karpenter, rather than calling the replacement off: a pod annotated {@code karpenter.sh/do-not-disrupt}
+     * since the replacement launched keeps the old node, still tainted, until the annotation is gone.
      */
     @Test
-    void aDoNotDisruptPodAddedWhileTheReplacementJoinsKeepsTheOldNode() {
+    void aPodThatCantBeEvictedHoldsTheOldNodeUntilALaterPass() {
         Instance big = startReplacingAnOversizedNode();
         lists.put("pods", "{\"items\": [" + runningPod("web-1", "node-big", "300m",
                 "\"annotations\": {\"karpenter.sh/do-not-disrupt\": \"true\"}, ") + "]}");
         lists.put("nodes", "{\"items\": [" + disruptedNode("node-big") + ", " + readyNode("node-new") + "]}");
         Instance replacement = autoModeInstance("i-1", "node-new", "c7a.large");
         instancesByState(List.of(big, replacement), List.of(), List.of());
+        String[] drain = {"kubectl", "drain", "node-big", "--ignore-daemonsets", "--delete-emptydir-data", "--force",
+                "--timeout=10s", "--grace-period=0"};
 
         clock.advance(Duration.ofSeconds(31));
         compute.reconcile(cluster("prod"), REGION);
-
         verify(ec2, never()).terminateInstances(REGION, List.of("i-big"));
-        verify(clusterManager).execInContainerForResult("k3s-1", new String[]{"kubectl", "taint", "node",
+        verify(clusterManager, never()).execInContainerForResult("k3s-1", drain, 15);
+        verify(clusterManager, never()).execInContainerForResult("k3s-1", new String[]{"kubectl", "taint", "node",
                 "node-big", "karpenter.sh/disrupted:NoSchedule-"}, 15);
-        verify(clusterManager, never()).execInContainerForResult("k3s-1", new String[]{"kubectl", "drain",
-                "node-big", "--ignore-daemonsets", "--delete-emptydir-data", "--force", "--timeout=10s",
-                "--grace-period=0"}, 15);
+
+        lists.put("pods", "{\"items\": [" + runningPod("web-1", "node-big", "300m", "") + "]}");
+        clock.advance(Duration.ofSeconds(10));
+        compute.reconcile(cluster("prod"), REGION);
+        verify(clusterManager).execInContainerForResult("k3s-1", drain, 15);
+        verify(ec2).terminateInstances(REGION, List.of("i-big"));
     }
 
     /**

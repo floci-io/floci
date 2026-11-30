@@ -92,9 +92,7 @@ final class EksAutoModeConsolidation {
             if (budgets == null) {
                 budgets = blocking.get();
             }
-            List<PodTerm> covering = budgets;
-            if (candidate.pods().stream().noneMatch(pod -> covering.stream()
-                    .anyMatch(term -> term.matches(pod.namespace(), pod.labels())))) {
+            if (!covered(candidate.pods(), budgets)) {
                 due.add(candidate);
             }
         }
@@ -135,35 +133,24 @@ final class EksAutoModeConsolidation {
     }
 
     /**
-     * Why the node a replacement was launched for may no longer go, or null when it may: its {@code pool} is gone or
-     * consolidates only empty nodes now; a pod of its {@code workload} is annotated {@code karpenter.sh/do-not-disrupt}
-     * or pins it, or is covered by one of the {@code blocking} disruption budgets; its pool's budgets that cover
-     * underutilized nodes allow no more, counting the {@code disrupted} ones among its {@code joined}; or its pods
-     * don't all fit in the room the {@code replacement} reports. A node that runs no workload any more may go.
+     * What holds a node a replacement is Ready for, or null when nothing does: a pod of its {@code workload} that
+     * can't be evicted, annotated {@code karpenter.sh/do-not-disrupt} or pinned to it, or covered by one of the
+     * {@code blocking} disruption budgets. A node that runs no workload any more isn't held.
      */
-    static String refusal(NodePool pool, NodeWorkload workload, List<PodTerm> blocking, PoolNode replacement,
-                          int disrupted, int joined) {
-        if (pool == null) {
-            return "its pool is gone";
+    static String evictionHeld(NodeWorkload workload, List<PodTerm> blocking) {
+        if (workload == null) {
+            return null;
         }
-        if (!pool.consolidatesUnderutilized()) {
-            return "its pool consolidates only empty nodes";
+        if (workload.kept()) {
+            return "a pod that keeps it is gone";
         }
-        List<PendingPod> pods = workload == null ? List.of() : workload.pods();
-        if (workload != null && workload.kept()) {
-            return "a pod keeps it";
-        }
-        if (pods.stream().anyMatch(pod -> blocking.stream().anyMatch(term -> term.matches(pod.namespace(),
-                pod.labels())))) {
-            return "a disruption budget allows no disruption of its pods";
-        }
-        if (disrupted >= pool.disruptableUnderutilized(joined)) {
-            return "its pool's budgets allow no more disruptions";
-        }
-        if (replacement == null || !EksAutoModeNodes.withoutRoom(pods, List.of(replacement)).left().isEmpty()) {
-            return "its pods don't fit on the replacement";
-        }
-        return null;
+        return covered(workload.pods(), blocking) ? "its disruption budgets allow evicting its pods" : null;
+    }
+
+    /** Whether one of {@code pods} is covered by one of the {@code blocking} disruption budgets. */
+    private static boolean covered(List<PendingPod> pods, List<PodTerm> blocking) {
+        return pods.stream().anyMatch(pod -> blocking.stream()
+                .anyMatch(term -> term.matches(pod.namespace(), pod.labels())));
     }
 
     /** Whether {@code replacement} is smaller than {@code current}: fewer vCPUs, or as many and less memory. */

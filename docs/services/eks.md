@@ -534,9 +534,11 @@ launches nodes on AWS. Floci checks every 10 seconds.
   the pool allows (fewer vCPUs, or as many and less memory) has room for every one of its pods, a node of that type is
   launched for them, and the old node goes once the new one is joined and Ready, as AWS launched the replacement first.
   As Karpenter does, the old node is tainted `karpenter.sh/disrupted:NoSchedule` before the launch, so no new pod lands
-  on it meanwhile, and counts against its pool's budget until it goes; a pool replaces one node at a time. Before it
-  goes, it is checked again as at the start (its pool, its pods' annotations, the disruption budgets, and room for its
-  pods on the new node). When it may no longer go, or the new node never joins or isn't Ready within 10 minutes (as
+  on it meanwhile, and counts against its pool's budget until it goes; a pool replaces one node at a time. What it
+  begins on is checked once, before the taint and the launch, as Karpenter validates a command once. Once the new node
+  is Ready, a pod that can't be evicted (annotated `karpenter.sh/do-not-disrupt`, pinned to it, or covered by a
+  PodDisruptionBudget that allows no disruption) holds the old node, still tainted, until a later pass can drain it, as
+  it holds a node's termination on Karpenter. When the new node never joins or isn't Ready within 10 minutes (as
   Karpenter gives a replacement), the replacement is called off: the old node stays, uncordoned if a failed drain left
   it cordoned, and its taint is lifted, and the new node, empty, goes as an empty node does. One node of a pool a pass,
   a finished replacement among them, and only while no pod waits for room; a node removed earlier in the pass has no
