@@ -1152,6 +1152,8 @@ public class Ec2ContainerManager {
         try {
             return attachments(containerId).containsKey(network);
         } catch (RuntimeException e) {
+            LOG.warnv("Could not read the networks of EC2 container {0}; its IMDS proxy dials the docker host: {1}",
+                    containerId, e.getMessage());
             return false;
         }
     }
