@@ -1785,6 +1785,8 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
     /**
      * The cluster as a response reports it. Defaults go on a copy: the store hands back the live
      * object, and a write on read would race updateClusterConfig, which holds a monitor reads do not.
+     * Returns the stored instance itself when no default applies, so callers must treat the result
+     * as read-only.
      */
     public static Cluster withReportedDefaults(Cluster cluster) {
         ResourcesVpcConfig vpc = cluster.getResourcesVpcConfig();
@@ -1798,14 +1800,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         }
         // A record stored before the mode existed reports what AWS reports for a cluster that named none.
         if (noMode) {
-            ResourcesVpcConfig v = new ResourcesVpcConfig();
-            v.setSubnetIds(vpc.getSubnetIds());
-            v.setSecurityGroupIds(vpc.getSecurityGroupIds());
-            v.setClusterSecurityGroupId(vpc.getClusterSecurityGroupId());
-            v.setVpcId(vpc.getVpcId());
-            v.setEndpointPublicAccess(vpc.getEndpointPublicAccess());
-            v.setEndpointPrivateAccess(vpc.getEndpointPrivateAccess());
-            v.setPublicAccessCidrs(vpc.getPublicAccessCidrs());
+            ResourcesVpcConfig v = vpc.copy();
             v.setControlPlaneEgressMode("AWS_MANAGED");
             shown.setResourcesVpcConfig(v);
         }

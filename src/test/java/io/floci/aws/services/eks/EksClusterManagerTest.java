@@ -6908,6 +6908,30 @@ class EksClusterManagerTest {
         }
 
         @Test
+        void eksControllerReportsDefaultLoggingAndEgressModeForAStoredClusterWithNeither() {
+            Cluster cluster = new Cluster();
+            cluster.setName("legacy-wire");
+            cluster.setResourcesVpcConfig(new ResourcesVpcConfig());
+
+            EksService eksService = Mockito.mock(EksService.class);
+            when(eksService.requireClusterInRequestRegion("legacy-wire")).thenReturn(cluster);
+            EksController controller = new EksController(
+                    eksService,
+                    Mockito.mock(EksAccessEntryService.class),
+                    Mockito.mock(EksPodIdentityAssociationService.class),
+                    Mockito.mock(EksAddonService.class),
+                    new ObjectMapper().findAndRegisterModules(),
+                    Mockito.mock(EksClusterManager.class));
+
+            @SuppressWarnings("unchecked")
+            Map<String, Object> body = (Map<String, Object>) controller.describeCluster("legacy-wire").getEntity();
+            Cluster response = (Cluster) body.get("cluster");
+            assertEquals("AWS_MANAGED", response.getResourcesVpcConfig().getControlPlaneEgressMode());
+            assertNotNull(response.getLogging());
+            assertNull(cluster.getLogging());
+        }
+
+        @Test
         void ec2ServiceReserveVpcPrivateIpAndDetachContainerFromVpcDelegateToVpcNetworkManager() {
             EmulatorConfig.Ec2ServiceConfig ec2Config = Mockito.mock(EmulatorConfig.Ec2ServiceConfig.class);
             when(config.services().ec2()).thenReturn(ec2Config);

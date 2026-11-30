@@ -40,6 +40,20 @@ public class ResourcesVpcConfig {
 
     public ResourcesVpcConfig() {}
 
+    /** A shallow copy: the lists are shared, the fields are not. */
+    public ResourcesVpcConfig copy() {
+        ResourcesVpcConfig c = new ResourcesVpcConfig();
+        c.subnetIds = subnetIds;
+        c.securityGroupIds = securityGroupIds;
+        c.clusterSecurityGroupId = clusterSecurityGroupId;
+        c.vpcId = vpcId;
+        c.endpointPublicAccess = endpointPublicAccess;
+        c.endpointPrivateAccess = endpointPrivateAccess;
+        c.publicAccessCidrs = publicAccessCidrs;
+        c.controlPlaneEgressMode = controlPlaneEgressMode;
+        return c;
+    }
+
     public String getControlPlaneEgressMode() { return controlPlaneEgressMode; }
     public void setControlPlaneEgressMode(String controlPlaneEgressMode) { this.controlPlaneEgressMode = controlPlaneEgressMode; }
 
