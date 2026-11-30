@@ -452,7 +452,9 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
             return;
         }
         String profileArn = instanceProfile(cluster, region, launch.pool().nodeClass(), role).getArn();
-        String userData = nodeConfig(cluster, launch);
+        // The instance joins over the cluster's VPC, where the endpoint published on the host isn't reachable.
+        String userData = nodeConfig(cluster, launch,
+                clusterManager.vpcApiServerEndpoint(cluster).orElse(cluster.getEndpoint()));
         Reservation reservation = ec2.runInstances(region, imageId, launch.instanceType().instanceType, 1, 1, null,
                 ids(nodeClass.path("securityGroupSelectorTerms")), subnet, UUID.randomUUID().toString(),
                 tags(cluster, launch.pool()), userData, profileArn, null, null, 0, null, null, null,
@@ -1005,9 +1007,10 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
     /**
      * nodeadm's {@code NodeConfig} for the cluster, the user data an instance joins it with, its kubelet registering
      * the node under the instance ID with its pool's labels and taints, so a pod the pool's taints keep off never
-     * lands there first.
+     * lands there first. Its {@code apiServerEndpoint} is the one given, the API server's address in the cluster's
+     * VPC when it has one.
      */
-    static String nodeConfig(Cluster cluster, Launch launch) {
+    static String nodeConfig(Cluster cluster, Launch launch, String apiServerEndpoint) {
         StringBuilder yaml = new StringBuilder("""
                 apiVersion: node.eks.aws/v1alpha1
                 kind: NodeConfig
@@ -1015,8 +1018,8 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
                   cluster:
                 """);
         yaml.append("    name: ").append(cluster.getName()).append('\n');
-        if (cluster.getEndpoint() != null) {
-            yaml.append("    apiServerEndpoint: ").append(cluster.getEndpoint()).append('\n');
+        if (apiServerEndpoint != null) {
+            yaml.append("    apiServerEndpoint: ").append(apiServerEndpoint).append('\n');
         }
         if (cluster.getCertificateAuthority() != null && cluster.getCertificateAuthority().getData() != null) {
             yaml.append("    certificateAuthority: ").append(cluster.getCertificateAuthority().getData()).append('\n');

@@ -5701,6 +5701,17 @@ class EksClusterManagerTest {
             return c;
         }
 
+        /** The API server's VPC address is the node's address in its subnet, on the API server's port. */
+        @Test
+        void theApiServersVpcEndpointIsTheNodesSubnetAddress() {
+            Cluster cluster = new Cluster();
+            assertEquals(Optional.empty(), manager.vpcApiServerEndpoint(cluster));
+            cluster.setNodePrivateIp(" ");
+            assertEquals(Optional.empty(), manager.vpcApiServerEndpoint(cluster));
+            cluster.setNodePrivateIp("10.0.1.10");
+            assertEquals(Optional.of("https://10.0.1.10:6443"), manager.vpcApiServerEndpoint(cluster));
+        }
+
         @Test
         void deriveInstanceNodeNameAndProviderId() {
             Instance inst = createInstance("i-0123456789abcdef0", "us-east-1b", null, null, null);

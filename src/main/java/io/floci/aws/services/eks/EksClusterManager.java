@@ -4451,6 +4451,18 @@ public class EksClusterManager
                 ? regionResolver.getDefaultRegion() : "us-east-1"); // partition-literal: fallback for instance region
     }
 
+    /**
+     * The API server's address in the cluster's VPC, as an EKS private endpoint answers inside it: the node's address
+     * in its subnet, which its serving certificate names, on the API server's port. Empty for a node without one.
+     */
+    Optional<String> vpcApiServerEndpoint(Cluster cluster) {
+        String address = cluster.getNodePrivateIp();
+        if (address == null || address.isBlank()) {
+            return Optional.empty();
+        }
+        return Optional.of("https://" + address + ":" + K3S_API_SERVER_PORT);
+    }
+
     String deriveInstanceNodeProviderId(Instance instance, String region) {
         String safeRegion = resolveInstanceRegion(instance, region);
         String az = (instance != null && instance.getPlacement() != null
