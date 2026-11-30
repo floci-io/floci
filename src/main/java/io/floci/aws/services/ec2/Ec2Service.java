@@ -635,10 +635,24 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return vpcNetworkManager != null && vpcNetworkManager.enabled();
     }
 
+    private boolean hasRouteTableListeners() {
+        return !routeTableListeners.isEmpty() || (routeTableListenersInstance != null && !routeTableListenersInstance.isUnsatisfied());
+    }
+
     private void notifyRouteTableUpdated(String region, RouteTable routeTable) {
+        if (!hasRouteTableListeners()) {
+            return;
+        }
+        RouteTable view;
+        try {
+            view = resolveNatGatewayRoutes(callerAccountId(), routeTable, new HashMap<>());
+        } catch (RuntimeException e) {
+            LOG.warnv(e, "Could not read NAT gateway state for route table {0}", routeTable.getRouteTableId());
+            return;
+        }
         for (VpcRouteTableListener listener : routeTableListeners) {
             try {
-                listener.onRouteTableUpdated(region, routeTable);
+                listener.onRouteTableUpdated(region, view);
             } catch (Exception e) {
                 LOG.warnv("Route table listener failed for {0}: {1}", routeTable.getRouteTableId(), e.getMessage());
             }
@@ -646,7 +660,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (routeTableListenersInstance != null && !routeTableListenersInstance.isUnsatisfied()) {
             for (VpcRouteTableListener listener : routeTableListenersInstance) {
                 try {
-                    listener.onRouteTableUpdated(region, routeTable);
+                    listener.onRouteTableUpdated(region, view);
                 } catch (Exception e) {
                     LOG.warnv("CDI route table listener failed for {0}: {1}", routeTable.getRouteTableId(), e.getMessage());
                 }
@@ -7616,19 +7630,23 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             egressOnlyInternetGateways.delete(key(region, eigwId));
             removeTags(region, eigwId);
         }
+        Predicate<Route> targetsGateway = route -> eigwId.equals(route.getEgressOnlyInternetGatewayId());
         for (RouteTable table : routeTables.scan(k -> k.startsWith(region + "::"))) {
-            if (table.getRoutes().stream().noneMatch(r -> eigwId.equals(r.getEgressOnlyInternetGatewayId()))) {
+            if (table.getRoutes().stream().noneMatch(targetsGateway)) {
                 continue;
             }
-            synchronized (lockFor(key(region, table.getRouteTableId()))) {
-                RouteTable current = routeTables.get(key(region, table.getRouteTableId())).orElse(null);
+            String tableKey = key(region, table.getRouteTableId());
+            synchronized (lockFor(tableKey)) {
+                RouteTable current = routeTables.get(tableKey).orElse(null);
                 if (current == null) {
                     continue;
                 }
-                current.getRoutes().stream()
-                        .filter(r -> eigwId.equals(r.getEgressOnlyInternetGatewayId()))
-                        .forEach(r -> r.setState("blackhole"));
-                routeTables.put(key(region, current.getRouteTableId()), current);
+                List<Route> affected = current.getRoutes().stream().filter(targetsGateway).toList();
+                if (affected.isEmpty()) {
+                    continue;
+                }
+                affected.forEach(route -> route.setState("blackhole"));
+                routeTables.put(tableKey, current);
                 notifyRouteTableUpdated(region, current);
             }
         }
@@ -13555,11 +13573,39 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         List<RouteTable> accountRouteTables = routeTables instanceof AccountAwareStorageBackend<RouteTable> aware
                 ? aware.scanForAccount(safeAccount, k -> true)
                 : routeTables.scan(k -> true);
+        Map<String, String> natRouteStates = new HashMap<>();
         return accountRouteTables.stream()
                 .filter(rt -> rt.getRegion().equals(region))
                 .filter(rt -> routeTableIds.isEmpty() || routeTableIds.contains(rt.getRouteTableId()))
+                .map(rt -> resolveNatGatewayRoutes(safeAccount, rt, natRouteStates))
                 .filter(rt -> matchesFilters(rt, filters, region))
                 .collect(Collectors.toList());
+    }
+
+    // Route reads and notifications use the same gateway record. A delete never rewrites stored NAT routes.
+    private RouteTable resolveNatGatewayRoutes(String accountId, RouteTable table, Map<String, String> natRouteStates) {
+        List<Route> routes = table.getRoutes();
+        List<Route> updated = null;
+        for (int index = 0; index < routes.size(); index++) {
+            Route route = routes.get(index);
+            if (!isSet(route.getNatGatewayId())) {
+                continue;
+            }
+            String state = natRouteStates.computeIfAbsent(route.getNatGatewayId(),
+                    id -> natGatewayRouteState(accountId, table.getRegion(), id));
+            if (!state.equals(route.getState())) {
+                if (updated == null) {
+                    updated = new ArrayList<>(routes);
+                }
+                updated.set(index, route.withState(state));
+            }
+        }
+        return updated == null ? table : table.withRoutes(updated);
+    }
+
+    private String natGatewayRouteState(String accountId, String region, String natGatewayId) {
+        Optional<NatGateway> gateway = AccountAwareStorageBackend.readInAccount(natGateways, accountId, key(region, natGatewayId));
+        return gateway.filter(nat -> "available".equals(nat.getState())).isPresent() ? "active" : "blackhole";
     }
 
     public void deleteRouteTable(String region, String routeTableId) {
@@ -13572,11 +13618,14 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      */
     public void deleteRouteTable(String region, String routeTableId, boolean dryRun) {
         ensureDefaultResources(region);
-        RouteTable rt = getRequiredRouteTable(region, routeTableId);
-        if (dryRun) {
-            throw dryRunOperation();
+        RouteTable rt;
+        synchronized (lockFor(key(region, routeTableId))) {
+            rt = getRequiredRouteTable(region, routeTableId);
+            if (dryRun) {
+                throw dryRunOperation();
+            }
+            routeTables.delete(key(region, routeTableId));
         }
-        routeTables.delete(key(region, routeTableId));
         notifyRouteTableUpdated(region, rt);
     }
 
@@ -15005,11 +15054,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     public NatGateway deleteNatGateway(String region, String natGatewayId) {
         ensureDefaultResources(region);
+        NatGateway natGateway;
         // Read under the lock createNatGateway and updateNatGatewaySecondaryAddresses take, so what
         // is given back is what the gateway holds now. The Elastic IP is handed back only if the
         // association is still the gateway's own, so a concurrent create cannot have it wiped.
         synchronized (privateIpAllocationLock) {
-            NatGateway natGateway = getRequiredNatGateway(region, natGatewayId);
+            natGateway = getRequiredNatGateway(region, natGatewayId);
             // A CreateTags write that read the gateway before an earlier delete can store it back
             // marked deleted. That delete gave its addresses back, and the network may have leased
             // them to something else since. A requested address took no lease of its own. The one it
@@ -15020,12 +15070,28 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 releasePrivateIps(region, natGateway.getSubnetId(), natGateway.getNatGatewayAddresses().stream()
                         .map(NatGatewayAddress::getPrivateIp).toList());
             }
-            natGateway.setState("deleted");
             natGateway.getNatGatewayAddresses().forEach(a -> releaseNatGatewayEip(region, a));
             natGateways.delete(key(region, natGatewayId));
+            natGateway.setState("deleted");
             removeTags(region, natGatewayId);
             natGateway.getNatGatewayAddresses().forEach(a -> removeTags(region, a.getNetworkInterfaceId()));
-            return natGateway;
+        }
+        notifyNatGatewayRouteTables(region, natGatewayId);
+        return natGateway;
+    }
+
+    private void notifyNatGatewayRouteTables(String region, String natGatewayId) {
+        if (!hasRouteTableListeners()) {
+            return;
+        }
+        try {
+            for (RouteTable table : routeTables.scan(k -> k.startsWith(region + "::"))) {
+                if (table.getRoutes().stream().anyMatch(route -> natGatewayId.equals(route.getNatGatewayId()))) {
+                    notifyRouteTableUpdated(region, table);
+                }
+            }
+        } catch (RuntimeException e) {
+            LOG.warnv(e, "Could not notify route table listeners after deleting NAT gateway {0}", natGatewayId);
         }
     }
 

@@ -928,7 +928,10 @@ Route table ids follow the live API's own inconsistency: an id that does not exi
 |--------|-------------|
 | CreateNatGateway | Creates a NAT gateway record. |
 | DescribeNatGateways | Lists or returns stored NAT gateways. `DryRun=true` is answered with `DryRunOperation` before any id is looked up, so a well-formed id that names nothing still gets it. |
-| DeleteNatGateway | Deletes a NAT gateway record. |
+| DeleteNatGateway | Deletes the gateway. `DescribeRouteTables` shows routes to it as `blackhole` until you replace or delete them. Each route keeps its destination and gateway ID. |
+
+Floci also accepts a NAT gateway ID that does not exist in `CreateRoute` and `ReplaceRoute`.
+`DescribeRouteTables` reports those routes as `blackhole`, including routes loaded from storage.
 
 Every NAT gateway Floci creates is zonal: it sits in the subnet it was created in, and responses
 report `availabilityMode` as `zonal`. Regional NAT gateways are not supported: `CreateNatGateway` with
