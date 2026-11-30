@@ -8,6 +8,7 @@ import io.floci.aws.testutil.AwsRequestSigner;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.RestAssured;
+import io.restassured.config.EncoderConfig;
 import io.restassured.path.xml.XmlPath;
 import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
@@ -161,6 +162,20 @@ class SigV4HeaderSignatureIntegrationTest {
             .statusCode(200);
 
         given()
+            .filter(AwsRequestSigner.signedAs("test", "not-the-secret", "scheduler"))
+        .when()
+            .get("/schedule-groups")
+        .then()
+            .statusCode(403)
+            .header("X-Amzn-Errortype", equalTo("InvalidSignatureException"));
+    }
+
+    @Test
+    void blankContentTypeKeepsTheRestJsonSignatureError() {
+        given()
+            .config(RestAssured.config().encoderConfig(
+                    EncoderConfig.encoderConfig().appendDefaultContentCharsetToContentTypeIfUndefined(false)))
+            .header("Content-Type", "")
             .filter(AwsRequestSigner.signedAs("test", "not-the-secret", "scheduler"))
         .when()
             .get("/schedule-groups")

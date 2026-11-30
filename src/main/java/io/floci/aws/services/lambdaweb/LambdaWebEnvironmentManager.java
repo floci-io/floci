@@ -13,6 +13,7 @@ import io.floci.aws.core.common.ContainerTeardown;
 import io.floci.aws.core.common.FileTrees;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExec;
+import io.floci.aws.core.common.docker.ContainerFiles;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
@@ -32,7 +33,6 @@ import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
-import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
 import org.jboss.logging.Logger;
 
@@ -807,15 +807,11 @@ public class LambdaWebEnvironmentManager implements ContainerTeardown {
     /** The page for an app that ended with an error before it listened. The container has stopped but still exists. */
     private LambdaWebErrorPages.Page initErrorPage(String containerId) {
         String errorType = "";
-        try (InputStream archive = lifecycleManager.getDockerClient()
-                .copyArchiveFromContainerCmd(containerId, INIT_ERROR_FILE).exec();
-             TarArchiveInputStream tar = new TarArchiveInputStream(archive)) {
-            if (tar.getNextEntry() != null) {
-                errorType = new String(tar.readNBytes(INIT_ERROR_MAX_BYTES), StandardCharsets.UTF_8);
-            }
-        } catch (NotFoundException expected) {
-            // The app exited on its own, so index.mjs wrote no error type.
-        } catch (IOException | RuntimeException e) {
+        try {
+            // None where the app exited on its own, so index.mjs wrote no error type.
+            errorType = ContainerFiles.read(lifecycleManager.getDockerClient(), containerId, INIT_ERROR_FILE,
+                    INIT_ERROR_MAX_BYTES).map(bytes -> new String(bytes, StandardCharsets.UTF_8)).orElse("");
+        } catch (RuntimeException e) {
             LOG.warnv(e, "Could not read the init error of the Lambda Web environment {0}", containerId);
         }
         return switch (errorType) {

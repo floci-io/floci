@@ -2,6 +2,9 @@ package io.floci.aws.services.pipes;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -10,35 +13,346 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.pipes.model.DesiredState;
 import io.floci.aws.services.pipes.model.Pipe;
 import io.floci.aws.services.pipes.model.PipeState;
+import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.when;
 
+@ResourceLock(ParallelLocks.PORTS)
 class PipesServiceTest {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final String SQS_SOURCE = "arn:aws:sqs:us-east-1:000000000000:source";
+    private static final String STANDARD_TARGET = "arn:aws:sqs:us-east-1:000000000000:target";
+    private static final String FIFO_TARGET = "arn:aws:sqs:us-east-1:000000000000:target.fifo";
+    private static final String KINESIS_TARGET = "arn:aws:kinesis:us-east-1:000000000000:stream/target-stream";
+    private static final String PIPE_ROLE = "arn:aws:iam::000000000000:role/role";
 
     private AccountAwareStorageBackend<Pipe> storage;
     private PipesService pipesService;
+    private PipesPoller poller;
+    private Instant lastModifiedBefore;
 
     @BeforeEach
     void setUp() {
-        storage = AccountAwareStorageBackend.inMemory("000000000000");
+        storage = Mockito.spy(AccountAwareStorageBackend.<Pipe>inMemory("000000000000"));
         StorageFactory storageFactory = Mockito.mock(StorageFactory.class);
         Mockito.doReturn(storage).when(storageFactory)
                 .create(Mockito.anyString(), Mockito.anyString(), Mockito.any());
 
         RegionResolver regionResolver = new RegionResolver("us-east-1", "000000000000");
 
-        PipesPoller poller = Mockito.mock(PipesPoller.class);
+        poller = Mockito.mock(PipesPoller.class);
         pipesService = new PipesService(storageFactory, regionResolver, poller);
+    }
+
+    private static JsonNode sqsParameters(String groupId, String dedupId) {
+        ObjectNode tp = MAPPER.createObjectNode();
+        ObjectNode sqs = tp.putObject("SqsQueueParameters");
+        if (groupId != null) {
+            sqs.put("MessageGroupId", groupId);
+        }
+        if (dedupId != null) {
+            sqs.put("MessageDeduplicationId", dedupId);
+        }
+        return tp;
+    }
+
+    private Pipe createSqsPipe(String target, JsonNode targetParameters) {
+        return pipesService.createPipe("sqs-pipe", SQS_SOURCE, target, PIPE_ROLE,
+                null, null, null, null, targetParameters, null, null, "us-east-1");
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void assertFields(AwsException ex, String... namesAndMessages) throws Exception {
+        assertEquals("ValidationException", ex.getErrorCode());
+        assertEquals(400, ex.getHttpStatus());
+        ArrayNode expectedFields = MAPPER.createArrayNode();
+        List<Map<String, String>> expectedList = new ArrayList<>();
+        for (int i = 0; i < namesAndMessages.length; i += 2) {
+            expectedFields.addObject().put("Name", namesAndMessages[i]).put("Message", namesAndMessages[i + 1]);
+            Map<String, String> field = new LinkedHashMap<>();
+            field.put("name", namesAndMessages[i]);
+            field.put("message", namesAndMessages[i + 1]);
+            expectedList.add(field);
+        }
+        ObjectNode expected = MAPPER.createObjectNode();
+        expected.set("ValidationErrorFields", expectedFields);
+        assertEquals(expected.toString(), ex.getMessage());
+        assertEquals(expectedList, ex.getExtendedData().get("fieldList"));
+    }
+
+    @Test
+    void sqsFifoTargetWithoutSqsQueueParametersIsRefused() throws Exception {
+        AwsException ex = assertThrows(AwsException.class, () -> createSqsPipe(FIFO_TARGET, null));
+        assertFields(ex, "TargetParameters.SqsQueueParameters", "Missing required target parameter.");
+
+        ex = assertThrows(AwsException.class,
+                () -> createSqsPipe(FIFO_TARGET, MAPPER.createObjectNode().put("InputTemplate", "x")));
+        assertFields(ex, "TargetParameters.SqsQueueParameters", "Missing required target parameter.");
+    }
+
+    @Test
+    void sqsFifoTargetWithoutMessageGroupIdIsRefused() throws Exception {
+        AwsException ex = assertThrows(AwsException.class, () -> createSqsPipe(FIFO_TARGET, sqsParameters(null, null)));
+        assertFields(ex, "MessageGroupId", "MessageGroupId is required for FIFO (first-in-first-out) queues.");
+    }
+
+    @Test
+    void sqsFifoTargetWithOnlyAnInvalidDeduplicationPathReportsBoth() throws Exception {
+        AwsException ex = assertThrows(AwsException.class,
+                () -> createSqsPipe(FIFO_TARGET, sqsParameters(null, "$.x[")));
+        assertFields(ex,
+                "MessageDeduplicationId", "Invalid JSON path $.x[ provided in the service target parameters.",
+                "MessageGroupId", "MessageGroupId is required for FIFO (first-in-first-out) queues.");
+    }
+
+    @Test
+    void sqsStandardTargetWithInvalidPathsReportsGroupDeduplicationAndFifoOnly() throws Exception {
+        AwsException ex = assertThrows(AwsException.class,
+                () -> createSqsPipe(STANDARD_TARGET, sqsParameters("$.g[", "$.x[")));
+        assertFields(ex,
+                "MessageGroupId", "Invalid JSON path $.g[ provided in the service target parameters.",
+                "MessageDeduplicationId", "Invalid JSON path $.x[ provided in the service target parameters.",
+                "MessageDeduplicationId", "Parameter only applies to FIFO (first-in-first-out) queues.");
+    }
+
+    @Test
+    void sqsStandardTargetWithDeduplicationIdIsRefused() throws Exception {
+        AwsException ex = assertThrows(AwsException.class,
+                () -> createSqsPipe(STANDARD_TARGET, sqsParameters("g", "d")));
+        assertFields(ex, "MessageDeduplicationId", "Parameter only applies to FIFO (first-in-first-out) queues.");
+    }
+
+    @Test
+    void sqsTargetsAreAcceptedWhenTheirParametersFitTheQueueKind() {
+        assertNotNull(createSqsPipe(STANDARD_TARGET, null));
+        pipesService.deletePipe("sqs-pipe", "us-east-1");
+        assertNotNull(createSqsPipe(STANDARD_TARGET, sqsParameters("g", null)));
+        pipesService.deletePipe("sqs-pipe", "us-east-1");
+        assertNotNull(createSqsPipe(FIFO_TARGET, sqsParameters("", null)));
+        pipesService.deletePipe("sqs-pipe", "us-east-1");
+        assertNotNull(createSqsPipe(FIFO_TARGET, sqsParameters("$.g", "$.d")));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"$.body[", "$.a b", "$.", "$..a", "$.a.*", "$.a[-1]"})
+    void sqsMessageGroupIdThatStartsWithADollarDotButIsNotAPathIsRefused(String value) throws Exception {
+        AwsException ex = assertThrows(AwsException.class, () -> createSqsPipe(FIFO_TARGET, sqsParameters(value, null)));
+        assertFields(ex, "MessageGroupId",
+                "Invalid JSON path " + value + " provided in the service target parameters.");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"$.a[0]", "$.a[*]", "$.a-b", "$.a/b", "$", "$x", "$[0]", "$['a']", "a$.b"})
+    void sqsMessageGroupIdThatIsAPathOrNotPathLikeIsAccepted(String value) {
+        assertNotNull(createSqsPipe(FIFO_TARGET, sqsParameters(value, null)));
+    }
+
+    @Test
+    void sqsUpdateWithOnlyTargetParametersIsCheckedAgainstTheStoredTarget() throws Exception {
+        createSqsPipe(FIFO_TARGET, sqsParameters("g", null));
+
+        AwsException ex = assertThrows(AwsException.class, () -> pipesService.updatePipe("sqs-pipe", null, null,
+                null, null, null, null, sqsParameters(null, null), null, "us-east-1"));
+        assertFields(ex, "MessageGroupId", "MessageGroupId is required for FIFO (first-in-first-out) queues.");
+    }
+
+    @Test
+    void sqsUpdateWithANewTargetIsCheckedAgainstTheStoredParameters() throws Exception {
+        createSqsPipe(STANDARD_TARGET, null);
+
+        AwsException ex = assertThrows(AwsException.class, () -> pipesService.updatePipe("sqs-pipe", FIFO_TARGET,
+                null, null, null, null, null, null, null, "us-east-1"));
+        assertFields(ex, "TargetParameters.SqsQueueParameters", "Missing required target parameter.");
+    }
+
+    private static JsonNode kinesisParameters(String partitionKey) {
+        ObjectNode tp = MAPPER.createObjectNode();
+        tp.putObject("KinesisStreamParameters").put("PartitionKey", partitionKey);
+        return tp;
+    }
+
+    private Pipe createKinesisPipe(JsonNode targetParameters) {
+        return pipesService.createPipe("kinesis-pipe", SQS_SOURCE, KINESIS_TARGET, PIPE_ROLE,
+                null, null, null, null, targetParameters, null, null, "us-east-1");
+    }
+
+    private static final String MISSING_BLOCK = "Missing required target parameter.";
+    private static final String CROSS_ACCOUNT = "Creating cross-account pipe is not permitted.";
+
+    private void assertSchemaError(JsonNode targetParameters, String message) {
+        AwsException ex = assertThrows(AwsException.class, () -> createKinesisPipe(targetParameters));
+        assertEquals("ValidationException", ex.getErrorCode());
+        assertEquals(400, ex.getHttpStatus());
+        assertEquals(message, ex.getMessage());
+        assertNull(ex.getExtendedData());
+    }
+
+    private static JsonNode partitionKeyOf(JsonNode value) {
+        ObjectNode tp = MAPPER.createObjectNode();
+        tp.putObject("KinesisStreamParameters").set("PartitionKey", value);
+        return tp;
+    }
+
+    private AwsException createKinesisPipeTo(String target, JsonNode targetParameters) {
+        return assertThrows(AwsException.class, () -> pipesService.createPipe("kinesis-pipe", SQS_SOURCE, target,
+                PIPE_ROLE, null, null, null, null, targetParameters, null, null, "us-east-1"));
+    }
+
+    @Test
+    void kinesisTargetWithoutKinesisStreamParametersIsRefused() throws Exception {
+        AwsException ex = assertThrows(AwsException.class, () -> createKinesisPipe(null));
+        assertFields(ex, "TargetParameters.KinesisStreamParameters", MISSING_BLOCK);
+
+        ex = assertThrows(AwsException.class,
+                () -> createKinesisPipe(MAPPER.createObjectNode().put("InputTemplate", "x")));
+        assertFields(ex, "TargetParameters.KinesisStreamParameters", MISSING_BLOCK);
+
+        ObjectNode nullBlock = MAPPER.createObjectNode();
+        nullBlock.putNull("KinesisStreamParameters");
+        ex = assertThrows(AwsException.class, () -> createKinesisPipe(nullBlock));
+        assertFields(ex, "TargetParameters.KinesisStreamParameters", MISSING_BLOCK);
+    }
+
+    @Test
+    void kinesisPartitionKeyAbsentIsASchemaError() {
+        assertSchemaError(MAPPER.createObjectNode().set("KinesisStreamParameters", MAPPER.createObjectNode()),
+                "[object has missing required properties ([\"PartitionKey\"])]");
+    }
+
+    @Test
+    void kinesisPartitionKeyOfAnotherJsonTypeIsASchemaError() {
+        JsonNodeFactory f = JsonNodeFactory.instance;
+        Map<String, JsonNode> byType = new LinkedHashMap<>();
+        byType.put("null", f.nullNode());
+        byType.put("integer", f.numberNode(5));
+        byType.put("number", f.numberNode(1.5));
+        byType.put("boolean", f.booleanNode(true));
+        byType.put("object", f.objectNode());
+        byType.put("array", f.arrayNode());
+        for (Map.Entry<String, JsonNode> entry : byType.entrySet()) {
+            assertSchemaError(partitionKeyOf(entry.getValue()), "[instance type (" + entry.getKey()
+                    + ") does not match any allowed primitive type (allowed: [\"string\"])]");
+        }
+    }
+
+    @Test
+    void kinesisPartitionKeyIsCountedInCodePoints() {
+        String tooLong = "a".repeat(257);
+        assertSchemaError(kinesisParameters(tooLong),
+                "[string \"" + tooLong + "\" is too long (length: 257, maximum allowed: 256)]");
+
+        assertNotNull(createKinesisPipe(kinesisParameters("a".repeat(256))));
+    }
+
+    @Test
+    void kinesisPartitionKeyOf200EmojiIsAccepted() {
+        assertNotNull(createKinesisPipe(kinesisParameters("\uD83D\uDE00".repeat(200))));
+    }
+
+    @Test
+    void kinesisTargetThatIsNotAPlainStreamArnIsRefused() throws Exception {
+        for (String target : List.of(
+                "arn:aws:kinesis:us-east-1:000000000000:stream/s/consumer/c:1700000000",
+                "arn:aws:kinesis:us-east-1:000000000000:s",
+                "arn:aws:kinesis:us-east-1:000000000000:stream/")) {
+            assertFields(createKinesisPipeTo(target, kinesisParameters("k")),
+                    "Target", "Invalid pipe target ARN");
+        }
+    }
+
+    @Test
+    void kinesisTargetInAnotherAccountIsRefused() throws Exception {
+        assertFields(createKinesisPipeTo("arn:aws:kinesis:us-east-1:111111111111:stream/s", kinesisParameters("k")),
+                "Target", CROSS_ACCOUNT);
+    }
+
+    @Test
+    void kinesisTargetErrorsComeBeforeTheMissingBlockAndThePartitionKeyPath() throws Exception {
+        String otherAccount = "arn:aws:kinesis:us-east-1:111111111111:stream/s";
+        String consumer = "arn:aws:kinesis:us-east-1:000000000000:stream/s/consumer/c:1700000000";
+
+        assertFields(createKinesisPipeTo(otherAccount, null),
+                "Target", CROSS_ACCOUNT, "TargetParameters.KinesisStreamParameters", MISSING_BLOCK);
+        assertFields(createKinesisPipeTo(consumer, null),
+                "Target", "Invalid pipe target ARN", "TargetParameters.KinesisStreamParameters", MISSING_BLOCK);
+        assertFields(createKinesisPipeTo(otherAccount, kinesisParameters("$.a b")),
+                "Target", CROSS_ACCOUNT, "PartitionKey",
+                "Invalid JSON path $.a b provided in the service target parameters.");
+    }
+
+    @Test
+    void kinesisSchemaErrorIsThrownAloneBeforeTheTargetChecks() {
+        AwsException ex = createKinesisPipeTo(
+                "arn:aws:kinesis:us-east-1:000000000000:stream/s/consumer/c:1700000000",
+                MAPPER.createObjectNode().set("KinesisStreamParameters", MAPPER.createObjectNode()));
+
+        assertEquals("[object has missing required properties ([\"PartitionKey\"])]", ex.getMessage());
+        assertNull(ex.getExtendedData());
+    }
+
+    @Test
+    void kinesisUpdateRunsTheSameChecks() {
+        createKinesisPipe(kinesisParameters("k"));
+
+        AwsException ex = assertThrows(AwsException.class, () -> pipesService.updatePipe("kinesis-pipe", null, null,
+                null, null, null, null, MAPPER.createObjectNode().set("KinesisStreamParameters",
+                        MAPPER.createObjectNode()), null, "us-east-1"));
+        assertEquals("[object has missing required properties ([\"PartitionKey\"])]", ex.getMessage());
+
+        AwsException crossAccount = assertThrows(AwsException.class, () -> pipesService.updatePipe("kinesis-pipe",
+                "arn:aws:kinesis:us-east-1:111111111111:stream/s", null, null, null, null, null,
+                kinesisParameters("k"), null, "us-east-1"));
+        assertTrue(crossAccount.getMessage().contains(CROSS_ACCOUNT), crossAccount.getMessage());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"$.body[", "$.a b", "$.", "$..a", "$.a.*", "$.a[-1]"})
+    void kinesisPartitionKeyThatStartsWithADollarDotButIsNotAPathIsRefused(String value) throws Exception {
+        AwsException ex = assertThrows(AwsException.class, () -> createKinesisPipe(kinesisParameters(value)));
+        assertFields(ex, "PartitionKey",
+                "Invalid JSON path " + value + " provided in the service target parameters.");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"x", "", "$.a[0]", "$.a[*]", "$.a-b", "$.a/b", "$", "$x", "$[0]", "$['a']", "a$.b"})
+    void kinesisPartitionKeyThatIsAPathOrNotPathLikeIsAccepted(String value) {
+        assertNotNull(createKinesisPipe(kinesisParameters(value)));
+    }
+
+    @Test
+    void kinesisUpdateWithOnlyTargetParametersIsCheckedAgainstTheStoredTarget() throws Exception {
+        createKinesisPipe(kinesisParameters("k"));
+
+        AwsException ex = assertThrows(AwsException.class, () -> pipesService.updatePipe("kinesis-pipe", null, null,
+                null, null, null, null, kinesisParameters("$.a["), null, "us-east-1"));
+        assertFields(ex, "PartitionKey", "Invalid JSON path $.a[ provided in the service target parameters.");
+
+        AwsException missing = assertThrows(AwsException.class, () -> pipesService.updatePipe("kinesis-pipe", null,
+                null, null, null, null, null, MAPPER.createObjectNode().put("InputTemplate", "x"), null,
+                "us-east-1"));
+        assertFields(missing, "TargetParameters.KinesisStreamParameters", "Missing required target parameter.");
     }
 
     @Test
@@ -643,6 +957,115 @@ class PipesServiceTest {
         assertEquals(10000, stored.path("MaximumRetryAttempts").asInt());
         assertEquals(604800, stored.path("MaximumRecordAgeInSeconds").asInt());
         assertEquals("AUTOMATIC_BISECT", stored.path("OnPartialBatchItemFailure").asText());
+    }
+
+    private Pipe createPipeWithTag(DesiredState desiredState) {
+        Pipe pipe = pipesService.createPipe("sqs-pipe", SQS_SOURCE, STANDARD_TARGET, PIPE_ROLE,
+                "original", desiredState, null, null, null, null, Map.of("env", "dev"), "us-east-1");
+        Mockito.clearInvocations(poller);
+        lastModifiedBefore = pipe.getLastModifiedTime();
+        return pipe;
+    }
+
+    private void failNextWrite() {
+        Mockito.doThrow(new IllegalStateException("journal append failed"))
+                .when(storage).put(Mockito.anyString(), any());
+    }
+
+    private void assertPipeUnchanged(Pipe before, DesiredState desiredState, PipeState currentState) {
+        Pipe stored = pipesService.describePipe("sqs-pipe", "us-east-1");
+        assertEquals("original", stored.getDescription());
+        assertEquals(desiredState, stored.getDesiredState());
+        assertEquals(currentState, stored.getCurrentState());
+        assertEquals(Map.of("env", "dev"), stored.getTags());
+        assertEquals(lastModifiedBefore, stored.getLastModifiedTime());
+        Mockito.verifyNoInteractions(poller);
+    }
+
+    @Test
+    void failedWriteLeavesUpdatePipeUnapplied() {
+        Pipe before = createPipeWithTag(DesiredState.RUNNING);
+        failNextWrite();
+
+        assertThrows(IllegalStateException.class, () -> pipesService.updatePipe("sqs-pipe", null, null,
+                "changed", DesiredState.STOPPED, null, null, null, null, "us-east-1"));
+
+        assertPipeUnchanged(before, DesiredState.RUNNING, PipeState.RUNNING);
+    }
+
+    @Test
+    void failedWriteLeavesStopPipeUnapplied() {
+        Pipe before = createPipeWithTag(DesiredState.RUNNING);
+        failNextWrite();
+
+        assertThrows(IllegalStateException.class, () -> pipesService.stopPipe("sqs-pipe", "us-east-1"));
+
+        assertPipeUnchanged(before, DesiredState.RUNNING, PipeState.RUNNING);
+    }
+
+    @Test
+    void failedWriteLeavesStartPipeUnapplied() {
+        Pipe before = createPipeWithTag(DesiredState.STOPPED);
+        failNextWrite();
+
+        assertThrows(IllegalStateException.class, () -> pipesService.startPipe("sqs-pipe", "us-east-1"));
+
+        assertPipeUnchanged(before, DesiredState.STOPPED, PipeState.STOPPED);
+    }
+
+    @Test
+    void failedWriteLeavesTagChangesUnapplied() {
+        Pipe before = createPipeWithTag(DesiredState.STOPPED);
+        failNextWrite();
+
+        assertThrows(IllegalStateException.class,
+                () -> pipesService.tagResource("us-east-1", before.getArn(), Map.of("team", "a")));
+        assertThrows(IllegalStateException.class,
+                () -> pipesService.untagResource("us-east-1", before.getArn(), List.of("env")));
+
+        assertPipeUnchanged(before, DesiredState.STOPPED, PipeState.STOPPED);
+    }
+
+    @Test
+    void failedUpdateDoesNotRollBackATagCallThatRanAlongsideIt() throws Exception {
+        Pipe pipe = createPipeWithTag(DesiredState.STOPPED);
+        CountDownLatch writing = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        Mockito.doAnswer(invocation -> {
+            writing.countDown();
+            release.await();
+            throw new IllegalStateException("journal append failed");
+        }).doCallRealMethod().when(storage).put(Mockito.anyString(), any());
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            Future<?> update = executor.submit(() -> pipesService.updatePipe("sqs-pipe", null, null,
+                    "changed", null, null, null, null, null, "us-east-1"));
+            assertTrue(writing.await(10, TimeUnit.SECONDS));
+            Future<?> tag = executor.submit(
+                    () -> pipesService.tagResource("us-east-1", pipe.getArn(), Map.of("team", "a")));
+            assertThrows(TimeoutException.class, () -> tag.get(200, TimeUnit.MILLISECONDS));
+            release.countDown();
+
+            assertThrows(ExecutionException.class, () -> update.get(10, TimeUnit.SECONDS));
+            tag.get(10, TimeUnit.SECONDS);
+        } finally {
+            release.countDown();
+            executor.shutdownNow();
+        }
+
+        Pipe stored = pipesService.describePipe("sqs-pipe", "us-east-1");
+        assertEquals("original", stored.getDescription());
+        assertEquals(Map.of("env", "dev", "team", "a"), stored.getTags());
+    }
+
+    @Test
+    void stopPipeStopsThePollerOnceTheWriteSucceeded() {
+        Pipe pipe = createPipeWithTag(DesiredState.RUNNING);
+
+        pipesService.stopPipe("sqs-pipe", "us-east-1");
+
+        assertEquals(PipeState.STOPPED, pipesService.describePipe("sqs-pipe", "us-east-1").getCurrentState());
+        Mockito.verify(poller).stopPolling(pipe);
     }
 
     private static JsonNode sourceParameters(String json) {

@@ -50,7 +50,8 @@ public class AppSyncDataSourceAuthorizer {
     }
 
     public void authorize(DataSource dataSource, Object request, String region) {
-        if (dataSource.getType() == DataSourceType.NONE
+        // HTTP authorization depends on its optional signing configuration and is handled by its invoker.
+        if (dataSource.getType() == DataSourceType.NONE || dataSource.getType() == DataSourceType.HTTP
                 || !config.services().iam().enforcementEnabled()) {
             return;
         }
@@ -94,8 +95,7 @@ public class AppSyncDataSourceAuthorizer {
             throw denied(dataSource, "service role does not exist");
         }
         String servicePrincipal = ServicePrincipals.of("appsync");
-        if (!trustEvaluator.allowsService(role.get().getAssumeRolePolicyDocument(),
-                servicePrincipal, sourceArn, sourceAccount)) {
+        if (!trustEvaluator.allowsService(role.get(), servicePrincipal, sourceArn, sourceAccount)) {
             throw denied(dataSource, "service role does not trust " + servicePrincipal);
         }
 

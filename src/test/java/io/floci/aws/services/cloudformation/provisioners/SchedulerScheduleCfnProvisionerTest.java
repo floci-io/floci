@@ -154,9 +154,10 @@ class SchedulerScheduleCfnProvisionerTest {
     @Test
     void removingExplicitNameGeneratesReplacementAndDefersOldDeletion() throws Exception {
         StackResource resource = resource();
-        provisioner.provision(resource, properties("old", "default"), context(null));
+        ObjectNode priorProperties = properties("old", "default");
+        provisioner.provision(resource, priorProperties, context(null));
 
-        provisioner.provision(resource, properties(null, "default"), context("old"));
+        provisioner.provision(resource, properties(null, "default"), context("old", priorProperties));
 
         String generated = resource.getPhysicalId();
         assertNotEquals("old", generated);
@@ -1216,6 +1217,10 @@ class SchedulerScheduleCfnProvisionerTest {
     }
 
     private ProvisionContext context(String prior) {
+        return context(prior, null);
+    }
+
+    private ProvisionContext context(String prior, JsonNode priorProperties) {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));
         when(engine.resolveNodeOmittingNoValue(any())).thenAnswer(inv -> inv.getArgument(0));
@@ -1223,7 +1228,7 @@ class SchedulerScheduleCfnProvisionerTest {
             JsonNode node = inv.getArgument(0);
             return node == null ? null : node.asText();
         });
-        return new ProvisionContext(engine, REGION, "000000000000", "stack", prior);
+        return new ProvisionContext(engine, REGION, "000000000000", "stack", prior, event -> {}, priorProperties);
     }
 
     private static StackResource resource() {

@@ -70,6 +70,27 @@ class RamServiceTest {
         service.initializeStorage();
     }
 
+    /**
+     * IAM's tag lookup reads the tags held on the share the whole ARN names, in the owning account the ARN names, as
+     * tagging leaves them, when the caller may see the share: the caller's own share gives its tags, another account's
+     * share not shared with it gives none, as RAM hides it; nothing for another share's ARN or one that is not a
+     * share's.
+     */
+    @Test
+    void storedTagsAreTheTagsOfTheShareTheArnNamesWhenTheCallerMaySeeIt() {
+        String caller = "000000000000";
+        ResourceShare own = service.createResourceShare("tagged", List.of(), List.of(), false, "us-east-1", caller);
+        service.tagResource(own.getResourceShareArn(), Map.of("team", "data"), caller, "us-east-1");
+        service.tagResource(own.getResourceShareArn(), Map.of("env", "prod"), caller, "us-east-1");
+        ResourceShare hidden = service.createResourceShare("hidden", List.of(), List.of(), false, "us-east-1", OWNER);
+        service.tagResource(hidden.getResourceShareArn(), Map.of("team", "data"), OWNER, "us-east-1");
+
+        assertEquals(Map.of("team", "data", "env", "prod"), service.storedTags(own.getResourceShareArn()));
+        assertEquals(Map.of(), service.storedTags(hidden.getResourceShareArn()));
+        assertEquals(Map.of(), service.storedTags(own.getResourceShareArn() + "0"));
+        assertEquals(Map.of(), service.storedTags("arn:aws:s3:::bucket"));
+    }
+
     @Test
     void deletedShareStopsExposingItsResourcesAndPrincipals() {
         // Real RAM keeps a deleted share visible (status DELETED) for a retention
@@ -728,6 +749,43 @@ class RamServiceTest {
         AwsException repeat = assertThrows(AwsException.class,
                 () -> service.acceptResourceShareInvitation(invitationArn, ACCEPTER, "us-east-1"));
         assertEquals("ResourceShareInvitationAlreadyAcceptedException", repeat.getErrorCode());
+    }
+
+    @Test
+    void consumingASharedResourceRequiresAnAcceptedInvitation() {
+        ResourceShare share = service.createResourceShare(
+                "direct-share", List.of(ACCEPTER), List.of(TGW_ARN), false, "us-east-1", OWNER);
+        String shareArn = share.getResourceShareArn();
+
+        // ListResources keeps a pending resource discoverable, but it is not consumable yet.
+        assertEquals(TGW_ARN, service.listResources(ACCEPTER, "OTHER-ACCOUNTS", List.of(shareArn), "us-east-1")
+                .getFirst().arn());
+        assertFalse(service.isResourceSharedWithAccount(TGW_ARN, ACCEPTER, "us-east-1"));
+
+        String invitationArn = service.getResourceShareInvitations(ACCEPTER, List.of(), List.of(), "us-east-1")
+                .getFirst().resourceShareInvitationArn();
+        service.acceptResourceShareInvitation(invitationArn, ACCEPTER, "us-east-1");
+
+        assertTrue(service.isResourceSharedWithAccount(TGW_ARN, ACCEPTER, "us-east-1"));
+        assertFalse(service.isResourceSharedWithAccount(TGW_ARN, "333333333333", "us-east-1"));
+        assertFalse(service.isResourceSharedWithAccount(TGW_ARN, ACCEPTER, "eu-west-1"));
+        assertFalse(service.isResourceSharedWithAccount(TGW_ARN, OWNER, "us-east-1"));
+    }
+
+    @Test
+    void aShareCannotGrantAnArnItsOwnerDoesNotOwn() {
+        String attacker = "333333333333";
+        service.createResourceShare("forged", List.of(ACCEPTER), List.of(TGW_ARN), false, "us-east-1", attacker);
+        String invitationArn = service.getResourceShareInvitations(ACCEPTER, List.of(), List.of(), "us-east-1")
+                .getFirst().resourceShareInvitationArn();
+        service.acceptResourceShareInvitation(invitationArn, ACCEPTER, "us-east-1");
+
+        assertFalse(service.isResourceSharedWithAccount(TGW_ARN, ACCEPTER, "us-east-1"));
+
+        // Organization sharing auto-accepts without an invitation, but it cannot turn a forged
+        // ARN into a resource the attacker owns either.
+        service.enableSharingWithAwsOrganization(attacker);
+        assertFalse(service.isResourceSharedWithAccount(TGW_ARN, ACCEPTER, "us-east-1"));
     }
 
     @Test

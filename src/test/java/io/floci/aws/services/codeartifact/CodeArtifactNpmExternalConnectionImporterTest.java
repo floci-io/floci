@@ -6,8 +6,10 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.codeartifact.model.CodeArtifactRepository;
 import io.floci.aws.services.codeartifact.model.ExternalConnection;
+import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -35,6 +37,7 @@ import static org.mockito.Mockito.when;
  * VerdaccioSidecarClient} and {@link NpmExternalConnectionClient} are both mocked, so no real
  * network or Verdaccio call ever happens here; their own wire contracts have their own tests.
  */
+@ResourceLock(ParallelLocks.PORTS)
 class CodeArtifactNpmExternalConnectionImporterTest {
 
     private static final String REGION = "us-east-1";
@@ -650,5 +653,15 @@ class CodeArtifactNpmExternalConnectionImporterTest {
                     Files.write(destination, content);
                     return Optional.of(new NpmExternalConnectionClient.FetchedFile(content.length));
                 });
+    }
+
+    /** An upstream deleted since a search order named it has no connection to fetch through. */
+    @Test
+    void aDeletedRepositoryHasNoExternalConnection() {
+        when(service.describeRepository(REGION, DOMAIN, OWNER, "deleted"))
+                .thenThrow(new AwsException("ResourceNotFoundException", "Repository 'deleted' not found.", 404));
+
+        assertFalse(importer.hasExternalConnection(REGION, DOMAIN, OWNER, "deleted"));
+        assertTrue(importer.hasExternalConnection(REGION, DOMAIN, OWNER, REPOSITORY));
     }
 }

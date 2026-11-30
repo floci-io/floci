@@ -1,16 +1,21 @@
 package io.floci.aws.services.s3;
 
+import io.floci.aws.core.common.Digests;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.Response;
 import io.restassured.response.ValidatableResponse;
+import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
@@ -715,6 +720,346 @@ class S3PresignedPostIntegrationTest {
             .header("x-amz-meta-owner", equalTo("test-user"));
     }
 
+    @ParameterizedTest
+    @Order(98)
+    @CsvSource(delimiter = '|', value = {
+        "success_action_redirect|http://localhost:8000/done|uploads/redirected.txt|http://localhost:8000/done?bucket=<BUCKET>&key=uploads%2Fredirected.txt&etag=%22<ETAG>%22",
+        "redirect|http://localhost:8000/legacy|uploads/legacy-redirect.txt|http://localhost:8000/legacy?bucket=<BUCKET>&key=uploads%2Flegacy-redirect.txt&etag=%22<ETAG>%22",
+        "success_action_redirect|http://localhost:8000/done?src=form#top|uploads/redirect-query.txt|http://localhost:8000/done?src=form&bucket=<BUCKET>&key=uploads%2Fredirect-query.txt&etag=%22<ETAG>%22#top",
+        "success_action_redirect|http://localhost:8000/done|uploads/redirect dir/file one.txt|http://localhost:8000/done?bucket=<BUCKET>&key=uploads%2Fredirect%20dir%2Ffile%20one.txt&etag=%22<ETAG>%22"
+    })
+    void presignedPostRedirectHonorsFormFields(String field, String redirect, String key, String expectedTemplate) {
+        String fileContent = "redirect " + key;
+        String fileName = key.substring(key.lastIndexOf('/') + 1);
+
+        String location =
+            given()
+                .redirects().follow(false)
+                .multiPart("key", key)
+                .multiPart(field, redirect)
+                .multiPart("file", fileName, fileContent.getBytes(StandardCharsets.UTF_8), "text/plain")
+            .when()
+                .post("/" + BUCKET)
+            .then()
+                .statusCode(303)
+                .header("ETag", equalTo("\"" + Digests.md5Hex(fileContent.getBytes(StandardCharsets.UTF_8)) + "\""))
+                .extract().header("Location");
+
+        assertThat(location, equalTo(expectedTemplate
+                .replace("<BUCKET>", BUCKET)
+                .replace("<ETAG>", Digests.md5Hex(fileContent.getBytes(StandardCharsets.UTF_8)))));
+
+        given()
+        .when()
+            .get("/" + BUCKET + "/" + key)
+        .then()
+            .statusCode(200)
+            .body(equalTo(fileContent));
+    }
+
+    @Test
+    @Order(98)
+    void presignedPostRedirectTakesPrecedenceOverSuccessActionStatus() {
+        // A specified redirect wins over success_action_status, per the POST Object reference:
+        // the status only applies when success_action_redirect is not specified.
+        given()
+            .redirects().follow(false)
+            .multiPart("key", "uploads/redirected.txt")
+            .multiPart("success_action_redirect", "http://localhost:8000/done")
+            .multiPart("success_action_status", "201")
+            .multiPart("file", "redirected.txt", "again".getBytes(StandardCharsets.UTF_8), "text/plain")
+        .when()
+            .post("/" + BUCKET)
+        .then()
+            .statusCode(303)
+            .header("Location", startsWith("http://localhost:8000/done?bucket=" + BUCKET + "&"));
+    }
+
+    @ParameterizedTest
+    @Order(98)
+    @CsvSource(delimiter = '|', value = {
+        "https://example.com/done&         | https://example.com/done&?",
+        "https://example.com/done?next=?   | https://example.com/done?next=?&",
+        "https://example.com/done?         | https://example.com/done?",
+        "https://example.com/done?from=a&  | https://example.com/done?from=a&",
+        "http://my_app:3000/done          | http://my_app:3000/done?",
+        "http://localhost:3000/cb?x=a b   | http://localhost:3000/cb?x=a%20b&",
+        "http://localhost:3000/cb?q={x}   | http://localhost:3000/cb?q=%7Bx%7D&"
+    })
+    void presignedPostRedirectBuildsLocationForVariousUrls(String redirect, String expectedPrefix) {
+        String key = "uploads/redirect-variants.txt";
+        String fileContent = "redirect variant " + redirect;
+
+        given()
+            .redirects().follow(false)
+            .multiPart("key", key)
+            .multiPart("success_action_redirect", redirect)
+            .multiPart("file", "redirect-variants.txt", fileContent.getBytes(StandardCharsets.UTF_8), "text/plain")
+        .when()
+            .post("/" + BUCKET)
+        .then()
+            .statusCode(303)
+            .header("Location", equalTo(expectedPrefix + "bucket=" + BUCKET
+                    + "&key=uploads%2Fredirect-variants.txt&etag=%22" + Digests.md5Hex(fileContent.getBytes(StandardCharsets.UTF_8)) + "%22"));
+    }
+
+    @Test
+    @Order(98)
+    void presignedPostPolicyCanConstrainTheRedirectField() {
+        String key = "uploads/policy-redirect-ok.txt";
+        String fileContent = "policy redirect ok";
+        String policy = redirectPolicy(key, "http://localhost:8000/");
+
+        given()
+            .redirects().follow(false)
+            .multiPart("key", key)
+            .multiPart("policy", Base64.getEncoder().encodeToString(policy.getBytes(StandardCharsets.UTF_8)))
+            .multiPart("success_action_redirect", "http://localhost:8000/done")
+            .multiPart("file", "policy-redirect-ok.txt", fileContent.getBytes(StandardCharsets.UTF_8), "text/plain")
+        .when()
+            .post("/" + BUCKET)
+        .then()
+            .statusCode(303)
+            .header("Location", startsWith("http://localhost:8000/done?bucket=" + BUCKET + "&"));
+    }
+
+    @Test
+    @Order(98)
+    void presignedPostRejectsRedirectOutsideThePolicy() {
+        String key = "uploads/policy-redirect-bad.txt";
+        String policy = redirectPolicy(key, "http://localhost:8000/");
+
+        given()
+            .redirects().follow(false)
+            .multiPart("key", key)
+            .multiPart("policy", Base64.getEncoder().encodeToString(policy.getBytes(StandardCharsets.UTF_8)))
+            .multiPart("success_action_redirect", "https://evil.example.com/done")
+            .multiPart("file", "policy-redirect-bad.txt", "blocked".getBytes(StandardCharsets.UTF_8), "text/plain")
+        .when()
+            .post("/" + BUCKET)
+        .then()
+            .statusCode(403)
+            .contentType("application/xml")
+            .body(hasXPath("/Error/Code", equalTo("AccessDenied")))
+            .body(hasXPath("/Error/Message", containsString("\"$success_action_redirect\"")));
+
+        given().head("/" + BUCKET + "/" + key).then().statusCode(404);
+    }
+
+    private String redirectPolicy(String key, String redirectPrefix) {
+        return """
+                {"expiration": "%s", "conditions": [
+                  {"bucket": "%s"},
+                  {"key": "%s"},
+                  ["starts-with", "$success_action_redirect", "%s"]
+                ]}
+                """.formatted(Instant.now().plusSeconds(3600), BUCKET, key, redirectPrefix);
+    }
+
+    @Test
+    @Order(98)
+    void presignedPostUninterpretableRedirectFallsBackToSuccessActionStatus() {
+        // A redirect that is not an absolute URL is treated as if the field were not present.
+        given()
+            .multiPart("key", "uploads/fallback-status.txt")
+            .multiPart("success_action_redirect", "/relative/path")
+            .multiPart("success_action_status", "201")
+            .multiPart("file", "fallback-status.txt", "fallback".getBytes(StandardCharsets.UTF_8), "text/plain")
+        .when()
+            .post("/" + BUCKET)
+        .then()
+            .statusCode(201)
+            .contentType("application/xml")
+            .body(hasXPath("/PostResponse/Bucket", equalTo(BUCKET)))
+            .body(hasXPath("/PostResponse/Key", equalTo("uploads/fallback-status.txt")));
+
+        // A redirect that cannot be parsed with no status given answers the default 204.
+        given()
+            .multiPart("key", "uploads/garbage-redirect.txt")
+            .multiPart("success_action_redirect", "not a url")
+            .multiPart("file", "garbage-redirect.txt", "garbage".getBytes(StandardCharsets.UTF_8), "text/plain")
+        .when()
+            .post("/" + BUCKET)
+        .then()
+            .statusCode(204);
+    }
+
+    @Test
+    @Order(98)
+    void presignedPostSuccessActionStatus201ReturnsPostResponseXml() {
+        String key = "uploads/status-201.txt";
+        String fileContent = "created 201";
+
+        Response response = postFor201("/" + BUCKET, null, null, null, key, "status-201.txt", fileContent);
+        response.then().contentType("application/xml")
+                .header("ETag", equalTo("\"" + Digests.md5Hex(fileContent.getBytes(StandardCharsets.UTF_8)) + "\""));
+
+        assert201Location(response, "https?://[^/]+/" + BUCKET + "/uploads/status-201\\.txt");
+        assertThat(response.asString(), allOf(
+                containsString("<PostResponse>"),
+                containsString("<Bucket>" + BUCKET + "</Bucket>"),
+                containsString("<Key>" + key + "</Key>"),
+                containsString("<ETag>&quot;" + Digests.md5Hex(fileContent.getBytes(StandardCharsets.UTF_8)) + "&quot;</ETag>")));
+    }
+
+    @Test
+    @Order(98)
+    void presignedPost201LocationEncodesTheKeyPath() {
+        String key = "uploads/status 201/a#b?c.txt";
+        String fileContent = "encoded location";
+
+        Response response = postFor201("/" + BUCKET, null, null, null, key, "encoded-location.txt", fileContent);
+        assert201Location(response, "https?://[^/]+/" + BUCKET + "/uploads/status%20201/a%23b%3Fc\\.txt");
+
+        given()
+            .urlEncodingEnabled(false)
+        .when()
+            .get(response.header("Location"))
+        .then()
+            .statusCode(200)
+            .body(equalTo(fileContent));
+    }
+
+    @Test
+    @Order(98)
+    void presignedPost201LocationForVirtualHostedBucket() {
+        String fileContent = "virtual hosted 201";
+
+        Response response = postFor201("/", BUCKET + ".localhost", null, null,
+                "uploads/virtual hosted.txt", "virtual-hosted.txt", fileContent);
+        assert201Location(response, "https?://" + BUCKET + "\\.localhost(:\\d+)?/uploads/virtual%20hosted\\.txt");
+    }
+
+    @Test
+    @Order(98)
+    void presignedPost201LocationUsesTheForwardedHostAndScheme() {
+        String bucket = "presigned-post-forwarded-bucket";
+        String key = "uploads/proxied.txt";
+        String untrustedKey = "uploads/untrusted-proto.txt";
+
+        given().put("/" + bucket).then().statusCode(200);
+
+        try {
+            Response response = postFor201("/", "localhost:4566", bucket + ".localhost", "https",
+                    key, "proxied.txt", "proxied 201");
+            assert201Location(response, "https://" + bucket + "\\.localhost/uploads/proxied\\.txt");
+
+            // Only http and https are trusted from a proxy; anything else falls back to the backend scheme.
+            Response untrusted = postFor201("/", "localhost:4566", bucket + ".localhost", "ws",
+                    untrustedKey, "untrusted-proto.txt", "untrusted 201");
+            assert201Location(untrusted, "http://" + bucket + "\\.localhost/uploads/untrusted-proto\\.txt");
+        } finally {
+            given().delete("/" + bucket + "/" + key).then().statusCode(204);
+            given().delete("/" + bucket + "/" + untrustedKey).then().statusCode(204);
+            given().delete("/" + bucket).then().statusCode(204);
+        }
+    }
+
+    @Test
+    @Order(98)
+    void presignedPost201LocationForDottedVirtualHostedBucket() {
+        String routedBucket = "presigned-post-dotted";
+        String dottedBucket = routedBucket + ".s3";
+        String key = "uploads/dotted.txt";
+
+        given().put("/" + routedBucket).then().statusCode(200);
+        given().put("/" + dottedBucket).then().statusCode(200);
+
+        try {
+            Response response = postFor201("/", dottedBucket + ".localhost", null, null,
+                    key, "dotted.txt", "dotted 201");
+            assert201Location(response, "https?://" + dottedBucket + "\\.localhost/uploads/dotted\\.txt");
+        } finally {
+            given().delete("/" + routedBucket + "/" + key).then().statusCode(204);
+            given().delete("/" + dottedBucket).then().statusCode(204);
+            given().delete("/" + routedBucket).then().statusCode(204);
+        }
+    }
+
+    private Response postFor201(String path, String host, String forwardedHost, String forwardedProto,
+                                String key, String fileName, String fileContent) {
+        RequestSpecification request = given()
+            .multiPart("key", key)
+            .multiPart("success_action_status", "201")
+            .multiPart("file", fileName, fileContent.getBytes(StandardCharsets.UTF_8), "text/plain");
+        if (host != null) {
+            request.header("Host", host);
+        }
+        if (forwardedHost != null) {
+            request.header("X-Forwarded-Host", forwardedHost);
+        }
+        if (forwardedProto != null) {
+            request.header("X-Forwarded-Proto", forwardedProto);
+        }
+        return request.when().post(path).then().statusCode(201).extract().response();
+    }
+
+    private void assert201Location(Response response, String locationRegex) {
+        String location = response.header("Location");
+        assertThat(location, matchesRegex(locationRegex));
+        assertThat(response.xmlPath().getString("PostResponse.Location"), equalTo(location));
+    }
+
+    @Test
+    @Order(98)
+    void presignedPost201LocationForCustomHostRoutedViaExistingBucket() {
+        String bucket = "presigned-post-custom-host";
+        String key = "uploads/custom-host.txt";
+
+        given().put("/" + bucket).then().statusCode(200);
+
+        try {
+            Response response =
+                given()
+                    .header("Host", bucket + ".example.test")
+                    .header("Authorization", "AWS4-HMAC-SHA256 Credential=test/20260330/us-east-1/s3/aws4_request, "
+                            + "SignedHeaders=host, Signature=dummy")
+                    .multiPart("key", key)
+                    .multiPart("success_action_status", "201")
+                    .multiPart("file", "custom-host.txt", "custom 201".getBytes(StandardCharsets.UTF_8), "text/plain")
+                .when()
+                    .post("/")
+                .then()
+                    .statusCode(201)
+                    .extract().response();
+
+            assert201Location(response, "https?://" + bucket + "\\.example\\.test/uploads/custom-host\\.txt");
+        } finally {
+            given().delete("/" + bucket + "/" + key).then().statusCode(204);
+            given().delete("/" + bucket).then().statusCode(204);
+        }
+    }
+
+    @Test
+    @Order(98)
+    void presignedPostSuccessActionStatus200ReturnsEmptyBody() {
+        given()
+            .multiPart("key", "uploads/status-200.txt")
+            .multiPart("success_action_status", "200")
+            .multiPart("file", "status-200.txt", "ok 200".getBytes(StandardCharsets.UTF_8), "text/plain")
+        .when()
+            .post("/" + BUCKET)
+        .then()
+            .statusCode(200)
+            .header("ETag", notNullValue())
+            .body(equalTo(""));
+    }
+
+    @Test
+    @Order(98)
+    void presignedPostUnknownSuccessActionStatusAnswersTheDefault() {
+        // The POST Object reference accepts 200, 201 or 204 only; anything else is treated as absent.
+        given()
+            .multiPart("key", "uploads/status-unknown.txt")
+            .multiPart("success_action_status", "301")
+            .multiPart("file", "status-unknown.txt", "unknown".getBytes(StandardCharsets.UTF_8), "text/plain")
+        .when()
+            .post("/" + BUCKET)
+        .then()
+            .statusCode(204)
+            .header("ETag", notNullValue());
+    }
+
     @Test
     @Order(100)
     void cleanupBucket() {
@@ -729,6 +1074,19 @@ class S3PresignedPostIntegrationTest {
         given().delete("/" + BUCKET + "/uploads/prefix-test.txt");
         given().delete("/" + BUCKET + "/uploads/capital-p-ok.txt");
         given().delete("/" + BUCKET + "/uploads/with-metadata.txt");
+        given().delete("/" + BUCKET + "/uploads/redirected.txt");
+        given().delete("/" + BUCKET + "/uploads/legacy-redirect.txt");
+        given().delete("/" + BUCKET + "/uploads/redirect-query.txt");
+        given().delete("/" + BUCKET + "/uploads/redirect-variants.txt");
+        given().delete("/" + BUCKET + "/uploads/redirect dir/file one.txt");
+        given().delete("/" + BUCKET + "/uploads/policy-redirect-ok.txt");
+        given().delete("/" + BUCKET + "/uploads/fallback-status.txt");
+        given().delete("/" + BUCKET + "/uploads/garbage-redirect.txt");
+        given().delete("/" + BUCKET + "/uploads/status-201.txt");
+        given().urlEncodingEnabled(false).delete("/" + BUCKET + "/uploads/status%20201/a%23b%3Fc.txt");
+        given().delete("/" + BUCKET + "/uploads/virtual hosted.txt");
+        given().delete("/" + BUCKET + "/uploads/status-200.txt");
+        given().delete("/" + BUCKET + "/uploads/status-unknown.txt");
 
         given()
         .when()
@@ -890,6 +1248,31 @@ class S3PresignedPostIntegrationTest {
                 .header("x-amz-server-side-encryption-aws-kms-key-id", equalTo(kmsKeys[index]))
                 .body(equalTo("version-" + index));
         }
+    }
+
+    @Test
+    @Order(106)
+    void presignedPostRejectsSseCustomerEncryptionForNewBucket() throws Exception {
+        String bucket = "presigned-post-sse-c-blocked-bucket";
+        String key = "blocked.txt";
+        byte[] customerKey = "0123456789abcdef0123456789abcdef".getBytes(StandardCharsets.UTF_8);
+        String encodedKey = Base64.getEncoder().encodeToString(customerKey);
+        String keyMd5 = Base64.getEncoder().encodeToString(MessageDigest.getInstance("MD5").digest(customerKey));
+        given().put("/" + bucket).then().statusCode(200);
+
+        given()
+            .multiPart("key", key)
+            .multiPart("x-amz-server-side-encryption-customer-algorithm", "AES256")
+            .multiPart("x-amz-server-side-encryption-customer-key", encodedKey)
+            .multiPart("x-amz-server-side-encryption-customer-key-MD5", keyMd5)
+            .multiPart("file", "blocked.txt", "blocked".getBytes(StandardCharsets.UTF_8), "text/plain")
+        .when()
+            .post("/" + bucket)
+        .then()
+            .statusCode(403)
+            .body(containsString("<Code>AccessDenied</Code>"));
+
+        given().get("/" + bucket + "/" + key).then().statusCode(404);
     }
 
     @Test

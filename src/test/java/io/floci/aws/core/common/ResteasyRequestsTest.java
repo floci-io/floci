@@ -4,21 +4,18 @@ import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.UriInfo;
-import org.jboss.resteasy.reactive.server.core.CurrentRequestManager;
 import org.jboss.resteasy.reactive.server.core.ResteasyReactiveRequestContext;
 import org.jboss.resteasy.reactive.server.spi.ResteasyReactiveContainerRequestContext;
-import org.jboss.resteasy.reactive.server.spi.ServerHttpRequest;
 import org.junit.jupiter.api.Test;
 
-import java.util.HashMap;
-import java.util.Map;
+import java.net.URI;
 
+import static io.floci.aws.testing.ResteasyRequestFixtures.requestContext;
+import static io.floci.aws.testing.ResteasyRequestFixtures.withRequest;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -45,19 +42,6 @@ class ResteasyRequestsTest {
         ResteasyReactiveContainerRequestContext ctx = mock(ResteasyReactiveContainerRequestContext.class);
         when(ctx.getServerRequestContext()).thenReturn(request);
         return ctx;
-    }
-
-    private static ResteasyReactiveRequestContext requestContext(String query, UriInfo uriInfo) {
-        ResteasyReactiveRequestContext request = mock(ResteasyReactiveRequestContext.class);
-        ServerHttpRequest serverRequest = mock(ServerHttpRequest.class);
-        when(serverRequest.query()).thenReturn(query);
-        when(request.serverRequest()).thenReturn(serverRequest);
-        when(request.getUriInfo()).thenReturn(uriInfo);
-        Map<String, Object> properties = new HashMap<>();
-        when(request.getProperty(anyString())).thenAnswer(call -> properties.get(call.<String>getArgument(0)));
-        doAnswer(call -> properties.put(call.getArgument(0), call.getArgument(1)))
-                .when(request).setProperty(anyString(), any());
-        return request;
     }
 
     @Test
@@ -110,23 +94,34 @@ class ResteasyRequestsTest {
     @Test
     void injectedUriInfoWithoutQueryStringSkipsTheMap() {
         UriInfo uriInfo = mock(UriInfo.class);
-        CurrentRequestManager.set(requestContext(null, null));
-        try {
+        withRequest(null, null, () -> {
             assertTrue(ResteasyRequests.queryParameters(uriInfo).isEmpty());
             verify(uriInfo, never()).getQueryParameters();
-        } finally {
-            CurrentRequestManager.set(null);
-        }
+        });
     }
 
     @Test
     void injectedUriInfoWithQueryStringReadsTheMap() {
         UriInfo uriInfo = uriInfo("b");
-        CurrentRequestManager.set(requestContext("a=b", uriInfo));
-        try {
+        withRequest("a=b", uriInfo, () -> {
             assertSame(uriInfo.getQueryParameters(), ResteasyRequests.queryParameters(uriInfo));
-        } finally {
-            CurrentRequestManager.set(null);
-        }
+        });
+    }
+
+    @Test
+    void rawQueryInsideARequestReadsTheServerRequestWithoutTheRequestUri() {
+        UriInfo uriInfo = mock(UriInfo.class);
+        withRequest("a=b%26c", uriInfo, () -> {
+            assertEquals("a=b%26c", ResteasyRequests.rawQuery(uriInfo));
+            verify(uriInfo, never()).getRequestUri();
+        });
+    }
+
+    @Test
+    void rawQueryOutsideARequestReadsTheRequestUri() {
+        UriInfo uriInfo = mock(UriInfo.class);
+        when(uriInfo.getRequestUri()).thenReturn(URI.create("http://localhost/b?a=b%26c"));
+
+        assertEquals("a=b%26c", ResteasyRequests.rawQuery(uriInfo));
     }
 }

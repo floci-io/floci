@@ -322,7 +322,7 @@ def test_generating_from_saved_files_writes_a_file_check_accepts(tmp_path):
 def no_routes(tmp_path) -> str:
     """A routes file reading no scope's routes."""
     routes = tmp_path / "rest-routes.json"
-    routes.write_text(json.dumps({"handRouted": {}, "models": {}}), encoding="utf-8")
+    routes.write_text(json.dumps({"models": {}}), encoding="utf-8")
     return str(routes)
 
 
@@ -367,12 +367,11 @@ def typed(namespace: str, actions: dict[str, list[str]]) -> dict:
                         for name, kinds in actions.items()]}
 
 
-ROUTES = {"handRouted": {"hand": "the rules route it alone"},
-          "models": {"svc": {"credentialScope": "svc"}, "svc-v2": {"credentialScope": "svc"},
-                     "other": {"credentialScope": "other"}, "hand": {"credentialScope": "hand"}}}
+ROUTES = {"models": {"svc": {"credentialScope": "svc"}, "svc-v2": {"credentialScope": "svc"},
+                     "other": {"credentialScope": "other"}}}
 
 
-def test_the_routed_scopes_are_every_models_but_the_hand_routed_ones():
+def test_the_routed_scopes_are_every_models():
     assert r.routed_namespaces(ROUTES) == ["other", "svc"]
 
 
@@ -435,7 +434,7 @@ def by_method_service(operations: dict[str, list[str]], sdks: dict[str, list[str
     return document
 
 
-METHOD_ROUTES = {"handRouted": {"hand": "the rules route it alone"}, "models": {
+METHOD_ROUTES = {"models": {
     "api": {"credentialScope": "api", "operations": {
         "TagResource": {"method": "PUT", "requestUri": "/tags/{arn+}",
                         "alternatives": [{"method": "POST", "requestUri": "/tags", "located": {"arn": "body"}}]},
@@ -444,8 +443,7 @@ METHOD_ROUTES = {"handRouted": {"hand": "the rules route it alone"}, "models": {
         "CreatePortal": {"method": "POST", "requestUri": "/portals"}}},
     "api-v2": {"credentialScope": "api", "operations": {
         "TagResource": {"method": "POST", "requestUri": "/v2/tags/{arn+}"},
-        "GetStage": {"method": "GET", "requestUri": "/v2/apis/{id}/stages/{name}"}}},
-    "hand": {"credentialScope": "hand", "operations": {"GetThing": {"method": "GET", "requestUri": "/things"}}}}}
+        "GetStage": {"method": "GET", "requestUri": "/v2/apis/{id}/stages/{name}"}}}}}
 
 
 def test_the_route_methods_are_each_routed_operations_alternatives_included():
@@ -538,3 +536,449 @@ def test_the_round_trip_lists_the_operations_authorized_by_method(tmp_path):
                               {"GetStage": ["api", "apiv2"]})
     given = saved_sources(tmp_path / "later", ANCHOR_SERVICES + [later])
     assert r.main(["--verify", "--source-dir", str(given), "--output", str(output), "--routes", str(routes)]) == 1
+
+
+# --------------------------------------------------------------------------- #
+# The S3 user guide's required actions, the namesake client and spellings
+# --------------------------------------------------------------------------- #
+S3_MODELS = {
+    "s3": {"credentialScope": "s3", "operations": {
+        "GetPublicAccessBlock": {"method": "GET", "requestUri": "/{Bucket}?publicAccessBlock"},
+        "PutPublicAccessBlock": {"method": "PUT", "requestUri": "/{Bucket}?publicAccessBlock"}}},
+    "s3control": {"credentialScope": "s3", "operations": {
+        "GetPublicAccessBlock": {"method": "GET", "requestUri": "/v20180820/configuration/publicAccessBlock"},
+        "PutPublicAccessBlock": {"method": "PUT", "requestUri": "/v20180820/configuration/publicAccessBlock"},
+        "GetAccessPointPolicy": {"method": "GET", "requestUri": "/v20180820/accesspoint/{name}/policy"}}},
+}
+VERSION_SENTENCES = {
+    "s3:GetObject": "Required if you want to get an object without specifying versionId in the request.",
+    "s3:GetObjectVersion": "Required if you want to get a specific version of an object by specifying versionId "
+                           "in the request.",
+}
+S3_PAGE = {
+    "ListObjectsV2": {"section": "Bucket operations and permissions", "required": ["s3:ListBucket"]},
+    "CopyObject": {"section": "Object operations and permissions", "required": ["s3:PutObject"],
+                   "either": {"actions": ["s3:GetObject", "s3:GetObjectVersion"], "sentences": VERSION_SENTENCES}},
+    "GetObject": {"section": "Object operations and permissions",
+                  "either": {"actions": ["s3:GetObject", "s3:GetObjectVersion"], "sentences": VERSION_SENTENCES}},
+    "GetPublicAccessBlock (Bucket-level)": {"section": "Bucket operations and permissions",
+                                            "required": ["s3:GetBucketPublicAccessBlock"]},
+    "PutPublicAccessBlock (Account-level)": {"section": "Account operations and permissions",
+                                             "required": ["s3:PutAccountPublicAccessBlock"]},
+    # The page's own error: S3 Control's account-level GetPublicAccessBlock, headed as another operation.
+    "GetAccessPointPolicy (Account-level)": {"section": "Account operations and permissions",
+                                             "required": ["s3:GetAccountPublicAccessBlock"]},
+    # A row several operations share is not one operation's.
+    "CreateStorageLensGroup, TagResource": {"section": "Account operations and permissions",
+                                            "required": ["s3:CreateStorageLensGroup", "s3:TagResource"]},
+}
+# The query parameters botocore gives each operation's request (`s3_query_parameters`).
+S3_QUERY = {"GetObject": ["partNumber", "versionId"], "CopyObject": [], "DeleteObjects": [],
+            **{operation: ["versionId"] for operation in (
+                "GetObjectAnnotation", "PutObjectAnnotation", "DeleteObjectAnnotation", "ListObjectAnnotations")}}
+
+
+def test_the_s3_user_guide_gives_an_operation_its_one_required_action():
+    actions, _, _ = r.s3_required(S3_PAGE, S3_MODELS, S3_QUERY)
+    assert actions == {"CopyObject": "s3:PutObject", "ListObjectsV2": "s3:ListBucket"}
+
+
+def test_an_operation_both_models_have_takes_the_pages_action_for_one_models_requests():
+    _, by_model, _ = r.s3_required(S3_PAGE, S3_MODELS, S3_QUERY)
+    # The Account-level row is S3 Control's, any other S3's. GetAccessPointPolicy is S3 Control's alone, so its level
+    # tells nothing apart; the measured entry gives the account-level GetPublicAccessBlock the page mislabels.
+    assert by_model == {"s3": {
+        "s3": {"GetPublicAccessBlock": "s3:GetBucketPublicAccessBlock"},
+        "s3control": {"GetPublicAccessBlock": "s3:GetAccountPublicAccessBlock",
+                      "PutPublicAccessBlock": "s3:PutAccountPublicAccessBlock"}}}
+
+
+def test_an_either_row_is_a_choice_by_the_parameter_its_sentences_name_unless_the_operation_requires_its_own():
+    _, _, versioned = r.s3_required(S3_PAGE, S3_MODELS, S3_QUERY)
+    assert versioned["s3"]["GetObject"] == {"parameter": "versionId", "without": "s3:GetObject",
+                                            "with": "s3:GetObjectVersion"}
+    # CopyObject's own action is s3:PutObject; its Either is about the source it copies.
+    assert "CopyObject" not in versioned["s3"]
+    assert versioned["s3"]["GetObjectAnnotation"]["with"] == "s3:GetObjectVersionAnnotation"
+
+
+def test_a_version_choice_is_read_only_where_botocore_gives_its_parameter_in_the_query():
+    deletes = {"section": "Object operations and permissions",
+               "either": {"actions": ["s3:DeleteObject", "s3:DeleteObjectVersion"], "sentences": {
+                   "s3:DeleteObject": "Required if you want to remove an object without specifying versionId in the "
+                                      "request.",
+                   "s3:DeleteObjectVersion": "Required if you want to remove a specific version of an object by "
+                                             "specifying versionId in the request."}}}
+    # DeleteObjects names each version in its body, so a request's query never says which it deletes.
+    _, _, versioned = r.s3_required({**S3_PAGE, "DeleteObjects": deletes}, S3_MODELS, S3_QUERY)
+    assert "DeleteObjects" not in versioned["s3"]
+    assert "GetObject" in versioned["s3"]
+
+
+def test_every_version_choice_is_listed_wherever_the_request_names_the_version():
+    deletes = {"section": "Object operations and permissions",
+               "either": {"actions": ["s3:DeleteObject", "s3:DeleteObjectVersion"], "sentences": {
+                   "s3:DeleteObject": "Required if you want to remove an object without specifying versionId in the "
+                                      "request.",
+                   "s3:DeleteObjectVersion": "Required if you want to remove a specific version of an object by "
+                                             "specifying versionId in the request."}}}
+    choices = r.s3_version_choices({**S3_PAGE, "DeleteObjects": deletes})
+    # DeleteObjects names its versions in its body, so it has no query choice, but its choice is still the page's.
+    assert choices["DeleteObjects"] == {"parameter": "versionId", "without": "s3:DeleteObject",
+                                        "with": "s3:DeleteObjectVersion"}
+    assert choices["GetObject"]["with"] == "s3:GetObjectVersion"
+    # CopyObject requires an action of its own, so its Either row is about its source, not its version.
+    assert "CopyObject" not in choices
+
+
+def test_a_measured_version_choice_by_a_parameter_botocore_gives_no_query_is_refused():
+    with pytest.raises(ValueError):
+        r.s3_required(S3_PAGE, S3_MODELS, {**S3_QUERY, "GetObjectAnnotation": []})
+
+
+def test_an_account_level_row_whose_s3_control_route_names_a_resource_is_refused():
+    named = {**S3_MODELS, "s3control": {"credentialScope": "s3", "operations": {
+        **S3_MODELS["s3control"]["operations"],
+        "PutPublicAccessBlock": {"method": "PUT", "requestUri": "/v20180820/bucket/{name}/publicAccessBlock"}}}}
+    with pytest.raises(ValueError):
+        r.s3_required(S3_PAGE, named, S3_QUERY)
+
+
+def test_the_query_parameters_are_read_from_botocores_s3_model(tmp_path):
+    directory = tmp_path / "s3" / "2006-03-01"
+    directory.mkdir(parents=True)
+    (directory / "service-2.json").write_text(json.dumps({
+        "operations": {"GetObject": {"input": {"shape": "GetObjectRequest"}},
+                       "DeleteObjects": {"input": {"shape": "DeleteObjectsRequest"}}},
+        "shapes": {"GetObjectRequest": {"members": {
+                       "Bucket": {"location": "uri", "locationName": "Bucket"},
+                       "VersionId": {"location": "querystring", "locationName": "versionId"}}},
+                   "DeleteObjectsRequest": {"members": {"Delete": {"locationName": "Delete"}}}}}), encoding="utf-8")
+    assert r.s3_query_parameters(tmp_path) == {"GetObject": ["versionId"], "DeleteObjects": []}
+
+
+def test_the_vendored_sections_are_assembled_in_one_place():
+    s3 = with_sdk_clients(service("s3", {"GetObject": ["s3:GetObject", "s3:GetObjectVersion"]},
+                                  ["GetObject", "GetObjectVersion"]), "s3", "s3control")
+    memorydb = service("memorydb", {"CreateACL": ["memorydb:CreateAcl"]}, ["CreateAcl"])
+    sections = r.vendored_sections([s3, memorydb], S3_PAGE, S3_MODELS, S3_QUERY, {})
+    assert set(sections) == {"authorizedByModel", "versioned", "spellings"}
+    assert sections["versioned"]["s3"]["GetObject"]["with"] == "s3:GetObjectVersion"
+    assert sections["authorizedByModel"]["s3"]["s3control"]["PutPublicAccessBlock"] == "s3:PutAccountPublicAccessBlock"
+    assert sections["spellings"] == {"memorydb": {"CreateACL": "memorydb:CreateAcl"}}
+    # A rename already gives the spelling, so the section does not repeat it.
+    assert r.vendored_sections([memorydb], S3_PAGE, S3_MODELS, S3_QUERY,
+                               {"memorydb": {"CreateACL": "memorydb:CreateAcl"}})["spellings"] == {"memorydb": {}}
+
+
+def test_a_measured_entry_with_no_link_or_one_the_page_gives_is_refused(monkeypatch):
+    with pytest.raises(ValueError):
+        r.s3_required({**S3_PAGE, "GetPublicAccessBlock (Account-level)": {
+            "section": "Account operations and permissions", "required": ["s3:GetAccountPublicAccessBlock"]}},
+            S3_MODELS, S3_QUERY)
+    monkeypatch.setattr(r, "MEASURED_BY_MODEL", {("s3", "s3control", "GetPublicAccessBlock"): (
+        "s3:GetAccountPublicAccessBlock", "the actions table says so")})
+    with pytest.raises(ValueError):
+        r.s3_required(S3_PAGE, S3_MODELS, S3_QUERY)
+
+
+def test_the_page_answers_an_s3_operation_the_reference_does_not_and_a_disagreement_fails():
+    s3 = service("s3", {"ListObjectsV2": ["s3:ListBucket", "s3:GetObjectAcl"], "CopyObject": ["s3:PutObject"]},
+                 ["ListBucket", "GetObjectAcl", "PutObject"])
+    assert r.authorized_actions([s3], S3_PAGE, S3_MODELS, S3_QUERY) == {
+        "s3": {"CopyObject": "s3:PutObject", "ListObjectsV2": "s3:ListBucket"}}
+    disagreeing = service("s3", {"ListObjectsV2": ["s3:GetObjectAcl"]}, ["ListBucket", "GetObjectAcl"])
+    # An operation both models have is answered for S3's requests alone, not in the map every model's request reads.
+    shared = service("s3", {"GetPublicAccessBlock": ["s3:GetBucketPublicAccessBlock"]}, ["GetBucketPublicAccessBlock"])
+    assert r.authorized_actions([with_sdk_clients(shared, "s3", "s3control")], S3_PAGE, S3_MODELS, S3_QUERY) == {}
+    with pytest.raises(ValueError):
+        r.authorized_actions([disagreeing], S3_PAGE, S3_MODELS, S3_QUERY)
+    # References without S3's read nothing of the page.
+    assert r.authorized_actions(ANCHOR_SERVICES, S3_PAGE, S3_MODELS, S3_QUERY) == r.authorized_actions_from(ANCHOR_SERVICES)
+
+
+def test_the_namesake_client_takes_the_one_answer_of_an_operation_several_clients_list():
+    lifecycle = with_sdk_clients(service("s3", {"GetBucketLifecycleConfiguration": [
+        "s3:GetLifecycleConfiguration", "s3express:GetLifecycleConfiguration"]}, ["GetLifecycleConfiguration"]),
+        "s3", "s3control")
+    assert r.namesake_by_model([lifecycle], {"s3", "s3control"}) == {
+        "s3": {"s3": {"GetBucketLifecycleConfiguration": "s3:GetLifecycleConfiguration"}}}
+    # A client whose routes are not vendored cannot be told from its request's route.
+    assert r.namesake_by_model([lifecycle], {"s3"}) == {}
+
+
+def test_an_action_spelled_otherwise_than_its_operation_keeps_the_references_spelling():
+    memorydb = service("memorydb", {"CreateACL": ["memorydb:CreateAcl"], "CreateCluster": ["memorydb:CreateCluster"]},
+                       ["CreateAcl", "CreateCluster"])
+    assert r.spellings([memorydb]) == {"memorydb": {"CreateACL": "memorydb:CreateAcl"}}
+
+
+def test_the_new_sections_are_built_only_for_references_with_s3_and_validated():
+    document = r.build(ANCHOR_SERVICES, "a test", [], page=S3_PAGE, models=S3_MODELS)
+    assert document["authorizedByModel"] == {} and document["versioned"] == {}
+    assert r.validate(document, []) == []
+    broken = dict(document, authorizedByModel={"s3": {"s3control": {"GetPublicAccessBlock": "sqs:SendMessage"}}},
+                  versioned={"s3": {"GetObject": {"parameter": "versionId", "without": "s3:GetObject"}}},
+                  spellings={"memorydb": {"CreateACL": "memorydb:CreateCluster"}})
+    problems = r.validate(broken, [])
+    assert any("authorizedByModel" in problem for problem in problems)
+    assert any("versioned" in problem for problem in problems)
+    assert any("spellings" in problem for problem in problems)
+
+
+# --------------------------------------------------------------------------- #
+# companions: an action an operation needs only when it sets a value
+# --------------------------------------------------------------------------- #
+SOURCE_IDENTITY = {
+    "keys": [{"operation": "AssumeRole", "member": "SourceIdentity", "key": "sts:SourceIdentity"}],
+    "permission": {"action": "sts:SetSourceIdentity", "chaining": "When you assume a role with another role, ..."},
+    "sessionKey": {"key": "aws:SourceIdentity"},
+}
+STS = service("sts", {"AssumeRole": ["sts:AssumeRole", "sts:SetContext", "sts:SetSourceIdentity", "sts:TagSession"],
+                      "AssumeRoleWithSAML": []},
+              ["AssumeRole", "SetSourceIdentity", "TagSession"])
+STS_REQUESTS = {"sts": {"AssumeRole": {"RoleArn", "RoleSessionName", "SourceIdentity"}}}
+
+
+def test_the_action_the_page_names_and_the_reference_lists_is_the_operations_companion():
+    assert r.companions([STS], SOURCE_IDENTITY, STS_REQUESTS) == {"sts": {"AssumeRole": [
+        {"action": "sts:SetSourceIdentity", "member": "SourceIdentity", "carried": "aws:SourceIdentity",
+         "callerPolicyWhenChained": True}]}}
+    document = r.build([STS, *ANCHOR_SERVICES], "a test", [], source_identity=SOURCE_IDENTITY,
+                       requests=STS_REQUESTS)
+    assert document["companions"]["sts"]["AssumeRole"][0]["action"] == "sts:SetSourceIdentity"
+    assert r.validate(document, []) == []
+
+
+def test_no_page_or_an_action_the_reference_does_not_list_gives_no_companion():
+    assert r.companions([STS], None) == {}
+    unlisted = service("sts", {"AssumeRole": ["sts:AssumeRole", "sts:TagSession"]}, ["AssumeRole"])
+    assert r.companions([unlisted], SOURCE_IDENTITY, STS_REQUESTS) == {}
+
+
+def test_a_member_botocore_does_not_give_the_operation_is_refused():
+    with pytest.raises(ValueError, match="no request member SourceIdentity"):
+        r.companions([STS], SOURCE_IDENTITY, {"sts": {"AssumeRole": {"RoleArn"}}})
+
+
+@pytest.mark.parametrize("companion", [
+    {"action": "iam:PassRole", "member": "SourceIdentity", "carried": "aws:SourceIdentity",
+     "callerPolicyWhenChained": True},
+    {"action": "sts:SetSourceIdentity", "member": "Source.Identity", "carried": "aws:SourceIdentity",
+     "callerPolicyWhenChained": True},
+    {"action": "sts:SetSourceIdentity", "member": "SourceIdentity", "carried": "sts:SourceIdentity",
+     "callerPolicyWhenChained": True},
+    {"action": "sts:SetSourceIdentity", "member": "SourceIdentity", "carried": "aws:SourceIdentity",
+     "callerPolicyWhenChained": "yes"},
+    {"action": "sts:SetSourceIdentity", "member": "SourceIdentity", "carried": "aws:SourceIdentity"},
+])
+def test_a_malformed_companion_is_rejected(companion):
+    document = anchored()
+    document["companions"] = {"sts": {"AssumeRole": [companion]}}
+    assert any("companions sts:AssumeRole" in problem for problem in r.validate(document, []))
+
+
+REQUIRED = {"required": [
+    {"operation": "BatchGetSecretValue", "permissions": [
+        {"action": "secretsmanager:BatchGetSecretValue"},
+        {"action": "secretsmanager:GetSecretValue", "each": "secret"},
+        {"action": "secretsmanager:ListSecrets", "when": "filters"}]},
+    {"operation": "CreateSecret", "permissions": [
+        {"action": "secretsmanager:CreateSecret"},
+        {"action": "secretsmanager:TagResource", "when": "tags"},
+        {"action": "secretsmanager:ReplicateSecretToRegions", "when": "add replica Regions"},
+        {"action": "secretsmanager:PutResourcePolicy", "when": "create a cross-account replica secret"}]}]}
+SECRETS = service("secretsmanager", {
+    "BatchGetSecretValue": ["secretsmanager:BatchGetSecretValue", "secretsmanager:GetSecretValue",
+                            "secretsmanager:ListSecrets"],
+    "CreateSecret": ["secretsmanager:CreateSecret", "secretsmanager:PutResourcePolicy",
+                     "secretsmanager:ReplicateSecretToRegions", "secretsmanager:TagResource"]},
+    ["BatchGetSecretValue", "CreateSecret", "GetSecretValue", "ListSecrets", "PutResourcePolicy",
+     "ReplicateSecretToRegions"])
+SECRETS["Actions"].append({"Name": "TagResource", "Annotations": {"Properties": {"IsTaggingOnly": True}}})
+SECRET_REQUESTS = {"secretsmanager": {"BatchGetSecretValue": {"Filters", "SecretIdList"},
+                                      "CreateSecret": {"AddReplicaRegions", "CrossAccountPrimaryARN", "Name", "Tags"}}}
+
+
+def test_a_required_permission_needed_when_the_request_does_something_is_a_companion_of_the_member_named():
+    # The words name the member as the generators' names go: filters is Filters, add replica Regions
+    # AddReplicaRegions. Tagging is the tag-on-create table's, and words naming no member give none.
+    assert r.companions([SECRETS], None, SECRET_REQUESTS, required=REQUIRED) == {"secretsmanager": {
+        "BatchGetSecretValue": [{"action": "secretsmanager:ListSecrets", "member": "Filters",
+                                 "callerPolicyWhenChained": False}],
+        "CreateSecret": [{"action": "secretsmanager:ReplicateSecretToRegions", "member": "AddReplicaRegions",
+                          "callerPolicyWhenChained": False}]}}
+    document = r.build([SECRETS, *ANCHOR_SERVICES], "a test", [], requests=SECRET_REQUESTS)
+    document["companions"] = r.companions([SECRETS], None, SECRET_REQUESTS, required=REQUIRED)
+    assert r.validate(document, []) == []
+
+
+def secrets_typed() -> dict:
+    """SECRETS with GetSecretValue acting on the `Secret` type, as the Service Reference gives it."""
+    typed = json.loads(json.dumps(SECRETS))
+    for action in typed["Actions"]:
+        if action["Name"] == "GetSecretValue":
+            action["Resources"] = [{"Name": "Secret"}]
+    return typed
+
+
+def test_a_required_permission_needed_for_each_thing_is_an_action_on_each_entry_of_the_type_its_words_name():
+    # "you must have secretsmanager:GetSecretValue for each secret": the secret is the action's `Secret` type.
+    assert r.per_entry_actions([secrets_typed()], REQUIRED) == {"secretsmanager": {
+        "BatchGetSecretValue": [{"action": "secretsmanager:GetSecretValue", "type": "Secret"}]}}
+    document = r.build([SECRETS, *ANCHOR_SERVICES], "a test", [], requests=SECRET_REQUESTS)
+    document["perEntry"] = r.per_entry_actions([secrets_typed()], REQUIRED)
+    assert r.validate(document, []) == []
+    document["perEntry"] = {"secretsmanager": {"BatchGetSecretValue": [{"action": "kms:Decrypt", "type": "Key"}]}}
+    assert any("perEntry secretsmanager:BatchGetSecretValue" in problem for problem in r.validate(document, []))
+
+
+def test_an_each_clause_naming_no_type_of_its_action_or_an_action_not_authorizing_the_operation_gives_none():
+    # Without the type, the words name nothing; without the reference listing it, the action is not the operation's.
+    assert r.per_entry_actions([SECRETS], REQUIRED) == {}
+    unlisted = json.loads(json.dumps(secrets_typed()))
+    for operation in unlisted["Operations"]:
+        if operation["Name"] == "BatchGetSecretValue":
+            operation["AuthorizedActions"] = [{"Service": "secretsmanager", "Name": "BatchGetSecretValue"}]
+    assert r.per_entry_actions([unlisted], REQUIRED) == {}
+
+
+RETURNED = {"returnedOnlyIf": [{"operation": "GetFunction", "element": "Tags", "action": "lambda:ListTags",
+                                "sentence": "Lambda returns tag data only if you have explicit allow permissions for "
+                                            "lambda:ListTags."}]}
+LAMBDA = service("lambda", {"GetFunction": ["lambda:GetFunction", "lambda:ListTags"]}, ["GetFunction", "ListTags"])
+LAMBDA_RESPONSES = {"lambda": {"GetFunction": {"Code", "Concurrency", "Configuration", "Tags", "TagsError"}}}
+
+
+def test_a_response_element_returned_only_with_a_permission_gates_the_member_of_its_name():
+    assert r.returned_only_if([LAMBDA], RETURNED, LAMBDA_RESPONSES) == {"lambda": {
+        "GetFunction": [{"member": "Tags", "action": "lambda:ListTags"}]}}
+    document = r.build([SECRETS, *ANCHOR_SERVICES], "a test", [], requests=SECRET_REQUESTS)
+    document["returnedOnlyIf"] = r.returned_only_if([LAMBDA], RETURNED, LAMBDA_RESPONSES)
+    assert r.validate(document, []) == []
+    document["returnedOnlyIf"] = {"lambda": {"GetFunction": [{"member": "Tags", "action": "s3:ListTags"}]}}
+    assert any("returnedOnlyIf lambda:GetFunction" in problem for problem in r.validate(document, []))
+
+
+def test_an_element_botocore_does_not_return_or_an_action_not_authorizing_the_operation_gates_nothing():
+    assert r.returned_only_if([LAMBDA], RETURNED, {"lambda": {"GetFunction": {"Configuration"}}}) == {}
+    unlisted = service("lambda", {"GetFunction": ["lambda:GetFunction"]}, ["GetFunction", "ListTags"])
+    assert r.returned_only_if([unlisted], RETURNED, LAMBDA_RESPONSES) == {}
+
+
+def test_an_action_the_reference_does_not_list_the_operation_as_authorized_by_is_no_companion():
+    unlisted = service("secretsmanager", {"BatchGetSecretValue": ["secretsmanager:BatchGetSecretValue"]},
+                       ["BatchGetSecretValue", "ListSecrets"])
+    assert r.companions([unlisted], None, SECRET_REQUESTS, required=REQUIRED) == {}
+
+
+def test_a_member_companion_carrying_no_key_is_valid_and_a_provider_one_is_not():
+    document = anchored()
+    document["companions"] = {"secretsmanager": {"BatchGetSecretValue": [
+        {"action": "secretsmanager:ListSecrets", "member": "Filters", "callerPolicyWhenChained": False}]}}
+    assert not any("companions" in problem for problem in r.validate(document, []))
+    document["companions"] = {"sts": {"AssumeRoleWithSAML": [
+        {"action": "sts:SetSourceIdentity", "attribute": "https://aws.amazon.com/SAML/Attributes/SourceIdentity",
+         "key": "sts:SourceIdentity", "callerPolicyWhenChained": False}]}}
+    assert any("companions sts:AssumeRoleWithSAML" in problem for problem in r.validate(document, []))
+
+
+FEDERATED_PAGE = {**SOURCE_IDENTITY,
+                  "federated": [{"operation": "AssumeRoleWithSAML", "key": "sts:SourceIdentity",
+                                 "attribute": "https://aws.amazon.com/SAML/Attributes/SourceIdentity"},
+                                {"operation": "AssumeRoleWithWebIdentity", "key": "sts:SourceIdentity",
+                                 "claim": "https://aws.amazon.com/source_identity"}],
+                  "permission": {**SOURCE_IDENTITY["permission"],
+                                 "identityProvider": "Trust policies for all roles connected to an identity provider"}}
+
+
+def federated_sts(saml_keys: list[str]) -> dict:
+    document = service("sts", {"AssumeRole": ["sts:AssumeRole", "sts:SetSourceIdentity"],
+                               "AssumeRoleWithSAML": [], "AssumeRoleWithWebIdentity": []},
+                       ["AssumeRole", "SetSourceIdentity"])
+    document["Actions"] += [{"Name": "AssumeRoleWithSAML", "ActionConditionKeys": saml_keys},
+                            {"Name": "AssumeRoleWithWebIdentity", "ActionConditionKeys": ["sts:SourceIdentity"]}]
+    return document
+
+
+def test_a_federated_operation_needs_the_action_of_its_assertions_or_tokens_value():
+    found = r.companions([federated_sts(["sts:SourceIdentity"])], FEDERATED_PAGE, STS_REQUESTS)["sts"]
+    assert found["AssumeRoleWithSAML"] == [{
+        "action": "sts:SetSourceIdentity", "attribute": "https://aws.amazon.com/SAML/Attributes/SourceIdentity",
+        "key": "sts:SourceIdentity", "carried": "aws:SourceIdentity", "callerPolicyWhenChained": False}]
+    assert found["AssumeRoleWithWebIdentity"][0]["claim"] == "https://aws.amazon.com/source_identity"
+    document = anchored()
+    document["companions"] = {"sts": found}
+    assert r.validate(document, []) == []
+
+
+def test_a_federated_operation_whose_action_takes_no_such_key_gives_no_companion():
+    found = r.companions([federated_sts(["sts:RoleSessionName"])], FEDERATED_PAGE, STS_REQUESTS)["sts"]
+    assert "AssumeRoleWithSAML" not in found
+    assert "AssumeRoleWithWebIdentity" in found
+    no_idp_sentence = {**FEDERATED_PAGE, "permission": SOURCE_IDENTITY["permission"]}
+    assert set(r.companions([federated_sts(["sts:SourceIdentity"])], no_idp_sentence, STS_REQUESTS)["sts"]) \
+        == {"AssumeRole"}
+
+
+@pytest.mark.parametrize("companion", [
+    {"action": "sts:SetSourceIdentity", "attribute": "SourceIdentity", "key": "sts:SourceIdentity",
+     "carried": "aws:SourceIdentity", "callerPolicyWhenChained": False},
+    {"action": "sts:SetSourceIdentity", "claim": "https://aws.amazon.com/source_identity",
+     "carried": "aws:SourceIdentity", "callerPolicyWhenChained": False},
+    {"action": "sts:SetSourceIdentity", "claim": "https://aws.amazon.com/source_identity", "key": "iam:Other",
+     "carried": "aws:SourceIdentity", "callerPolicyWhenChained": False},
+    {"action": "sts:SetSourceIdentity", "member": "SourceIdentity", "claim": "https://aws.amazon.com/source_identity",
+     "key": "sts:SourceIdentity", "carried": "aws:SourceIdentity", "callerPolicyWhenChained": False},
+])
+def test_a_malformed_federated_companion_is_rejected(companion):
+    document = anchored()
+    document["companions"] = {"sts": {"AssumeRoleWithSAML": [companion]}}
+    assert any("companions sts:AssumeRoleWithSAML" in problem for problem in r.validate(document, []))
+
+
+SESSION_TAGS_PAGE = {
+    "federated": [{"operation": "AssumeRoleWithSAML",
+                   "attribute": "https://aws.amazon.com/SAML/Attributes/PrincipalTag:{TagKey}"},
+                  {"operation": "AssumeRoleWithWebIdentity", "claim": "https://aws.amazon.com/tags"}],
+    "permission": {"action": "sts:TagSession", "identityProvider": "When using session tags, trust policies ..."},
+    "requestKey": {"key": "aws:RequestTag"},
+    "sessionKey": {"key": "aws:PrincipalTag"},
+}
+
+
+def tagged_sts(saml_keys: list[str], actions: list[str] | None = None) -> dict:
+    document = service("sts", {"AssumeRole": ["sts:AssumeRole"], "AssumeRoleWithSAML": [],
+                               "AssumeRoleWithWebIdentity": []},
+                       actions if actions is not None else ["AssumeRole", "TagSession"])
+    document["Actions"] += [{"Name": "AssumeRoleWithSAML", "ActionConditionKeys": saml_keys},
+                            {"Name": "AssumeRoleWithWebIdentity",
+                             "ActionConditionKeys": ["aws:RequestTag/${TagKey}", "aws:TagKeys"]}]
+    return document
+
+
+def test_a_federated_operation_passing_tags_needs_the_tagging_action_with_the_references_key():
+    found = r.companions([tagged_sts(["aws:RequestTag/${TagKey}", "aws:TagKeys"])], None, None,
+                         SESSION_TAGS_PAGE)["sts"]
+    assert found["AssumeRoleWithSAML"] == [{
+        "action": "sts:TagSession", "attribute": "https://aws.amazon.com/SAML/Attributes/PrincipalTag:{TagKey}",
+        "key": "aws:RequestTag/${TagKey}", "carried": "aws:PrincipalTag/${TagKey}", "callerPolicyWhenChained": False}]
+    assert found["AssumeRoleWithWebIdentity"][0]["claim"] == "https://aws.amazon.com/tags"
+    document = anchored()
+    document["companions"] = {"sts": found}
+    assert r.validate(document, []) == []
+
+
+def test_no_tagging_companion_where_the_reference_gives_no_such_key_or_no_tagging_action():
+    found = r.companions([tagged_sts(["sts:RoleSessionName"])], None, None, SESSION_TAGS_PAGE)["sts"]
+    assert "AssumeRoleWithSAML" not in found and "AssumeRoleWithWebIdentity" in found
+    assert r.companions([tagged_sts(["aws:RequestTag/${TagKey}"], ["AssumeRole"])], None, None,
+                        SESSION_TAGS_PAGE) == {}
+
+
+def test_both_pages_give_a_federated_operation_its_companions_source_identity_first():
+    document = federated_sts(["sts:SourceIdentity", "aws:RequestTag/${TagKey}"])
+    document["Actions"].append({"Name": "TagSession"})
+    found = r.companions([document], FEDERATED_PAGE, STS_REQUESTS, SESSION_TAGS_PAGE)["sts"]
+    assert [companion["action"] for companion in found["AssumeRoleWithSAML"]] == [
+        "sts:SetSourceIdentity", "sts:TagSession"]

@@ -24,8 +24,11 @@ import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
 
+import static io.floci.aws.services.ses.SesV2Json.cvetNotFound;
 import static io.floci.aws.services.ses.SesV2Json.parseTagsArray;
 import static io.floci.aws.services.ses.SesV2Json.readOptionBody;
+import static io.floci.aws.services.ses.SesV2Json.remapCvetException;
+import static io.floci.aws.services.ses.SesV2Json.remapCvetWriteException;
 import static io.floci.aws.services.ses.SesV2Json.remapV1Exception;
 
 /**
@@ -61,17 +64,17 @@ public class SesCvetController {
     @Path("/custom-verification-email-templates")
     public Response createCustomVerificationEmailTemplate(@Context HttpHeaders headers, String body) {
         String region = regionResolver.resolveRegion(headers);
+        CustomVerificationEmailTemplate t;
         try {
             JsonNode request = readOptionBody(objectMapper, body);
-            CustomVerificationEmailTemplate t = parseCvet(request);
+            t = parseCvet(request);
             // Tags exist only on the create request; UpdateCustomVerificationEmailTemplate has no
             // Tags member and preserves the stored ones.
             t.setTags(parseTagsArray(request.path("Tags")));
-            sesService.createCustomVerificationEmailTemplate(t, region);
-            return Response.ok(objectMapper.createObjectNode()).build();
         } catch (AwsException e) {
             throw remapV1Exception(e);
         }
+        return writeCvet(t, () -> sesService.createCustomVerificationEmailTemplate(t, region));
     }
 
     @GET
@@ -102,7 +105,7 @@ public class SesCvetController {
                     cvetJson(cvetService.getCustomVerificationEmailTemplate(templateName, region),
                             true)).build();
         } catch (AwsException e) {
-            throw remapV1Exception(e);
+            throw remapCvetException(e, templateName);
         }
     }
 
@@ -111,13 +114,22 @@ public class SesCvetController {
     public Response updateCustomVerificationEmailTemplate(@Context HttpHeaders headers,
                                                           @PathParam("templateName") String templateName, String body) {
         String region = regionResolver.resolveRegion(headers);
+        CustomVerificationEmailTemplate t;
         try {
-            CustomVerificationEmailTemplate t = parseCvet(readOptionBody(objectMapper, body));
-            t.setTemplateName(templateName);
-            sesService.updateCustomVerificationEmailTemplate(t, region);
-            return Response.ok(objectMapper.createObjectNode()).build();
+            t = parseCvet(readOptionBody(objectMapper, body));
         } catch (AwsException e) {
             throw remapV1Exception(e);
+        }
+        t.setTemplateName(templateName);
+        return writeCvet(t, () -> sesService.replaceCustomVerificationEmailTemplate(t, region));
+    }
+
+    private Response writeCvet(CustomVerificationEmailTemplate template, Runnable write) {
+        try {
+            write.run();
+            return Response.ok(objectMapper.createObjectNode()).build();
+        } catch (AwsException e) {
+            throw remapCvetWriteException(e, template);
         }
     }
 
@@ -126,12 +138,10 @@ public class SesCvetController {
     public Response deleteCustomVerificationEmailTemplate(@Context HttpHeaders headers,
                                                           @PathParam("templateName") String templateName) {
         String region = regionResolver.resolveRegion(headers);
-        try {
-            cvetService.deleteCustomVerificationEmailTemplate(templateName, region);
-            return Response.ok(objectMapper.createObjectNode()).build();
-        } catch (AwsException e) {
-            throw remapV1Exception(e);
+        if (!cvetService.deleteCustomVerificationEmailTemplate(templateName, region)) {
+            throw cvetNotFound(templateName);
         }
+        return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private CustomVerificationEmailTemplate parseCvet(JsonNode request) {
@@ -150,8 +160,11 @@ public class SesCvetController {
         ObjectNode o = objectMapper.createObjectNode();
         o.put("TemplateName", t.getTemplateName());
         o.put("FromEmailAddress", t.getFromEmailAddress());
-        o.put("TemplateSubject", t.getTemplateSubject());
-        if (includeContent) {
+        // A v1 update can clear the subject or the content; a cleared member is left out.
+        if (t.getTemplateSubject() != null) {
+            o.put("TemplateSubject", t.getTemplateSubject());
+        }
+        if (includeContent && t.getTemplateContent() != null) {
             o.put("TemplateContent", t.getTemplateContent());
         }
         o.put("SuccessRedirectionURL", t.getSuccessRedirectionURL());

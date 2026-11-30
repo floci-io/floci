@@ -1,14 +1,12 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import org.mockito.ArgumentCaptor;
 import org.mockito.MockMakers;
 import org.mockito.MockedStatic;
 
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.CALLS_REAL_METHODS;
-import static org.mockito.Mockito.atLeastOnce;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.withSettings;
 
@@ -33,12 +31,20 @@ final class CarriedChanges {
 
     /** Runs {@code provision} and returns the context its last {@code ReplacementCleanup.record} call received. */
     static ProvisionContext contextRecorded(Runnable provision) {
+        AtomicReference<ProvisionContext> recorded = new AtomicReference<>();
         try (MockedStatic<ReplacementCleanup> cleanup = mockStatic(ReplacementCleanup.class,
-                withSettings().mockMaker(MockMakers.INLINE).defaultAnswer(CALLS_REAL_METHODS))) {
+                withSettings().mockMaker(MockMakers.INLINE).defaultAnswer(invocation -> {
+                    int argumentCount = invocation.getMethod().getParameterCount();
+                    if ("record".equals(invocation.getMethod().getName())
+                            && argumentCount >= 3) {
+                        recorded.set(invocation.getArgument(1));
+                    }
+                    return invocation.callRealMethod();
+                }))) {
             provision.run();
-            ArgumentCaptor<ProvisionContext> recorded = ArgumentCaptor.forClass(ProvisionContext.class);
-            cleanup.verify(() -> ReplacementCleanup.record(any(), recorded.capture(), any()), atLeastOnce());
-            return recorded.getAllValues().getLast();
         }
+        ProvisionContext context = recorded.get();
+        assertNotNull(context, "Expected ReplacementCleanup.record to receive a context");
+        return context;
     }
 }

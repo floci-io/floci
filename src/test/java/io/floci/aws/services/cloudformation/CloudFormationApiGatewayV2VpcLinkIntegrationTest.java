@@ -15,8 +15,8 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 import java.util.Map;
 
-import static io.floci.aws.services.cloudformation.ApiGatewayV2StackTestSupport.FAILING_RESOURCE;
 import static io.floci.aws.services.cloudformation.ApiGatewayV2StackTestSupport.REGION;
+import static io.floci.aws.services.cloudformation.ApiGatewayV2StackTestSupport.failingResourceAfter;
 import static io.floci.aws.services.cloudformation.ApiGatewayV2StackTestSupport.integration;
 import static io.floci.aws.services.cloudformation.ApiGatewayV2StackTestSupport.stack;
 import static io.floci.aws.services.cloudformation.ApiGatewayV2StackTestSupport.stackAction;
@@ -93,7 +93,8 @@ class CloudFormationApiGatewayV2VpcLinkIntegrationTest {
         String vpcLinkId = stack(cloudFormationService, stackName).getOutputs().get("VpcLinkRef");
 
         stackAction("UpdateStack", stackName,
-                template("rollback-link", "subnet-bbbb2222", "{}", VPC_LINK_CONNECTION, FAILING_RESOURCE));
+                template("rollback-link", "subnet-bbbb2222", "{}", VPC_LINK_CONNECTION,
+                        failingResourceAfter("Integration")));
         CfnStackWaits.awaitStatus(stackName, "UPDATE_ROLLBACK_COMPLETE");
 
         Stack rolledBack = stack(cloudFormationService, stackName);

@@ -1,5 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
 import io.floci.aws.services.apigatewayv2.model.Authorizer;
 import io.floci.aws.services.apigatewayv2.model.Integration;
@@ -20,12 +22,18 @@ final class ApiGatewayV2StackTestSupport {
 
     static final String REGION = "us-east-1";
 
-    /** A resource that fails to create, so an update that adds it rolls back. */
-    static final String FAILING_RESOURCE =
-            ",\"Broken\":{\"Type\":\"AWS::ApiGatewayV2::VpcLink\",\"DependsOn\":\"Integration\","
-                    + "\"Properties\":{\"Name\":\"broken\"}}";
-
     private ApiGatewayV2StackTestSupport() {
+    }
+
+    /** Adds a resource that fails after the named resources finish updating. */
+    static String failingResourceAfter(String... logicalIds) {
+        ArrayNode dependencies = JsonNodeFactory.instance.arrayNode();
+        for (String logicalId : logicalIds) {
+            dependencies.add(logicalId);
+        }
+        return """
+                ,"Broken":{"Type":"AWS::ApiGatewayV2::VpcLink","DependsOn":%s,
+                  "Properties":{"Name":"broken"}}""".formatted(dependencies);
     }
 
     static Integration integration(ApiGatewayV2Service apiGatewayV2Service, Stack stack) {

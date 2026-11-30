@@ -5,6 +5,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.services.cloudformation.model.Stack;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.EcrRegistryWarmup;
+import io.floci.aws.testing.LambdaCodeFixtures;
 import io.floci.aws.testing.MutableClock;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
@@ -17,10 +19,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-import java.io.ByteArrayOutputStream;
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
-import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
@@ -28,8 +27,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipOutputStream;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -49,6 +46,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
 class CloudFormationIntegrationTest {
+
+    private static final String HANDLER_SOURCE = "exports.handler=async(e)=>({statusCode:200})";
 
     private static final String DYNAMODB_CONTENT_TYPE = "application/x-amz-json-1.0";
     private static final String SSM_CONTENT_TYPE = "application/x-amz-json-1.1";
@@ -71,20 +70,6 @@ class CloudFormationIntegrationTest {
     @BeforeEach
     void resetClock() {
         clock.reset();
-    }
-
-    private static byte[] buildHandlerZip() {
-        try {
-            ByteArrayOutputStream baos = new ByteArrayOutputStream();
-            try (ZipOutputStream zos = new ZipOutputStream(baos)) {
-                zos.putNextEntry(new ZipEntry("index.js"));
-                zos.write("exports.handler=async(e)=>({statusCode:200})".getBytes(StandardCharsets.UTF_8));
-                zos.closeEntry();
-            }
-            return baos.toByteArray();
-        } catch (Exception e) {
-            throw new RuntimeException(e);
-        }
     }
 
     /**
@@ -719,7 +704,7 @@ class CloudFormationIntegrationTest {
 
     @Test
     void createStack_lambdaWithS3Code() {
-        byte[] zipBytes = buildHandlerZip();
+        byte[] zipBytes = LambdaCodeFixtures.nodeJsZip(HANDLER_SOURCE);
 
         // Create S3 bucket
         given()
@@ -1881,7 +1866,7 @@ class CloudFormationIntegrationTest {
 
     @Test
     void createStack_lambdaWithZipFile() {
-        String base64Zip = Base64.getEncoder().encodeToString(buildHandlerZip());
+        String base64Zip = LambdaCodeFixtures.nodeJsZipBase64(HANDLER_SOURCE);
 
         String template = """
             {
@@ -2020,7 +2005,8 @@ class CloudFormationIntegrationTest {
                                     ],
                                     "Projection": {"ProjectionType": "KEYS_ONLY"}
                                 }
-                            ]
+                            ],
+                            "BillingMode": "PAY_PER_REQUEST"
                         }
                     }
                 }
@@ -2562,64 +2548,18 @@ class CloudFormationIntegrationTest {
 
     @Test
     void describeDeletedStack_byArn_expiresAfterRetentionWindow() throws Exception {
-        String template = """
-            {
-              "Resources": {
-                "MyBucket": {
-                  "Type": "AWS::S3::Bucket",
-                  "Properties": {
-                    "BucketName": "deleted-arn-expiry-test-bucket"
-                  }
-                }
-              }
-            }
-            """;
-
-        String createResponse = given()
-            .contentType("application/x-www-form-urlencoded")
-            .formParam("Action", "CreateStack")
-            .formParam("StackName", "deleted-arn-expiry-stack")
-            .formParam("TemplateBody", template)
-        .when()
-            .post("/")
-        .then()
-            .statusCode(200)
-            .body(containsString("<StackId>"))
-            .extract().asString();
-        CfnStackWaits.awaitStatus("deleted-arn-expiry-stack", "CREATE_COMPLETE");
-
-        String stackArn = createResponse.substring(
-                createResponse.indexOf("<StackId>") + "<StackId>".length(),
-                createResponse.indexOf("</StackId>"));
-
-        given()
-            .contentType("application/x-www-form-urlencoded")
-            .formParam("Action", "DeleteStack")
-            .formParam("StackName", "deleted-arn-expiry-stack")
-        .when()
-            .post("/")
-        .then()
-            .statusCode(200);
-
-        long readyDeadline = System.currentTimeMillis() + 10_000;
-        while (System.currentTimeMillis() < readyDeadline) {
-            String deletedEventsXml = given()
-                .contentType("application/x-www-form-urlencoded")
-                .formParam("Action", "DescribeStackEvents")
-                .formParam("StackName", stackArn)
-            .when()
-                .post("/")
-            .then()
-                .statusCode(200)
-                .extract().asString();
-
-            if (deletedEventsXml.contains("<ResourceStatus>DELETE_COMPLETE</ResourceStatus>")) {
-                break;
-            }
-            Thread.sleep(200);
+        String stackArn = createAndDeleteStack("deleted-arn-expiry-stack", "deleted-arn-expiry-test-bucket");
+        List<String> resourceActions = List.of("ListStackResources", "DescribeStackResources", "DescribeStackResource");
+        for (String action : resourceActions) {
+            readStackResources(action, stackArn).statusCode(200).body(containsString("DELETE_COMPLETE"));
         }
 
         clock.advance(Duration.ofSeconds(31));
+
+        for (String action : resourceActions) {
+            readStackResources(action, stackArn).statusCode(400).body(containsString("ValidationError"))
+                    .body(containsString("Stack with id " + stackArn + " does not exist"));
+        }
 
         given()
             .contentType("application/x-www-form-urlencoded")
@@ -2640,6 +2580,15 @@ class CloudFormationIntegrationTest {
         .then()
             .statusCode(400)
             .body(containsString("does not exist"));
+    }
+
+    private static ValidatableResponse readStackResources(String action, String stackArn) {
+        RequestSpecification request = given().contentType("application/x-www-form-urlencoded")
+                .formParam("Action", action).formParam("StackName", stackArn);
+        if ("DescribeStackResource".equals(action)) {
+            request.formParam("LogicalResourceId", "MyBucket");
+        }
+        return request.post("/").then();
     }
 
     @Test
@@ -2884,7 +2833,8 @@ class CloudFormationIntegrationTest {
                     ],
                     "KeySchema": [
                       {"AttributeName": "pk", "KeyType": "HASH"}
-                    ]
+                    ],
+                    "BillingMode": "PAY_PER_REQUEST"
                   }
                 },
                 "TableNameParam": {
@@ -3057,7 +3007,8 @@ class CloudFormationIntegrationTest {
                     ],
                     "KeySchema": [
                       {"AttributeName": "id", "KeyType": "HASH"}
-                    ]
+                    ],
+                    "BillingMode": "PAY_PER_REQUEST"
                   }
                 }
               }
@@ -3246,7 +3197,8 @@ class CloudFormationIntegrationTest {
                     ],
                     "KeySchema": [
                       {"AttributeName": "id", "KeyType": "HASH"}
-                    ]
+                    ],
+                    "BillingMode": "PAY_PER_REQUEST"
                   }
                 },
                 "TableB": {
@@ -3257,7 +3209,8 @@ class CloudFormationIntegrationTest {
                     ],
                     "KeySchema": [
                       {"AttributeName": "id", "KeyType": "HASH"}
-                    ]
+                    ],
+                    "BillingMode": "PAY_PER_REQUEST"
                   }
                 }
               }
@@ -3370,7 +3323,8 @@ class CloudFormationIntegrationTest {
                     ],
                     "KeySchema": [
                       {"AttributeName": "pk", "KeyType": "HASH"}
-                    ]
+                    ],
+                    "BillingMode": "PAY_PER_REQUEST"
                   }
                 },
                 "ArnParam": {
@@ -3481,6 +3435,7 @@ class CloudFormationIntegrationTest {
 
     @Test
     void createStack_ecrAutoName_isLowercase() {
+        EcrRegistryWarmup.warm();
         // ECR repository names must be lowercase.
         // See: https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ecr-repository.html
         String template = """
@@ -4595,7 +4550,8 @@ class CloudFormationIntegrationTest {
                     ],
                     "KeySchema": [
                       {"AttributeName": "pk", "KeyType": "HASH"}
-                    ]
+                    ],
+                    "BillingMode": "PAY_PER_REQUEST"
                   }
                 }
               }
@@ -7764,9 +7720,9 @@ class CloudFormationIntegrationTest {
     private static final String ECS_CONTENT_TYPE = "application/x-amz-json-1.1";
     // The service's tasks must be able to start, since CloudFormation waits for them: an awsvpc
     // task gets its ENI in a subnet and security group that exist, here the default VPC's.
-    private static final String ECS_SUBNET_A = Ec2Service.defaultSubnetId("us-east-1", "a");
-    private static final String ECS_SUBNET_B = Ec2Service.defaultSubnetId("us-east-1", "b");
-    private static final String ECS_SECURITY_GROUP = Ec2Service.defaultSecurityGroupId("us-east-1");
+    private static final String ECS_SUBNET_A = Ec2Service.defaultSubnetId("us-east-1", "a", "000000000000");
+    private static final String ECS_SUBNET_B = Ec2Service.defaultSubnetId("us-east-1", "b", "000000000000");
+    private static final String ECS_SECURITY_GROUP = Ec2Service.defaultSecurityGroupId("us-east-1", "000000000000");
 
     private static String outputValue(String describeXml, String key) {
         return describeXml.split("<OutputKey>" + key + "</OutputKey>")[1]
@@ -8097,7 +8053,7 @@ class CloudFormationIntegrationTest {
                     }
                   }
                 }
-                """.formatted(groupName, Ec2Service.defaultVpcId("us-east-1"));
+                """.formatted(groupName, Ec2Service.defaultVpcId("us-east-1", "000000000000"));
 
         given()
                 .formParam("Action", "CreateStack")
@@ -8315,8 +8271,8 @@ class CloudFormationIntegrationTest {
                 "RuleRef": { "Value": { "Ref": "Rule" } }
               }
             }
-            """.formatted(Ec2Service.defaultSubnetId("us-east-1", "a"), Ec2Service.defaultSubnetId("us-east-1", "b"),
-                Ec2Service.defaultVpcId("us-east-1"));
+            """.formatted(Ec2Service.defaultSubnetId("us-east-1", "a", "000000000000"), Ec2Service.defaultSubnetId("us-east-1", "b", "000000000000"),
+                Ec2Service.defaultVpcId("us-east-1", "000000000000"));
 
         String stackName = "cfn-elbv2-stack";
 
@@ -8419,8 +8375,8 @@ class CloudFormationIntegrationTest {
     @Test
     void updateStack_elbV2Listener_modifiesPort() {
         String stackName = "cfn-elbv2-update-stack";
-        String subnetA = Ec2Service.defaultSubnetId("us-east-1", "a");
-        String subnetB = Ec2Service.defaultSubnetId("us-east-1", "b");
+        String subnetA = Ec2Service.defaultSubnetId("us-east-1", "a", "000000000000");
+        String subnetB = Ec2Service.defaultSubnetId("us-east-1", "b", "000000000000");
         String template = """
             {
               "Resources": {
@@ -8544,7 +8500,7 @@ class CloudFormationIntegrationTest {
                 }
               }
             }
-            """.formatted(Ec2Service.defaultSubnetId("us-east-1", "a"), Ec2Service.defaultSubnetId("us-east-1", "b"));
+            """.formatted(Ec2Service.defaultSubnetId("us-east-1", "a", "000000000000"), Ec2Service.defaultSubnetId("us-east-1", "b", "000000000000"));
 
         given()
             .contentType("application/x-www-form-urlencoded")

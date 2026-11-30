@@ -5,6 +5,7 @@ import com.google.protobuf.DynamicMessage;
 import com.google.protobuf.util.JsonFormat;
 import io.floci.aws.core.common.IamOperation;
 import io.floci.aws.core.common.RequestContext;
+import io.floci.aws.core.common.ResteasyRequests;
 import io.floci.aws.core.common.ServiceRegistry;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
@@ -44,10 +45,10 @@ public class OtlpMetricsController {
     @POST
     @Consumes(MediaType.WILDCARD)
     public Response ingest(@Context HttpHeaders headers, InputStream input) {
+        MediaType mediaType = ResteasyRequests.mediaType(headers);
         if (!serviceRegistry.isServiceEnabled("monitoring")) {
-            return OtlpMetricsResponses.error(headers.getMediaType(), 404, 5, "CloudWatch metrics service is disabled.");
+            return OtlpMetricsResponses.error(mediaType, 404, 5, "CloudWatch metrics service is disabled.");
         }
-        MediaType mediaType = headers.getMediaType();
         boolean json = mediaType != null && mediaType.isCompatible(MediaType.APPLICATION_JSON_TYPE);
         boolean protobuf = mediaType != null && mediaType.isCompatible(MediaType.valueOf(PROTOBUF));
         if (!json && !protobuf) {

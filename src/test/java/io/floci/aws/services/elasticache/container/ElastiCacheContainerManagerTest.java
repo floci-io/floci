@@ -7,10 +7,14 @@ import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
+import io.floci.aws.testing.ParallelLocks;
 import org.jboss.logging.Logger;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.io.IOException;
+import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
@@ -26,6 +30,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class ElastiCacheContainerManagerTest {
 
     private static final Logger LOG = Logger.getLogger(ElastiCacheContainerManagerTest.class);
@@ -46,7 +51,7 @@ class ElastiCacheContainerManagerTest {
 
     @Test
     void startLabelsContainerWithResourceIdentity() throws IOException {
-        try (ServerSocket serverSocket = new ServerSocket(0)) {
+        try (ServerSocket serverSocket = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
             Thread acceptor = new Thread(() -> {
                 try (Socket socket = serverSocket.accept()) {
                     socket.getInputStream().read(new byte[1024]);
@@ -94,7 +99,7 @@ class ElastiCacheContainerManagerTest {
                     "io.floci.resource-id", "my-group",
                     "io.floci.account", "000000000000",
                     "io.floci.region", "eu-west-1"));
-            verify(logStreamer).attach(eq("container-id"), anyString(), any(), eq("eu-west-1"), anyString());
+            verify(logStreamer).attachPolled(eq("container-id"), anyString(), any(), eq("eu-west-1"), anyString());
         }
     }
 
@@ -104,9 +109,9 @@ class ElastiCacheContainerManagerTest {
         when(lifecycleManager.createAndStart(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo(
                 "container-id", Map.of(6379,
                         new ContainerLifecycleManager.EndpointInfo("127.0.0.1", 6379))));
-        when(lifecycleManager.getDockerClient()).thenThrow(new IllegalStateException("no daemon"));
+        when(lifecycleManager.isDockerReachable()).thenReturn(false);
         ContainerLogStreamer logStreamer = mock(ContainerLogStreamer.class);
-        when(logStreamer.attach(any(), any(), any(), any(), any()))
+        when(logStreamer.attachPolled(any(), any(), any(), any(), any()))
                 .thenThrow(new IllegalStateException("log attach failed after daemon went away"));
 
         ContainerBuilder containerBuilder = mock(ContainerBuilder.class);

@@ -26,11 +26,39 @@ public final class ContainerTeardowns {
     }
 
     public static void stopAll(Instance<ContainerTeardown> teardowns, Logger log) {
+        stopPrepared(prepareAll(teardowns, log), log);
+    }
+
+    /** Calls {@link ContainerTeardown#beginShutdown()} on every teardown, tolerating a failure in one. */
+    public static void beginShutdown(Instance<ContainerTeardown> teardowns, Logger log) {
+        for (ContainerTeardown teardown : teardowns) {
+            try {
+                teardown.beginShutdown();
+            } catch (Exception e) {
+                log.warnv(e, "Marking the shutdown failed for {0}; its teardown may wait for uses still active",
+                        teardown.getClass().getSimpleName());
+            }
+        }
+    }
+
+    public static List<ContainerTeardown> prepareAll(Instance<ContainerTeardown> teardowns, Logger log) {
         List<ContainerTeardown> ordered = new ArrayList<>();
         for (ContainerTeardown teardown : teardowns) {
             ordered.add(teardown);
         }
         ordered.sort(Comparator.comparingInt(ContainerTeardown::teardownOrder));
+        for (ContainerTeardown teardown : ordered) {
+            try {
+                teardown.beginTeardown();
+            } catch (Exception e) {
+                log.warnv(e, "Container teardown preparation failed for {0}; producers may still be active during best-effort cleanup",
+                        teardown.getClass().getSimpleName());
+            }
+        }
+        return List.copyOf(ordered);
+    }
+
+    public static void stopPrepared(List<ContainerTeardown> ordered, Logger log) {
         for (ContainerTeardown teardown : ordered) {
             try {
                 teardown.stopManagedContainers();

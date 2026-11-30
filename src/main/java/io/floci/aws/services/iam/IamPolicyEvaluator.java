@@ -8,6 +8,7 @@ import io.floci.aws.core.common.AwsServiceNamespaces;
 import io.floci.aws.core.common.CidrCanonicalizer;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.iam.model.CallerContext;
+import io.floci.aws.services.iam.model.PolicySource;
 import io.floci.aws.services.iam.model.PolicyStatement;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -100,7 +101,7 @@ public class IamPolicyEvaluator {
      * @param layer     the policy family it sits in
      * @param level     the SCP level, or -1 outside {@link PolicyLayer#SERVICE_CONTROL}
      * @param document  its document's index in that layer's list (SCP: within the level; session and
-     *                  boundary: 0); -1 for {@link PolicyLayer#RESOURCE}, which arrives already decided
+     *                  boundary: 0); -1 for {@link PolicyLayer#RESOURCE}, which the simulator matches separately
      * @param statement its index in the document's {@code Statement} (0 for a single object); -1 for
      *                  {@link PolicyLayer#RESOURCE}
      * @param sid       its {@code Sid}, or null
@@ -137,9 +138,44 @@ public class IamPolicyEvaluator {
             this.awsValue = awsValue;
         }
 
+        private static SimulationDecision from(Outcome outcome) {
+            return switch (outcome) {
+                case ALLOW -> ALLOWED;
+                case EXPLICIT_DENY -> EXPLICIT_DENY;
+                case IMPLICIT_DENY -> IMPLICIT_DENY;
+            };
+        }
+
         public String awsValue() {
             return awsValue;
         }
+    }
+
+    /**
+     * A statement a simulation reports, by the policy it came from and the place it sits in that
+     * policy's text. The source names nothing for a document nothing names, and the span is null
+     * for one whose text was not read.
+     */
+    public record MatchedStatement(PolicySource source, PolicyStatementPositions.Span span) {
+    }
+
+    /**
+     * What a simulation answers for one action on one resource.
+     *
+     * @param decision                     the simulated decision
+     * @param matchedStatements            in document order, with identity statements first, then resource statements
+     * @param missingContextValues         the context keys it wanted and had no value for
+     * @param allowedByOrganizations       whether the organization levels allowed it, or null when
+     *                                     the simulation was handed none
+     * @param allowedByPermissionsBoundary whether the permissions boundary allowed it, or null when
+     *                                     there is no boundary in the simulation
+     * @param decisionDetails              decisions by policy type for a cross-account simulation,
+     *                                     or null when same-account or blocked by the SCP walk
+     */
+    public record SimulationReport(SimulationDecision decision, List<MatchedStatement> matchedStatements,
+                                   List<String> missingContextValues, Boolean allowedByOrganizations,
+                                   Boolean allowedByPermissionsBoundary,
+                                   Map<String, SimulationDecision> decisionDetails) {
     }
 
     private static final Logger LOG = Logger.getLogger(IamPolicyEvaluator.class);
@@ -240,11 +276,18 @@ public class IamPolicyEvaluator {
             Map<String, List<String>> conditionCtx) {
         Map<String, List<String>> ctx = normalizeConditionContext(conditionCtx);
         String loweredAction = lowercase(action);
-        List<CachedDocument> identityDocs = parseEach(caller.identityPolicies());
-        List<CachedDocument> sessionDocs = caller.sessionPolicyDocument() == null
-                ? null : parseEach(List.of(caller.sessionPolicyDocument()));
-        List<CachedDocument> boundaryDocs = caller.boundaryPolicyDocument() == null
-                ? null : parseEach(List.of(caller.boundaryPolicyDocument()));
+        return decide(simulatedPolicies(caller, loweredAction, resource, ctx), resourcePolicyDecision,
+                accountRelationship, loweredAction, resource, ctx);
+    }
+
+    /** The decision over documents parsed and organization levels walked once by the caller. */
+    private DecisionRecord decide(SimulatedPolicies policies, ResourcePolicyDecision resourcePolicyDecision,
+                                  ResourceAccountRelationship accountRelationship, String loweredAction,
+                                  String resource, Map<String, List<String>> ctx) {
+        List<CachedDocument> identityDocs = policies.identity();
+        List<CachedDocument> sessionDocs = policies.session();
+        List<CachedDocument> boundaryDocs = policies.boundary();
+        ScpWalk scp = policies.scp();
         ResourcePolicyDecision resolvedDecision = resourcePolicyDecision == null
                 ? ResourcePolicyDecision.NEUTRAL : resourcePolicyDecision;
         ResourceAccountRelationship relationship = accountRelationship == null
@@ -256,7 +299,6 @@ public class IamPolicyEvaluator {
         boolean directIamUserResourceAllow = resolvedDecision == ResourcePolicyDecision.ALLOW_DIRECT_IAM_USER;
 
         // 1. Explicit deny in ANY policy → DENY, whatever else would have been decided.
-        ScpWalk scp = scpWalk(caller.scpLevels(), loweredAction, resource, ctx);
         DecidingStatement deny = scp.firstDeny();
         if (deny == null) {
             deny = firstMatch(PolicyLayer.IDENTITY, -1, identityDocs, true, loweredAction, resource, ctx);
@@ -328,7 +370,7 @@ public class IamPolicyEvaluator {
         return new DecisionRecord(Outcome.IMPLICIT_DENY, layer, null);
     }
 
-    /** The resource layer arrives already decided, so it has no statement to point at. */
+    /** Marks a resource policy decision whose statement positions are resolved by the simulator. */
     private static DecidingStatement resourceStatement() {
         return new DecidingStatement(PolicyLayer.RESOURCE, -1, -1, -1, null);
     }
@@ -375,13 +417,13 @@ public class IamPolicyEvaluator {
         Map<String, List<String>> ctx = normalizeConditionContext(conditionCtx);
         String loweredAction = lowercase(action);
         List<PolicyStatement> stmts = parseAll(resourcePolicies);
-        if (anyResourceExplicitDeny(stmts, principal, loweredAction, resource, ctx)) {
+        if (firstResourceExplicitDeny(stmts, principal, loweredAction, resource, ctx) >= 0) {
             return ResourcePolicyDecision.EXPLICIT_DENY;
         }
-        if (anyResourceDirectIamUserAllow(stmts, principal, loweredAction, resource, ctx)) {
+        if (anyResourceDirectIamUserAllow(stmts, principal, loweredAction, resource, ctx, null)) {
             return ResourcePolicyDecision.ALLOW_DIRECT_IAM_USER;
         }
-        return switch (strongestResourceAllow(stmts, principal, loweredAction, resource, ctx)) {
+        return switch (strongestResourceAllow(stmts, principal, loweredAction, resource, ctx, null, false)) {
             case CALLER -> ResourcePolicyDecision.ALLOW;
             case ACCOUNT -> ResourcePolicyDecision.ALLOW_ACCOUNT;
             case NONE -> ResourcePolicyDecision.NEUTRAL;
@@ -427,29 +469,341 @@ public class IamPolicyEvaluator {
                                                       String action,
                                                       String resource,
                                                       Map<String, List<String>> conditionCtx) {
+        DecisionRecord record = explain(caller, ResourcePolicyDecision.NEUTRAL,
+                ResourceAccountRelationship.SAME_ACCOUNT, action, resource, conditionCtx);
+        return SimulationDecision.from(record.outcome());
+    }
+
+    /**
+     * The whole of what a simulation answers for one action on one resource: the decision, the
+     * statements that decided it, the context keys it wanted and had no value for, and the effect
+     * of the two policy types a result reports on their own.
+     *
+     * <p>The decision is the walk a live request takes, in its order: an explicit deny anywhere
+     * decides, then the organization levels gate, then the identity policies have to allow, and
+     * the session policy and the permissions boundary have to allow beside them.
+     */
+    public SimulationReport simulate(CallerContext caller,
+                                     String action,
+                                     String resource,
+                                     Map<String, List<String>> conditionCtx) {
+        return simulate(caller, null, action, resource, conditionCtx);
+    }
+
+    record SimulatedResourcePolicy(String document, String callerArn, String callerAccount,
+                                   String defaultOwnerAccount) {
+        ResourceAccountRelationship relationship(String resource) {
+            String ownerAccount = AwsArnUtils.accountOrDefault(resource, defaultOwnerAccount);
+            return RoleResourceAccessAuthorizer.relationship(callerAccount, ownerAccount);
+        }
+    }
+
+    /**
+     * A resource policy the call supplies is evaluated for {@code CallerArn}, which defaults to
+     * the source user's ARN. Each resource ARN identifies its owner account or takes the account
+     * specified by {@code ResourceOwner}, which defaults to the caller's account. Across accounts
+     * both the identity policies and the resource policy must allow access. An identity-only
+     * simulation uses the same-account decision rules.
+     */
+    SimulationReport simulate(CallerContext caller,
+                              SimulatedResourcePolicy resourcePolicy,
+                              String action,
+                              String resource,
+                              Map<String, List<String>> conditionCtx) {
         Map<String, List<String>> ctx = normalizeConditionContext(conditionCtx);
         String loweredAction = lowercase(action);
-        List<PolicyStatement> identityStmts = parseAll(caller.identityPolicies());
-        List<PolicyStatement> sessionStmts = caller.sessionPolicyDocument() == null
-                ? null : parseAll(List.of(caller.sessionPolicyDocument()));
-        List<PolicyStatement> boundaryStmts = caller.boundaryPolicyDocument() == null
-                ? null : parseAll(List.of(caller.boundaryPolicyDocument()));
+        SimulatedPolicies policies = simulatedPolicies(caller, loweredAction, resource, ctx);
+        // A boundary the simulation applies counts as the principal's own: a Deny's NotPrincipal never
+        // spares a principal that has one, as on the enforcement path.
+        RequestPrincipal resourcePrincipal = resourcePolicy == null ? null
+                : new RequestPrincipal(RequestPrincipal.Type.IAM, resourcePolicy.callerArn(), null, null,
+                        policies.boundary() != null);
+        ResourcePolicyDecision resourceDecision = resourcePolicy == null
+                ? ResourcePolicyDecision.NEUTRAL
+                : evaluateResourcePolicyFor(List.of(resourcePolicy.document()), resourcePrincipal, action, resource, ctx);
+        ResourceAccountRelationship relationship = resourcePolicy == null
+                ? ResourceAccountRelationship.SAME_ACCOUNT : resourcePolicy.relationship(resource);
+        DecisionRecord record = decide(policies, resourceDecision, relationship, loweredAction, resource, ctx);
+        SimulationDecision decision = SimulationDecision.from(record.outcome());
+        List<CachedDocument> boundary = policies.boundary();
+        SimulationDecision boundaryDecision = boundary == null ? null
+                : simulationPolicyDecision(boundary, loweredAction, resource, ctx);
+        Map<String, SimulationDecision> decisionDetails = null;
+        if (relationship == ResourceAccountRelationship.CROSS_ACCOUNT && policies.scp().allows()) {
+            decisionDetails = crossAccountDecisionDetails(
+                    simulationPolicyDecision(policies.identity(), loweredAction, resource, ctx),
+                    resourceDecision, boundaryDecision);
+        }
+        List<MatchedStatement> matched = new ArrayList<>();
+        if (record.layer() == PolicyLayer.IDENTITY
+                || (record.layer() == PolicyLayer.SERVICE_CONTROL && decision == SimulationDecision.EXPLICIT_DENY)) {
+            matched.addAll(matchedStatements(decision, caller, policies.identity(), loweredAction, resource, ctx));
+        }
+        CachedDocument resourceDoc = resourcePolicy == null ? null : parseDocument(resourcePolicy.document());
+        if (resourceDoc != null) {
+            matched.addAll(matchedResourceStatements(record, resourceDoc, resourcePrincipal, relationship,
+                    boundaryDecision, loweredAction, resource, ctx));
+        }
+        return new SimulationReport(decision, List.copyOf(matched),
+                missingContextValues(policies, resourceDoc == null
+                        ? List.of() : List.of(resourceDoc), loweredAction, resource, ctx),
+                caller.scpLevels() == null
+                        ? null : policies.scp().firstDeny() == null && policies.scp().allows(),
+                boundaryDecision == null ? null : boundaryDecision == SimulationDecision.ALLOWED,
+                decisionDetails);
+    }
 
-        if (anyExplicitDeny(identityStmts, loweredAction, resource, ctx)
-                || (sessionStmts != null && anyExplicitDeny(sessionStmts, loweredAction, resource, ctx))
-                || (boundaryStmts != null && anyExplicitDeny(boundaryStmts, loweredAction, resource, ctx))) {
+    private static Map<String, SimulationDecision> crossAccountDecisionDetails(
+            SimulationDecision identityDecision, ResourcePolicyDecision resourceDecision,
+            SimulationDecision boundaryDecision) {
+        Map<String, SimulationDecision> details = new LinkedHashMap<>();
+        details.put("IAM Policy", identityDecision);
+        details.put("Resource Policy", switch (resourceDecision) {
+            case EXPLICIT_DENY -> SimulationDecision.EXPLICIT_DENY;
+            case ALLOW, ALLOW_DIRECT_IAM_USER, ALLOW_ACCOUNT -> SimulationDecision.ALLOWED;
+            case NEUTRAL -> SimulationDecision.IMPLICIT_DENY;
+        });
+        if (boundaryDecision != null) {
+            details.put("Permissions Boundary Policy", boundaryDecision);
+        }
+        return details;
+    }
+
+    /**
+     * The documents a decision reads, live or simulated, parsed and kept per document so a statement can be
+     * located, with what the organization levels said about the request beside them.
+     */
+    private record SimulatedPolicies(List<CachedDocument> identity, List<CachedDocument> session,
+                                     List<CachedDocument> boundary, ScpWalk scp) {
+    }
+
+    private SimulatedPolicies simulatedPolicies(CallerContext caller, String action, String resource,
+                                                Map<String, List<String>> ctx) {
+        // Organization levels gate a simulation the way they gate the call it stands for: the
+        // action must be allowed at every level and explicitly denied at none, before the input
+        // policies are consulted. explain and simulate both decide over this one parse and walk, so
+        // a simulation cannot answer differently from the request it models.
+        return new SimulatedPolicies(
+                parseEach(caller.identityPolicies()),
+                caller.sessionPolicyDocument() == null
+                        ? null : parseEach(List.of(caller.sessionPolicyDocument())),
+                caller.boundaryPolicyDocument() == null
+                        ? null : parseEach(List.of(caller.boundaryPolicyDocument())),
+                scpWalk(caller.scpLevels(), action, resource, ctx));
+    }
+
+    /** Whether any statement of these documents denies (or allows) the request. */
+    private boolean anyMatch(List<CachedDocument> documents, boolean deny, String action, String resource,
+                             Map<String, List<String>> ctx) {
+        for (CachedDocument document : documents) {
+            if (indexOfMatch(document.statements(), deny, action, resource, ctx) >= 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private SimulationDecision simulationPolicyDecision(List<CachedDocument> documents, String action,
+                                                        String resource, Map<String, List<String>> ctx) {
+        if (anyMatch(documents, true, action, resource, ctx)) {
             return SimulationDecision.EXPLICIT_DENY;
         }
-        if (!anyExplicitAllow(identityStmts, loweredAction, resource, ctx)) {
-            return SimulationDecision.IMPLICIT_DENY;
+        return anyMatch(documents, false, action, resource, ctx)
+                ? SimulationDecision.ALLOWED : SimulationDecision.IMPLICIT_DENY;
+    }
+
+    /**
+     * The statements a result reports as having decided this scenario: "a list of the statements in
+     * the input policies that determine the result", where "even if multiple statements allow the
+     * operation on the resource, if only one statement denies that operation, then the explicit
+     * deny overrides any allow. In addition, the deny statement is the only entry included in the
+     * result". An allow reports every statement that contributed to the grant. An explicit deny
+     * reports the first matching identity deny, even when an SCP also denies the action, or the
+     * resource deny when the resource policy decided it. An implicit deny reports no identity
+     * statements. Only a cross-account implicit deny lists matching resource grants, and only
+     * in the resource-specific result.
+     *
+     * <p>Only the identity policies are read here. AWS says of this member that it "doesn't include
+     * statements from service control policies (SCPs)" and that "only statements from
+     * identity-based and resource-based policies appear here", so an explicit deny from an SCP,
+     * session policy or permissions boundary alone leaves the member empty, and the
+     * boundary's own effect is reported by {@code PermissionsBoundaryDecisionDetail} instead, which
+     * is what AWS's own same-account example shows for a boundary that allowed the action.
+     */
+    private List<MatchedStatement> matchedStatements(SimulationDecision decision, CallerContext caller,
+                                                     List<CachedDocument> identityDocs, String action,
+                                                     String resource, Map<String, List<String>> ctx) {
+        if (decision == SimulationDecision.IMPLICIT_DENY) {
+            return List.of();
         }
-        if (sessionStmts != null && !anyExplicitAllow(sessionStmts, loweredAction, resource, ctx)) {
-            return SimulationDecision.IMPLICIT_DENY;
+        boolean deny = decision == SimulationDecision.EXPLICIT_DENY;
+        List<MatchedStatement> matched = new ArrayList<>();
+        for (int document = 0; document < identityDocs.size(); document++) {
+            CachedDocument parsed = identityDocs.get(document);
+            List<PolicyStatement> statements = parsed.statements();
+            for (int statement = 0; statement < statements.size(); statement++) {
+                PolicyStatement stmt = statements.get(statement);
+                if ((deny ? stmt.isDeny() : stmt.isAllow())
+                        && matchesStatement(stmt, action, resource, ctx)) {
+                    matched.add(new MatchedStatement(caller.identityPolicySource(document),
+                            parsed.positionOf(statement)));
+                    if (deny) {
+                        return List.copyOf(matched);
+                    }
+                }
+            }
         }
-        if (boundaryStmts != null && !anyExplicitAllow(boundaryStmts, loweredAction, resource, ctx)) {
-            return SimulationDecision.IMPLICIT_DENY;
+        return List.copyOf(matched);
+    }
+
+    private List<MatchedStatement> matchedResourceStatements(DecisionRecord record, CachedDocument document,
+            RequestPrincipal principal, ResourceAccountRelationship relationship, SimulationDecision boundaryDecision,
+            String action, String resource, Map<String, List<String>> ctx) {
+        PolicySource source = PolicySource.resource();
+        if (record.outcome() == Outcome.EXPLICIT_DENY && record.layer() == PolicyLayer.RESOURCE) {
+            int index = firstResourceExplicitDeny(document.statements(), principal, action, resource, ctx);
+            if (index < 0) {
+                throw new IllegalStateException("Resource policy denied the simulation without a matching deny statement");
+            }
+            return List.of(new MatchedStatement(source, document.positionOf(index)));
         }
-        return SimulationDecision.ALLOWED;
+        boolean crossAccount = relationship == ResourceAccountRelationship.CROSS_ACCOUNT;
+        boolean implicitDeny = record.outcome() == Outcome.IMPLICIT_DENY;
+        boolean resourceGranted = record.outcome() == Outcome.ALLOW && (crossAccount || record.layer() == PolicyLayer.RESOURCE);
+        if ((implicitDeny && crossAccount) || resourceGranted) {
+            List<Integer> indexes = new ArrayList<>();
+            if (!implicitDeny && boundaryDecision == SimulationDecision.IMPLICIT_DENY) {
+                anyResourceDirectIamUserAllow(document.statements(), principal, action, resource, ctx, indexes);
+            } else {
+                strongestResourceAllow(document.statements(), principal, action, resource, ctx, indexes, crossAccount);
+            }
+            return indexes.stream()
+                    .map(index -> new MatchedStatement(source, document.positionOf(index)))
+                    .toList();
+        }
+        return List.of();
+    }
+
+    /**
+     * The context keys this scenario wanted and the request had no value for: "a list of context
+     * keys that are required by the included input policies but that were not provided by one of
+     * the input parameters".
+     *
+     * <p>A key is wanted when a statement the evaluation reaches for this action names it: the
+     * variables its resources are written with, which a value has to resolve before the resource
+     * can be compared at all, and, for a statement whose resources do match, the keys its
+     * conditions compare. A statement the action does not match is reached by nothing and wants
+     * nothing, which is what gives the per-resource lists a meaning of their own.
+     *
+     * <p>Whichever element the statement writes its resources with is read, {@code Resource} or
+     * {@code NotResource}: {@link #matchesResource} takes its patterns from either and resolves
+     * their variables either way, so a value supplied for one of them can change the answer, which
+     * is what the member is for. An excluding pattern whose variable has no value excludes nothing
+     * and one carrying a value excludes what it names, which the enforcement cases pin.
+     *
+     * <p>The organization levels are left out: AWS says the member "doesn't include context keys
+     * referenced by service control policies (SCPs)" and that a key "referenced only by an SCP" is
+     * not returned, the decision still being answered. A key the context carries with no values at
+     * all counts as provided, an empty set being a value and not an absence.
+     *
+     * <p>A variable only counts under a document version that gives {@code ${...}} meaning. Under
+     * the older version the text is literal and names no key, so nothing is missing for it.
+     *
+     * <p>A key an operator answers for without a value is not one the policy requires, so it is
+     * not reported. An {@code ...IfExists} operator publishes exactly that: "if the key is not
+     * present, evaluate the condition element as true", and {@code Null} asking for absence,
+     * {@code "key": "true"}, is satisfied by the absence itself. The two the evaluation already
+     * reads the same way follow: {@code ForAllValues} holds vacuously over no values, and a
+     * negated operator holds against a key that matches nothing. {@code Null} asking for presence,
+     * {@code "key": "false"}, does require the key, and reports it.
+     */
+    private List<String> missingContextValues(SimulatedPolicies policies, List<CachedDocument> resourcePolicy,
+                                              String action, String resource, Map<String, List<String>> ctx) {
+        Map<String, String> missing = new LinkedHashMap<>();
+        for (List<CachedDocument> layer : List.of(policies.identity(), resourcePolicy,
+                policies.session() == null ? List.<CachedDocument>of() : policies.session(),
+                policies.boundary() == null ? List.<CachedDocument>of() : policies.boundary())) {
+            for (CachedDocument document : layer) {
+                for (PolicyStatement statement : document.statements()) {
+                    collectMissingContextValues(statement, action, resource, ctx, missing);
+                }
+            }
+        }
+        return List.copyOf(missing.values());
+    }
+
+    private void collectMissingContextValues(PolicyStatement statement, String action, String resource,
+                                             Map<String, List<String>> ctx, Map<String, String> missing) {
+        if (!matchesAction(statement, action)) {
+            return;
+        }
+        boolean variables = policyVariables(statement);
+        List<String> resourceKeys = new ArrayList<>();
+        if (variables) {
+            collectPolicyVariableKeys(statement.getResources() != null
+                    ? statement.getResources() : statement.getNotResources(), resourceKeys);
+        }
+        boolean resourceUnresolved = addMissing(resourceKeys, ctx, missing);
+        if (!resourceUnresolved && !matchesResource(statement, action, resource, ctx)) {
+            return;
+        }
+        List<String> conditionKeys = new ArrayList<>();
+        collectRequiredConditionKeys(statement, variables, conditionKeys);
+        addMissing(conditionKeys, ctx, missing);
+    }
+
+    /**
+     * The keys a statement's conditions require a value for, which is every key its operators
+     * would fail on rather than answer for when the request carries none. Same walk as
+     * {@link #collectConditionKeys}, which keeps reporting every key referenced, that being what
+     * the two context-key operations answer with.
+     */
+    private void collectRequiredConditionKeys(PolicyStatement stmt, boolean variables, List<String> keys) {
+        Map<String, Map<String, List<String>>> conditions = stmt.getConditions();
+        if (conditions == null) {
+            return;
+        }
+        for (Map.Entry<String, Map<String, List<String>>> block : conditions.entrySet()) {
+            ParsedOperator parsed = parseOperator(block.getKey());
+            for (Map.Entry<String, List<String>> entry : block.getValue().entrySet()) {
+                if (absenceAnswered(parsed, entry.getValue())) {
+                    continue;
+                }
+                keys.add(entry.getKey());
+                if (variables) {
+                    collectPolicyVariableKeys(entry.getValue(), keys);
+                }
+            }
+        }
+    }
+
+    /**
+     * Whether this operator answers for a key the request carries no value for, which is the same
+     * reading {@link #evaluateConditionBlock} applies when it meets one: an {@code ...IfExists}
+     * suffix, a {@code Null} asking for absence, a {@code ForAllValues} quantifier, and a negated
+     * operator a missing key cannot match.
+     */
+    private static boolean absenceAnswered(ParsedOperator parsed, List<String> condValues) {
+        if ("Null".equalsIgnoreCase(parsed.baseOp())) {
+            return condValues.stream().anyMatch("true"::equalsIgnoreCase);
+        }
+        return parsed.ifExists()
+                || parsed.quantifier() == SetQuantifier.FOR_ALL_VALUES
+                || parsed.quantifier() == SetQuantifier.NONE && isNegatedOperator(parsed.baseOp());
+    }
+
+    /** Records every key the context has no entry for, keeping the spelling the policy used. */
+    private static boolean addMissing(List<String> referenced, Map<String, List<String>> ctx,
+                                      Map<String, String> missing) {
+        boolean any = false;
+        for (String key : referenced) {
+            String lowered = lowercase(key);
+            if (!ctx.containsKey(lowered)) {
+                missing.putIfAbsent(lowered, key);
+                any = true;
+            }
+        }
+        return any;
     }
 
     /**
@@ -475,18 +829,31 @@ public class IamPolicyEvaluator {
     public List<String> contextKeysReferencedIn(List<String> policyDocuments) {
         List<String> keys = new ArrayList<>();
         for (PolicyStatement stmt : parseAll(policyDocuments)) {
-            Map<String, Map<String, List<String>>> conditions = stmt.getConditions();
-            if (conditions != null) {
-                for (Map<String, List<String>> byContextKey : conditions.values()) {
-                    for (Map.Entry<String, List<String>> entry : byContextKey.entrySet()) {
-                        keys.add(entry.getKey());
-                        collectPolicyVariableKeys(entry.getValue(), keys);
-                    }
-                }
-            }
+            collectConditionKeys(stmt, true, keys);
             collectPolicyVariableKeys(stmt.getResources(), keys);
         }
         return keys;
+    }
+
+    /**
+     * Every context key a statement's conditions name: each operator's key, and the
+     * {@code ${...}} variables named in its values when {@code variables} says the document's
+     * version gives them meaning. In the order the document writes them, not de-duplicated, which
+     * is what the two context-key operations answer with.
+     */
+    private void collectConditionKeys(PolicyStatement stmt, boolean variables, List<String> keys) {
+        Map<String, Map<String, List<String>>> conditions = stmt.getConditions();
+        if (conditions == null) {
+            return;
+        }
+        for (Map<String, List<String>> byContextKey : conditions.values()) {
+            for (Map.Entry<String, List<String>> entry : byContextKey.entrySet()) {
+                keys.add(entry.getKey());
+                if (variables) {
+                    collectPolicyVariableKeys(entry.getValue(), keys);
+                }
+            }
+        }
     }
 
     /**
@@ -506,7 +873,7 @@ public class IamPolicyEvaluator {
             return false;
         }
         for (PolicyStatement stmt : parseAll(List.of(policyDocument))) {
-            if (!"Allow".equalsIgnoreCase(stmt.getEffect())) {
+            if (!stmt.isAllow()) {
                 continue;
             }
             if (stmt.getActions() != null) {
@@ -543,7 +910,7 @@ public class IamPolicyEvaluator {
     public List<String> servicesGrantedBy(List<String> policyDocuments) {
         Set<String> granted = new TreeSet<>();
         for (PolicyStatement stmt : parseAll(policyDocuments)) {
-            if (!"Allow".equalsIgnoreCase(stmt.getEffect())) {
+            if (!stmt.isAllow()) {
                 continue;
             }
             if (stmt.getNotActions() != null) {
@@ -791,7 +1158,14 @@ public class IamPolicyEvaluator {
         return false;
     }
 
-    /** Whether a {@code Deny} applies to every request, rather than to some of them. */
+    /**
+     * Whether a {@code Deny} applies to every request, rather than to some of them. A statement
+     * reaches through whichever resource element it names, so one that names neither reaches no
+     * request at all: {@link #matchesResource} answers no for it, and this answers the same way
+     * rather than reading the absence as every resource. Taking an entry that is no string for no
+     * value is what leaves that shape, so the two readings have to agree, or a report would drop a
+     * service over a {@code Deny} that the decision it reports never applies.
+     */
     private static boolean deniesEveryRequest(PolicyStatement stmt) {
         if (stmt.getConditions() != null && !stmt.getConditions().isEmpty()) {
             return false;
@@ -800,7 +1174,7 @@ public class IamPolicyEvaluator {
             return false;
         }
         List<String> resources = stmt.getResources();
-        return resources == null || resources.isEmpty() || resources.contains("*");
+        return resources != null && resources.contains("*");
     }
 
     /** Appends the key name inside every {@code ${key}} policy variable found in {@code values}. */
@@ -931,29 +1305,36 @@ public class IamPolicyEvaluator {
         return indexOfMatch(stmts, false, action, resource, ctx) >= 0;
     }
 
-    private boolean anyResourceExplicitDeny(List<PolicyStatement> stmts, RequestPrincipal principal,
-                                            String action, String resource, Map<String, List<String>> ctx) {
-        for (PolicyStatement stmt : stmts) {
+    private int firstResourceExplicitDeny(List<PolicyStatement> stmts, RequestPrincipal principal,
+                                         String action, String resource, Map<String, List<String>> ctx) {
+        for (int index = 0; index < stmts.size(); index++) {
+            PolicyStatement stmt = stmts.get(index);
             if (stmt.isDeny() && resourceStatementMatch(stmt, principal, action, resource, ctx) != PrincipalMatch.NONE) {
-                return true;
+                return index;
             }
         }
-        return false;
+        return -1;
     }
 
     /** How closely the closest matching Allow names the caller. */
     private PrincipalMatch strongestResourceAllow(List<PolicyStatement> stmts, RequestPrincipal principal,
-                                                  String action, String resource, Map<String, List<String>> ctx) {
+                                                  String action, String resource, Map<String, List<String>> ctx,
+                                                  List<Integer> indexes, boolean includeAccountGrants) {
         PrincipalMatch strongest = PrincipalMatch.NONE;
-        for (PolicyStatement stmt : stmts) {
+        for (int index = 0; index < stmts.size(); index++) {
+            PolicyStatement stmt = stmts.get(index);
             if (!stmt.isAllow()) {
                 continue;
             }
             PrincipalMatch match = resourceStatementMatch(stmt, principal, action, resource, ctx);
-            if (match == PrincipalMatch.CALLER) {
+            if (indexes != null && (match == PrincipalMatch.CALLER
+                    || (includeAccountGrants && match == PrincipalMatch.ACCOUNT))) {
+                indexes.add(index);
+            }
+            if (match == PrincipalMatch.CALLER && indexes == null) {
                 return match;
             }
-            if (match == PrincipalMatch.ACCOUNT) {
+            if (match.compareTo(strongest) > 0) {
                 strongest = match;
             }
         }
@@ -961,13 +1342,18 @@ public class IamPolicyEvaluator {
     }
 
     private boolean anyResourceDirectIamUserAllow(List<PolicyStatement> stmts, RequestPrincipal principal,
-                                                 String action, String resource, Map<String, List<String>> ctx) {
-        for (PolicyStatement stmt : stmts) {
+                                                 String action, String resource, Map<String, List<String>> ctx,
+                                                 List<Integer> indexes) {
+        for (int index = 0; index < stmts.size(); index++) {
+            PolicyStatement stmt = stmts.get(index);
             if (stmt.isAllow() && matchesDirectIamUserStatement(stmt, principal, action, resource, ctx)) {
-                return true;
+                if (indexes == null) {
+                    return true;
+                }
+                indexes.add(index);
             }
         }
-        return false;
+        return indexes != null && !indexes.isEmpty();
     }
 
     private boolean matchesDirectIamUserStatement(PolicyStatement stmt, RequestPrincipal principal,
@@ -1050,18 +1436,24 @@ public class IamPolicyEvaluator {
         return match;
     }
 
-    /** A {@code NotPrincipal} statement applies to every caller it does not spare. */
+    /**
+     * A {@code NotPrincipal} statement applies to every caller it does not spare. A {@code
+     * Principal} the statement carries decides it instead, naming nobody included, and an element
+     * that names nobody carves nobody out, so the statement covers no caller.
+     */
     private PrincipalMatch principalMatch(PolicyStatement stmt, RequestPrincipal principal) {
-        if (stmt.getPrincipals() != null) {
-            return matchAnyPrincipal(stmt.getPrincipals(), principal);
+        Map<String, List<String>> principals = stmt.getPrincipals();
+        if (principals != null) {
+            return matchAnyPrincipal(principals, principal);
         }
-        if (stmt.getNotPrincipals() != null) {
-            boolean spared = stmt.isDeny()
-                    ? sparedFromDeny(stmt.getNotPrincipals(), principal)
-                    : matchAnyPrincipal(stmt.getNotPrincipals(), principal) != PrincipalMatch.NONE;
-            return spared ? PrincipalMatch.NONE : PrincipalMatch.CALLER;
+        Map<String, List<String>> notPrincipals = stmt.getNotPrincipals();
+        if (notPrincipals == null || notPrincipals.isEmpty()) {
+            return PrincipalMatch.NONE;
         }
-        return PrincipalMatch.NONE;
+        boolean spared = stmt.isDeny()
+                ? sparedFromDeny(notPrincipals, principal)
+                : matchAnyPrincipal(notPrincipals, principal) != PrincipalMatch.NONE;
+        return spared ? PrincipalMatch.NONE : PrincipalMatch.CALLER;
     }
 
     /**
@@ -1847,14 +2239,25 @@ public class IamPolicyEvaluator {
 
     private CachedDocument parseUncached(String document) {
         try {
-            return new CachedDocument(List.copyOf(parseStatements(document)), false);
+            return new CachedDocument(List.copyOf(parseStatements(document)),
+                    PolicyStatementPositions.of(document), false);
         } catch (Exception e) {
             LOG.warnv("Failed to parse policy document: {0}", e.getMessage());
-            return new CachedDocument(List.of(), true);
+            return new CachedDocument(List.of(), List.of(), true);
         }
     }
 
-    private record CachedDocument(List<PolicyStatement> statements, boolean failed) {
+    /**
+     * One parsed document: its statements, and where each of them sits in the document's text,
+     * position for position, so a result can report the statement that decided it.
+     */
+    private record CachedDocument(List<PolicyStatement> statements,
+                                  List<PolicyStatementPositions.Span> positions, boolean failed) {
+
+        /** Where statement {@code index} sits, or null for a document whose text was not read. */
+        PolicyStatementPositions.Span positionOf(int index) {
+            return index >= 0 && index < positions.size() ? positions.get(index) : null;
+        }
     }
 
     private List<PolicyStatement> parseStatements(String document) throws Exception {
@@ -1877,16 +2280,19 @@ public class IamPolicyEvaluator {
         // nothing. An Effect that is absent, is not a string, or names neither is read as neither:
         // the statement grants nothing, denies nothing, and leaves the request to the rest of the
         // document. Reading an absent Effect as an Allow would grant on a statement that describes
-        // no permission.
+        // no permission. The two words are the words themselves, "The Effect value is case
+        // sensitive" (IAM User Guide, "AWS JSON policy elements: Effect"), which is the comparison
+        // IamPolicyDocuments makes of a document being written, so "allow" states nothing here
+        // rather than granting what no write of this package would have stored.
         String effect = stmt.path("Effect").isTextual() ? stmt.get("Effect").asText() : "";
         Map<String, List<String>> principals = parsePrincipals(stmt.get("Principal"));
         Map<String, List<String>> notPrincipals = parsePrincipals(stmt.get("NotPrincipal"));
         // Action names are case-insensitive on AWS, so they are lowercased once here instead of
         // on every request. Resource ARNs are case-sensitive on AWS and are kept as written.
-        List<String> actions     = lowercaseAll(nodeToList(stmt.get("Action")));
-        List<String> notActions  = lowercaseAll(nodeToList(stmt.get("NotAction")));
-        List<String> resources   = nodeToList(stmt.get("Resource"));
-        List<String> notResources= nodeToList(stmt.get("NotResource"));
+        List<String> actions     = lowercaseAll(patternValues(stmt.get("Action")));
+        List<String> notActions  = lowercaseAll(patternValues(stmt.get("NotAction")));
+        List<String> resources   = patternValues(stmt.get("Resource"));
+        List<String> notResources= patternValues(stmt.get("NotResource"));
         Map<String, Map<String, List<String>>> conditions = parseConditions(stmt.get("Condition"));
         return new PolicyStatement(
                 effect,
@@ -1901,29 +2307,47 @@ public class IamPolicyEvaluator {
                 stmt.path("Sid").isTextual() ? stmt.get("Sid").asText() : null);
     }
 
+    /**
+     * The callers a {@code Principal} or {@code NotPrincipal} element names, by principal type.
+     * Each of them is written as a {@code <principal_id_string>}, so an entry that is no string
+     * names nobody, as {@link #patternValues} reads the action and resource patterns beside it. An
+     * element naming nobody at all is no principal element rather than one naming an empty list,
+     * which the typed spelling already came to by dropping a type whose entries named nobody and
+     * the string and list spellings are read the same way here.
+     *
+     * <p>Where it tells is {@code NotPrincipal}, the element whose statement covers every caller it
+     * does not name: one naming nobody spared nobody, so an {@code Allow} whose {@code
+     * NotPrincipal} was an empty list, or a list of entries that are no strings, granted to anyone
+     * the statement otherwise covered. A statement whose principal element names nobody matches no
+     * caller now, which is how a {@code NotAction} or {@code NotResource} naming nothing already
+     * leaves a statement matching neither.
+     *
+     * <p>An element that is written and names nobody is still the element the statement carries, so
+     * this answers an empty map rather than null and only an absent element answers null. A
+     * statement carrying both elements is a shape the grammar does not describe, and the {@code
+     * Principal} it names decides it either way, so writing that one as an empty list leaves the
+     * statement matching nobody instead of handing the decision to the {@code NotPrincipal} beside
+     * it.
+     */
     private Map<String, List<String>> parsePrincipals(JsonNode node) {
         if (node == null || node.isNull() || node.isMissingNode()) {
             return null;
         }
         Map<String, List<String>> result = new LinkedHashMap<>();
-        if (node.isTextual()) {
-            result.put("*", List.of(node.asText()));
-            return result;
-        }
-        if (node.isArray()) {
-            result.put("*", nodeToList(node));
-            return result;
-        }
-        if (node.isObject()) {
+        if (node.isTextual() || node.isArray()) {
+            List<String> values = patternValues(node);
+            if (!values.isEmpty()) {
+                result.put("*", values);
+            }
+        } else if (node.isObject()) {
             node.fields().forEachRemaining(entry -> {
-                List<String> values = nodeToList(entry.getValue());
+                List<String> values = patternValues(entry.getValue());
                 if (!values.isEmpty()) {
                     result.put(entry.getKey(), values);
                 }
             });
-            return result.isEmpty() ? null : result;
         }
-        return null;
+        return result;
     }
 
     private Map<String, Map<String, List<String>>> parseConditions(JsonNode condNode) {
@@ -1936,7 +2360,7 @@ public class IamPolicyEvaluator {
             opEntry.getValue().fields().forEachRemaining(kvEntry -> {
                 JsonNode value = kvEntry.getValue();
                 kvMap.put(kvEntry.getKey(), value.isBoolean() || value.isNumber()
-                        ? List.of(value.asText()) : nodeToList(value));
+                        ? List.of(value.asText()) : conditionValues(value));
             });
             result.put(opEntry.getKey(), kvMap);
         });
@@ -1951,7 +2375,43 @@ public class IamPolicyEvaluator {
         return lowered;
     }
 
-    private List<String> nodeToList(JsonNode node) {
+    /**
+     * The values a pattern element names. The grammar writes each of them as a string: an action is
+     * an {@code <action_string>}, a resource a {@code <resource_string>} and a principal a
+     * {@code <principal_id_string>}, so an entry that is no string names no value and is left out.
+     * A bare non-string element was read that way already, while a list carrying one took its text
+     * for a pattern, so {@code "Resource": 123} named no resource and {@code "Resource": [123]}
+     * named the pattern {@code 123}. The list is read like the bare element now.
+     *
+     * <p>It tells most where a pattern carves an exception out, since the element the statement
+     * matches on is whichever of the two it names: a {@code NotAction} or {@code NotResource} whose
+     * entries name nothing excludes nothing, and a statement excluding nothing covers every action
+     * or every resource there is. Naming no value leaves the statement matching neither instead.
+     */
+    private List<String> patternValues(JsonNode node) {
+        List<String> values = new ArrayList<>();
+        if (node == null) {
+            return values;
+        }
+        if (node.isTextual()) {
+            values.add(node.asText());
+        } else if (node.isArray()) {
+            for (JsonNode item : node) {
+                if (item.isTextual()) {
+                    values.add(item.asText());
+                }
+            }
+        }
+        return values;
+    }
+
+    /**
+     * The values a condition element names, where a number and a boolean are values of their own:
+     * the grammar's JSON rules say quotation marks "are optional for numeric and Boolean values",
+     * and an operator reads what it is given as the text of the value either way. A lone number or
+     * boolean is read by the caller, so what is left here is the list a key may carry.
+     */
+    private List<String> conditionValues(JsonNode node) {
         List<String> list = new ArrayList<>();
         if (node == null) {
             return list;

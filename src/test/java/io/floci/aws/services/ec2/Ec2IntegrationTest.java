@@ -20,6 +20,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
@@ -29,6 +30,7 @@ import java.util.zip.GZIPOutputStream;
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.anyOf;
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.emptyOrNullString;
@@ -58,6 +60,14 @@ class Ec2IntegrationTest {
 
     private static final String AUTH_HEADER =
             "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/ec2/aws4_request";
+    /** A second account, which reaches the default account's IPAM pools by id. */
+    private static final String WORKLOAD_AUTH_HEADER =
+            "AWS4-HMAC-SHA256 Credential=000000000002/20260205/us-east-1/ec2/aws4_request";
+    private static final String IAM_AUTH_HEADER =
+            "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/iam/aws4_request";
+    private static final String PROFILE_BY_ARN = "my-app-role";
+    private static final String PROFILE_BY_NAME = "my-app-profile";
+    private static final String LAUNCH_KEY_NAME = "launch-imported-key";
 
     private static String instanceId;
     private static String vpcId;
@@ -75,6 +85,10 @@ class Ec2IntegrationTest {
     private static String rootVolumeId;
     private static String networkInterfaceId;
     private static String launchTemplateId;
+    private static String instanceWithUserData;
+    private static String instanceWithProfile;
+    private static String instanceWithProfileName;
+    private static final List<String> launchedInstances = new ArrayList<>();
     private static String launchTemplateUserData;
     private static String launchTemplateVersionUserData;
     private static String vpcEndpointId;
@@ -102,7 +116,7 @@ class Ec2IntegrationTest {
         .then()
             .statusCode(200)
             .contentType("application/xml")
-            .body("DescribeVpcsResponse.vpcSet.item[0].vpcId", equalTo(Ec2Service.defaultVpcId("us-east-1")))
+            .body("DescribeVpcsResponse.vpcSet.item[0].vpcId", equalTo(Ec2Service.defaultVpcId("us-east-1", "000000000000")))
             .body("DescribeVpcsResponse.vpcSet.item[0].cidrBlock", equalTo("172.31.0.0/16"))
             .body("DescribeVpcsResponse.vpcSet.item[0].isDefault", equalTo("true"));
     }
@@ -116,7 +130,7 @@ class Ec2IntegrationTest {
         given()
             .formParam("Action", "DescribeSubnets")
             .formParam("Filter.1.Name", "vpc-id")
-            .formParam("Filter.1.Value.1", Ec2Service.defaultVpcId("us-east-1"))
+            .formParam("Filter.1.Value.1", Ec2Service.defaultVpcId("us-east-1", "000000000000"))
             .header("Authorization", AUTH_HEADER)
         .when()
             .post("/")
@@ -141,7 +155,7 @@ class Ec2IntegrationTest {
             .formParam("Filter.1.Name", "group-name")
             .formParam("Filter.1.Value.1", "default")
             .formParam("Filter.2.Name", "vpc-id")
-            .formParam("Filter.2.Value.1", Ec2Service.defaultVpcId("us-east-1"))
+            .formParam("Filter.2.Value.1", Ec2Service.defaultVpcId("us-east-1", "000000000000"))
             .header("Authorization", AUTH_HEADER)
         .when()
             .post("/")
@@ -151,7 +165,7 @@ class Ec2IntegrationTest {
             .body("DescribeSecurityGroupsResponse.securityGroupInfo.item[0].groupName", equalTo("default"))
             .body("DescribeSecurityGroupsResponse.securityGroupInfo.item[0].groupDescription",
                 equalTo("default VPC security group"))
-            .body("DescribeSecurityGroupsResponse.securityGroupInfo.item[0].vpcId", equalTo(Ec2Service.defaultVpcId("us-east-1")));
+            .body("DescribeSecurityGroupsResponse.securityGroupInfo.item[0].vpcId", equalTo(Ec2Service.defaultVpcId("us-east-1", "000000000000")));
     }
 
     // =========================================================================
@@ -2107,7 +2121,7 @@ class Ec2IntegrationTest {
         given()
             .formParam("Action", "DescribeSecurityGroupRules")
             .formParam("Filter.1.Name", "group-id")
-            .formParam("Filter.1.Value.1", Ec2Service.defaultSecurityGroupId("us-east-1"))
+            .formParam("Filter.1.Value.1", Ec2Service.defaultSecurityGroupId("us-east-1", "000000000000"))
             .header("Authorization", AUTH_HEADER)
         .when()
             .post("/")
@@ -3886,7 +3900,8 @@ class Ec2IntegrationTest {
         .then()
             .statusCode(200)
             .body("StopInstancesResponse.instancesSet.item.instanceId", equalTo(instanceId))
-            .body("StopInstancesResponse.instancesSet.item.currentState.name", equalTo("stopping"));
+            .body("StopInstancesResponse.instancesSet.item.currentState.name", equalTo("stopping"))
+            .body("StopInstancesResponse.instancesSet.item.previousState.name", equalTo("running"));
     }
 
     @Test
@@ -3901,7 +3916,9 @@ class Ec2IntegrationTest {
         .then()
             .statusCode(200)
             .body("StartInstancesResponse.instancesSet.item.instanceId", equalTo(instanceId))
-            .body("StartInstancesResponse.instancesSet.item.currentState.name", equalTo("pending"));
+            .body("StartInstancesResponse.instancesSet.item.currentState.name", equalTo("pending"))
+            .body("StartInstancesResponse.instancesSet.item.previousState.name", anyOf(
+                    equalTo("stopped"), equalTo("stopping"), equalTo("running")));
     }
 
     @Test
@@ -4647,7 +4664,22 @@ class Ec2IntegrationTest {
         .then()
             .statusCode(200)
             .body("TerminateInstancesResponse.instancesSet.item.instanceId", equalTo(instanceId))
-            .body("TerminateInstancesResponse.instancesSet.item.currentState.name", equalTo("shutting-down"));
+            .body("TerminateInstancesResponse.instancesSet.item.currentState.name", equalTo("shutting-down"))
+            .body("TerminateInstancesResponse.instancesSet.item.previousState.name", notNullValue());
+    }
+
+    @Test
+    @Order(101)
+    void startTerminatedInstanceFails() {
+        given()
+            .formParam("Action", "StartInstances")
+            .formParam("InstanceId.1", instanceId)
+            .header("Authorization", AUTH_HEADER)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("Response.Errors.Error.Code", equalTo("IncorrectInstanceState"));
     }
 
     @Test
@@ -4838,8 +4870,320 @@ class Ec2IntegrationTest {
     }
 
     // =========================================================================
+    // Launch options: user data, instance profiles, key pairs, counts, tags
+    // =========================================================================
+
+    @Test
+    @Order(110)
+    void runInstancesWithUserData() {
+        String script = "#!/bin/bash\necho hello > /tmp/test.txt";
+        String encoded = Base64.getEncoder().encodeToString(script.getBytes(StandardCharsets.UTF_8));
+
+        instanceWithUserData = given()
+            .formParam("Action", "RunInstances")
+            .formParam("ImageId", "ami-amazonlinux2023")
+            .formParam("InstanceType", "t2.micro")
+            .formParam("MinCount", "1")
+            .formParam("MaxCount", "1")
+            .formParam("UserData", encoded)
+            .header("Authorization", AUTH_HEADER)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("RunInstancesResponse.instancesSet.item.instanceId", startsWith("i-"))
+            .body("RunInstancesResponse.instancesSet.item.imageId", equalTo("ami-amazonlinux2023"))
+            .extract().path("RunInstancesResponse.instancesSet.item.instanceId");
+        launchedInstances.add(instanceWithUserData);
+    }
+
+    @Test
+    @Order(111)
+    void describeInstanceLaunchedWithUserData() {
+        given()
+            .formParam("Action", "DescribeInstances")
+            .formParam("InstanceId.1", instanceWithUserData)
+            .header("Authorization", AUTH_HEADER)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("DescribeInstancesResponse.reservationSet.item.instancesSet.item.instanceId",
+                    equalTo(instanceWithUserData))
+            .body("DescribeInstancesResponse.reservationSet.item.instancesSet.item.instanceState.name",
+                    equalTo("running"));
+    }
+
+    @Test
+    @Order(112)
+    void runInstancesWithIamInstanceProfile() {
+        String profileArn = "arn:aws:iam::000000000000:instance-profile/" + PROFILE_BY_ARN;
+        given().header("Authorization", IAM_AUTH_HEADER)
+                .formParam("Action", "CreateInstanceProfile").formParam("InstanceProfileName", PROFILE_BY_ARN)
+                .post("/").then().statusCode(200);
+
+        instanceWithProfile = given()
+            .formParam("Action", "RunInstances")
+            .formParam("ImageId", "ami-ubuntu2204")
+            .formParam("InstanceType", "t3.micro")
+            .formParam("MinCount", "1")
+            .formParam("MaxCount", "1")
+            .formParam("IamInstanceProfile.Arn", profileArn)
+            .header("Authorization", AUTH_HEADER)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("RunInstancesResponse.instancesSet.item.instanceId", startsWith("i-"))
+            .body("RunInstancesResponse.instancesSet.item.instanceType", equalTo("t3.micro"))
+            .extract().path("RunInstancesResponse.instancesSet.item.instanceId");
+        launchedInstances.add(instanceWithProfile);
+    }
+
+    @Test
+    @Order(113)
+    void describeInstanceWithProfile() {
+        given()
+            .formParam("Action", "DescribeInstances")
+            .formParam("InstanceId.1", instanceWithProfile)
+            .header("Authorization", AUTH_HEADER)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("DescribeInstancesResponse.reservationSet.item.instancesSet.item.instanceId",
+                    equalTo(instanceWithProfile))
+            .body("DescribeInstancesResponse.reservationSet.item.instancesSet.item.instanceState.name",
+                    equalTo("running"));
+    }
+
+    @Test
+    @Order(114)
+    void runInstancesWithIamInstanceProfileName() {
+        given().header("Authorization", IAM_AUTH_HEADER)
+                .formParam("Action", "CreateInstanceProfile").formParam("InstanceProfileName", PROFILE_BY_NAME)
+                .post("/").then().statusCode(200);
+
+        instanceWithProfileName = given()
+            .formParam("Action", "RunInstances")
+            .formParam("ImageId", "ami-ubuntu2204")
+            .formParam("InstanceType", "t3.micro")
+            .formParam("MinCount", "1")
+            .formParam("MaxCount", "1")
+            .formParam("IamInstanceProfile.Name", PROFILE_BY_NAME)
+            .header("Authorization", AUTH_HEADER)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("RunInstancesResponse.instancesSet.item.instanceId", startsWith("i-"))
+            .body("RunInstancesResponse.instancesSet.item.iamInstanceProfile.arn",
+                    equalTo("arn:aws:iam::000000000000:instance-profile/" + PROFILE_BY_NAME))
+            .extract().path("RunInstancesResponse.instancesSet.item.instanceId");
+        launchedInstances.add(instanceWithProfileName);
+    }
+
+    @Test
+    @Order(115)
+    void describeInstanceWithProfileName() {
+        given()
+            .formParam("Action", "DescribeInstances")
+            .formParam("InstanceId.1", instanceWithProfileName)
+            .header("Authorization", AUTH_HEADER)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("DescribeInstancesResponse.reservationSet.item.instancesSet.item.instanceId",
+                    equalTo(instanceWithProfileName))
+            .body("DescribeInstancesResponse.reservationSet.item.instancesSet.item.iamInstanceProfile.arn",
+                    equalTo("arn:aws:iam::000000000000:instance-profile/" + PROFILE_BY_NAME));
+    }
+
+    @Test
+    @Order(116)
+    void importKeyPairForSsh() {
+        // AWS wire format: PublicKeyMaterial must be base64-encoded. The key has to be whole, as
+        // ImportKeyPair refuses a truncated blob.
+        String publicKey = Ec2KeyMaterial.generateRsa().openSshPublicKey() + " test@test";
+        String encodedKey = Base64.getEncoder().encodeToString(publicKey.getBytes(StandardCharsets.UTF_8));
+
+        given()
+            .formParam("Action", "ImportKeyPair")
+            .formParam("KeyName", LAUNCH_KEY_NAME)
+            .formParam("PublicKeyMaterial", encodedKey)
+            .header("Authorization", AUTH_HEADER)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("ImportKeyPairResponse.keyName", equalTo(LAUNCH_KEY_NAME))
+            .body("ImportKeyPairResponse.keyPairId", startsWith("key-"));
+    }
+
+    @Test
+    @Order(117)
+    void runInstancesWithImportedKey() {
+        String launched = given()
+            .formParam("Action", "RunInstances")
+            .formParam("ImageId", "ami-amazonlinux2023")
+            .formParam("InstanceType", "t2.micro")
+            .formParam("MinCount", "1")
+            .formParam("MaxCount", "1")
+            .formParam("KeyName", LAUNCH_KEY_NAME)
+            .header("Authorization", AUTH_HEADER)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("RunInstancesResponse.instancesSet.item.instanceId", startsWith("i-"))
+            .body("RunInstancesResponse.instancesSet.item.keyName", equalTo(LAUNCH_KEY_NAME))
+            .extract().path("RunInstancesResponse.instancesSet.item.instanceId");
+        launchedInstances.add(launched);
+    }
+
+    @Test
+    @Order(118)
+    void runMultipleInstances() {
+        List<String> launched = given()
+            .formParam("Action", "RunInstances")
+            .formParam("ImageId", "ami-amazonlinux2023")
+            .formParam("InstanceType", "t2.micro")
+            .formParam("MinCount", "2")
+            .formParam("MaxCount", "2")
+            .header("Authorization", AUTH_HEADER)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("RunInstancesResponse.instancesSet.item.size()", equalTo(2))
+            .body("RunInstancesResponse.instancesSet.item[0].instanceId", startsWith("i-"))
+            .body("RunInstancesResponse.instancesSet.item[1].instanceId", startsWith("i-"))
+            .body("RunInstancesResponse.instancesSet.item[0].amiLaunchIndex", equalTo("0"))
+            .body("RunInstancesResponse.instancesSet.item[1].amiLaunchIndex", equalTo("1"))
+            .extract().xmlPath().getList("RunInstancesResponse.instancesSet.item.instanceId", String.class);
+        launchedInstances.addAll(launched);
+    }
+
+    @Test
+    @Order(119)
+    void runInstancesWithTagSpecification() {
+        String tagged = given()
+            .formParam("Action", "RunInstances")
+            .formParam("ImageId", "ami-amazonlinux2023")
+            .formParam("InstanceType", "t2.micro")
+            .formParam("MinCount", "1")
+            .formParam("MaxCount", "1")
+            .formParam("TagSpecification.1.ResourceType", "instance")
+            .formParam("TagSpecification.1.Tag.1.Key", "Env")
+            .formParam("TagSpecification.1.Tag.1.Value", "test")
+            .formParam("TagSpecification.1.Tag.2.Key", "Name")
+            .formParam("TagSpecification.1.Tag.2.Value", "tag-specification-instance")
+            .header("Authorization", AUTH_HEADER)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("RunInstancesResponse.instancesSet.item.instanceId", startsWith("i-"))
+            .body("RunInstancesResponse.instancesSet.item.tagSet.item.find { it.key == 'Env' }.value",
+                    equalTo("test"))
+            .extract().path("RunInstancesResponse.instancesSet.item.instanceId");
+        launchedInstances.add(tagged);
+
+        given()
+            .formParam("Action", "DescribeInstances")
+            .formParam("InstanceId.1", tagged)
+            .header("Authorization", AUTH_HEADER)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("DescribeInstancesResponse.reservationSet.item.instancesSet.item.tagSet.item.size()",
+                    equalTo(2));
+    }
+
+    @Test
+    @Order(120)
+    void runInstancesDefaultPlacement() {
+        String placed = given()
+            .formParam("Action", "RunInstances")
+            .formParam("ImageId", "ami-amazonlinux2023")
+            .formParam("InstanceType", "m5.large")
+            .formParam("MinCount", "1")
+            .formParam("MaxCount", "1")
+            .header("Authorization", AUTH_HEADER)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("RunInstancesResponse.instancesSet.item.instanceType", equalTo("m5.large"))
+            .body("RunInstancesResponse.instancesSet.item.placement.availabilityZone",
+                    startsWith("us-east-1"))
+            .body("RunInstancesResponse.instancesSet.item.privateIpAddress", not(emptyOrNullString()))
+            .body("RunInstancesResponse.instancesSet.item.vpcId", not(emptyOrNullString()))
+            .extract().path("RunInstancesResponse.instancesSet.item.instanceId");
+        launchedInstances.add(placed);
+    }
+
+    @Test
+    @Order(121)
+    void cleanupLaunchOptionResources() {
+        RequestSpecification terminate = given()
+            .formParam("Action", "TerminateInstances")
+            .header("Authorization", AUTH_HEADER);
+        for (int i = 0; i < launchedInstances.size(); i++) {
+            terminate.formParam("InstanceId." + (i + 1), launchedInstances.get(i));
+        }
+        terminate.when().post("/").then().statusCode(200);
+        launchedInstances.clear();
+
+        given()
+            .formParam("Action", "DeleteKeyPair")
+            .formParam("KeyName", LAUNCH_KEY_NAME)
+            .header("Authorization", AUTH_HEADER)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200);
+
+        for (String profile : List.of(PROFILE_BY_ARN, PROFILE_BY_NAME)) {
+            given().header("Authorization", IAM_AUTH_HEADER)
+                    .formParam("Action", "DeleteInstanceProfile").formParam("InstanceProfileName", profile)
+                    .post("/").then().statusCode(200);
+        }
+    }
+
+    // =========================================================================
     // Error cases
     // =========================================================================
+
+    @Test
+    @Order(200)
+    void terminateNonExistentInstance() {
+        given()
+            .formParam("Action", "TerminateInstances")
+            .formParam("InstanceId.1", "i-0000000000000dead")
+            .header("Authorization", AUTH_HEADER)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("Response.Errors.Error.Code", equalTo("InvalidInstanceID.NotFound"));
+    }
+
+    @Test
+    @Order(200)
+    void stopNonExistentInstance() {
+        given()
+            .formParam("Action", "StopInstances")
+            .formParam("InstanceId.1", "i-0000000000000dead")
+            .header("Authorization", AUTH_HEADER)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("Response.Errors.Error.Code", equalTo("InvalidInstanceID.NotFound"));
+    }
 
     @Test
     @Order(200)
@@ -5964,6 +6308,219 @@ class Ec2IntegrationTest {
         .then().statusCode(200).extract().xmlPath()
             .getList("DescribeIpamPoolsResponse.ipamPoolSet.item.ipamPoolId");
         assertEquals(expectPool ? List.of(poolId) : List.of(), ids, name + "=" + value);
+    }
+
+    @Test
+    @Order(3226)
+    void ipamPoolAndAllocationTagsRoundTripOverQuery() {
+        String ipamId = given()
+            .formParam("Action", "CreateIpam")
+            .header("Authorization", AUTH_HEADER)
+        .when().post("/")
+        .then().statusCode(200).extract().path("CreateIpamResponse.ipam.ipamId");
+        String scopeId = given()
+            .formParam("Action", "DescribeIpams")
+            .formParam("IpamId.1", ipamId)
+            .header("Authorization", AUTH_HEADER)
+        .when().post("/")
+        .then().statusCode(200).extract().path("DescribeIpamsResponse.ipamSet.item.privateDefaultScopeId");
+        String poolId = given()
+            .formParam("Action", "CreateIpamPool")
+            .formParam("IpamScopeId", scopeId)
+            .formParam("AddressFamily", "ipv4")
+            .formParam("TagSpecification.1.ResourceType", "ipam-pool")
+            .formParam("TagSpecification.1.Tag.1.Key", "team")
+            .formParam("TagSpecification.1.Tag.1.Value", "red")
+            .header("Authorization", AUTH_HEADER)
+        .when().post("/")
+        .then().statusCode(200)
+            .body("CreateIpamPoolResponse.ipamPool.tagSet.item.key", equalTo("team"))
+            .extract().path("CreateIpamPoolResponse.ipamPool.ipamPoolId");
+
+        given()
+            .formParam("Action", "DescribeTags")
+            .formParam("Filter.1.Name", "resource-id")
+            .formParam("Filter.1.Value.1", poolId)
+            .header("Authorization", AUTH_HEADER)
+        .when().post("/")
+        .then().statusCode(200)
+            .body("DescribeTagsResponse.tagSet.item.key", equalTo("team"))
+            .body("DescribeTagsResponse.tagSet.item.value", equalTo("red"))
+            .body("DescribeTagsResponse.tagSet.item.resourceType", equalTo("ipam-pool"));
+
+        given()
+            .formParam("Action", "CreateTags")
+            .formParam("ResourceId.1", poolId)
+            .formParam("Tag.1.Key", "env")
+            .formParam("Tag.1.Value", "dev")
+            .header("Authorization", AUTH_HEADER)
+        .when().post("/")
+        .then().statusCode(200);
+        // Read back from another region: the pool resolves there by id, and its tags come with it.
+        String otherRegionAuth = "AWS4-HMAC-SHA256 Credential=test/20260205/us-west-2/ec2/aws4_request";
+        given()
+            .formParam("Action", "DescribeIpamPools")
+            .formParam("IpamPoolId.1", poolId)
+            .header("Authorization", otherRegionAuth)
+        .when().post("/")
+        .then().statusCode(200)
+            .body("DescribeIpamPoolsResponse.ipamPoolSet.item.tagSet.item.key", containsInAnyOrder("team", "env"));
+        assertIpamPoolFilter("tag:env", "dev", scopeId, poolId, true);
+        assertIpamPoolFilter("tag-key", "team", scopeId, poolId, true);
+
+        given()
+            .formParam("Action", "ProvisionIpamPoolCidr")
+            .formParam("IpamPoolId", poolId)
+            .formParam("Cidr", "10.0.0.0/16")
+            .header("Authorization", AUTH_HEADER)
+        .when().post("/")
+        .then().statusCode(200);
+        String allocationId = given()
+            .formParam("Action", "AllocateIpamPoolCidr")
+            .formParam("IpamPoolId", poolId)
+            .formParam("NetmaskLength", "24")
+            .formParam("TagSpecification.1.ResourceType", "ipam-pool-allocation")
+            .formParam("TagSpecification.1.Tag.1.Key", "team")
+            .formParam("TagSpecification.1.Tag.1.Value", "red")
+            .header("Authorization", AUTH_HEADER)
+        .when().post("/")
+        .then().statusCode(200)
+            .body("AllocateIpamPoolCidrResponse.ipamPoolAllocation.tagSet.item.key", equalTo("team"))
+            .extract().path("AllocateIpamPoolCidrResponse.ipamPoolAllocation.ipamPoolAllocationId");
+        given()
+            .formParam("Action", "GetIpamPoolAllocations")
+            .formParam("IpamPoolId", poolId)
+            .header("Authorization", otherRegionAuth)
+        .when().post("/")
+        .then().statusCode(200)
+            .body("GetIpamPoolAllocationsResponse.ipamPoolAllocationSet.item.tagSet.item.value", equalTo("red"));
+        given()
+            .formParam("Action", "DescribeTags")
+            .formParam("Filter.1.Name", "resource-id")
+            .formParam("Filter.1.Value.1", allocationId)
+            .header("Authorization", AUTH_HEADER)
+        .when().post("/")
+        .then().statusCode(200)
+            .body("DescribeTagsResponse.tagSet.item.resourceType", equalTo("ipam-pool-allocation"));
+
+        given()
+            .formParam("Action", "DeleteIpamPool")
+            .formParam("IpamPoolId", poolId)
+            .header("Authorization", AUTH_HEADER)
+        .when().post("/")
+        .then().statusCode(200);
+        given()
+            .formParam("Action", "DescribeTags")
+            .formParam("Filter.1.Name", "resource-id")
+            .formParam("Filter.1.Value.1", poolId)
+            .formParam("Filter.1.Value.2", allocationId)
+            .header("Authorization", AUTH_HEADER)
+        .when().post("/")
+        .then().statusCode(200)
+            .body("DescribeTagsResponse.tagSet.item.size()", equalTo(0));
+    }
+
+    @Test
+    @Order(3227)
+    void anotherAccountsAllocationTagsGoWhenTheOwnerReleasesItOrDeletesThePool() {
+        String ipamId = given()
+            .formParam("Action", "CreateIpam")
+            .header("Authorization", AUTH_HEADER)
+        .when().post("/")
+        .then().statusCode(200).extract().path("CreateIpamResponse.ipam.ipamId");
+        String scopeId = given()
+            .formParam("Action", "DescribeIpams")
+            .formParam("IpamId.1", ipamId)
+            .header("Authorization", AUTH_HEADER)
+        .when().post("/")
+        .then().statusCode(200).extract().path("DescribeIpamsResponse.ipamSet.item.privateDefaultScopeId");
+        String poolId = given()
+            .formParam("Action", "CreateIpamPool")
+            .formParam("IpamScopeId", scopeId)
+            .formParam("AddressFamily", "ipv4")
+            .header("Authorization", AUTH_HEADER)
+        .when().post("/")
+        .then().statusCode(200).extract().path("CreateIpamPoolResponse.ipamPool.ipamPoolId");
+        given()
+            .formParam("Action", "ProvisionIpamPoolCidr")
+            .formParam("IpamPoolId", poolId)
+            .formParam("Cidr", "10.0.0.0/16")
+            .header("Authorization", AUTH_HEADER)
+        .when().post("/")
+        .then().statusCode(200);
+
+        String released = allocateTaggedFromSharedPool(poolId);
+        given()
+            .formParam("Action", "GetIpamPoolAllocations")
+            .formParam("IpamPoolId", poolId)
+            .header("Authorization", AUTH_HEADER)
+        .when().post("/")
+        .then().statusCode(200)
+            .body("GetIpamPoolAllocationsResponse.ipamPoolAllocationSet.item.resourceOwner", equalTo("000000000002"));
+        given()
+            .formParam("Action", "CreateTags")
+            .formParam("ResourceId.1", released)
+            .formParam("Tag.1.Key", "team")
+            .formParam("Tag.1.Value", "owner")
+            .header("Authorization", AUTH_HEADER)
+        .when().post("/")
+        .then().statusCode(200);
+        given()
+            .formParam("Action", "ReleaseIpamPoolAllocation")
+            .formParam("IpamPoolId", poolId)
+            .formParam("IpamPoolAllocationId", released)
+            .formParam("Cidr", "10.0.0.0/24")
+            .header("Authorization", AUTH_HEADER)
+        .when().post("/")
+        .then().statusCode(200);
+        assertNoTagsInEitherAccount(released);
+
+        String heldByThePool = allocateTaggedFromSharedPool(poolId);
+        given()
+            .formParam("Action", "DeleteIpamPool")
+            .formParam("IpamPoolId", poolId)
+            .header("Authorization", AUTH_HEADER)
+        .when().post("/")
+        .then().statusCode(200);
+        assertNoTagsInEitherAccount(heldByThePool);
+    }
+
+    /** The second account allocates from the default account's pool and tags the allocation in its own account. */
+    private String allocateTaggedFromSharedPool(String poolId) {
+        String allocationId = given()
+            .formParam("Action", "AllocateIpamPoolCidr")
+            .formParam("IpamPoolId", poolId)
+            .formParam("NetmaskLength", "24")
+            .formParam("TagSpecification.1.ResourceType", "ipam-pool-allocation")
+            .formParam("TagSpecification.1.Tag.1.Key", "team")
+            .formParam("TagSpecification.1.Tag.1.Value", "workload")
+            .header("Authorization", WORKLOAD_AUTH_HEADER)
+        .when().post("/")
+        .then().statusCode(200)
+            .body("AllocateIpamPoolCidrResponse.ipamPoolAllocation.resourceOwner", equalTo("000000000002"))
+            .extract().path("AllocateIpamPoolCidrResponse.ipamPoolAllocation.ipamPoolAllocationId");
+        given()
+            .formParam("Action", "DescribeTags")
+            .formParam("Filter.1.Name", "resource-id")
+            .formParam("Filter.1.Value.1", allocationId)
+            .header("Authorization", WORKLOAD_AUTH_HEADER)
+        .when().post("/")
+        .then().statusCode(200)
+            .body("DescribeTagsResponse.tagSet.item.value", equalTo("workload"));
+        return allocationId;
+    }
+
+    private void assertNoTagsInEitherAccount(String resourceId) {
+        for (String auth : new String[] {AUTH_HEADER, WORKLOAD_AUTH_HEADER}) {
+            given()
+                .formParam("Action", "DescribeTags")
+                .formParam("Filter.1.Name", "resource-id")
+                .formParam("Filter.1.Value.1", resourceId)
+                .header("Authorization", auth)
+            .when().post("/")
+            .then().statusCode(200)
+                .body("DescribeTagsResponse.tagSet.item.size()", equalTo(0));
+        }
     }
 
     @Test

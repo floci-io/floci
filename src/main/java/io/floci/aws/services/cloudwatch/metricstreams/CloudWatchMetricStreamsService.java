@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudwatch.metricstreams;
 
 import com.fasterxml.jackson.core.type.TypeReference;
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
@@ -192,20 +193,27 @@ public class CloudWatchMetricStreamsService {
      * taggable resource it owns, so the handler needs to know which service should answer.
      */
     public static boolean isMetricStreamArn(String resourceArn) {
-        return resourceArn != null && resourceArn.contains(":metric-stream/");
+        // The resource part the ARN starts with, not a match anywhere in it: another kind's name may hold this word
+        // (an alarm named x:metric-stream/y).
+        return AwsArnUtils.resourceIfArnFor(resourceArn, "cloudwatch")
+                .filter(resource -> resource.startsWith("metric-stream/")).isPresent();
     }
 
-    public Map<String, String> listTagsForResource(String resourceArn, String region) {
-        return requireStream(resourceArn, region).getTags();
+    /**
+     * The resource's tags, as a copy taken under the monitor its tag changes hold, so a concurrent change, IAM's read
+     * of them for an {@code aws:ResourceTag} condition included, sees them whole or not at all.
+     */
+    public synchronized Map<String, String> listTagsForResource(String resourceArn, String region) {
+        return new LinkedHashMap<>(requireStream(resourceArn, region).getTags());
     }
 
-    public void tagResource(String resourceArn, Map<String, String> tags, String region) {
+    public synchronized void tagResource(String resourceArn, Map<String, String> tags, String region) {
         MetricStream stream = requireStream(resourceArn, region);
         stream.getTags().putAll(tags);
         streamStore.put(key(region, stream.getName()), stream);
     }
 
-    public void untagResource(String resourceArn, List<String> tagKeys, String region) {
+    public synchronized void untagResource(String resourceArn, List<String> tagKeys, String region) {
         MetricStream stream = requireStream(resourceArn, region);
         tagKeys.forEach(stream.getTags()::remove);
         streamStore.put(key(region, stream.getName()), stream);

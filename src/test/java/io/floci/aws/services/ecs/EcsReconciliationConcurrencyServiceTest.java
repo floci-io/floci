@@ -9,6 +9,9 @@ import io.floci.aws.services.ecs.container.EcsContainerManager;
 import io.floci.aws.services.ecs.model.ContainerDefinition;
 import io.floci.aws.services.ecs.model.EcsServiceModel;
 import io.floci.aws.services.ecs.model.LaunchType;
+import io.floci.aws.testing.ParallelLocks;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
@@ -30,6 +33,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class EcsReconciliationConcurrencyServiceTest {
 
     private static final String REGION = "us-east-1";
@@ -73,8 +77,8 @@ class EcsReconciliationConcurrencyServiceTest {
             assertTrue(entered.await(5, TimeUnit.SECONDS), "first pass must reach service storage");
             secondThread.start();
             await().atMost(Duration.ofSeconds(5)).until(() ->
-                    secondThread.getState() == Thread.State.BLOCKED || second.isDone());
-            assertEquals(Thread.State.BLOCKED, secondThread.getState(),
+                    secondThread.getState() == Thread.State.WAITING || second.isDone());
+            assertEquals(Thread.State.WAITING, secondThread.getState(),
                     "a direct pass must wait for the running pass instead of reconciling the same deficit");
         } finally {
             release.countDown();

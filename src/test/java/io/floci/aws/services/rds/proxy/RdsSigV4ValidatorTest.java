@@ -9,7 +9,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.lang.reflect.Method;
-import java.text.MessageFormat;
 import java.time.Instant;
 import java.util.List;
 import java.util.logging.LogRecord;
@@ -333,6 +332,24 @@ class RdsSigV4ValidatorTest {
                 new RdsProxyBinding("db.example.local", 3307, "us-east-1", "123456789012", "db-ABCDEFGHIJKL01234", true)));
         assertFalse(validator.validate(token, "admin",
                 new RdsProxyBinding("db.example.local", 3306, "us-east-1", "123456789012", "db-ABCDEFGHIJKL01234", true)));
+    }
+
+    @Test
+    void validateAcceptsATokenForAnotherNameTheEndpointIsReachedBy() throws Exception {
+        IamService iamService = IamServiceTestHelper.iamServiceWithAccessKey("AKIDRDS", "secret-rds");
+        RdsSigV4Validator validator = new RdsSigV4Validator(iamService);
+        String token = SigV4TokenTestHelper.createRdsToken(
+                "orders.cluster-abcdefghijkl.us-east-1.rds.amazonaws.com", 3307, "admin", "AKIDRDS", "secret-rds",
+                Instant.now().minusSeconds(60), 900);
+
+        assertTrue(validator.validate(token, "admin", new RdsProxyBinding("db.example.local", 3307, "us-east-1",
+                "123456789012", "db-ABCDEFGHIJKL01234", true,
+                "orders.cluster-abcdefghijkl.us-east-1.rds.amazonaws.com"::equals)));
+        assertFalse(validator.validate(token, "admin", new RdsProxyBinding("db.example.local", 3307, "us-east-1",
+                "123456789012", "db-ABCDEFGHIJKL01234", true, "other.example.local"::equals)));
+        assertFalse(validator.validate(token, "admin", new RdsProxyBinding("db.example.local", 3306, "us-east-1",
+                "123456789012", "db-ABCDEFGHIJKL01234", true,
+                "orders.cluster-abcdefghijkl.us-east-1.rds.amazonaws.com"::equals)));
     }
 
     @Test
@@ -688,19 +705,13 @@ class RdsSigV4ValidatorTest {
                 () -> assertFalse(validator.validate(token, dbUser, exampleBinding())));
 
         List<String> refusals = records.stream()
-                .map(RdsSigV4ValidatorTest::render)
+                .map(LogCapture::formatted)
                 .filter(message -> message.contains("rds-db:connect"))
                 .toList();
         assertEquals(1, refusals.size(), "expected one refusal warning, got: " + records);
         assertTrue(refusals.get(0).contains("INJECTED"));
         assertFalse(refusals.get(0).contains("\r") || refusals.get(0).contains("\n"),
                 "control characters must be stripped from the warning: " + refusals.get(0));
-    }
-
-    private static String render(LogRecord record) {
-        return record.getParameters() == null
-                ? record.getMessage()
-                : MessageFormat.format(record.getMessage(), record.getParameters());
     }
 
     @Test

@@ -1,0 +1,413 @@
+package io.floci.aws.services.iam;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.fasterxml.jackson.databind.node.TextNode;
+import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.services.apigatewayv2.JwtSignatureVerifier;
+import io.floci.aws.services.iam.model.IamRole;
+import io.floci.aws.services.iam.model.OpenIDConnectProvider;
+import io.floci.aws.testing.SignedIamEnforcementProfile;
+import io.floci.aws.testing.SignedIamUsers;
+import io.quarkus.test.InjectMock;
+import io.quarkus.test.common.http.TestHTTPResource;
+import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.TestProfile;
+import jakarta.inject.Inject;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.auth.credentials.AnonymousCredentialsProvider;
+import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
+import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.iam.IamClient;
+import software.amazon.awssdk.services.iam.model.Role;
+import software.amazon.awssdk.services.sts.StsClient;
+import software.amazon.awssdk.services.sts.model.AssumeRoleWithWebIdentityResponse;
+import software.amazon.awssdk.services.sts.model.StsException;
+
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.security.Signature;
+import java.security.interfaces.RSAPrivateKey;
+import java.security.interfaces.RSAPublicKey;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.when;
+
+/**
+ * {@code AssumeRoleWithWebIdentity} with a token from an issuer registered through
+ * {@code CreateOpenIDConnectProvider}: "The JSON Web Key Set (JWKS) endpoint where IAM gets your
+ * public keys" verifies it (IAM User Guide, Create an OpenID Connect (OIDC) identity provider in IAM).
+ *
+ * <p>The issuer's published keys are the network boundary, so the verifier that fetches them is
+ * mocked; {@code JwtSignatureVerifierTest} covers the fetch itself.
+ */
+@QuarkusTest
+@TestProfile(SignedIamEnforcementProfile.class)
+class StsRegisteredOidcProviderIntegrationTest {
+
+    private static final String KEY_ID = "registered-key";
+    private static final String SUBJECT = "repro";
+
+    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final List<String> sessions = new ArrayList<>();
+
+    @TestHTTPResource("/")
+    URI endpoint;
+
+    @Inject
+    IamService iamService;
+
+    @InjectMock
+    JwtSignatureVerifier issuerKeys;
+
+    private RSAPrivateKey privateKey;
+    private RSAPublicKey publicKey;
+    private String issuer;
+    private String providerArn;
+    private SignedIamUsers.User admin;
+    private IamClient iam;
+    private StsClient sts;
+    private Role role;
+
+    @BeforeEach
+    void registerTheIssuer() throws Exception {
+        KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
+        generator.initialize(2048);
+        KeyPair pair = generator.generateKeyPair();
+        privateKey = (RSAPrivateKey) pair.getPrivate();
+        publicKey = (RSAPublicKey) pair.getPublic();
+        String host = "issuer-" + UUID.randomUUID().toString().substring(0, 8) + ".example.test";
+        issuer = "https://" + host;
+
+        admin = SignedIamUsers.createUser(endpoint, "web-registered-", "admin",
+                "{\"Statement\":{\"Effect\":\"Allow\",\"Action\":\"*\",\"Resource\":\"*\"}}");
+        iam = IamClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
+                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(
+                        admin.accessKeyId(), admin.secretAccessKey()))).build();
+        sts = StsClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
+                .credentialsProvider(AnonymousCredentialsProvider.create()).build();
+        providerArn = iam.createOpenIDConnectProvider(b -> b.url(issuer).clientIDList("sts.amazonaws.com")
+                .thumbprintList("0000000000000000000000000000000000000000")).openIDConnectProviderArn();
+        String trust = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"Federated\":\""
+                + providerArn + "\"},\"Action\":\"sts:AssumeRoleWithWebIdentity\",\"Condition\":{\"StringEquals\":{\""
+                + host + ":sub\":\"" + SUBJECT + "\"}}}]}";
+        role = iam.createRole(b -> b.roleName("web-registered-" + UUID.randomUUID().toString().substring(0, 8))
+                .assumeRolePolicyDocument(trust)).role();
+        when(issuerKeys.signingKey(issuer, KEY_ID)).thenReturn(Optional.of(publicKey));
+    }
+
+    @AfterEach
+    void removeTheIssuer() throws Exception {
+        try {
+            for (String session : sessions) {
+                iamService.unregisterSession("000000000000", session);
+            }
+            if (role != null) {
+                iam.deleteRole(b -> b.roleName(role.roleName()));
+            }
+        } finally {
+            try {
+                if (providerArn != null) {
+                    iam.deleteOpenIDConnectProvider(b -> b.openIDConnectProviderArn(providerArn));
+                }
+            } finally {
+                try {
+                    if (sts != null) {
+                        sts.close();
+                    }
+                    if (iam != null) {
+                        iam.close();
+                    }
+                } finally {
+                    if (admin != null) {
+                        admin.close();
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    void tokenFromTheRegisteredIssuerAssumesTheRole() throws Exception {
+        AssumeRoleWithWebIdentityResponse response = assume(token(issuer, "sts.amazonaws.com", privateKey));
+
+        assertEquals(SUBJECT, response.subjectFromWebIdentityToken());
+        assertEquals(issuer, response.provider());
+        assertEquals("sts.amazonaws.com", response.audience());
+    }
+
+    @Test
+    void tokenSignedWithAnotherKeyIsRefused() throws Exception {
+        RSAPrivateKey forged = (RSAPrivateKey) KeyPairGenerator.getInstance("RSA").generateKeyPair().getPrivate();
+
+        StsException error = assertThrows(StsException.class,
+                () -> assume(token(issuer, "sts.amazonaws.com", forged)));
+
+        assertEquals("InvalidIdentityToken", error.awsErrorDetails().errorCode());
+        assertEquals(400, error.statusCode());
+    }
+
+    @Test
+    void tokenForAnAudienceTheProviderDoesNotListIsRefused() throws Exception {
+        StsException error = assertThrows(StsException.class,
+                () -> assume(token(issuer, "another-client", privateKey)));
+
+        assertEquals("InvalidIdentityToken", error.awsErrorDetails().errorCode());
+    }
+
+    @Test
+    void tokenFromAnIssuerWithoutAProviderIsRefused() throws Exception {
+        String unregistered = "https://unregistered-" + UUID.randomUUID().toString().substring(0, 8) + ".example.test";
+        when(issuerKeys.signingKey(unregistered, KEY_ID)).thenReturn(Optional.of(publicKey));
+
+        StsException error = assertThrows(StsException.class,
+                () -> assume(token(unregistered, "sts.amazonaws.com", privateKey)));
+
+        assertEquals("InvalidIdentityToken", error.awsErrorDetails().errorCode());
+        assertEquals("The web identity token issuer is not trusted.", error.awsErrorDetails().errorMessage());
+    }
+
+    @Test
+    void tokenWithoutAKeyIdIsRefusedAsAnInvalidToken() throws Exception {
+        StsException error = assertThrows(StsException.class,
+                () -> assume(token(issuer, "sts.amazonaws.com", privateKey, null)));
+
+        assertEquals("InvalidIdentityToken", error.awsErrorDetails().errorCode());
+        assertEquals(400, error.statusCode());
+    }
+
+    @Test
+    void plainHttpIssuerDoesNotMatchTheHttpsProvider() throws Exception {
+        String plainIssuer = "http://" + issuer.substring("https://".length());
+        when(issuerKeys.signingKey(plainIssuer, KEY_ID)).thenReturn(Optional.of(publicKey));
+
+        StsException error = assertThrows(StsException.class,
+                () -> assume(token(plainIssuer, "sts.amazonaws.com", privateKey)));
+
+        assertEquals("InvalidIdentityToken", error.awsErrorDetails().errorCode());
+    }
+
+    @Test
+    void issuerWhoseKeysCannotBeFetchedAnswersInvalidIdentityToken() throws Exception {
+        when(issuerKeys.signingKey(issuer, KEY_ID))
+                .thenThrow(new JwtSignatureVerifier.JwtVerificationException("connection refused"));
+
+        StsException error = assertThrows(StsException.class,
+                () -> assume(token(issuer, "sts.amazonaws.com", privateKey)));
+
+        assertEquals("InvalidIdentityToken", error.awsErrorDetails().errorCode());
+        assertEquals(400, error.statusCode());
+        assertEquals("Couldn't retrieve verification key from your identity provider, please reference "
+                + "AssumeRoleWithWebIdentity documentation for requirements", error.awsErrorDetails().errorMessage());
+    }
+
+    @Test
+    void roleInAnotherAccountIsVerifiedByThatAccountsProvider() throws Exception {
+        String otherAccount = "111122223333";
+        String host = issuer.substring("https://".length());
+        String otherRoleName = "web-registered-other-" + UUID.randomUUID().toString().substring(0, 8);
+        OpenIDConnectProvider otherProvider = RequestScopes.callAs(otherAccount, () -> iamService
+                .createOpenIDConnectProvider(issuer, List.of("sts.amazonaws.com"),
+                        List.of("0000000000000000000000000000000000000000"), Map.of()));
+        String trust = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"Federated\":\""
+                + otherProvider.getArn() + "\"},\"Action\":\"sts:AssumeRoleWithWebIdentity\",\"Condition\":{\"StringEquals\":{\""
+                + host + ":sub\":\"" + SUBJECT + "\"}}}]}";
+        IamRole otherRole = RequestScopes.callAs(otherAccount, () -> iamService.createRole(otherRoleName, "/", trust,
+                null, 3600, Map.of()));
+        String token = token(issuer, "sts.amazonaws.com", privateKey);
+        try {
+            AssumeRoleWithWebIdentityResponse response = sts.assumeRoleWithWebIdentity(b -> b
+                    .roleArn(otherRole.getArn()).roleSessionName("registered").webIdentityToken(token));
+            iamService.unregisterSession(otherAccount, response.credentials().accessKeyId());
+
+            assertEquals(SUBJECT, response.subjectFromWebIdentityToken());
+        } finally {
+            RequestScopes.callAs(otherAccount, () -> {
+                iamService.deleteRole(otherRoleName);
+                iamService.deleteOpenIDConnectProvider(otherProvider.getArn());
+                return null;
+            });
+        }
+    }
+
+    /**
+     * The token's source identity is the session's: "include source identity in the
+     * https://aws.amazon.com/source_identity namespace in the token". The response returns it, the session's requests
+     * carry it as {@code aws:SourceIdentity}, and the trust policy reads it as {@code sts:SourceIdentity} and has to
+     * allow setting it: "trust policies for all roles connected to an identity provider (IdP) must have the
+     * sts:SetSourceIdentity permission". The role of this class's other cases allows the assume alone.
+     */
+    @Test
+    void aTokensSourceIdentityIsTheSessionsWhereTheTrustPolicyAllowsSettingIt() throws Exception {
+        StsException refused = assertThrows(StsException.class, () -> assume(token(issuer, "sts.amazonaws.com",
+                privateKey, KEY_ID, sourceIdentity(TextNode.valueOf("Admin")))));
+        assertEquals(403, refused.statusCode());
+        assertTrue(refused.awsErrorDetails().errorMessage().contains("sts:SetSourceIdentity"), refused.getMessage());
+
+        String host = issuer.substring("https://".length());
+        String trust = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{"
+                + "\"Federated\":\"" + providerArn + "\"},\"Action\":[\"sts:AssumeRoleWithWebIdentity\","
+                + "\"sts:SetSourceIdentity\"],\"Condition\":{\"StringEquals\":{\"" + host + ":sub\":\"" + SUBJECT
+                + "\"},\"StringLike\":{\"sts:SourceIdentity\":\"Admin\"}}}]}";
+        Role permitting = iam.createRole(b -> b.roleName("web-source-" + UUID.randomUUID().toString().substring(0, 8))
+                .assumeRolePolicyDocument(trust)).role();
+        try {
+            AssumeRoleWithWebIdentityResponse response = assume(permitting, token(issuer, "sts.amazonaws.com",
+                    privateKey, KEY_ID, sourceIdentity(TextNode.valueOf("Admin"))));
+            assertEquals("Admin", response.sourceIdentity());
+            assertEquals(Map.of("aws:SourceIdentity", "Admin"),
+                    iamService.callerCarriedKeys(response.credentials().accessKeyId()));
+            StsException other = assertThrows(StsException.class, () -> assume(permitting, token(issuer,
+                    "sts.amazonaws.com", privateKey, KEY_ID, sourceIdentity(TextNode.valueOf("Other")))));
+            assertEquals(403, other.statusCode());
+        } finally {
+            iam.deleteRole(b -> b.roleName(permitting.roleName()));
+        }
+    }
+
+    /**
+     * A session takes a single source identity of botocore's type, so a claim that is not one such string is
+     * refused.
+     */
+    @Test
+    void aSourceIdentityClaimThatIsNotOneValidStringIsRefused() throws Exception {
+        for (JsonNode value : List.of(objectMapper.createArrayNode().add("Admin"), TextNode.valueOf("bad identity"))) {
+            StsException refused = assertThrows(StsException.class, () -> assume(token(issuer, "sts.amazonaws.com",
+                    privateKey, KEY_ID, sourceIdentity(value))));
+            assertEquals(400, refused.statusCode());
+            assertEquals("InvalidIdentityToken", refused.awsErrorDetails().errorCode());
+            assertTrue(refused.awsErrorDetails().errorMessage()
+                    .contains("token claim https://aws.amazon.com/source_identity"), refused.getMessage());
+        }
+    }
+
+    /**
+     * The token's tags are request tags of the trust policy, {@code aws:RequestTag/<key>} and {@code aws:TagKeys}: a
+     * statement requiring a tag allows the token passing it and not one passing another value.
+     */
+    @Test
+    void aTokensTagsAreRequestTagsOfTheTrustPolicy() throws Exception {
+        String host = issuer.substring("https://".length());
+        String trust = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{"
+                + "\"Federated\":\"" + providerArn + "\"},\"Action\":[\"sts:AssumeRoleWithWebIdentity\","
+                + "\"sts:TagSession\"],\"Condition\":{\"StringEquals\":{\"" + host + ":sub\":\"" + SUBJECT
+                + "\",\"aws:RequestTag/Project\":\"atlas\"}}}]}";
+        Role tagged = iam.createRole(b -> b.roleName("web-tags-" + UUID.randomUUID().toString().substring(0, 8))
+                .assumeRolePolicyDocument(trust)).role();
+        try {
+            assume(tagged, token(issuer, "sts.amazonaws.com", privateKey, KEY_ID, principalTag("atlas")));
+            StsException other = assertThrows(StsException.class, () -> assume(tagged, token(issuer,
+                    "sts.amazonaws.com", privateKey, KEY_ID, principalTag("orion"))));
+            assertEquals(403, other.statusCode());
+        } finally {
+            iam.deleteRole(b -> b.roleName(tagged.roleName()));
+        }
+    }
+
+    /**
+     * The trust policy's {@code aud} key holds the one audience the token was accepted for, whatever its place in the
+     * token's list: the Service Authorization Reference types the key {@code String}, a single value, and it is the
+     * audience the response returns. A statement requiring that audience allows a token naming another one first, and a
+     * statement excluding it refuses that token.
+     */
+    @Test
+    void theAudienceKeyIsTheAudienceTheTokenWasAcceptedFor() throws Exception {
+        String host = issuer.substring("https://".length());
+        ObjectNode audiences = objectMapper.createObjectNode();
+        audiences.putArray("aud").add("another-client").add("sts.amazonaws.com");
+        String token = token(issuer, "sts.amazonaws.com", privateKey, KEY_ID, audiences);
+        Role requiring = audienceRole(host, "StringEquals");
+        Role excluding = audienceRole(host, "StringNotEquals");
+        try {
+            assertEquals("sts.amazonaws.com", assume(requiring, token).audience());
+            StsException refused = assertThrows(StsException.class, () -> assume(excluding, token));
+            assertEquals(403, refused.statusCode());
+        } finally {
+            iam.deleteRole(b -> b.roleName(requiring.roleName()));
+            iam.deleteRole(b -> b.roleName(excluding.roleName()));
+        }
+    }
+
+    private Role audienceRole(String host, String operator) {
+        String trust = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{"
+                + "\"Federated\":\"" + providerArn + "\"},\"Action\":\"sts:AssumeRoleWithWebIdentity\","
+                + "\"Condition\":{\"" + operator + "\":{\"" + host + ":aud\":\"sts.amazonaws.com\"}}}]}";
+        return iam.createRole(b -> b.roleName("web-aud-" + UUID.randomUUID().toString().substring(0, 8))
+                .assumeRolePolicyDocument(trust)).role();
+    }
+
+    /** The nested claim the IAM user guide gives a token's session tags in, passing Project as {@code value}. */
+    private ObjectNode principalTag(String value) {
+        ObjectNode claims = objectMapper.createObjectNode();
+        claims.putObject("https://aws.amazon.com/tags").putObject("principal_tags").putArray("Project").add(value);
+        return claims;
+    }
+
+    private ObjectNode sourceIdentity(JsonNode value) {
+        ObjectNode claims = objectMapper.createObjectNode();
+        claims.set("https://aws.amazon.com/source_identity", value);
+        return claims;
+    }
+
+    private AssumeRoleWithWebIdentityResponse assume(Role target, String token) {
+        AssumeRoleWithWebIdentityResponse response = sts.assumeRoleWithWebIdentity(b -> b.roleArn(target.arn())
+                .roleSessionName("registered").webIdentityToken(token));
+        sessions.add(response.credentials().accessKeyId());
+        return response;
+    }
+
+    private AssumeRoleWithWebIdentityResponse assume(String token) {
+        AssumeRoleWithWebIdentityResponse response = sts.assumeRoleWithWebIdentity(b -> b.roleArn(role.arn())
+                .roleSessionName("registered").webIdentityToken(token));
+        sessions.add(response.credentials().accessKeyId());
+        return response;
+    }
+
+    private String token(String tokenIssuer, String audience, RSAPrivateKey signingKey)
+            throws GeneralSecurityException {
+        return token(tokenIssuer, audience, signingKey, KEY_ID);
+    }
+
+    private String token(String tokenIssuer, String audience, RSAPrivateKey signingKey, String keyId)
+            throws GeneralSecurityException {
+        return token(tokenIssuer, audience, signingKey, keyId, objectMapper.createObjectNode());
+    }
+
+    /** A token as the others, its payload carrying {@code claims} beside the standard ones. */
+    private String token(String tokenIssuer, String audience, RSAPrivateKey signingKey, String keyId,
+                         ObjectNode claims) throws GeneralSecurityException {
+        ObjectNode header = objectMapper.createObjectNode();
+        header.put("alg", "RS256");
+        header.put("typ", "JWT");
+        if (keyId != null) {
+            header.put("kid", keyId);
+        }
+        ObjectNode payload = objectMapper.createObjectNode();
+        payload.put("iss", tokenIssuer);
+        payload.put("sub", SUBJECT);
+        payload.put("aud", audience);
+        payload.put("exp", System.currentTimeMillis() / 1000 + 3600);
+        payload.setAll(claims);
+        String signingInput = Base64Url.encode(header.toString().getBytes(StandardCharsets.UTF_8)) + "."
+                + Base64Url.encode(payload.toString().getBytes(StandardCharsets.UTF_8));
+        Signature signature = Signature.getInstance("SHA256withRSA");
+        signature.initSign(signingKey);
+        signature.update(signingInput.getBytes(StandardCharsets.UTF_8));
+        return signingInput + "." + Base64Url.encode(signature.sign());
+    }
+}
