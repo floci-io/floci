@@ -81,9 +81,12 @@ public class RdsIntegrationSource {
     /** How long reading one source row's values may take. */
     static final int ROW_READ_TIMEOUT_SECONDS = 120;
 
-    /** Thrown when a source row read for its unchanged values is larger than one change may be. */
-    static final class RowTooLargeException extends IllegalStateException {
-        RowTooLargeException(String message) {
+    /**
+     * Thrown when a source row cannot be read for its unchanged values whatever the attempt: it is larger than one
+     * change may be, or its table or one of the columns read no longer exists on the source.
+     */
+    static final class RowUnreadableException extends IllegalStateException {
+        RowUnreadableException(String message) {
             super(message);
         }
     }
@@ -225,7 +228,8 @@ public class RdsIntegrationSource {
      * The current text of {@code columns} in the source row under the primary key {@code keys}, by column name, or
      * nothing when no row has that key. Each value is the column type's output text, as {@code pgoutput} sends it,
      * or null for SQL NULL. The row is read into memory no further than {@link #MAX_CHANGE_LINE_CHARS} bytes, the
-     * most one staged change may hold, past which it throws {@link RowTooLargeException}.
+     * most one staged change may hold. It throws {@link RowUnreadableException} for a larger row, or when the read
+     * fails and the source's catalog no longer has the table or one of the columns read, as after a schema change.
      */
     Optional<Map<String, String>> currentValues(Source source, String sourceDatabase, String schema, String table,
                                                 Map<String, String> keys, List<String> columns) {
@@ -249,11 +253,14 @@ public class RdsIntegrationSource {
             query(source, sourceDatabase, sql.toString(), rows, ROW_READ_TIMEOUT_SECONDS);
         } catch (RuntimeException e) {
             if (!rows.isExceeded()) {
+                List<String> named = new ArrayList<>(keys.keySet());
+                named.addAll(columns);
+                throwIfMissing(source, sourceDatabase, schema, table, named, e);
                 throw e;
             }
         }
         if (rows.isExceeded()) {
-            throw new RowTooLargeException("A row of " + schema + "." + table + " exceeded the "
+            throw new RowUnreadableException("A row of " + schema + "." + table + " exceeded the "
                     + MAX_CHANGE_LINE_CHARS + "-byte limit of one change");
         }
         String output = rows.toString(StandardCharsets.UTF_8).strip();
@@ -299,6 +306,34 @@ public class RdsIntegrationSource {
         } catch (RuntimeException e) {
             deleteStaged(staged);
             throw e;
+        }
+    }
+
+    /**
+     * Throws {@link RowUnreadableException} when the source's catalog no longer has the table or one of
+     * {@code columns}. When the catalog cannot be read either, {@code failure} stands, so an unreachable source is
+     * tried again.
+     */
+    private void throwIfMissing(Source source, String sourceDatabase, String schema, String table,
+                                List<String> columns, RuntimeException failure) {
+        String relation = PostgresWire.quoteLiteral(
+                PostgresWire.quoteIdentifier(schema) + "." + PostgresWire.quoteIdentifier(table));
+        StringBuilder names = new StringBuilder();
+        for (String column : columns) {
+            names.append(names.isEmpty() ? "" : ", ").append(PostgresWire.quoteLiteral(column));
+        }
+        String present;
+        try {
+            present = query(source, sourceDatabase, "SELECT count(DISTINCT attname) FROM pg_attribute "
+                    + "WHERE attrelid = to_regclass(" + relation + ") AND attnum > 0 AND NOT attisdropped "
+                    + "AND attname IN (" + names + ")").strip();
+        } catch (RuntimeException e) {
+            failure.addSuppressed(e);
+            return;
+        }
+        if (!present.equals(String.valueOf(columns.stream().distinct().count()))) {
+            throw new RowUnreadableException("Table " + schema + "." + table + " or one of its columns "
+                    + String.join(", ", columns) + " no longer exists on the source");
         }
     }
 

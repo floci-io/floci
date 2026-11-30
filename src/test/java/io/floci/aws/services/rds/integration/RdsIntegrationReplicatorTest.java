@@ -51,6 +51,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -311,14 +312,14 @@ class RdsIntegrationReplicatorTest {
         RdsIntegrationSource realSource = new RdsIntegrationSource(mock(RdsService.class), containers,
                 new ObjectMapper());
 
-        assertThrows(RdsIntegrationSource.RowTooLargeException.class, () -> realSource.currentValues(source,
+        assertThrows(RdsIntegrationSource.RowUnreadableException.class, () -> realSource.currentValues(source,
                 "orders", "public", "items", Map.of("id", "1"), List.of("name")));
     }
 
     @Test
-    void failsTheDestinationWhenAnUnchangedValuesRowIsTooLarge() {
+    void failsTheDestinationWhenAnUnchangedValuesRowIsUnreadable() {
         when(sources.currentValues(any(), anyString(), anyString(), anyString(), any(), any()))
-                .thenThrow(new RdsIntegrationSource.RowTooLargeException("row too large"));
+                .thenThrow(new RdsIntegrationSource.RowUnreadableException("row too large"));
         transaction(() -> message(new PgOutputBytes().type('U').int32(ITEMS)
                 .byte1('N').int16(2).text("1").byte1('u')));
 
@@ -328,6 +329,62 @@ class RdsIntegrationReplicatorTest {
                 anyString());
         verify(sources).dropReplication(source, "orders", name);
         verify(sources, never()).advance(any(), anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void currentValuesRefusesARowWhoseTableOrColumnIsGoneFromTheSource() {
+        RdsContainerManager containers = failingRowRead();
+        when(containers.queryPostgres(eq("container-1"), eq("postgres"), eq("orders"),
+                startsWith("SELECT count(DISTINCT attname)"))).thenReturn("1\n");
+        RdsIntegrationSource realSource = new RdsIntegrationSource(mock(RdsService.class), containers,
+                new ObjectMapper());
+
+        RdsIntegrationSource.RowUnreadableException e = assertThrows(
+                RdsIntegrationSource.RowUnreadableException.class, () -> realSource.currentValues(source, "orders",
+                        "public", "items", Map.of("id", "1"), List.of("name")));
+
+        assertThat(e.getMessage(), containsString("public.items"));
+        verify(containers).queryPostgres("container-1", "postgres", "orders",
+                "SELECT count(DISTINCT attname) FROM pg_attribute "
+                        + "WHERE attrelid = to_regclass(E'\"public\".\"items\"') AND attnum > 0 "
+                        + "AND NOT attisdropped AND attname IN (E'id', E'name')");
+    }
+
+    @Test
+    void currentValuesKeepsTheReadFailureWhenTheTableAndColumnsAreStillThere() {
+        RdsContainerManager containers = failingRowRead();
+        when(containers.queryPostgres(eq("container-1"), eq("postgres"), eq("orders"),
+                startsWith("SELECT count(DISTINCT attname)"))).thenReturn("2\n");
+        RdsIntegrationSource realSource = new RdsIntegrationSource(mock(RdsService.class), containers,
+                new ObjectMapper());
+
+        IllegalStateException e = assertThrows(IllegalStateException.class, () -> realSource.currentValues(source,
+                "orders", "public", "items", Map.of("id", "1"), List.of("name")));
+
+        assertFalse(e instanceof RdsIntegrationSource.RowUnreadableException);
+        assertEquals("connection refused", e.getMessage());
+    }
+
+    @Test
+    void currentValuesKeepsTheReadFailureWhenTheCatalogCannotBeReadEither() {
+        RdsContainerManager containers = failingRowRead();
+        when(containers.queryPostgres(eq("container-1"), eq("postgres"), eq("orders"),
+                startsWith("SELECT count(DISTINCT attname)"))).thenThrow(new IllegalStateException("still down"));
+        RdsIntegrationSource realSource = new RdsIntegrationSource(mock(RdsService.class), containers,
+                new ObjectMapper());
+
+        IllegalStateException e = assertThrows(IllegalStateException.class, () -> realSource.currentValues(source,
+                "orders", "public", "items", Map.of("id", "1"), List.of("name")));
+
+        assertFalse(e instanceof RdsIntegrationSource.RowUnreadableException);
+        assertEquals("connection refused", e.getMessage());
+    }
+
+    private static RdsContainerManager failingRowRead() {
+        RdsContainerManager containers = mock(RdsContainerManager.class);
+        doThrow(new IllegalStateException("connection refused")).when(containers).queryPostgres(eq("container-1"),
+                eq("postgres"), eq("orders"), anyString(), any(OutputStream.class), anyInt());
+        return containers;
     }
 
     private static RdsContainerManager rowsFromSource(byte[] output) {

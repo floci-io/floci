@@ -1335,7 +1335,9 @@ replication and drops the slot and the publication from the source.
 
 When the target refuses a change, for example because the destination table was dropped, or a value
 is longer than its column, the integration goes to `failed` with `ReplicationFailed` under `Errors`
-and its slot is dropped. Creating the database again loads it afresh. While the source or the
+and its slot is dropped. So does an update whose unchanged large (TOASTed) values Floci reads from
+the source row, when that row's table or one of its columns has since been dropped or renamed on the
+source. Creating the database again loads it afresh. While the source or the
 target cannot be reached, Floci keeps trying.
 
 What differs from RDS:

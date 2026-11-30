@@ -348,14 +348,14 @@ public class RdsIntegrationReplicator implements Resettable {
 
     /**
      * Reads source rows for {@link #translate}; a failure is a {@link SourceReadException}, so the batch is tried
-     * again rather than failing the destination, except a row too large for one change, which fails it.
+     * again rather than failing the destination, except a row no attempt can read, which fails it.
      */
     private CurrentValues currentValues(Replication replication, Source source) {
         return (table, keys, columns) -> {
             try {
                 return sources.currentValues(source, replication.sourceDatabase, table.target().schema(),
                         table.target().table(), keys, columns);
-            } catch (RdsIntegrationSource.RowTooLargeException e) {
+            } catch (RdsIntegrationSource.RowUnreadableException e) {
                 throw e;
             } catch (RuntimeException e) {
                 throw new SourceReadException(message(e), e);
