@@ -5253,47 +5253,10 @@ public class DynamoDbService {
             case "NULL" -> attrValue == null;
             case "NOT_NULL" -> attrValue != null;
             case "BEGINS_WITH" -> actual != null && compareValue != null && actual.startsWith(compareValue);
-            case "CONTAINS" -> {
-                if (attrValue == null || compareAttr == null) yield false;
-                if (attrValue.has("S") && compareAttr.has("S")) {
-                    yield attrValue.get("S").asText().contains(compareAttr.get("S").asText());
-                }
-                if (attrValue.has("SS") && compareAttr.has("S")) {
-                    String target = compareAttr.get("S").asText();
-                    for (JsonNode elem : attrValue.get("SS")) { if (target.equals(elem.asText())) yield true; }
-                    yield false;
-                }
-                if (attrValue.has("NS") && compareAttr.has("N")) {
-                    String target = extractScalarValue(compareAttr);
-                    for (JsonNode elem : attrValue.get("NS")) {
-                        if (target.equals(setMemberKey("NS", elem))) {
-                            yield true;
-                        }
-                    }
-                    yield false;
-                }
-                yield false;
-            }
-            case "NOT_CONTAINS" -> {
-                if (attrValue == null || compareAttr == null) yield true;
-                if (attrValue.has("S") && compareAttr.has("S"))
-                    yield !attrValue.get("S").asText().contains(compareAttr.get("S").asText());
-                if (attrValue.has("SS") && compareAttr.has("S")) {
-                    String target = compareAttr.get("S").asText();
-                    for (JsonNode elem : attrValue.get("SS")) { if (target.equals(elem.asText())) yield false; }
-                    yield true;
-                }
-                if (attrValue.has("NS") && compareAttr.has("N")) {
-                    String target = extractScalarValue(compareAttr);
-                    for (JsonNode elem : attrValue.get("NS")) {
-                        if (target.equals(setMemberKey("NS", elem))) {
-                            yield false;
-                        }
-                    }
-                    yield true;
-                }
-                yield true;
-            }
+            case "CONTAINS" -> attrValue != null && compareAttr != null
+                    && ExpressionEvaluator.contains(attrValue, compareAttr);
+            case "NOT_CONTAINS" -> attrValue == null || compareAttr == null
+                    || !ExpressionEvaluator.contains(attrValue, compareAttr);
             case "IN" -> {
                 if (actual == null || avl == null) yield false;
                 for (JsonNode v : avl) { if (actual.equals(extractScalarValue(v))) yield true; }

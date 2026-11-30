@@ -1016,8 +1016,8 @@ class DynamoDbServiceTest {
         createTableWithCompositePartitionKeyGsi(region);
 
         ObjectNode keyConditions = mapper.createObjectNode();
-        keyConditions.set("tenantId", legacyEqCondition("acme"));
-        keyConditions.set("region", legacyEqCondition("us"));
+        keyConditions.set("tenantId", legacyCondition("EQ", "S", "acme"));
+        keyConditions.set("region", legacyCondition("EQ", "S", "us"));
 
         DynamoDbService.QueryResult results = service.query("Accounts", keyConditions, null, null,
                 null, null, null, "tenantRegionIndex", null, null, region);
@@ -1027,11 +1027,11 @@ class DynamoDbServiceTest {
                 .toList());
     }
 
-    private ObjectNode legacyEqCondition(String value) {
+    private ObjectNode legacyCondition(String operator, String type, String value) {
         ObjectNode condition = mapper.createObjectNode();
-        condition.put("ComparisonOperator", "EQ");
+        condition.put("ComparisonOperator", operator);
         ArrayNode attrList = mapper.createArrayNode();
-        attrList.add(attributeValue("S", value));
+        attrList.add(attributeValue(type, value));
         condition.set("AttributeValueList", attrList);
         return condition;
     }
@@ -1756,16 +1756,6 @@ class DynamoDbServiceTest {
         return updates;
     }
 
-    private ObjectNode legacyContainsFilter(String operator, String number) {
-        ObjectNode condition = mapper.createObjectNode();
-        condition.put("ComparisonOperator", operator);
-        ArrayNode attrList = mapper.createArrayNode();
-        attrList.add(attributeValue("N", number));
-        condition.set("AttributeValueList", attrList);
-        ObjectNode scanFilter = mapper.createObjectNode();
-        scanFilter.set("scores", condition);
-        return scanFilter;
-    }
 
     @Test
     void updateItemAddNumberSetTreatsEquivalentSpellingsAsOneMember() {
@@ -1844,21 +1834,37 @@ class DynamoDbServiceTest {
         assertEquals(Set.of("2"), numberSetMembers(stored, "s"));
     }
 
-    @Test
-    void legacyScanFilterContainsOnNumberSetComparesByNumericValue() {
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            NS | N | 1.0  | true
+            NS | N | 2    | false
+            SS | S | x    | true
+            BS | B | AQID | true
+            BS | B | BwgJ | false
+            L  | S | a    | true
+            L  | S | c    | false
+            """)
+    void legacyScanFilterContainsMatchesAnySetMemberOrListElement(String storedType, String searchType,
+                                                                  String search, boolean contained) {
         String region = "eu-west-1";
         createUsersTable(region);
         ObjectNode u1 = item("userId", "u1");
-        u1.set("scores", numberSetAttributeValue("1"));
+        u1.set("members", switch (storedType) {
+            case "NS" -> numberSetAttributeValue("1");
+            case "SS" -> stringSetAttributeValue("x", "y");
+            case "BS" -> binarySetAttributeValue("AQID", "BAUG");
+            default -> listAttributeValue("a", "b");
+        });
         service.putItem("Users", u1, region);
 
-        DynamoDbService.ScanResult contains = service.scan("Users", null, null, null,
-                legacyContainsFilter("CONTAINS", "1.0"), null, null, region);
-        assertEquals(1, contains.items().size(), "CONTAINS 1.0 must match a set holding 1");
-
-        DynamoDbService.ScanResult notContains = service.scan("Users", null, null, null,
-                legacyContainsFilter("NOT_CONTAINS", "1.0"), null, null, region);
-        assertEquals(0, notContains.items().size(), "NOT_CONTAINS 1.0 must not match a set holding 1");
+        for (String operator : List.of("CONTAINS", "NOT_CONTAINS")) {
+            ObjectNode scanFilter = mapper.createObjectNode();
+            scanFilter.set("members", legacyCondition(operator, searchType, search));
+            DynamoDbService.ScanResult result = service.scan("Users", null, null, null,
+                    scanFilter, null, null, region);
+            boolean expected = contained == "CONTAINS".equals(operator);
+            assertEquals(expected ? 1 : 0, result.items().size(), operator + " " + search + " on " + storedType);
+        }
     }
 
     @Test
