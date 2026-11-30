@@ -188,8 +188,8 @@ class EmrReleaseImagesTest {
                 .toList());
         expected.add("cli:/usr/bin/trino");
         assertEquals(expected, copied);
-        assertEquals("/usr/lib", EmrReleaseImages.TRINO_CLI.into());
-        assertEquals("trino/trino-cli", EmrReleaseImages.TRINO_CLI.as());
+        assertEquals("/usr/lib", EmrReleaseImages.engineCli(EmrTrino.ENGINE).into());
+        assertEquals("trino/trino-cli", EmrReleaseImages.engineCli(EmrTrino.ENGINE).as());
         verify(docker).removeContainerCmd("cli");
         ArgumentCaptor<String> tags = ArgumentCaptor.forClass(String.class);
         ArgumentCaptor<Map<String, String>> labels = mapCaptor();
@@ -571,7 +571,8 @@ class EmrReleaseImagesTest {
         when(listImages.exec()).thenAnswer(invocation -> listed);
         when(docker.listImagesCmd()).thenReturn(listImages);
 
-        assertEquals("sha256:made", images.image(release, SPARK, HIVE, withHive, withPig, trino));
+        assertEquals("sha256:made", images.image(release, SPARK, HIVE, withHive, withPig,
+                trino != null ? EmrTrino.ENGINE : null, trino));
         return copied;
     }
 

@@ -16,15 +16,15 @@ public interface ReleaseImages {
      */
     default String image(String releaseLabel, String sparkImage, String hiveImage, boolean withHive,
                          boolean withPig) {
-        return image(releaseLabel, sparkImage, hiveImage, withHive, withPig, null);
+        return image(releaseLabel, sparkImage, hiveImage, withHive, withPig, null, null);
     }
 
     /**
-     * {@link #image(String, String, String, boolean, boolean)}, with EMR's {@code trino-cli} for the Trino of
-     * {@code trinoImage}, unless that is null, which pulling that image may take long too.
+     * {@link #image(String, String, String, boolean, boolean)}, with EMR's command for the CLI of {@code engine}, the
+     * query engine of {@code engineImage}, unless that is null, which pulling that image may take long too.
      */
     String image(String releaseLabel, String sparkImage, String hiveImage, boolean withHive, boolean withPig,
-                 String trinoImage);
+                 EmrQueryEngine engine, String engineImage);
 
     /**
      * The step or the bootstrap that {@link #image} gave {@code imageId} to has ended, so a newer image of its kind may

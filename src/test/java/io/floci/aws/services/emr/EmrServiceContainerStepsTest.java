@@ -1128,12 +1128,13 @@ class EmrServiceContainerStepsTest {
                 "public.ecr.aws/emr-serverless/hive/emr-7.5.0:latest", "true", "false")),
                 fixture.releaseImages.asked);
         assertEquals(List.of("trinodb/trino:446"), fixture.releaseImages.trinoImages);
-        assertEquals(new ClusterStorage.Trino("trinodb/trino:446", 2048, Map.of("hive", Map.of("hive.metastore",
-                "glue"), "tpch", Map.of()), Map.of("http-server.http.port", "8890"),
-                Map.of("node.environment", "production"), Map.of("io.trino", "DEBUG"),
+        assertEquals(new ClusterStorage.QueryEngine(EmrTrino.ENGINE, "trinodb/trino:446", 2048,
+                Map.of("hive", Map.of("hive.metastore", "glue"), "tpch", Map.of()),
+                Map.of("http-server.http.port", "8890"), Map.of("node.environment", "production"),
+                Map.of("io.trino", "DEBUG"),
                 Map.of("DB_PASSWORD", "s3cret"), Map.of(), Map.of("password-authenticator.name", "ldap", "ldap.url",
                 "ldaps://ldap.example.com:636"), null, 4, 1024, null),
-                fixture.clusterStorage.metastores.get(0).trino());
+                fixture.clusterStorage.metastores.get(0).queryEngine());
         SparkJobRunner.Job job = runner.jobs.get(0);
         assertEquals(args, job.command());
         String host = fixture.clusterStorage.hdfs.get(0).get(1);
@@ -1156,8 +1157,9 @@ class EmrServiceContainerStepsTest {
         fixture.runStepThread();
         fixture.runStepThread();
         assertEquals(List.of("true"), runner.jobs.get(0).command());
-        assertEquals(new ClusterStorage.Trino("trinodb/trino:446", 2048, Map.of(), Map.of(), Map.of(), Map.of(),
-                Map.of(), null, Map.of(), null, 4, 1024, null), fixture.clusterStorage.metastores.get(0).trino());
+        assertEquals(new ClusterStorage.QueryEngine(EmrTrino.ENGINE, "trinodb/trino:446", 2048, Map.of(), Map.of(),
+                Map.of(), Map.of(), Map.of(), null, Map.of(), null, 4, 1024, null),
+                fixture.clusterStorage.metastores.get(0).queryEngine());
         assertEquals(0, fixture.stepThreadsWaiting());
     }
 
@@ -1181,10 +1183,10 @@ class EmrServiceContainerStepsTest {
         }
 
         // What the actions wrote is in the image they left, the primary node's.
-        assertEquals(new ClusterStorage.Trino("trinodb/trino:446", 2048, Map.of(),
+        assertEquals(new ClusterStorage.QueryEngine(EmrTrino.ENGINE, "trinodb/trino:446", 2048, Map.of(),
                 Map.of("http-server.authentication.type", "PASSWORD"), Map.of(), Map.of(), Map.of(), null,
                 Map.of("password-authenticator.name", "file", "file.password-file", "/home/hadoop/password.db"),
-                "sha256:" + id, 4, 1024, null), bootstrapping.clusterStorage.metastores.get(0).trino());
+                "sha256:" + id, 4, 1024, null), bootstrapping.clusterStorage.metastores.get(0).queryEngine());
     }
 
     @Test
@@ -1203,7 +1205,7 @@ class EmrServiceContainerStepsTest {
         // metastore EMR installs with Trino runs, and the release's Trino, 479.
         ClusterStorage.HiveMetastore metastore = fixture.clusterStorage.metastores.get(0);
         assertFalse(metastore.hdfs());
-        assertEquals("trinodb/trino:479", metastore.trino().image());
+        assertEquals("trinodb/trino:479", metastore.queryEngine().image());
         assertEquals(List.of(), fixture.clusterStorage.yarns);
         // In the release's Hive image, as on a cluster without YARN.
         assertEquals("public.ecr.aws/emr-serverless/hive/emr-7.14.0:latest", fixture.clusterStorage.hdfs.get(0).get(2));
@@ -1233,7 +1235,7 @@ class EmrServiceContainerStepsTest {
         assertEquals(2, fixture.clusterStorage.yarns.size());
         // Their Trino's workers run on YARN's nodes.
         assertTrue(fixture.clusterStorage.metastores.stream()
-                .allMatch(metastore -> metastore.trino().ownNodes() == null));
+                .allMatch(metastore -> metastore.queryEngine().ownNodes() == null));
     }
 
     @Test
@@ -1249,7 +1251,7 @@ class EmrServiceContainerStepsTest {
         fixture.runStepThread();
 
         // Its core and task nodes run Trino's workers, and no YARN.
-        ClusterStorage.Trino trino = fixture.clusterStorage.metastores.get(0).trino();
+        ClusterStorage.QueryEngine trino = fixture.clusterStorage.metastores.get(0).queryEngine();
         assertEquals(List.of("1-1", "2-1"), trino.ownNodes().get().stream().map(ClusterStorage.Node::id).toList());
         assertEquals(List.of(), fixture.clusterStorage.yarns);
         String task = cluster.getInstanceGroups().get(2).getId();
@@ -1286,7 +1288,7 @@ class EmrServiceContainerStepsTest {
         bootstrap.bootstraps.forEach(ran -> roles.put(String.valueOf(ran.node()), ran.instanceRole()));
         assertEquals(Map.of("null", "MASTER", "1-1", "CORE", "2-1", "TASK"), roles);
         assertEquals(List.of("sha256:" + id + "-1-1", "sha256:" + id + "-2-1"), bootstrapping.clusterStorage.metastores
-                .get(0).trino().workers(null).stream().map(ClusterStorage.Node::image).toList());
+                .get(0).queryEngine().workers(null).stream().map(ClusterStorage.Node::image).toList());
     }
 
     @Test
@@ -1355,14 +1357,15 @@ class EmrServiceContainerStepsTest {
         hive.setApplications("[{\"Name\": \"Hive\"}]");
         String hiveId = withTrino.runJobFlow(hive, REGION).getId();
 
-        assertEquals(Optional.of(new EmrService.TrinoCluster(ACCOUNT, REGION, trinoId, "WAITING", 8890)),
-                withTrino.trinoCluster(trinoId));
-        assertEquals(Optional.empty(), withTrino.trinoCluster(hiveId));
-        assertEquals(Optional.empty(), withTrino.trinoCluster("j-NOSUCHCLUSTER"));
+        assertEquals(Optional.of(new EmrService.QueryEngineCluster(ACCOUNT, REGION, trinoId, "WAITING",
+                EmrTrino.ENGINE, 8890)),
+                withTrino.queryEngineCluster(trinoId));
+        assertEquals(Optional.empty(), withTrino.queryEngineCluster(hiveId));
+        assertEquals(Optional.empty(), withTrino.queryEngineCluster("j-NOSUCHCLUSTER"));
         // With Floci's Trino off, or on a network its steps share, it runs none.
-        assertEquals(Optional.empty(), service.trinoCluster(trinoId));
+        assertEquals(Optional.empty(), service.queryEngineCluster(trinoId));
         fixture.clusterStorage.ownNetwork = false;
-        assertEquals(Optional.empty(), withTrino.trinoCluster(trinoId));
+        assertEquals(Optional.empty(), withTrino.queryEngineCluster(trinoId));
     }
 
     @Test
