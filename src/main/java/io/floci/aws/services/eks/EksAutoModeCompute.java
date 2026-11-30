@@ -1004,7 +1004,8 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
 
     /**
      * nodeadm's {@code NodeConfig} for the cluster, the user data an instance joins it with, its kubelet registering
-     * the node with its pool's labels and taints, so a pod the pool's taints keep off never lands there first.
+     * the node under the instance ID with its pool's labels and taints, so a pod the pool's taints keep off never
+     * lands there first.
      */
     static String nodeConfig(Cluster cluster, Launch launch) {
         StringBuilder yaml = new StringBuilder("""
@@ -1023,6 +1024,8 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
         if (cluster.getKubernetesNetworkConfig() != null && cluster.getKubernetesNetworkConfig().getServiceIpv4Cidr() != null) {
             yaml.append("    cidr: ").append(cluster.getKubernetesNetworkConfig().getServiceIpv4Cidr()).append('\n');
         }
+        // nodeadm names the node by its instance ID, as Auto Mode's are named and authenticated, not its private DNS name.
+        yaml.append("  featureGates:\n    InstanceIdNodeName: true\n");
         yaml.append("  kubelet:\n    flags:\n");
         yaml.append("    - --node-labels=").append(String.join(",", launch.labels().entrySet().stream()
                 .map(e -> e.getKey() + "=" + e.getValue()).toList())).append('\n');

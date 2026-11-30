@@ -5846,6 +5846,27 @@ class EksClusterManagerTest {
             assertEquals(2, commands.getAllValues().size());
         }
 
+        /**
+         * An Auto Mode instance whose image's own kubelet registers the node is named by its instance ID too, as its
+         * NodeConfig tells nodeadm and as the node is authenticated; another instance's kubelet keeps its private DNS
+         * name.
+         */
+        @Test
+        void anAutoModeKubeletImagesNodeIsNamedByItsInstanceId() {
+            Instance auto = createInstance("i-0auto1234567890ac", "us-east-1a", "t3.medium", "x86_64", "10.0.1.81");
+            auto.setPrivateDnsName("ip-10-0-1-81.ec2.internal");
+            auto.setImageId("ami-kubelet-worker");
+            auto.setTags(List.of(new Tag(EksAutoModeCompute.MANAGED_LAUNCH_TAG, EksAutoModeCompute.MANAGED_LAUNCH)));
+            Instance worker = createInstance("i-0work1234567890ac", "us-east-1a", "t3.medium", "x86_64", "10.0.1.82");
+            worker.setPrivateDnsName("ip-10-0-1-82.ec2.internal");
+            worker.setImageId("ami-kubelet-worker");
+
+            assertTrue(manager.kubeletRegistersNode(auto));
+            assertEquals("i-0auto1234567890ac", manager.deriveInstanceNodeName(auto, "us-east-1"));
+            assertEquals("ip-10-0-1-81.ec2.internal", manager.deriveInstanceDnsName(auto, "us-east-1"));
+            assertEquals("ip-10-0-1-82.ec2.internal", manager.deriveInstanceNodeName(worker, "us-east-1"));
+        }
+
         /** As a kubelet does: the node registers with the labels and taints its NodeConfig's kubelet flags name. */
         @Test
         void aSyntheticNodeRegistersWithItsNodeConfigsLabelsAndTaints() {
