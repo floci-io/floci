@@ -176,8 +176,13 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
      */
     NamedChange changes(String resourceType, JsonNode props, String explicitName, String logicalId,
                         int maxLength, boolean lowercase, UnaryOperator<String> normalizeName) {
+        return changes(resourceType, props, explicitName, logicalId, maxLength, lowercase, normalizeName, false);
+    }
+
+    NamedChange changes(String resourceType, JsonNode props, String explicitName, String logicalId,
+                        int maxLength, boolean lowercase, UnaryOperator<String> normalizeName, boolean priorIsStub) {
         boolean decided = isUpdate() && changes(resourceType, props).requiresReplacement();
-        String name = normalizeName.apply(decided && (explicitName == null || explicitName.isBlank())
+        String name = normalizeName.apply((decided || priorIsStub) && (explicitName == null || explicitName.isBlank())
                 ? generatePhysicalName(logicalId, maxLength, lowercase)
                 : stablePhysicalName(explicitName, logicalId, maxLength, lowercase));
         if (decided && reusesPriorEntity(name)) {
