@@ -27,6 +27,20 @@ class EksNodeCapacityTest {
         assertEquals(new EksNodeCapacity.Reserved(0, 0), EksNodeCapacity.hostGap(type, 2048 * MIB, 1));
     }
 
+    /**
+     * A node offers pods its type less the EKS AMI's kube reservation and eviction threshold: a c7a.large keeps 1930m
+     * (6% of the first core, 1% of the second) and its memory less 11 MiB per pod plus 255 MiB and 100 MiB.
+     */
+    @Test
+    void allocatableIsTheTypeLessTheKubeletsReservations() {
+        CatalogInstanceType type = catalog.find("c7a.large").orElseThrow();
+        int maxPods = type.networkCards.getFirst().maximumNetworkInterfaces
+                * (type.ipv4AddressesPerInterface - 1) + 2;
+
+        assertEquals(new EksNodeCapacity.Allocatable(1930, (type.memoryMib - (11L * maxPods + 255) - 100) * MIB),
+                EksNodeCapacity.allocatable(type));
+    }
+
     @Test
     void reservationsFollowTheAppliedLimitAndTheInstancePodDensity() {
         CatalogInstanceType type = catalog.find("m5.large").orElseThrow();

@@ -269,13 +269,14 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
                 });
             }
             boolean schedulable = node == null || !node.path("spec").path("unschedulable").asBoolean(false);
-            // A joined node offers what its kubelet says is allocatable, less what it reserves; one joining, its
-            // instance type's whole size.
+            // A joined node offers what its kubelet says is allocatable, less what it reserves; one joining, what a
+            // node of its instance type offers pods.
             JsonNode allocatable = node == null ? MAPPER.createObjectNode() : node.path("status").path("allocatable");
+            EksNodeCapacity.Allocatable offered = EksNodeCapacity.allocatable(type.get());
             long cpu = allocatable.hasNonNull("cpu") ? EksAutoModeNodes.cpuMillis(allocatable.path("cpu").asText())
-                    : type.get().vcpu * 1000L;
+                    : offered.cpuMillis();
             long memory = allocatable.hasNonNull("memory") ? EksAutoModeNodes.bytes(allocatable.path("memory").asText())
-                    : type.get().memoryMib * 1024L * 1024L;
+                    : offered.memoryBytes();
             int podSlots = allocatable.path("pods").asInt(EksAutoModeNodes.MAX_PODS);
             if (node == null) {
                 // A node still joining runs none of its DaemonSet pods yet; they take its room once it does.

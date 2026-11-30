@@ -7,6 +7,8 @@ import java.util.List;
 /** The one calculation shared by the Docker limit and the kubelet's node budget. */
 final class EksNodeCapacity {
     private static final long MIB = 1024L * 1024L;
+    /** The EKS AMI's {@code memory.available} hard eviction threshold. */
+    private static final long EVICTION_MIB = 100;
 
     private EksNodeCapacity() {}
 
@@ -38,6 +40,33 @@ final class EksNodeCapacity {
     static Reserved hostGap(CatalogInstanceType type, long hostMemoryBytes, int hostCpus) {
         return new Reserved(Math.max(0, (hostCpus - type.vcpu) * 1000),
                 Math.max(0, hostMemoryBytes / MIB - type.memoryMib));
+    }
+
+    /** A node's CPU (millicores) and memory (bytes) for pods. */
+    record Allocatable(long cpuMillis, long memoryBytes) {
+    }
+
+    /**
+     * What a node of {@code type} offers pods, as nodeadm leaves it and Karpenter counts it when it picks a type: the
+     * type's CPU less the EKS AMI's kube reservation tiers, and its memory less 11 MiB per pod plus 255 MiB and the
+     * 100 MiB {@code memory.available} eviction threshold.
+     */
+    static Allocatable allocatable(CatalogInstanceType type) {
+        long memoryMib = type.memoryMib - (11L * maxPods(type) + 255) - EVICTION_MIB;
+        return new Allocatable(Math.max(0, type.vcpu * 1000L - cpuReservationMilli(type.vcpu)),
+                Math.max(0, memoryMib) * MIB);
+    }
+
+    /** The pods a node of {@code type} runs, as the EKS AMI's max-pods: from its interfaces and addresses. */
+    private static int maxPods(CatalogInstanceType type) {
+        int interfaces = type.networkCards == null ? 0 : type.networkCards.stream()
+                .filter(card -> card.networkCardIndex != null && card.networkCardIndex == 0
+                        && card.maximumNetworkInterfaces != null)
+                .mapToInt(card -> card.maximumNetworkInterfaces)
+                .findFirst().orElse(0);
+        int addresses = type.ipv4AddressesPerInterface == null ? 0 : type.ipv4AddressesPerInterface;
+        int podCap = type.vcpu > 30 ? 250 : 110;
+        return interfaces > 0 && addresses > 0 ? Math.min(podCap, interfaces * (addresses - 1) + 2) : podCap;
     }
 
     static Limits explicitCeilingWithoutHostInfo(int maxMemoryMib, int vcpus) {
@@ -72,15 +101,7 @@ final class EksNodeCapacity {
             return null;
         }
 
-        int interfaces = type.networkCards.stream()
-                .filter(card -> card.networkCardIndex != null && card.networkCardIndex == 0
-                        && card.maximumNetworkInterfaces != null)
-                .mapToInt(card -> card.maximumNetworkInterfaces)
-                .findFirst().orElse(0);
-        int addresses = type.ipv4AddressesPerInterface == null ? 0 : type.ipv4AddressesPerInterface;
-        int podCap = type.vcpu > 30 ? 250 : 110;
-        int maxPods = interfaces > 0 && addresses > 0
-                ? Math.min(podCap, interfaces * (addresses - 1) + 2) : podCap;
+        int maxPods = maxPods(type);
         long kubeMemoryMib = 11L * maxPods + 255;
         long systemMemoryMib = Math.max(128, memoryMib / 10);
         long evictionBufferMib = Math.min(100, memoryMib / 4);
