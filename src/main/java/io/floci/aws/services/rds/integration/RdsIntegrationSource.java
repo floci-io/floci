@@ -82,8 +82,9 @@ public class RdsIntegrationSource {
     static final int ROW_READ_TIMEOUT_SECONDS = 120;
 
     /**
-     * Thrown when a source row cannot be read for its unchanged values whatever the attempt: it is larger than one
-     * change may be, or its table or one of the columns read no longer exists on the source.
+     * Thrown when the source's changes cannot be read whatever the attempt: one change, or a source row read for an
+     * update's unchanged values, is larger than one change may be, or that row's table or one of the columns read
+     * no longer exists on the source.
      */
     static final class RowUnreadableException extends IllegalStateException {
         RowUnreadableException(String message) {
@@ -290,14 +291,19 @@ public class RdsIntegrationSource {
         Path staged = null;
         try {
             staged = Files.createTempFile("floci-rds-integration-changes-", ".wal");
-            RecordingOutputStream recorded = new RecordingOutputStream(Files.newOutputStream(staged));
+            RecordingOutputStream recorded = new RecordingOutputStream(Files.newOutputStream(staged),
+                    MAX_CHANGE_LINE_CHARS);
             try (RecordingOutputStream out = recorded) {
                 query(source, sourceDatabase,
                         "SELECT lsn, encode(data, 'hex') "
                                 + "FROM pg_logical_slot_peek_binary_changes('" + name + "', NULL, " + limit
                                 + ", 'proto_version', '1', 'publication_names', '" + name + "')",
                         out, CHANGES_READ_TIMEOUT_SECONDS);
+            } catch (RuntimeException e) {
+                recorded.throwIfLineTooLong(name);
+                throw e;
             }
+            recorded.throwIfLineTooLong(name);
             recorded.throwIfFailed();
             return StagedChanges.fromFile(staged);
         } catch (IOException e) {
@@ -370,32 +376,42 @@ public class RdsIntegrationSource {
 
     /**
      * Wraps a staging stream so any {@link IOException} swallowed by {@code ContainerExec} is preserved and raised
-     * before a truncated file can be read.
+     * before a truncated file can be read, and stops writing once one line, one change, passes
+     * {@code maxLineBytes}, so a change too large to apply is refused before it reaches the disk.
      */
     private static final class RecordingOutputStream extends OutputStream {
         private final OutputStream delegate;
+        private final long maxLineBytes;
+        private long lineBytes;
+        private boolean lineTooLong;
         private IOException failure;
 
-        private RecordingOutputStream(OutputStream delegate) {
+        private RecordingOutputStream(OutputStream delegate, long maxLineBytes) {
             this.delegate = delegate;
+            this.maxLineBytes = maxLineBytes;
+        }
+
+        /** Counts the line lengths in {@code b}, as {@code StagedChanges} reads them; false once one is too long. */
+        private boolean withinLineLimit(byte[] b, int off, int len) {
+            for (int i = off; i < off + len; i++) {
+                if (b[i] == '\n') {
+                    lineBytes = 0;
+                } else if (b[i] != '\r' && ++lineBytes > maxLineBytes) {
+                    lineTooLong = true;
+                    return false;
+                }
+            }
+            return true;
         }
 
         @Override
         public void write(int b) throws IOException {
-            if (failure != null) {
-                return;
-            }
-            try {
-                delegate.write(b);
-            } catch (IOException e) {
-                failure = e;
-                throw e;
-            }
+            write(new byte[] {(byte) b}, 0, 1);
         }
 
         @Override
         public void write(byte[] b, int off, int len) throws IOException {
-            if (failure != null || len <= 0) {
+            if (failure != null || lineTooLong || len <= 0 || !withinLineLimit(b, off, len)) {
                 return;
             }
             try {
@@ -430,6 +446,13 @@ public class RdsIntegrationSource {
                     failure.addSuppressed(e);
                 }
                 throw e;
+            }
+        }
+
+        private void throwIfLineTooLong(String name) {
+            if (lineTooLong) {
+                throw new RowUnreadableException("A change in replication slot " + name + " exceeded the "
+                        + maxLineBytes + "-character limit of one change");
             }
         }
 

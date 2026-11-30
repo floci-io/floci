@@ -289,6 +289,9 @@ public class RdsIntegrationReplicator implements Resettable {
                 replication.tables = replicatedTables(source, integration, replication.sourceDatabase);
             }
             changes = sources.peekChanges(source, replication.sourceDatabase, replication.name, BATCH_CHANGES);
+        } catch (RdsIntegrationSource.RowUnreadableException e) {
+            fail(replication, source, "could not read the source's changes: " + e.getMessage());
+            return Poll.STOPPED;
         } catch (RuntimeException e) {
             LOG.warnv(e, "Integration {0} could not read the changes of {1}; trying again",
                     integration.getIntegrationArn(), replication.sourceDatabase);

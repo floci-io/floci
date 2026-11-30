@@ -27,6 +27,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -518,6 +519,41 @@ class RdsIntegrationReplicatorTest {
                 new ObjectMapper());
 
         assertThrows(UncheckedIOException.class, () -> realSource.peekChanges(source, "orders", name, 10));
+    }
+
+    @Test
+    void peekChangesRefusesAChangeOverTheLineLimitWhileStagingIt() {
+        RdsContainerManager containers = mock(RdsContainerManager.class);
+        byte[] huge = new byte[RdsIntegrationSource.MAX_CHANGE_LINE_CHARS + 1];
+        Arrays.fill(huge, (byte) 'a');
+        doAnswer(invocation -> {
+            OutputStream out = invocation.getArgument(4);
+            out.write("0/1|aa\n".getBytes(StandardCharsets.UTF_8));
+            out.write(huge);
+            return null;
+        }).when(containers).queryPostgres(eq("container-1"), eq("postgres"), eq("orders"), anyString(),
+                any(OutputStream.class), anyInt());
+        RdsIntegrationSource realSource = new RdsIntegrationSource(mock(RdsService.class), containers,
+                new ObjectMapper());
+
+        RdsIntegrationSource.RowUnreadableException e = assertThrows(
+                RdsIntegrationSource.RowUnreadableException.class,
+                () -> realSource.peekChanges(source, "orders", name, 10));
+
+        assertThat(e.getMessage(), containsString(name));
+    }
+
+    @Test
+    void failsAndDropsTheSlotWhenAStagedChangeIsTooLarge() {
+        when(sources.peekChanges(source, "orders", name, RdsIntegrationReplicator.BATCH_CHANGES))
+                .thenThrow(new RdsIntegrationSource.RowUnreadableException("change too large"));
+
+        assertEquals(Poll.STOPPED, poll());
+
+        verify(integrations).failReplication(eq(integration), eq("orders"), eq("orders_dw"), eq(LOAD_ID),
+                anyString());
+        verify(sources).dropReplication(source, "orders", name);
+        verify(writer, never()).applyRowChanges(anyString(), anyString(), anyString(), any(Consumer.class));
     }
 
     @Test
