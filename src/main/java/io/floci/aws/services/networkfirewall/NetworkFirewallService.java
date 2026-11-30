@@ -81,6 +81,7 @@ public class NetworkFirewallService {
 
     /** @see #updateRuleGroup for why this is synchronized. */
     public synchronized ObjectNode createRuleGroup(JsonNode request, String region, String accountId) {
+        checkCreateTags(request);
         return createNamed(request, "RuleGroupName", "RuleGroup", "RuleGroupResponse",
                 "RuleGroupArn", "RuleGroupId", ruleGroupArn(request, region, accountId), ruleGroups, region);
     }
@@ -143,6 +144,7 @@ public class NetworkFirewallService {
 
     /** @see #updateRuleGroup for why this is synchronized. */
     public synchronized ObjectNode createFirewallPolicy(JsonNode request, String region, String accountId) {
+        checkCreateTags(request);
         String name = requiredText(request, "FirewallPolicyName");
         String arn = arn(region, accountId, "firewall-policy", name);
         return createNamed(request, "FirewallPolicyName", "FirewallPolicy", "FirewallPolicyResponse",
@@ -179,6 +181,7 @@ public class NetworkFirewallService {
     }
 
     public ObjectNode createFirewall(JsonNode request, String region, String accountId) {
+        checkCreateTags(request);
         String name = requiredText(request, "FirewallName");
         String firewallArn = arn(region, accountId, "firewall", name);
         ensureUnique(firewalls, firewallArn, name, "Firewall", region);
@@ -515,6 +518,22 @@ public class NetworkFirewallService {
     }
 
     public synchronized ObjectNode tagResource(String arn, JsonNode tags, String region) {
+        checkTags(tags);
+        return mutateTags(arn, region, list -> {
+            for (JsonNode tag : tags) {
+                removeKey(list, tag.path("Key").asText());
+                list.add(tag.deepCopy());
+            }
+        });
+    }
+
+    private static void checkCreateTags(JsonNode request) {
+        if (request.has("Tags")) {
+            checkTags(request.get("Tags"));
+        }
+    }
+
+    private static void checkTags(JsonNode tags) {
         if (tags == null || !tags.isArray() || tags.isEmpty() || tags.size() > 200) {
             throw new AwsException("InvalidRequestException", "Tags is required, with 1 to 200 entries.", 400);
         }
@@ -525,12 +544,6 @@ public class NetworkFirewallService {
                         "Each tag needs a Key of 1 to 128 characters and a Value of at most 256.", 400);
             }
         }
-        return mutateTags(arn, region, list -> {
-            for (JsonNode tag : tags) {
-                removeKey(list, tag.path("Key").asText());
-                list.add(tag.deepCopy());
-            }
-        });
     }
 
     public synchronized ObjectNode untagResource(String arn, JsonNode tagKeys, String region) {
@@ -550,8 +563,11 @@ public class NetworkFirewallService {
         });
     }
 
+    private static final Pattern ONE_LINE = Pattern.compile("^.*$");
+
     private static boolean validTagString(JsonNode node, int min, int max) {
-        return node.isTextual() && node.asText().length() >= min && node.asText().length() <= max;
+        return node.isTextual() && node.asText().length() >= min && node.asText().length() <= max
+                && ONE_LINE.matcher(node.asText()).matches(); // TagKey/TagValue pattern ^.*$
     }
 
     private static void removeKey(ArrayNode tags, String key) {

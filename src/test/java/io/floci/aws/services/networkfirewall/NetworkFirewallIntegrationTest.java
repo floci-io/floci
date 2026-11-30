@@ -1193,6 +1193,27 @@ class NetworkFirewallIntegrationTest {
     }
 
     @Test
+    void createWithMalformedTags_isRefusedAndCreatesNothing() {
+        String bad = "\"Tags\":[{\"Key\":\"\",\"Value\":\"v\"}]";
+        String lineBreak = "\"Tags\":[{\"Key\":\"k\",\"Value\":\"a\\nb\"}]";
+        for (String tags : new String[] {bad, lineBreak}) {
+            call("CreateRuleGroup", "{\"RuleGroupName\":\"badtag-rg\",\"Type\":\"STATEFUL\",\"Capacity\":100," + tags
+                    + ",\"RuleGroup\":{\"RulesSource\":{\"RulesString\":\"pass ip any any\"}}}")
+                .statusCode(400).body("__type", equalTo("InvalidRequestException"));
+            call("CreateFirewallPolicy", "{\"FirewallPolicyName\":\"badtag-fp\"," + tags + ",\"FirewallPolicy\":{}}")
+                .statusCode(400).body("__type", equalTo("InvalidRequestException"));
+            call("CreateFirewall", "{\"FirewallName\":\"badtag-fw\"," + tags + "}")
+                .statusCode(400).body("__type", equalTo("InvalidRequestException"));
+        }
+        call("DescribeRuleGroup", "{\"RuleGroupName\":\"badtag-rg\",\"Type\":\"STATEFUL\"}")
+            .statusCode(400).body("__type", equalTo("ResourceNotFoundException"));
+        call("DescribeFirewallPolicy", "{\"FirewallPolicyName\":\"badtag-fp\"}")
+            .statusCode(400).body("__type", equalTo("ResourceNotFoundException"));
+        call("DescribeFirewall", "{\"FirewallName\":\"badtag-fw\"}")
+            .statusCode(400).body("__type", equalTo("ResourceNotFoundException"));
+    }
+
+    @Test
     void tagOperations_onArnOfUntaggableKind_areInvalidRequests() {
         String arn = "arn:aws:network-firewall:us-east-1:723679240095:widget/nope";
         call("TagResource", "{\"ResourceArn\":\"" + arn + "\",\"Tags\":[{\"Key\":\"k\",\"Value\":\"v\"}]}")
