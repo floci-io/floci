@@ -301,8 +301,6 @@ class RdsIntegrationLoaderTest {
 
         InOrder order = inOrder(replicator, containers);
         order.verify(replicator).drain(integration, "orders");
-        order.verify(containers).queryPostgres(eq("container-1"), eq("postgres"), eq("orders"),
-                argThat(sql -> sql.contains("REPLICA IDENTITY FULL")));
         order.verify(containers).queryPostgres("container-1", "postgres", "orders",
                 "CREATE PUBLICATION " + name + " FOR TABLE \"public\".\"items\" "
                         + "WITH (publish_via_partition_root = true)");
@@ -310,6 +308,8 @@ class RdsIntegrationLoaderTest {
                 "SELECT pg_create_logical_replication_slot('" + name + "', 'pgoutput')");
         order.verify(containers).queryPostgres(eq("container-1"), eq("postgres"), eq("orders"), startsWith("COPY"),
                 any(OutputStream.class), anyInt());
+        verify(containers, never()).queryPostgres(anyString(), anyString(), anyString(),
+                argThat(sql -> sql.contains("ALTER TABLE")));
         verify(integrations).finishDestination(integration, "orders", "orders_dw", LOAD_ID, null);
         verify(replicator).start(integration, "orders", "orders_dw", LOAD_ID);
     }

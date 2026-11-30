@@ -125,6 +125,16 @@ public class RdsIntegrationReplicator implements Resettable {
     record ReplicatedSourceTable(ReplicatedTable target, Map<String, MappedColumn> columns) {}
 
     /**
+     * Reads the current text of some columns of the source row under a primary key, or nothing when no row has
+     * that key.
+     */
+    @FunctionalInterface
+    interface CurrentValues {
+        Optional<Map<String, String>> read(ReplicatedSourceTable table, Map<String, String> keys,
+                                           List<String> columns);
+    }
+
+    /**
      * Starts replicating {@code sourceDatabase} of the integration into {@code databaseName} for load
      * {@code loadId} in the background.
      */
@@ -279,9 +289,6 @@ public class RdsIntegrationReplicator implements Resettable {
                 replication.tables = replicatedTables(source, integration, replication.sourceDatabase);
             }
             changes = sources.peekChanges(source, replication.sourceDatabase, replication.name, BATCH_CHANGES);
-        } catch (RdsIntegrationSource.StagedBatchTooLargeException e) {
-            fail(replication, source, message(e));
-            return Poll.STOPPED;
         } catch (RuntimeException e) {
             LOG.warnv(e, "Integration {0} could not read the changes of {1}; trying again",
                     integration.getIntegrationArn(), replication.sourceDatabase);
@@ -302,8 +309,10 @@ public class RdsIntegrationReplicator implements Resettable {
                     }
                     return Poll.STOPPED;
                 }
+                CurrentValues current = currentValues(replication, source);
                 writer.applyRowChanges(integration.getAccountId(), integration.getTargetArn(),
-                        replication.databaseName, sink -> lastCommitLsn[0] = translate(replication, staged, sink));
+                        replication.databaseName,
+                        sink -> lastCommitLsn[0] = translate(replication, staged, current, sink));
                 if (lastCommitLsn[0] == null) {
                     // A peek does not consume the slot, so returning APPLIED would re-peek the same batch in a tight
                     // loop.
@@ -323,6 +332,10 @@ public class RdsIntegrationReplicator implements Resettable {
         } catch (TranslationException e) {
             fail(replication, source, "could not read the source's changes: " + e.getMessage());
             return Poll.STOPPED;
+        } catch (SourceReadException e) {
+            LOG.warnv(e, "Integration {0} could not read rows of {1} on the source; trying again",
+                    integration.getIntegrationArn(), replication.sourceDatabase);
+            return Poll.RETRY;
         } catch (RedshiftZeroEtlWriter.TargetUnavailableException e) {
             LOG.warnv(e, "Integration {0} could not reach {1} on the target; trying again",
                     integration.getIntegrationArn(), replication.databaseName);
@@ -331,6 +344,21 @@ public class RdsIntegrationReplicator implements Resettable {
             fail(replication, source, message(e));
             return Poll.STOPPED;
         }
+    }
+
+    /**
+     * Reads source rows for {@link #translate}; a failure is a {@link SourceReadException}, so the batch is tried
+     * again rather than failing the destination.
+     */
+    private CurrentValues currentValues(Replication replication, Source source) {
+        return (table, keys, columns) -> {
+            try {
+                return sources.currentValues(source, replication.sourceDatabase, table.target().schema(),
+                        table.target().table(), keys, columns);
+            } catch (RuntimeException e) {
+                throw new SourceReadException(message(e), e);
+            }
+        };
     }
 
     private Poll advancePending(Replication replication, Source source) {
@@ -426,10 +454,16 @@ public class RdsIntegrationReplicator implements Resettable {
      * Streams the slot's messages into row changes as they are read from {@code changes}, returning the end LSN of
      * the last transaction so the slot advances once they apply. An insert is an upsert, so a row the initial load
      * already copied is written over rather than refused. An update is an upsert of the new row, after a delete of
-     * the old key when the key changed, or an update of the columns it carries when PostgreSQL left an unchanged
-     * TOASTed value out.
+     * the old key when the key changed.
+     *
+     * <p>Every change names a whole row or a key, so applying the slot's changes over rows the initial load copied
+     * after the slot started converges on the source's rows. An update from which PostgreSQL left an unchanged
+     * TOASTed value out is made whole from {@code current}: the source row now under the update's key. When a later
+     * change touched that row, the value read may be newer than the update, but that later change is in the slot
+     * and is applied after it.
      */
-    static String translate(Replication replication, StagedChanges changes, Consumer<RowChange> sink) {
+    static String translate(Replication replication, StagedChanges changes, CurrentValues current,
+                            Consumer<RowChange> sink) {
         Map<Integer, Relation> relations = new HashMap<>();
         String lastCommitLsn = null;
         boolean inTransaction = false;
@@ -447,7 +481,8 @@ public class RdsIntegrationReplicator implements Resettable {
                 inTransaction = false;
                 lastCommitLsn = commit.endLsn();
             } else {
-                for (RowChange rowChange : translationStep(() -> translateMessage(replication, relations, message))) {
+                for (RowChange rowChange : translationStep(
+                        () -> translateMessage(replication, relations, current, message))) {
                     sink.accept(rowChange);
                 }
             }
@@ -459,13 +494,13 @@ public class RdsIntegrationReplicator implements Resettable {
     }
 
     private static List<RowChange> translateMessage(Replication replication, Map<Integer, Relation> relations,
-                                                    Message message) {
+                                                    CurrentValues current, Message message) {
         return switch (message) {
             case Insert insert -> table(replication, relations, insert.relationId())
                     .map(table -> List.of(upsert(table, row(relations.get(insert.relationId()), insert.row()))))
                     .orElse(List.of());
             case Update update -> table(replication, relations, update.relationId())
-                    .map(table -> update(table, relations.get(update.relationId()), update))
+                    .map(table -> update(table, relations.get(update.relationId()), update, current))
                     .orElse(List.of());
             case Delete delete -> table(replication, relations, delete.relationId())
                     .map(table -> List.of(new RowChange(RowChange.Kind.DELETE, table.target(), List.of(),
@@ -486,6 +521,8 @@ public class RdsIntegrationReplicator implements Resettable {
     private static <T> T translationStep(Supplier<T> step) {
         try {
             return step.get();
+        } catch (SourceReadException e) {
+            throw e;
         } catch (RuntimeException e) {
             throw new TranslationException(message(e), e);
         }
@@ -493,6 +530,13 @@ public class RdsIntegrationReplicator implements Resettable {
 
     private static final class TranslationException extends RuntimeException {
         private TranslationException(String message, Throwable cause) {
+            super(message, cause);
+        }
+    }
+
+    /** The source could not be read while translating a batch, which is tried again. */
+    private static final class SourceReadException extends RuntimeException {
+        private SourceReadException(String message, Throwable cause) {
             super(message, cause);
         }
     }
@@ -506,32 +550,45 @@ public class RdsIntegrationReplicator implements Resettable {
         return Optional.ofNullable(replication.tables.get(tableKey(relation.schema(), relation.table())));
     }
 
-    private static List<RowChange> update(ReplicatedSourceTable table, Relation relation, Update update) {
+    private static List<RowChange> update(ReplicatedSourceTable table, Relation relation, Update update,
+                                          CurrentValues current) {
         Map<String, Value> row = row(relation, update.row());
         Map<String, Value> oldRow = update.oldRow() != null ? row(relation, update.oldRow()) : null;
         if (oldRow != null) {
-            for (Map.Entry<String, Value> entry : row.entrySet()) {
-                if (entry.getValue().kind() == Value.Kind.UNCHANGED) {
-                    Value prior = oldRow.get(entry.getKey());
-                    if (prior != null && prior.kind() != Value.Kind.UNCHANGED) {
-                        entry.setValue(prior);
-                    }
-                }
-            }
+            // Under REPLICA IDENTITY FULL, which a customer may set, the old row carries the values the new one
+            // leaves out. An old key alone gives NULL for every other column, and a value left out is never NULL.
+            row.replaceAll((column, value) -> {
+                Value prior = oldRow.get(column);
+                return value.kind() == Value.Kind.UNCHANGED && prior != null && prior.kind() == Value.Kind.TEXT
+                        ? prior : value;
+            });
         }
-        boolean partial = row.values().stream().anyMatch(value -> value.kind() == Value.Kind.UNCHANGED);
+        List<ColumnValue> newKeys = keys(table, row);
         List<RowChange> changes = new ArrayList<>();
-        if (partial) {
-            Map<String, Value> keyRow = oldRow != null ? oldRow : row;
-            changes.add(new RowChange(RowChange.Kind.UPDATE, table.target(), values(table, row), keys(table, keyRow)));
-            return changes;
-        }
         if (oldRow != null) {
             List<ColumnValue> oldKeys = keys(table, oldRow);
-            List<ColumnValue> newKeys = keys(table, row);
             if (!sameKeyValues(oldKeys, newKeys)) {
                 changes.add(new RowChange(RowChange.Kind.DELETE, table.target(), List.of(), oldKeys));
             }
+        }
+        List<String> unchanged = new ArrayList<>();
+        row.forEach((column, value) -> {
+            if (value.kind() == Value.Kind.UNCHANGED && table.columns().containsKey(column)) {
+                unchanged.add(column);
+            }
+        });
+        if (!unchanged.isEmpty()) {
+            Map<String, String> keys = new LinkedHashMap<>();
+            for (ColumnValue key : newKeys) {
+                keys.put(key.column(), key.text());
+            }
+            Optional<Map<String, String>> values = current.read(table, keys, unchanged);
+            if (values.isEmpty()) {
+                // The row has left this key since; the change that moved or deleted it is in the slot.
+                return changes;
+            }
+            values.get().forEach((column, text) -> row.put(column,
+                    text == null ? Value.NULL : new Value(Value.Kind.TEXT, text)));
         }
         changes.add(upsert(table, row));
         return changes;
@@ -564,12 +621,12 @@ public class RdsIntegrationReplicator implements Resettable {
         return row;
     }
 
-    /** The row's values of the replicated columns, leaving out the unchanged ones and those the target lacks. */
+    /** The row's values of the replicated columns, leaving out those the target lacks. */
     private static List<ColumnValue> values(ReplicatedSourceTable table, Map<String, Value> row) {
         List<ColumnValue> values = new ArrayList<>();
         for (Map.Entry<String, Value> entry : row.entrySet()) {
             MappedColumn column = table.columns().get(entry.getKey());
-            if (column != null && entry.getValue().kind() != Value.Kind.UNCHANGED) {
+            if (column != null) {
                 values.add(new ColumnValue(column.name(), column.valueExpression(), entry.getValue().text()));
             }
         }

@@ -27,7 +27,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
@@ -190,16 +193,48 @@ class RdsIntegrationReplicatorTest {
     }
 
     @Test
-    void anUpdateThatLeavesAToastedValueOutUpdatesOnlyTheColumnsItCarries() {
+    void anUpdateThatLeavesAToastedValueOutTakesItFromTheSourceRowUnderItsKey() {
+        when(sources.currentValues(source, "orders", "public", "items", Map.of("id", "1"), List.of("name")))
+                .thenReturn(Optional.of(Map.of("name", "huge-toast")));
         transaction(() -> message(new PgOutputBytes().type('U').int32(ITEMS)
                 .byte1('N').int16(2).text("1").byte1('u')));
 
-        poll();
+        assertEquals(Poll.APPLIED, poll());
 
-        RowChange update = applied().get(0);
-        assertEquals(RowChange.Kind.UPDATE, update.kind());
-        assertThat(update.values(), contains(new ColumnValue("id", ID_VALUE, "1")));
-        assertThat(update.keys(), contains(new ColumnValue("id", ID_VALUE, "1")));
+        List<RowChange> applied = applied();
+        assertThat(applied.stream().map(RowChange::kind).toList(), contains(RowChange.Kind.UPSERT));
+        assertThat(applied.get(0).values(), contains(new ColumnValue("id", ID_VALUE, "1"),
+                new ColumnValue("name", NAME_VALUE, "huge-toast")));
+    }
+
+    @Test
+    void anUpdateWhoseRowHasSinceLeftItsKeyOnlyDeletesTheOldKey() {
+        when(sources.currentValues(source, "orders", "public", "items", Map.of("id", "2"), List.of("name")))
+                .thenReturn(Optional.empty());
+        transaction(() -> message(new PgOutputBytes().type('U').int32(ITEMS)
+                .byte1('K').int16(2).text("1").byte1('n')
+                .byte1('N').int16(2).text("2").byte1('u')));
+
+        assertEquals(Poll.APPLIED, poll());
+
+        List<RowChange> applied = applied();
+        assertThat(applied.stream().map(RowChange::kind).toList(), contains(RowChange.Kind.DELETE));
+        assertThat(applied.get(0).keys(), contains(new ColumnValue("id", ID_VALUE, "1")));
+        verify(sources).advance(source, "orders", name, "0/1A0");
+    }
+
+    @Test
+    void triesAgainWithoutAdvancingWhenTheSourceRowCannotBeRead() {
+        when(sources.currentValues(any(), anyString(), anyString(), anyString(), any(), any()))
+                .thenThrow(new IllegalStateException("source down"));
+        transaction(() -> message(new PgOutputBytes().type('U').int32(ITEMS)
+                .byte1('N').int16(2).text("1").byte1('u')));
+
+        assertEquals(Poll.RETRY, poll());
+
+        verify(sources, never()).advance(any(), anyString(), anyString(), anyString());
+        verify(integrations, never()).failReplication(any(), anyString(), anyString(), anyString(), anyString());
+        verify(sources, never()).dropReplication(any(), anyString(), anyString());
     }
 
     @Test
@@ -214,16 +249,21 @@ class RdsIntegrationReplicatorTest {
         assertThat(applied.stream().map(RowChange::kind).toList(), contains(RowChange.Kind.UPSERT));
         assertThat(applied.get(0).values(), contains(new ColumnValue("id", ID_VALUE, "1"),
                 new ColumnValue("name", NAME_VALUE, "huge-toast")));
+        verify(sources, never()).currentValues(any(), anyString(), anyString(), anyString(), any(), any());
     }
 
     @Test
-    void twoKeyMovesWithUnchangedToastPreserveFullRowsForSafeReplay() {
+    void twoKeyMovesThatSwapRowsWithUnchangedToastReplayAsWholeRows() {
+        when(sources.currentValues(source, "orders", "public", "items", Map.of("id", "2"), List.of("name")))
+                .thenReturn(Optional.of(Map.of("name", "toast-A")));
+        when(sources.currentValues(source, "orders", "public", "items", Map.of("id", "1"), List.of("name")))
+                .thenReturn(Optional.of(Map.of("name", "toast-B")));
         transaction(() -> {
             message(new PgOutputBytes().type('U').int32(ITEMS)
-                    .byte1('O').int16(2).text("1").text("toast-A")
+                    .byte1('K').int16(2).text("1").byte1('n')
                     .byte1('N').int16(2).text("2").byte1('u'));
             message(new PgOutputBytes().type('U').int32(ITEMS)
-                    .byte1('O').int16(2).text("3").text("toast-B")
+                    .byte1('K').int16(2).text("3").byte1('n')
                     .byte1('N').int16(2).text("1").byte1('u'));
         });
 
@@ -239,6 +279,43 @@ class RdsIntegrationReplicatorTest {
         assertThat(applied.get(2).keys(), contains(new ColumnValue("id", ID_VALUE, "3")));
         assertThat(applied.get(3).values(), contains(new ColumnValue("id", ID_VALUE, "1"),
                 new ColumnValue("name", NAME_VALUE, "toast-B")));
+    }
+
+    @Test
+    void currentValuesReadsTheColumnsAsTheirOutputTextUnderTheKey() {
+        RdsContainerManager containers = mock(RdsContainerManager.class);
+        when(containers.queryPostgres(eq("container-1"), eq("postgres"), eq("orders"), anyString()))
+                .thenReturn("[\"huge-toast\", null]\n");
+        RdsIntegrationSource realSource = new RdsIntegrationSource(mock(RdsService.class), containers,
+                new ObjectMapper());
+        Map<String, String> keys = new LinkedHashMap<>();
+        keys.put("id", "1");
+        keys.put("o'k", "x");
+
+        Optional<Map<String, String>> values = realSource.currentValues(source, "orders", "public", "it\"ems",
+                keys, List.of("name", "note"));
+
+        assertTrue(values.isPresent());
+        assertEquals("huge-toast", values.get().get("name"));
+        assertTrue(values.get().containsKey("note"));
+        assertNull(values.get().get("note"));
+        verify(containers).queryPostgres("container-1", "postgres", "orders",
+                "SELECT json_build_array("
+                        + "CASE WHEN \"name\" IS NULL THEN NULL ELSE format('%s', \"name\") END, "
+                        + "CASE WHEN \"note\" IS NULL THEN NULL ELSE format('%s', \"note\") END) "
+                        + "FROM \"public\".\"it\"\"ems\" WHERE \"id\" = E'1' AND \"o'k\" = E'x'");
+    }
+
+    @Test
+    void currentValuesIsEmptyWhenNoRowHasTheKey() {
+        RdsContainerManager containers = mock(RdsContainerManager.class);
+        when(containers.queryPostgres(eq("container-1"), eq("postgres"), eq("orders"), anyString()))
+                .thenReturn("\n");
+        RdsIntegrationSource realSource = new RdsIntegrationSource(mock(RdsService.class), containers,
+                new ObjectMapper());
+
+        assertTrue(realSource.currentValues(source, "orders", "public", "items", Map.of("id", "1"),
+                List.of("name")).isEmpty());
     }
 
     @Test
@@ -351,53 +428,6 @@ class RdsIntegrationReplicatorTest {
                 new ObjectMapper());
 
         assertThrows(UncheckedIOException.class, () -> realSource.peekChanges(source, "orders", name, 10));
-    }
-
-    @Test
-    void peekChangesStopsWritingAndThrowsWhenStagedOutputExceedsByteLimit() {
-        RdsContainerManager containers = mock(RdsContainerManager.class);
-        doAnswer(invocation -> {
-            OutputStream out = invocation.getArgument(4);
-            out.write(("0/1|" + "aa".repeat(40) + "\n").getBytes(StandardCharsets.UTF_8));
-            return null;
-        }).when(containers).queryPostgres(eq("container-1"), eq("postgres"), eq("orders"), anyString(),
-                any(OutputStream.class), anyInt());
-        RdsIntegrationSource realSource = new RdsIntegrationSource(mock(RdsService.class), containers,
-                new ObjectMapper());
-
-        assertThrows(RdsIntegrationSource.StagedBatchTooLargeException.class,
-                () -> realSource.peekChanges(source, "orders", name, 10, 32));
-    }
-
-    @Test
-    void peekChangesThrowsStagedBatchTooLargeEvenIfQueryTimesOutAfterExceedingLimit() {
-        RdsContainerManager containers = mock(RdsContainerManager.class);
-        doAnswer(invocation -> {
-            OutputStream out = invocation.getArgument(4);
-            out.write(("0/1|" + "aa".repeat(40) + "\n").getBytes(StandardCharsets.UTF_8));
-            throw new IllegalStateException("timed out");
-        }).when(containers).queryPostgres(eq("container-1"), eq("postgres"), eq("orders"), anyString(),
-                any(OutputStream.class), anyInt());
-        RdsIntegrationSource realSource = new RdsIntegrationSource(mock(RdsService.class), containers,
-                new ObjectMapper());
-
-        assertThrows(RdsIntegrationSource.StagedBatchTooLargeException.class,
-                () -> realSource.peekChanges(source, "orders", name, 10, 32));
-    }
-
-    @Test
-    void failsAndDropsSlotWhenStagedBatchExceedsSizeLimit() {
-        when(sources.peekChanges(source, "orders", name, RdsIntegrationReplicator.BATCH_CHANGES))
-                .thenThrow(new RdsIntegrationSource.StagedBatchTooLargeException("exceeded 256 MiB"));
-
-        assertEquals(Poll.STOPPED, poll());
-
-        ArgumentCaptor<String> failure = ArgumentCaptor.forClass(String.class);
-        verify(integrations).failReplication(eq(integration), eq("orders"), eq("orders_dw"), eq(LOAD_ID),
-                failure.capture());
-        assertThat(failure.getValue(), containsString("256 MiB"));
-        verify(sources).dropReplication(source, "orders", name);
-        verify(writer, never()).applyRowChanges(anyString(), anyString(), anyString(), any(Consumer.class));
     }
 
     @Test

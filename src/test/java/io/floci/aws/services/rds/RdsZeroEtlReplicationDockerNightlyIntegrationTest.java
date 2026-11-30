@@ -62,6 +62,20 @@ class RdsZeroEtlReplicationDockerNightlyIntegrationTest {
             fixture.executeSource("UPDATE orders SET id = 4 WHERE id = 2");
             awaitOrders(fixture, "1:10.50:changed", "4:19.99:second");
 
+            // A note this long is stored out of line, so the updates below leave it out as an unchanged TOAST value.
+            fixture.executeSource(
+                    "INSERT INTO orders SELECT 5, 5.00, string_agg(md5(i::text), '') FROM generate_series(1, 400) i",
+                    "UPDATE orders SET total = 5.50 WHERE id = 5",
+                    "UPDATE orders SET id = 6 WHERE id = 5");
+            List<String> toasted = fixture.querySource(
+                    "SELECT id || ':' || total || ':' || md5(note) FROM orders WHERE id >= 5");
+            Awaitility.await().atMost(RdsZeroEtlFixture.DEFAULT_WAIT).pollInterval(Duration.ofMillis(500))
+                    .untilAsserted(() -> assertThat(fixture.queryTarget(
+                            "SELECT id || ':' || total || ':' || md5(note) FROM public.orders WHERE id >= 5"),
+                            contains(toasted.toArray(String[]::new))));
+            assertThat(fixture.querySource("SELECT relreplident FROM pg_class WHERE relname = 'orders'"),
+                    contains("d"));
+
             fixture.deleteIntegration();
             Awaitility.await().atMost(RdsZeroEtlFixture.DEFAULT_WAIT).pollInterval(Duration.ofMillis(500))
                     .until(() -> fixture.querySource(

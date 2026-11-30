@@ -27,7 +27,6 @@ import java.sql.Types;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
-import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -361,14 +360,12 @@ public class RedshiftZeroEtlWriter {
      *
      * <ul>
      *   <li>{@link Kind#UPSERT}: the row of {@code values} replaces the one under the same primary key, or is added.
-     *   <li>{@link Kind#UPDATE}: the row under the primary key of {@code keys} takes {@code values}, and the
-     *       columns it leaves out keep theirs.
      *   <li>{@link Kind#DELETE}: the row under the primary key of {@code keys} is removed.
      *   <li>{@link Kind#TRUNCATE}: every row is removed.
      * </ul>
      */
     public record RowChange(Kind kind, ReplicatedTable table, List<ColumnValue> values, List<ColumnValue> keys) {
-        public enum Kind { UPSERT, UPDATE, DELETE, TRUNCATE }
+        public enum Kind { UPSERT, DELETE, TRUNCATE }
 
         public RowChange {
             values = List.copyOf(values);
@@ -434,26 +431,15 @@ public class RedshiftZeroEtlWriter {
 
     private static void apply(Connection connection, RowChange change) throws SQLException {
         String sql = rowChangeSql(change);
-        if (sql == null) {
-            return;
-        }
         List<ColumnValue> bound = switch (change.kind()) {
             case UPSERT -> change.values();
-            case UPDATE -> valuesThenKeys(change.values(), change.keys());
             case DELETE -> change.keys();
             case TRUNCATE -> List.of();
         };
         executeBound(connection, sql, bound);
     }
 
-    private static List<ColumnValue> valuesThenKeys(List<ColumnValue> values, List<ColumnValue> keys) {
-        List<ColumnValue> combined = new ArrayList<>(values.size() + keys.size());
-        combined.addAll(values);
-        combined.addAll(keys);
-        return combined;
-    }
-
-    private static int executeBound(Connection connection, String sql, List<ColumnValue> bound) throws SQLException {
+    private static void executeBound(Connection connection, String sql, List<ColumnValue> bound) throws SQLException {
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
             for (int i = 0; i < bound.size(); i++) {
                 String text = bound.get(i).text();
@@ -463,14 +449,11 @@ public class RedshiftZeroEtlWriter {
                     statement.setString(i + 1, text);
                 }
             }
-            return statement.executeUpdate();
+            statement.executeUpdate();
         }
     }
 
-    /**
-     * The statement that applies a change, with a parameter for each value and then each key, or null when the change
-     * leaves the row as it is.
-     */
+    /** The statement that applies a change, with a parameter for each of its values, or each of its keys. */
     static String rowChangeSql(RowChange change) {
         ReplicatedTable table = change.table();
         return switch (change.kind()) {
@@ -491,17 +474,6 @@ public class RedshiftZeroEtlWriter {
                         + ") ON CONFLICT (" + keyList(table) + ")"
                         + (updates.isEmpty() ? " DO NOTHING" : " DO UPDATE SET " + updates);
             }
-            case UPDATE -> {
-                if (change.values().isEmpty()) {
-                    yield null;
-                }
-                StringBuilder sets = new StringBuilder();
-                for (ColumnValue value : change.values()) {
-                    sets.append(sets.isEmpty() ? "" : ", ").append(PostgresWire.quoteIdentifier(value.column()))
-                            .append(" = ").append(value.expression());
-                }
-                yield "UPDATE " + table.qualifiedName() + " SET " + sets + keyCondition(change.keys());
-            }
             case DELETE -> "DELETE FROM " + table.qualifiedName() + keyCondition(change.keys());
             case TRUNCATE -> "TRUNCATE " + table.qualifiedName();
         };
@@ -517,7 +489,7 @@ public class RedshiftZeroEtlWriter {
 
     private static String keyCondition(List<ColumnValue> keys) {
         if (keys.isEmpty()) {
-            throw new IllegalArgumentException("A replicated update or delete needs the row's primary key");
+            throw new IllegalArgumentException("A replicated delete needs the row's primary key");
         }
         StringBuilder condition = new StringBuilder();
         for (ColumnValue key : keys) {

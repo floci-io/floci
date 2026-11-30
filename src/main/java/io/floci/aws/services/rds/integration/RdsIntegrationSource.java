@@ -73,23 +73,10 @@ public class RdsIntegrationSource {
     /** How long reading one batch of changes may take. */
     static final int CHANGES_READ_TIMEOUT_SECONDS = 600;
     /**
-     * Maximum bytes staged to disk for one slot peek, guarding the host temp filesystem against an unbounded
-     * source transaction (PostgreSQL only enforces {@code BATCH_CHANGES} between transactions) while staying
-     * large enough for normal batches.
-     */
-    static final long MAX_STAGED_BYTES = 256L * 1024 * 1024;
-    /**
      * Maximum characters read for one staged change line ({@code lsn|hex}), guarding heap against a single huge
      * source row (~16 MiB binary message) without capping the total size of a multi-row batch.
      */
     static final int MAX_CHANGE_LINE_CHARS = 32 * 1024 * 1024;
-
-    /** Thrown when one slot peek's staged output exceeds {@link #MAX_STAGED_BYTES}. */
-    static final class StagedBatchTooLargeException extends RuntimeException {
-        StagedBatchTooLargeException(String message) {
-            super(message);
-        }
-    }
 
     private final RdsService rdsService;
     private final RdsContainerManager containerManager;
@@ -214,9 +201,6 @@ public class RdsIntegrationSource {
      */
     void startReplication(Source source, String sourceDatabase, String name, List<SourceTable> tables) {
         dropReplication(source, sourceDatabase, name);
-        for (SourceTable table : tables) {
-            query(source, sourceDatabase, replicaIdentityFullSql(table));
-        }
         StringBuilder publication = new StringBuilder("CREATE PUBLICATION ").append(name);
         for (int i = 0; i < tables.size(); i++) {
             publication.append(i == 0 ? " FOR TABLE " : ", ").append(tables.get(i).qualifiedName());
@@ -227,17 +211,39 @@ public class RdsIntegrationSource {
         query(source, sourceDatabase, "SELECT pg_create_logical_replication_slot('" + name + "', 'pgoutput')");
     }
 
-    static String replicaIdentityFullSql(SourceTable table) {
-        String schemaLiteral = table.schema().replace("'", "''");
-        String tableLiteral = table.table().replace("'", "''");
-        return "DO $$ DECLARE rel regclass; BEGIN "
-                + "FOR rel IN WITH RECURSIVE tree(oid) AS ("
-                + "SELECT format('%I.%I', '" + schemaLiteral + "', '" + tableLiteral + "')::regclass "
-                + "UNION ALL "
-                + "SELECT i.inhrelid FROM pg_inherits i JOIN tree t ON i.inhparent = t.oid"
-                + ") SELECT oid FROM tree LOOP "
-                + "EXECUTE format('ALTER TABLE %s REPLICA IDENTITY FULL', rel); "
-                + "END LOOP; END $$";
+    /**
+     * The current text of {@code columns} in the source row under the primary key {@code keys}, by column name, or
+     * nothing when no row has that key. Each value is the column type's output text, as {@code pgoutput} sends it,
+     * or null for SQL NULL.
+     */
+    Optional<Map<String, String>> currentValues(Source source, String sourceDatabase, String schema, String table,
+                                                Map<String, String> keys, List<String> columns) {
+        StringBuilder sql = new StringBuilder("SELECT json_build_array(");
+        for (int i = 0; i < columns.size(); i++) {
+            String column = PostgresWire.quoteIdentifier(columns.get(i));
+            // format('%s', ...) applies the type's output function, where a cast to text may not (bpchar, bool).
+            sql.append(i == 0 ? "" : ", ").append("CASE WHEN ").append(column).append(" IS NULL THEN NULL ELSE ")
+                    .append("format('%s', ").append(column).append(") END");
+        }
+        sql.append(") FROM ").append(PostgresWire.quoteIdentifier(schema)).append('.')
+                .append(PostgresWire.quoteIdentifier(table));
+        String separator = " WHERE ";
+        for (Map.Entry<String, String> key : keys.entrySet()) {
+            sql.append(separator).append(PostgresWire.quoteIdentifier(key.getKey())).append(" = ")
+                    .append(PostgresWire.quoteLiteral(key.getValue()));
+            separator = " AND ";
+        }
+        String output = query(source, sourceDatabase, sql.toString()).strip();
+        if (output.isEmpty()) {
+            return Optional.empty();
+        }
+        JsonNode row = parse(output);
+        Map<String, String> values = new LinkedHashMap<>();
+        for (int i = 0; i < columns.size(); i++) {
+            JsonNode value = row.path(i);
+            values.put(columns.get(i), value.isNull() ? null : value.asText());
+        }
+        return Optional.of(values);
     }
 
     boolean slotExists(Source source, String sourceDatabase, String name) {
@@ -251,26 +257,16 @@ public class RdsIntegrationSource {
      * source transaction does not sit in heap; closing the returned {@link StagedChanges} removes the file.
      */
     StagedChanges peekChanges(Source source, String sourceDatabase, String name, int limit) {
-        return peekChanges(source, sourceDatabase, name, limit, MAX_STAGED_BYTES);
-    }
-
-    StagedChanges peekChanges(Source source, String sourceDatabase, String name, int limit, long maxStagedBytes) {
         Path staged = null;
-        RecordingOutputStream recorded = null;
         try {
             staged = Files.createTempFile("floci-rds-integration-changes-", ".wal");
-            recorded = new RecordingOutputStream(Files.newOutputStream(staged), maxStagedBytes);
+            RecordingOutputStream recorded = new RecordingOutputStream(Files.newOutputStream(staged));
             try (RecordingOutputStream out = recorded) {
                 query(source, sourceDatabase,
                         "SELECT lsn, encode(data, 'hex') "
                                 + "FROM pg_logical_slot_peek_binary_changes('" + name + "', NULL, " + limit
                                 + ", 'proto_version', '1', 'publication_names', '" + name + "')",
                         out, CHANGES_READ_TIMEOUT_SECONDS);
-            }
-            if (recorded.isExceeded()) {
-                deleteStaged(staged);
-                throw new StagedBatchTooLargeException("Staged replication changes for slot " + name
-                        + " exceeded the " + maxStagedBytes + "-byte limit");
             }
             recorded.throwIfFailed();
             return StagedChanges.fromFile(staged);
@@ -279,42 +275,29 @@ public class RdsIntegrationSource {
             throw new UncheckedIOException("Could not stage the changes of slot " + name, e);
         } catch (RuntimeException e) {
             deleteStaged(staged);
-            if (recorded != null && recorded.isExceeded() && !(e instanceof StagedBatchTooLargeException)) {
-                throw new StagedBatchTooLargeException("Staged replication changes for slot " + name
-                        + " exceeded the " + maxStagedBytes + "-byte limit");
-            }
             throw e;
         }
     }
 
     /**
      * Wraps a staging stream so any {@link IOException} swallowed by {@code ContainerExec} is preserved and raised
-     * before a truncated file can be read, and stops writing once {@code maxBytes} is reached.
+     * before a truncated file can be read.
      */
     private static final class RecordingOutputStream extends OutputStream {
         private final OutputStream delegate;
-        private final long maxBytes;
-        private long bytesWritten;
-        private boolean exceeded;
         private IOException failure;
 
-        private RecordingOutputStream(OutputStream delegate, long maxBytes) {
+        private RecordingOutputStream(OutputStream delegate) {
             this.delegate = delegate;
-            this.maxBytes = maxBytes;
         }
 
         @Override
         public void write(int b) throws IOException {
-            if (failure != null || exceeded) {
-                return;
-            }
-            if (bytesWritten >= maxBytes) {
-                exceeded = true;
+            if (failure != null) {
                 return;
             }
             try {
                 delegate.write(b);
-                bytesWritten++;
             } catch (IOException e) {
                 failure = e;
                 throw e;
@@ -323,16 +306,11 @@ public class RdsIntegrationSource {
 
         @Override
         public void write(byte[] b, int off, int len) throws IOException {
-            if (failure != null || exceeded || len <= 0) {
-                return;
-            }
-            if (len > maxBytes - bytesWritten) {
-                exceeded = true;
+            if (failure != null || len <= 0) {
                 return;
             }
             try {
                 delegate.write(b, off, len);
-                bytesWritten += len;
             } catch (IOException e) {
                 failure = e;
                 throw e;
@@ -341,7 +319,7 @@ public class RdsIntegrationSource {
 
         @Override
         public void flush() throws IOException {
-            if (failure != null || exceeded) {
+            if (failure != null) {
                 return;
             }
             try {
@@ -364,10 +342,6 @@ public class RdsIntegrationSource {
                 }
                 throw e;
             }
-        }
-
-        private boolean isExceeded() {
-            return exceeded;
         }
 
         private void throwIfFailed() throws IOException {
@@ -511,7 +485,7 @@ public class RdsIntegrationSource {
         try {
             return objectMapper.readTree(line);
         } catch (JsonProcessingException e) {
-            throw new IllegalStateException("Could not read the source's catalog: " + e.getOriginalMessage(), e);
+            throw new IllegalStateException("Could not read the source: " + e.getOriginalMessage(), e);
         }
     }
 }
