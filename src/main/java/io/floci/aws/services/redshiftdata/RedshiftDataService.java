@@ -17,6 +17,7 @@ import io.floci.aws.services.redshift.RedshiftAuditLogPublisher;
 import io.floci.aws.services.redshift.RedshiftAuditSql;
 import io.floci.aws.services.redshift.RedshiftAuditSql.UserChange;
 import io.floci.aws.services.redshift.RedshiftAuditSql.UserChanges;
+import io.floci.aws.services.redshift.RedshiftAuditTarget;
 import io.floci.aws.services.redshift.proxy.CopyJobSql;
 import io.floci.aws.services.redshift.proxy.RedshiftSqlInterceptor;
 import io.floci.aws.services.redshift.spectrum.BackendSql;
@@ -408,6 +409,12 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
         if (stored.withEvent && requestContext != null && requestContext.getAccessKeyId() != null) {
             stored.principal = iamService.resolveCallerArn(requestContext.getAccessKeyId()).orElse(null);
         }
+        if (target.dbIdentity() != null) {
+            stored.dbGroups = target.dbIdentity().dbGroups();
+            if (stored.dbUser == null && target.workgroupName() != null) {
+                stored.dbUser = target.dbIdentity().role();
+            }
+        }
     }
 
     private PendingStatement prepareStatement(JsonNode request, String region, RedshiftDataSessions.Scope owner) {
@@ -423,7 +430,7 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
         stored.sqls = List.of(sql);
         stored.clusterIdentifier = clusterIdentifierOrNull(resolved.parameters());
         stored.workgroupName = workgroupNameOrNull(resolved.parameters());
-        stored.dbUser = target.user();
+        stored.dbUser = target.auditUser() != null ? target.auditUser() : target.user();
         stored.database = target.database();
         stored.resultFormat = request.path("ResultFormat").asText("JSON");
         stored.queryParameters = storedParameters(parameters);
@@ -467,10 +474,28 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
         }
     }
 
+    /**
+     * What the audit logs of the target's cluster or workgroup take: a cluster's settings, or the target its
+     * workgroup's namespace registered, which is none while the namespace exports no logs.
+     */
+    private RedshiftAuditTarget auditTarget(RedshiftDataResourceResolver.DatabaseTarget target) {
+        if (auditLogPublisher == null) {
+            return null;
+        }
+        if (target.cluster() != null) {
+            return RedshiftAuditLogPublisher.targetOf(target.cluster());
+        }
+        String backendKey = target.backendKey();
+        int separator = backendKey == null ? -1 : backendKey.indexOf(':');
+        return separator < 0 ? null : auditLogPublisher.registeredTarget(backendKey.substring(0, separator),
+                backendKey.substring(separator + 1)).orElse(null);
+    }
+
     private void publishConnection(RedshiftDataResourceResolver.DatabaseTarget target, String event, String error) {
-        if (auditLogPublisher != null && target.cluster() != null) {
+        RedshiftAuditTarget auditTarget = auditTarget(target);
+        if (auditTarget != null) {
             AwsArnUtils.Arn arn = AwsArnUtils.parse(target.arn());
-            auditLogPublisher.publishConnection(target.cluster(), arn.accountId(), arn.region(), target.database(),
+            auditLogPublisher.publishConnection(auditTarget, arn.accountId(), arn.region(), target.database(),
                     target.auditUser(), event, null, error);
         }
     }
@@ -523,7 +548,10 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
                 }
                 boolean autoCommit = AUTO_COMMIT_SQL.matcher(sql).find() || CopyJobSql.requiresAutoCommit(sql)
                         || preparation != null && target.spectrum() != null
-                        && preparation.handlesDdl(sql, target.spectrum());
+                        && (preparation.needsBackendForDdl(sql, target.spectrum())
+                                ? preparation.handlesDdl(sql, target.spectrum(),
+                                        new RedshiftDataBackendSql(connection, execution))
+                                : preparation.handlesDdl(sql, target.spectrum()));
                 if (autoCommit) {
                     if (session != null && session.inTransaction()) {
                         throw new SQLException("Statement cannot run inside a transaction block", "25001");
@@ -566,8 +594,9 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
 
     private void publishActivity(RedshiftDataStatementStore.StoredStatement stored,
                                  RedshiftDataResourceResolver.DatabaseTarget target, String sql) {
-        if (auditLogPublisher != null && target.cluster() != null) {
-            auditLogPublisher.publishActivity(target.cluster(), stored.accountId, stored.region,
+        RedshiftAuditTarget auditTarget = auditTarget(target);
+        if (auditTarget != null) {
+            auditLogPublisher.publishActivity(auditTarget, stored.accountId, stored.region,
                     target.database(), target.auditUser(), sql);
         }
     }
@@ -584,9 +613,10 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
 
     private void publishUserChanges(RedshiftDataStatementStore.StoredStatement stored,
                                     RedshiftDataResourceResolver.DatabaseTarget target, List<UserChange> changes) {
-        if (auditLogPublisher != null && target.cluster() != null) {
+        RedshiftAuditTarget auditTarget = auditTarget(target);
+        if (auditTarget != null) {
             for (UserChange change : changes) {
-                auditLogPublisher.publishUserChange(target.cluster(), stored.accountId, stored.region,
+                auditLogPublisher.publishUserChange(auditTarget, stored.accountId, stored.region,
                         target.database(), change.username(), change.action(), change.oldUsername());
             }
         }
@@ -667,14 +697,44 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
                                  Connection connection, String sql, Map<String, String> parameters, SpectrumSession context,
                                  RedshiftDataExecution execution, boolean autoCommit)
             throws SQLException {
+        String rewritten = CopyJobSql.rewrite(sql, !autoCommit || !connection.getAutoCommit());
+        ParsedSql parsed = RedshiftDataSqlParameters.parse(RedshiftSqlInterceptor.rewrite(rewritten));
+        boolean udfPrepared = false;
         if (preparation != null && context != null) {
             SpectrumSession session = new SpectrumSession(context.accountId(), context.clusterKey(), context.databaseName(),
                     context.iamRoleArns(), !connection.getAutoCommit());
             try {
-                if (preparation.prepare(sql, session, new RedshiftDataBackendSql(connection, execution))) {
+                RedshiftDataBackendSql backend = new RedshiftDataBackendSql(connection, execution);
+                boolean ddl = preparation.needsBackendForDdl(sql, session)
+                        ? preparation.handlesDdl(sql, session, backend)
+                        : preparation.handlesDdl(sql, session);
+                boolean usesUdf = !ddl && preparation.referencesExternalFunction(parsed.sql(), session);
+                List<String> positional = positionalParameters(parsed.parameterOrder(), parameters);
+                boolean handled;
+                if (ddl) {
+                    handled = preparation.prepare(sql, session, backend);
+                } else if (usesUdf) {
+                    handled = preparation.prepareTables(parsed.sql(), session, backend, positional);
+                    if (!handled) {
+                        // The collect passes and the statement share one transaction, so now() and the other
+                        // transaction-time arguments the cached results are keyed on cannot change between them.
+                        if (!autoCommit) {
+                            connection.setAutoCommit(false);
+                        }
+                        preparation.prepareExternalFunctions(parsed.sql(), new SpectrumSession(context.accountId(),
+                                context.clusterKey(), context.databaseName(), context.iamRoleArns(),
+                                !connection.getAutoCommit()), backend, positional, null);
+                    }
+                } else if (parsed.parameterOrder().isEmpty()) {
+                    handled = preparation.prepare(parsed.sql(), session, backend);
+                } else {
+                    handled = preparation.prepare(parsed.sql(), session, backend, positional);
+                }
+                if (handled) {
                     stored.status = RedshiftDataStatementStore.Status.FINISHED;
                     return;
                 }
+                udfPrepared = usesUdf;
             } catch (SpectrumSqlException exception) {
                 throw new SQLException(exception.getMessage(), exception.sqlState(), exception);
             } catch (SpectrumReadException exception) {
@@ -684,13 +744,12 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
                 throw new SQLException("External query preparation failed: " + exception.getMessage(), "58030", exception);
             }
         }
-        String rewritten = CopyJobSql.rewrite(sql, !autoCommit || !connection.getAutoCommit());
-        ParsedSql parsed = RedshiftDataSqlParameters.parse(RedshiftSqlInterceptor.rewrite(rewritten));
         execution.checkCancellation();
         if (!autoCommit) {
             connection.setAutoCommit(false);
         }
         long t0 = System.nanoTime();
+        boolean statementSucceeded = false;
         try (PreparedStatement statement = connection.prepareStatement(parsed.sql())) {
             execution.track(statement);
             try {
@@ -710,12 +769,35 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
                     stored.hasResultSet = false;
                     stored.resultRows = Math.max(statement.getUpdateCount(), 0);
                 }
+                statementSucceeded = true;
             } finally {
                 execution.untrack(statement);
+            }
+        } finally {
+            if (udfPrepared && (statementSucceeded || connection.getAutoCommit()) && !connection.isClosed()) {
+                try {
+                    preparation.resetUdfState(new RedshiftDataBackendSql(connection, execution));
+                } catch (RuntimeException ignored) {
+                    // Best-effort cleanup so a subsequent statement on a retained session cannot see stale UDF state.
+                }
             }
         }
         stored.durationNanos = System.nanoTime() - t0;
         stored.status = RedshiftDataStatementStore.Status.FINISHED;
+    }
+
+    private static List<String> positionalParameters(List<String> order, Map<String, String> valuesByName) {
+        if (order.isEmpty()) {
+            return List.of();
+        }
+        List<String> values = new ArrayList<>(order.size());
+        for (String name : order) {
+            if (!valuesByName.containsKey(name)) {
+                return null;
+            }
+            values.add(valuesByName.get(name));
+        }
+        return values;
     }
 
     private ObjectNode executeResponse(RedshiftDataStatementStore.StoredStatement stored) {
@@ -731,7 +813,12 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
         if (stored.dbUser != null) {
             response.put("DbUser", stored.dbUser);
         }
-        response.putArray("DbGroups");
+        ArrayNode dbGroups = response.putArray("DbGroups");
+        if (stored.dbGroups != null) {
+            for (String group : stored.dbGroups) {
+                dbGroups.add(group);
+            }
+        }
         putWorkgroupName(response, stored);
         response.put("HasResultSet", stored.hasResultSet);
         if (stored.sessionId == null) {
@@ -909,7 +996,7 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
         parent.sqls = sqls;
         parent.clusterIdentifier = clusterIdentifierOrNull(resolved.parameters());
         parent.workgroupName = workgroupNameOrNull(resolved.parameters());
-        parent.dbUser = target.user();
+        parent.dbUser = target.auditUser() != null ? target.auditUser() : target.user();
         parent.database = target.database();
         parent.resultFormat = request.path("ResultFormat").asText("JSON");
         parent.subStatements = new ArrayList<>();
@@ -1074,7 +1161,6 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
         int offset = decodeToken(textOrNull(request, "NextToken"));
 
         List<RedshiftDataStatementStore.StoredStatement> all = store.values().stream()
-                .filter(s -> s.id.indexOf(':') < 0)
                 .filter(s -> nameFilter == null || nameFilter.equals(s.statementName))
                 .filter(s -> statusFilter == null || statusFilter.equalsIgnoreCase(s.status.name()))
                 .sorted(Comparator.comparing((RedshiftDataStatementStore.StoredStatement s) -> s.createdAt).reversed())

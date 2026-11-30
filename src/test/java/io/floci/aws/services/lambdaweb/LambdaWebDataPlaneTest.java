@@ -1,11 +1,15 @@
 package io.floci.aws.services.lambdaweb;
 
+import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class LambdaWebDataPlaneTest {
 
     @Test
@@ -19,6 +23,7 @@ class LambdaWebDataPlaneTest {
         assertFalse(LambdaWebDataPlane.isLambdaWebHost("my.lambda-web.archive.localhost:4566"));
         assertFalse(LambdaWebDataPlane.isLambdaWebHost("abcdefghijklmnop.lambda-url.us-east-1.localhost:4566"));
         assertFalse(LambdaWebDataPlane.isLambdaWebHost("localhost:4566"));
+        assertFalse(LambdaWebDataPlane.isLambdaWebHost("abcdefghijklmnop"));
     }
 
     @Test

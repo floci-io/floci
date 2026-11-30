@@ -1,6 +1,7 @@
 package io.floci.aws.services.ec2;
 
 import io.floci.aws.services.ec2.model.Instance;
+import io.floci.aws.testing.ContainerBackedEc2Profile;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -36,7 +37,7 @@ import static org.mockito.Mockito.when;
  * mock mode off so that a launch reaches the container manager, mocked here as there.
  */
 @QuarkusTest
-@TestProfile(Ec2CapturedImageReclaimIntegrationTest.ContainerBackedEc2.class)
+@TestProfile(ContainerBackedEc2Profile.class)
 class Ec2CreateKeyPairLaunchIntegrationTest {
 
     @Inject
@@ -69,7 +70,7 @@ class Ec2CreateKeyPairLaunchIntegrationTest {
                     List.of(), null, null, List.of(), null, null).getInstances().getFirst();
 
             ArgumentCaptor<String> injected = ArgumentCaptor.forClass(String.class);
-            verify(containerManager).launch(eq(instance), any(), injected.capture(), anyString(), any(), any(), any());
+            verify(containerManager).launch(eq(instance), any(), injected.capture(), anyString(), any(), any(), any(), any());
             assertEquals("ssh-ed25519 " + Base64.getEncoder().encodeToString(blob), injected.getValue());
         } finally {
             // The application is shared with another class: the key pair goes, and the instance gives

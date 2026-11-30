@@ -2,11 +2,15 @@ package io.floci.aws.services.pricing;
 
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.path.json.JsonPath;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
+
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * Integration tests for the AWS Pricing (Price List Service) emulation.
@@ -131,6 +135,49 @@ class PricingIntegrationTest {
             .body("PriceList", hasSize(1))
             .body("PriceList[0]", containsString("t3.micro"))
             .body("PriceList[0]", containsString("AmazonEC2"));
+    }
+
+    /** The filter types of botocore's FilterType enum, against the three EC2 products of the us-east-1 snapshot. */
+    @Test
+    void getProducts_appliesEachFilterType() {
+        assertEquals(List.of("t3.micro"), instanceTypes("EQUALS", "t3.micro"));
+        assertEquals(List.of("c5.large", "m5.large"), instanceTypes("CONTAINS", "5.large"));
+        assertEquals(List.of("c5.large", "t3.micro"), instanceTypes("ANY_OF", "t3.micro, c5.large"));
+        assertEquals(List.of("m5.large"), instanceTypes("NONE_OF", "t3.micro,c5.large"));
+    }
+
+    /** Only an exact regionCode picks a Region's snapshot; any other type filters the products the bundle has. */
+    @Test
+    void getProducts_appliesANonExactRegionFilterToTheProducts() {
+        assertEquals(List.of("c5.large", "m5.large", "t3.micro"), regionFiltered("CONTAINS", "us-east"));
+        assertEquals(List.of("c5.large", "m5.large", "t3.micro"), regionFiltered("ANY_OF", "us-east-1,us-west-2"));
+        assertEquals(List.of(), regionFiltered("NONE_OF", "us-east-1"));
+    }
+
+    private static List<String> regionFiltered(String type, String value) {
+        return instanceTypesFor("{\"Type\":\"" + type + "\",\"Field\":\"regionCode\",\"Value\":\"" + value + "\"}");
+    }
+
+    private static List<String> instanceTypes(String type, String value) {
+        return instanceTypesFor("{\"Type\":\"" + type + "\",\"Field\":\"instanceType\",\"Value\":\"" + value + "\"},"
+                + "{\"Type\":\"TERM_MATCH\",\"Field\":\"regionCode\",\"Value\":\"us-east-1\"}");
+    }
+
+    private static List<String> instanceTypesFor(String filters) {
+        List<String> priceList = given()
+            .contentType(CONTENT_TYPE)
+            .header("X-Amz-Target", "AWSPriceListService.GetProducts")
+            .header("Authorization", AUTH_HEADER)
+            .body("{\"ServiceCode\":\"AmazonEC2\",\"Filters\":[" + filters + "]}")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .extract().jsonPath().getList("PriceList", String.class);
+        return priceList.stream()
+            .map(product -> JsonPath.from(product).getString("product.attributes.instanceType"))
+            .sorted()
+            .toList();
     }
 
     @Test

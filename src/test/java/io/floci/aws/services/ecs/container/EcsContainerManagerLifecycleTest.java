@@ -268,6 +268,21 @@ class EcsContainerManagerLifecycleTest {
     }
 
     @Test
+    void removeLeftoverContainersStillReclaimsOwnedLegacyContainersWithoutRunLabels() {
+        ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+        Container unmarked = leftover("unmarked", Map.of("io.floci.service", "ecs", "io.floci.owner", "alpha/4566"));
+        Container foreign = leftover("foreign", Map.of("io.floci.service", "ecs", "io.floci.owner", "beta/4566"));
+        Container otherService = leftover("other-service", Map.of("io.floci.service", "lambda",
+                "io.floci.owner", "alpha/4566"));
+        stubLeftoverListing(lifecycle, Map.of("unmarked", unmarked, "foreign", foreign,
+                "other-service", otherService), Map.of());
+        assertTrue(manager(lifecycle, namespacedConfig()).removeLeftoverContainers("current"));
+        verify(lifecycle).removeIfExistsStrict("unmarked", true);
+        verify(lifecycle, never()).removeIfExistsStrict("foreign", true);
+        verify(lifecycle, never()).removeIfExistsStrict("other-service", true);
+    }
+
+    @Test
     void previousRunVolumesAreRemovedAfterContainersAndFailedRemovalIsRetried() {
         ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
         stubLeftoverListing(lifecycle, Map.of(), Map.of());
@@ -334,7 +349,7 @@ class EcsContainerManagerLifecycleTest {
         assertEquals(List.of(Level.WARNING.intValue(), Level.WARNING.intValue(),
                 Level.FINE.intValue(), Level.FINE.intValue(), Level.FINE.intValue(),
                 Level.WARNING.intValue(), Level.FINE.intValue()),
-                records.stream().map(record -> record.getLevel().intValue()).toList());
+                logLevelsOnCurrentThread(records));
         verify(lifecycle, times(4)).removeVolumeStrict("alpha");
         verify(lifecycle, times(4)).removeVolumeStrict("beta");
         verify(lifecycle, never()).removeVolume(anyString());
@@ -358,7 +373,16 @@ class EcsContainerManagerLifecycleTest {
             assertFalse(manager.removeLeftoverTaskVolumes("current"));
         });
         assertEquals(List.of(Level.WARNING.intValue(), Level.FINE.intValue(), Level.WARNING.intValue()),
-                records.stream().map(record -> record.getLevel().intValue()).toList());
+                logLevelsOnCurrentThread(records));
+    }
+
+    private static List<Integer> logLevelsOnCurrentThread(List<LogRecord> records) {
+        // Cleanup runs synchronously. Parallel ECS tests can write to the same logger.
+        long threadId = Thread.currentThread().threadId();
+        return records.stream()
+                .filter(record -> record.getLongThreadID() == threadId)
+                .map(record -> record.getLevel().intValue())
+                .toList();
     }
 
     private static InspectVolumeResponse leftoverVolume(String name, String owner, String run) {

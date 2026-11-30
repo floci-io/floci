@@ -1,5 +1,6 @@
 package io.floci.aws.services.ecs;
 
+import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
@@ -10,6 +11,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.testing.EcsTaskWaits.awaitLastStatus;
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.containsString;
@@ -36,7 +38,7 @@ class EcsFargateEdgeCaseIntegrationTest {
     private static final String CLUSTER = "fargate-edge-cluster";
     private static final String NETWORK =
             "\"networkConfiguration\":{\"awsvpcConfiguration\":{\"subnets\":"
-                    + "[\"subnet-default-us-east-1-a\"]}}";
+                    + "[\"" + Ec2Service.defaultSubnetId("us-east-1", "a", "000000000000") + "\"]}}";
 
     @BeforeAll
     static void configure() {
@@ -445,7 +447,7 @@ class EcsFargateEdgeCaseIntegrationTest {
 
         call("RunTask", "{\"cluster\":\"" + CLUSTER + "\",\"taskDefinition\":\"" + family
                 + "\",\"launchType\":\"FARGATE\",\"networkConfiguration\":{\"awsvpcConfiguration\":"
-                + "{\"subnets\":[\"subnet-default-us-east-1-a\"],\"securityGroups\":[\"sg-nope\"]}}}", 400)
+                + "{\"subnets\":[\"" + Ec2Service.defaultSubnetId("us-east-1", "a", "000000000000") + "\"],\"securityGroups\":[\"sg-nope\"]}}}", 400)
                 .then()
                 .body("__type", containsString("InvalidParameterException"))
                 .body("message", containsString("sg-nope"));
@@ -556,6 +558,9 @@ class EcsFargateEdgeCaseIntegrationTest {
         String taskArn = call("RunTask", "{\"cluster\":\"" + CLUSTER + "\",\"taskDefinition\":\""
                 + family + "\",\"launchType\":\"FARGATE\"," + NETWORK + "}", 200)
                 .jsonPath().getString("tasks[0].taskArn");
+        awaitLastStatus(
+                () -> call("DescribeTasks", "{\"cluster\":\"" + CLUSTER + "\",\"tasks\":[\"" + taskArn + "\"]}", 200),
+                r -> r.jsonPath().getString("tasks[0].lastStatus"), Duration.ofSeconds(10), "RUNNING");
 
         Response stopped = call("StopTask", "{\"cluster\":\"" + CLUSTER + "\",\"task\":\""
                 + taskArn + "\",\"reason\":\"edge\"}", 200);
@@ -774,7 +779,7 @@ class EcsFargateEdgeCaseIntegrationTest {
         // A changed network configuration starts new tasks, so it rolls.
         call("UpdateService", "{\"cluster\":\"" + CLUSTER + "\",\"service\":\"edge-roll-svc\","
                 + "\"networkConfiguration\":{\"awsvpcConfiguration\":{\"subnets\":"
-                + "[\"subnet-default-us-east-1-b\"]}}}", 200);
+                + "[\"" + Ec2Service.defaultSubnetId("us-east-1", "b", "000000000000") + "\"]}}}", 200);
         assertNotEquals(initial, deploymentId("edge-roll-svc"),
                 "a changed network configuration must roll the deployment");
 
@@ -1014,8 +1019,12 @@ class EcsFargateEdgeCaseIntegrationTest {
         String cluster = "edge-stats-cluster";
         call("CreateCluster", "{\"clusterName\":\"" + cluster + "\"}", 200);
         registerSize("edge-stats", "256", "512", 200);
-        call("RunTask", "{\"cluster\":\"" + cluster + "\",\"taskDefinition\":\"edge-stats\","
-                + "\"launchType\":\"FARGATE\"," + NETWORK + "}", 200);
+        String taskArn = call("RunTask", "{\"cluster\":\"" + cluster + "\",\"taskDefinition\":\"edge-stats\","
+                + "\"launchType\":\"FARGATE\"," + NETWORK + "}", 200)
+                .jsonPath().getString("tasks[0].taskArn");
+        awaitLastStatus(
+                () -> call("DescribeTasks", "{\"cluster\":\"" + cluster + "\",\"tasks\":[\"" + taskArn + "\"]}", 200),
+                r -> r.jsonPath().getString("tasks[0].lastStatus"), Duration.ofSeconds(10), "RUNNING");
 
         List<Map<String, String>> statistics = call("DescribeClusters",
                 "{\"clusters\":[\"" + cluster + "\"],\"include\":[\"STATISTICS\"]}", 200)
@@ -1062,7 +1071,7 @@ class EcsFargateEdgeCaseIntegrationTest {
                 + "\"launchType\":\"FARGATE\",\"externalId\":\"d-EXAMPLE\","
                 + "\"scale\":{\"value\":50,\"unit\":\"PERCENT\"},"
                 + "\"networkConfiguration\":{\"awsvpcConfiguration\":{\"subnets\":"
-                + "[\"subnet-default-us-east-1-a\"]}},"
+                + "[\"" + Ec2Service.defaultSubnetId("us-east-1", "a", "000000000000") + "\"]}},"
                 + "\"loadBalancers\":[{\"targetGroupArn\":\"arn:aws:elasticloadbalancing:us-east-1:"
                 + "000000000000:targetgroup/tg/1\",\"containerName\":\"app\",\"containerPort\":80}],"
                 + "\"tags\":[{\"key\":\"team\",\"value\":\"platform\"}]}", 200);

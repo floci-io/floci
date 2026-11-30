@@ -18,8 +18,11 @@ import io.floci.aws.services.lambda.launcher.ImageCacheService.LaunchImage;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.ssm.SsmService;
+import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.ArgumentCaptor;
 
 import java.util.List;
@@ -28,6 +31,7 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -49,6 +53,7 @@ import static org.mockito.Mockito.when;
  * so the test asserts the env that <em>would</em> be handed to Docker without launching a
  * container — runnable under {@code mvn test} (CI) with no Docker daemon.
  */
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class EcsContainerManagerAwsBaselineTest {
 
     private ContainerBuilder containerBuilder;
@@ -196,6 +201,24 @@ class EcsContainerManagerAwsBaselineTest {
         // The id in the URI is the one the container is then found by.
         String id = metadataUri.substring(metadataUri.lastIndexOf('/') + 1);
         assertEquals(id, task.getContainers().getFirst().getMetadataId());
+    }
+
+    @Test
+    void startTaskLeavesTheTasksStatusToTheService() {
+        TaskDefinition taskDef = new TaskDefinition();
+        taskDef.setFamily("test-family");
+        taskDef.setContainerDefinitions(List.of(containerDef("app", "app:latest", List.of())));
+        EcsTask task = new EcsTask();
+        task.setTaskArn("arn:aws:ecs:us-east-1:000000000000:task/test-cluster/abc123");
+        task.setLastStatus("PENDING");
+        // A StopTask that arrived while the images were pulled.
+        task.setDesiredStatus("STOPPED");
+
+        manager.startTask(task, taskDef, null, "us-east-1");
+
+        assertEquals("PENDING", task.getLastStatus());
+        assertEquals("STOPPED", task.getDesiredStatus());
+        assertNull(task.getStartedAt());
     }
 
     private static ContainerDefinition containerDef(String name, String image, List<KeyValuePair> env) {

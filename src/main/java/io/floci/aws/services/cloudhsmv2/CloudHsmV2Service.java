@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudhsmv2;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.Pem;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.acm.CertificateGenerator;
@@ -312,7 +313,7 @@ public class CloudHsmV2Service {
 
         // Verify SignedCert matches the cluster CSR
         String clusterCsr = cluster.getCertificates().getClusterCsr();
-        PKCS10CertificationRequest csrHolder = parsePemCsr(clusterCsr);
+        PKCS10CertificationRequest csrHolder = Pem.parseCertificateRequest(clusterCsr);
         if (!signedCertHolder.getSubjectPublicKeyInfo().equals(csrHolder.getSubjectPublicKeyInfo())) {
             throw new AwsException("CloudHsmInvalidRequestException",
                     "SignedCert public key does not match the cluster CSR public key.", 400);
@@ -610,18 +611,6 @@ public class CloudHsmV2Service {
         }
     }
 
-    private PKCS10CertificationRequest parsePemCsr(String pem) {
-        try (PEMParser parser = new PEMParser(new StringReader(pem))) {
-            Object obj = parser.readObject();
-            if (obj instanceof PKCS10CertificationRequest) {
-                return (PKCS10CertificationRequest) obj;
-            }
-            throw new RuntimeException("Not a valid CSR");
-        } catch (Exception e) {
-            throw new RuntimeException("Failed to parse CSR", e);
-        }
-    }
-
     // ──────────────────────────── Backups ────────────────────────────
 
     private void createBackupInternal(String clusterId, String region) {
@@ -701,7 +690,7 @@ public class CloudHsmV2Service {
         return backup;
     }
 
-    public Backup copyBackupToRegion(String destinationRegion, String backupId, String sourceRegion) {
+    public synchronized Backup copyBackupToRegion(String destinationRegion, String backupId, Map<String, String> tags, String sourceRegion) {
         // Source region emulation: we'll just clone the backup locally.
         Backup source = getBackup(backupId, sourceRegion);
         Backup copy = new Backup();
@@ -717,6 +706,7 @@ public class CloudHsmV2Service {
         copy.setHsmType(source.getHsmType());
         copy.setClusterCertificate(source.getClusterCertificate());
         copy.setNeverExpires(source.getNeverExpires());
+        copy.setTagList(new LinkedHashMap<>(tags != null ? tags : source.getTagList()));
         backups.put(regionKey(destinationRegion, copy.getBackupId()), copy);
         return copy;
     }

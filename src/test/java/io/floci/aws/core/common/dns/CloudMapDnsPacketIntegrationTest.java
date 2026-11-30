@@ -1,5 +1,6 @@
 package io.floci.aws.core.common.dns;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.services.cloudmap.CloudMapDnsRecordSource;
 import io.floci.aws.services.cloudmap.CloudMapService;
 import io.floci.aws.services.cloudmap.model.Service;
@@ -16,11 +17,11 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 
 import java.nio.ByteBuffer;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
@@ -49,17 +50,32 @@ class CloudMapDnsPacketIntegrationTest {
     @Inject
     Vertx vertx;
 
+    @Inject
+    EmulatorConfig config;
+
+    @Test
+    void conflictingRuntimeOriginsRefuseCloudMapRecordsAcrossTheWire() throws Exception {
+        String namespace = namespaceWithApiInstance();
+        DnsClientVpcSource first = address -> Optional.of(new DnsClientVpcSource.ClientVpc(
+                config.defaultAccountId(), REGION, "vpc-first"));
+        DnsClientVpcSource second = address -> Optional.of(new DnsClientVpcSource.ClientVpc(
+                config.defaultAccountId(), REGION, "vpc-second"));
+        byte[] request = DnsTestQuery.query("api." + namespace, 1, 0x1234);
+        for (List<DnsRecordSource> sources : bothSourceOrders()) {
+            for (List<DnsClientVpcSource> providers : List.of(List.of(first, second), List.of(second, first))) {
+                byte[] response = query(new EmbeddedDnsServer(List.of(), sources, List.of(), providers), request);
+                assertEquals(5, ByteBuffer.wrap(response).getShort(2) & 15);
+                assertEquals(0, ByteBuffer.wrap(response).getShort(6));
+            }
+        }
+    }
+
     @Test
     void configuredTtlReachesTheDnsPacket() throws Exception {
-        String namespace = uniqueNamespace();
-        String namespaceId = privateDnsNamespace(namespace);
-        Service service = cloudMapService.createService("api", namespaceId, null, null,
-                "{\"DnsRecords\":[{\"Type\":\"A\",\"TTL\":15}]}", null, null, null, Map.of(), REGION);
-        cloudMapService.registerInstance(service.getId(), "task-1", null,
-                Map.of("AWS_INSTANCE_IPV4", "172.31.0.6"), REGION);
+        String namespace = namespaceWithApiInstance();
 
-        byte[] request = buildQuery("api." + namespace, (short) 1);
-        byte[] response = query(new EmbeddedDnsServer(List.of(), List.of(cloudMapDnsRecordSource)), request);
+        byte[] request = DnsTestQuery.query("api." + namespace, 1, 0x1234);
+        byte[] response = query(serverForVpc(List.of(cloudMapDnsRecordSource)), request);
         ByteBuffer packet = ByteBuffer.wrap(response);
 
         assertEquals(0, packet.getShort(2) & 0x000F);
@@ -67,6 +83,19 @@ class CloudMapDnsPacketIntegrationTest {
         assertEquals(15, packet.getInt(request.length + 6));
         assertArrayEquals(new byte[]{(byte) 172, 31, 0, 6},
                 Arrays.copyOfRange(response, request.length + 12, request.length + 16));
+    }
+
+    @Test
+    void unknownCallerRetainsPrivateCloudMapAnswersAcrossTheWire() throws Exception {
+        String namespace = namespaceWithApiInstance();
+        byte[] request = DnsTestQuery.query("api." + namespace, 1, 0x1234);
+        for (List<DnsRecordSource> sources : bothSourceOrders()) {
+            byte[] response = query(new EmbeddedDnsServer(List.of(), sources, List.of(), List.of()), request);
+            assertEquals(0, ByteBuffer.wrap(response).getShort(2) & 15);
+            assertEquals(1, ByteBuffer.wrap(response).getShort(6));
+            assertArrayEquals(new byte[]{(byte) 172, 31, 0, 6},
+                    Arrays.copyOfRange(response, response.length - 4, response.length));
+        }
     }
 
     /**
@@ -102,11 +131,9 @@ class CloudMapDnsPacketIntegrationTest {
     }
 
     private void assertBothSourceOrdersResolve(String namespace) throws Exception {
-        for (List<DnsRecordSource> sources : List.of(
-                List.of(route53DnsRecordSource, cloudMapDnsRecordSource),
-                List.of(cloudMapDnsRecordSource, route53DnsRecordSource))) {
-            byte[] request = buildQuery("both." + namespace, (short) 1);
-            byte[] response = query(new EmbeddedDnsServer(List.of(), sources), request);
+        for (List<DnsRecordSource> sources : bothSourceOrders()) {
+            byte[] request = DnsTestQuery.query("both." + namespace, 1, 0x1234);
+            byte[] response = query(serverForVpc(sources), request);
             ByteBuffer packet = ByteBuffer.wrap(response);
 
             assertEquals(0, packet.getShort(2) & 0x000F);
@@ -115,15 +142,14 @@ class CloudMapDnsPacketIntegrationTest {
                     Arrays.copyOfRange(response, request.length + 12, request.length + 16));
 
             // A name only Route 53 holds (as TXT) is NODATA for A, not Cloud Map's NXDOMAIN.
-            ByteBuffer txtOnly = ByteBuffer.wrap(query(new EmbeddedDnsServer(List.of(), sources),
-                    buildQuery("txtonly." + namespace, (short) 1)));
+            ByteBuffer txtOnly = ByteBuffer.wrap(query(serverForVpc(sources),
+                    DnsTestQuery.query("txtonly." + namespace, 1, 0x1234)));
             assertEquals(0, txtOnly.getShort(2) & 0x000F);
             assertEquals(0, txtOnly.getShort(6));
         }
         // A name neither source has is still NXDOMAIN.
-        byte[] missing = query(new EmbeddedDnsServer(List.of(),
-                List.of(route53DnsRecordSource, cloudMapDnsRecordSource)),
-                buildQuery("nothere." + namespace, (short) 1));
+        byte[] missing = query(serverForVpc(List.of(route53DnsRecordSource, cloudMapDnsRecordSource)),
+                DnsTestQuery.query("nothere." + namespace, 1, 0x1234));
         assertEquals(3, ByteBuffer.wrap(missing).getShort(2) & 0x000F);
     }
 
@@ -136,8 +162,8 @@ class CloudMapDnsPacketIntegrationTest {
         cloudMapService.registerInstance(service.getId(), "task-1", null,
                 Map.of("AWS_INSTANCE_IPV4", "172.31.0.6", "AWS_INSTANCE_PORT", "8080"), REGION);
 
-        byte[] response = query(new EmbeddedDnsServer(List.of(), List.of(cloudMapDnsRecordSource)),
-                buildQuery("srvonly." + namespace, (short) 1));
+        byte[] response = query(serverForVpc(List.of(cloudMapDnsRecordSource)),
+                DnsTestQuery.query("srvonly." + namespace, 1, 0x1234));
         ByteBuffer packet = ByteBuffer.wrap(response);
 
         assertEquals(0, packet.getShort(2) & 0x000F);
@@ -154,8 +180,8 @@ class CloudMapDnsPacketIntegrationTest {
         cloudMapService.registerInstance(service.getId(), "task-1", null,
                 Map.of("AWS_INSTANCE_IPV4", "172.31.0.6", "AWS_INSTANCE_PORT", "8080"), REGION);
 
-        byte[] request = buildQuery("task-1.backend." + namespace, (short) 1);
-        byte[] response = query(new EmbeddedDnsServer(List.of(), List.of(cloudMapDnsRecordSource)), request);
+        byte[] request = DnsTestQuery.query("task-1.backend." + namespace, 1, 0x1234);
+        byte[] response = query(serverForVpc(List.of(cloudMapDnsRecordSource)), request);
         ByteBuffer packet = ByteBuffer.wrap(response);
 
         assertEquals(0, packet.getShort(2) & 0x000F);
@@ -170,10 +196,26 @@ class CloudMapDnsPacketIntegrationTest {
         String namespace = uniqueNamespace();
         privateDnsNamespace(namespace);
 
-        byte[] response = query(new EmbeddedDnsServer(List.of(), List.of(cloudMapDnsRecordSource)),
-                buildQuery("missing." + namespace, (short) 1));
+        byte[] response = query(serverForVpc(List.of(cloudMapDnsRecordSource)),
+                DnsTestQuery.query("missing." + namespace, 1, 0x1234));
 
         assertEquals(3, ByteBuffer.wrap(response).getShort(2) & 0x000F);
+    }
+
+    private String namespaceWithApiInstance() {
+        String namespace = uniqueNamespace();
+        String namespaceId = privateDnsNamespace(namespace);
+        Service service = cloudMapService.createService("api", namespaceId, null, null,
+                "{\"DnsRecords\":[{\"Type\":\"A\",\"TTL\":15}]}", null, null, null, Map.of(), REGION);
+        cloudMapService.registerInstance(service.getId(), "task-1", null,
+                Map.of("AWS_INSTANCE_IPV4", "172.31.0.6"), REGION);
+        return namespace;
+    }
+
+    private List<List<DnsRecordSource>> bothSourceOrders() {
+        return List.of(
+                List.of(route53DnsRecordSource, cloudMapDnsRecordSource),
+                List.of(cloudMapDnsRecordSource, route53DnsRecordSource));
     }
 
     private String privateDnsNamespace(String name) {
@@ -187,8 +229,8 @@ class CloudMapDnsPacketIntegrationTest {
         Service service = typedService(namespace, "AAAA", "MULTIVALUE");
         cloudMapService.registerInstance(service.getId(), "task-1", null,
                 Map.of("AWS_INSTANCE_IPV6", "2001:db8::1"), REGION);
-        byte[] request = buildQuery("typed." + namespace, (short) 28);
-        byte[] response = query(new EmbeddedDnsServer(List.of(), List.of(cloudMapDnsRecordSource)), request);
+        byte[] request = DnsTestQuery.query("typed." + namespace, 28, 0x1234);
+        byte[] response = query(serverForVpc(List.of(cloudMapDnsRecordSource)), request);
         ByteBuffer packet = ByteBuffer.wrap(response);
         assertEquals(1, packet.getShort(6));
         assertEquals(28, packet.getShort(request.length + 2));
@@ -206,8 +248,8 @@ class CloudMapDnsPacketIntegrationTest {
         cloudMapService.registerInstance(service.getId(), "task-1", null,
                 Map.of("AWS_INSTANCE_CNAME", "backend.example.com"), REGION);
         for (short type : new short[]{1, 5, 28}) {
-            byte[] request = buildQuery("typed." + namespace, type);
-            byte[] response = query(new EmbeddedDnsServer(List.of(), List.of(cloudMapDnsRecordSource)), request);
+            byte[] request = DnsTestQuery.query("typed." + namespace, type, 0x1234);
+            byte[] response = query(serverForVpc(List.of(cloudMapDnsRecordSource)), request);
             ByteBuffer packet = ByteBuffer.wrap(response);
             assertEquals(1, packet.getShort(6));
             assertEquals(5, packet.getShort(request.length + 2));
@@ -223,8 +265,8 @@ class CloudMapDnsPacketIntegrationTest {
         Service service = typedService(namespace, "SRV", "MULTIVALUE");
         cloudMapService.registerInstance(service.getId(), "task-1", null,
                 Map.of("AWS_INSTANCE_IPV6", "2001:db8::2", "AWS_INSTANCE_PORT", "8080"), REGION);
-        byte[] request = buildQuery("typed." + namespace, (short) 33);
-        byte[] response = query(new EmbeddedDnsServer(List.of(), List.of(cloudMapDnsRecordSource)), request);
+        byte[] request = DnsTestQuery.query("typed." + namespace, 33, 0x1234);
+        byte[] response = query(serverForVpc(List.of(cloudMapDnsRecordSource)), request);
         ByteBuffer packet = ByteBuffer.wrap(response);
         assertEquals(1, packet.getShort(6));
         assertEquals(33, packet.getShort(request.length + 2));
@@ -233,8 +275,8 @@ class CloudMapDnsPacketIntegrationTest {
         assertEquals(1, packet.getShort());
         assertEquals(8080, packet.getShort());
         assertEquals("task-1.typed." + namespace, EmbeddedDnsServer.readName(packet, response));
-        byte[] address = query(new EmbeddedDnsServer(List.of(), List.of(cloudMapDnsRecordSource)),
-                buildQuery("task-1.typed." + namespace, (short) 28));
+        byte[] address = query(serverForVpc(List.of(cloudMapDnsRecordSource)),
+                DnsTestQuery.query("task-1.typed." + namespace, 28, 0x1234));
         assertEquals(1, ByteBuffer.wrap(address).getShort(6));
     }
 
@@ -246,8 +288,8 @@ class CloudMapDnsPacketIntegrationTest {
             cloudMapService.registerInstance(service.getId(), "task-" + i, null,
                     Map.of("AWS_INSTANCE_IPV4", "172.31.0." + i), REGION);
         }
-        byte[] response = query(new EmbeddedDnsServer(List.of(), List.of(cloudMapDnsRecordSource)),
-                buildQuery("typed." + namespace, (short) 1));
+        byte[] response = query(serverForVpc(List.of(cloudMapDnsRecordSource)),
+                DnsTestQuery.query("typed." + namespace, 1, 0x1234));
         assertEquals(1, ByteBuffer.wrap(response).getShort(6));
     }
 
@@ -265,8 +307,8 @@ class CloudMapDnsPacketIntegrationTest {
             cloudMapService.registerInstance(service.getId(), "instance-with-long-name-" + i, null,
                     Map.of("AWS_INSTANCE_IPV4", "192.0.2.1", "AWS_INSTANCE_PORT", "8080"), REGION);
         }
-        EmbeddedDnsServer dns = new EmbeddedDnsServer(List.of(), List.of(cloudMapDnsRecordSource));
-        byte[] legacyQuery = buildQuery("typed." + namespace, (short) 33);
+        EmbeddedDnsServer dns = serverForVpc(List.of(cloudMapDnsRecordSource));
+        byte[] legacyQuery = DnsTestQuery.query("typed." + namespace, 33, 0x1234);
         byte[] legacy = query(dns, legacyQuery);
         ByteBuffer legacyPacket = ByteBuffer.wrap(legacy);
         assertTrue(legacy.length <= 512);
@@ -314,6 +356,13 @@ class CloudMapDnsPacketIntegrationTest {
         return "dnspacket" + UUID.randomUUID().toString().substring(0, 8) + ".internal";
     }
 
+    private EmbeddedDnsServer serverForVpc(List<DnsRecordSource> sources) {
+        DnsClientVpcSource clients = address -> "127.0.0.1".equals(address)
+                ? Optional.of(new DnsClientVpcSource.ClientVpc(config.defaultAccountId(), REGION, "vpc-dns"))
+                : Optional.empty();
+        return new EmbeddedDnsServer(List.of(), sources, List.of(), List.of(clients));
+    }
+
     private byte[] query(EmbeddedDnsServer dns, byte[] request) throws Exception {
         DatagramSocket server = vertx.createDatagramSocket(new DatagramSocketOptions().setIpV6(false));
         DatagramSocket client = vertx.createDatagramSocket(new DatagramSocketOptions().setIpV6(false));
@@ -334,27 +383,4 @@ class CloudMapDnsPacketIntegrationTest {
         }
     }
 
-    private static byte[] buildQuery(String name, short type) {
-        String[] labels = name.split("\\.");
-        int nameLength = 1;
-        for (String label : labels) {
-            nameLength += label.length() + 1;
-        }
-        ByteBuffer query = ByteBuffer.allocate(12 + nameLength + 4);
-        query.putShort((short) 0x1234);
-        query.putShort((short) 0x0100);
-        query.putShort((short) 1);
-        query.putShort((short) 0);
-        query.putShort((short) 0);
-        query.putShort((short) 0);
-        for (String label : labels) {
-            byte[] bytes = label.getBytes(StandardCharsets.US_ASCII);
-            query.put((byte) bytes.length);
-            query.put(bytes);
-        }
-        query.put((byte) 0);
-        query.putShort(type);
-        query.putShort((short) 1);
-        return query.array();
-    }
 }

@@ -14,7 +14,10 @@ import io.floci.aws.services.ecs.model.Container;
 import io.floci.aws.services.ecs.model.ContainerDefinition;
 import io.floci.aws.services.ecs.model.EcsTask;
 import io.floci.aws.services.ecs.model.LaunchType;
+import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -30,6 +33,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static io.floci.aws.testing.EcsTaskWaits.awaitLastStatus;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -50,6 +54,7 @@ import static org.mockito.Mockito.when;
  * exactly once. Without it, task containers outlive the process as orphans (task
  * state is transient, so nothing reclaims them on the next start).
  */
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class EcsServiceTeardownTest {
 
     private static final String REGION = "us-east-1";
@@ -88,6 +93,8 @@ class EcsServiceTeardownTest {
                 null, null, List.of(), REGION);
         String taskArn = service.runTask(null, "volume-retry", 1, LaunchType.FARGATE, null, null,
                 List.of(), null, REGION).getFirst().getTaskArn();
+        awaitLastStatus(() -> service.describeTasks(null, List.of(taskArn), REGION).getFirst(),
+                EcsTask::getLastStatus, Duration.ofSeconds(5), "RUNNING");
 
         if (exitsNaturally) {
             service.reconcile();
@@ -101,6 +108,68 @@ class EcsServiceTeardownTest {
         assertFalse(handle.hasTaskVolumes());
         service.reconcile();
         assertEquals(2, attempts.get(), "cleanup stops retrying after the volume is removed");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void stoppedTaskRetriesNetworkReleaseAfterNamespaceCleanup(boolean exitsNaturally) {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.services().ecs().mock()).thenReturn(false);
+        when(config.effectiveBaseUrl()).thenReturn("http://localhost:4566");
+        EcsContainerManager manager = mock(EcsContainerManager.class);
+        EcsTaskHandle handle = new EcsTaskHandle("task-arn", Map.of("app", "docker-id"), Map.of());
+        handle.recordNamespaceHelperPending(true);
+        when(manager.startTask(any(), any(), any(), anyString())).thenReturn(handle);
+        when(manager.getExitCodeIfStopped("docker-id")).thenReturn(0);
+        AtomicInteger attempts = new AtomicInteger();
+        doAnswer(ignored -> {
+            attempts.incrementAndGet();
+            handle.recordContainerRemoved("app");
+            return null;
+        }).when(manager).cleanupStoppedTask(handle);
+        when(manager.stopTaskAndCollectExitCodes(handle)).thenAnswer(ignored -> {
+            handle.recordContainerRemoved("app");
+            if (attempts.incrementAndGet() == 3) {
+                handle.recordNamespaceHelperPending(false);
+            }
+            return Map.of("app", 0);
+        });
+        doAnswer(invocation -> {
+            EcsTask task = invocation.getArgument(0);
+            if (!handle.isNamespaceHelperPending()) {
+                task.setAttachmentStatus("DELETED");
+            }
+            return null;
+        }).when(manager).releaseTaskNetwork(any(), anyString());
+        EcsService service = new EcsService(new RegionResolver(REGION, "000000000000"), manager, config,
+                mock(EcsLoadBalancerRegistrar.class), new SingleUseStorageFactory(), null);
+        service.initializeStorage();
+        ContainerDefinition definition = new ContainerDefinition();
+        definition.setName("app");
+        definition.setImage("app:latest");
+        service.registerTaskDefinition("network-retry", List.of(definition), null, null, null,
+                null, null, List.of(), REGION);
+        String taskArn = service.runTask(null, "network-retry", 1, LaunchType.FARGATE, null, null,
+                List.of(), null, REGION).getFirst().getTaskArn();
+        EcsTask task = awaitLastStatus(() -> service.describeTasks(null, List.of(taskArn), REGION).getFirst(),
+                EcsTask::getLastStatus, Duration.ofSeconds(5), "RUNNING");
+        task.setNetworkInterfaceId("eni-retry");
+        task.setAttachmentStatus("ATTACHED");
+        if (exitsNaturally) {
+            service.reconcile();
+        } else {
+            service.stopTask(null, taskArn, null, REGION);
+        }
+        assertEquals("STOPPED", task.getLastStatus());
+        assertEquals("ATTACHED", task.getAttachmentStatus());
+        service.reconcile();
+        assertTrue(handle.isNamespaceHelperPending());
+        assertEquals("ATTACHED", task.getAttachmentStatus());
+        service.reconcile();
+        assertFalse(handle.isNamespaceHelperPending());
+        assertEquals("DELETED", task.getAttachmentStatus());
+        service.reconcile();
+        assertEquals(3, attempts.get(), "successful cleanup retires the pending handle");
     }
 
     @Test
@@ -126,8 +195,10 @@ class EcsServiceTeardownTest {
         definition.setImage("busybox:stable");
         service.registerTaskDefinition("failed-volume-launch", List.of(definition), null, null, null,
                 null, null, List.of(), REGION);
-        EcsTask task = service.runTask(null, "failed-volume-launch", 1, LaunchType.FARGATE, null, null,
-                List.of(), null, REGION).getFirst();
+        String taskArn = service.runTask(null, "failed-volume-launch", 1, LaunchType.FARGATE, null, null,
+                List.of(), null, REGION).getFirst().getTaskArn();
+        EcsTask task = awaitLastStatus(() -> service.describeTasks(null, List.of(taskArn), REGION).getFirst(),
+                EcsTask::getLastStatus, Duration.ofSeconds(5), "STOPPED");
         assertEquals("STOPPED", task.getLastStatus());
         assertEquals("Failed to start: launch failed", task.getStoppedReason());
         assertTrue(partial.hasTaskVolumes());
@@ -184,9 +255,11 @@ class EcsServiceTeardownTest {
         CountDownLatch startEntered = new CountDownLatch(1);
         CountDownLatch finishStart = new CountDownLatch(1);
         AtomicReference<EcsTask> startingTask = new AtomicReference<>();
+        AtomicReference<Thread> startingThread = new AtomicReference<>();
         when(containerManager.startTask(any(), any(), any(), anyString())).thenAnswer(invocation -> {
             EcsTask task = invocation.getArgument(0);
             startingTask.set(task);
+            startingThread.set(Thread.currentThread());
             startEntered.countDown();
             if (!finishStart.await(5, TimeUnit.SECONDS)) {
                 throw new IllegalStateException("container startup was not released");
@@ -214,15 +287,19 @@ class EcsServiceTeardownTest {
         launch.start();
         try {
             assertTrue(startEntered.await(5, TimeUnit.SECONDS));
+            // The launch runs on the task launcher's thread.
+            Thread starter = startingThread.get();
             synchronized (startingTask.get()) {
                 finishStart.countDown();
                 long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-                while (launch.getState() != Thread.State.BLOCKED) {
-                    assertTrue(launch.isAlive(), "startup finished without acquiring the task lock");
+                while (starter.getState() != Thread.State.BLOCKED) {
+                    assertTrue(starter.isAlive(), "startup finished without acquiring the task lock");
                     assertTrue(System.nanoTime() < deadline, "startup did not wait for the task lock");
                     Thread.onSpinWait();
                 }
             }
+            starter.join(5000);
+            assertFalse(starter.isAlive());
             launch.join(5000);
             assertFalse(launch.isAlive());
             assertNull(launchFailure.get());
@@ -276,13 +353,19 @@ class EcsServiceTeardownTest {
                         List.of(), null, REGION));
         try {
             assertTrue(startEntered.await(5, TimeUnit.SECONDS));
-            assertEquals("STOPPING", service.stopTask(null, taskArn.get(), null, REGION).getLastStatus());
+            // Still launching: the stop is recorded and the launch lands it once the handle arrives.
+            EcsTask stopping = service.stopTask(null, taskArn.get(), null, REGION);
+            assertEquals("PENDING", stopping.getLastStatus());
+            assertEquals("STOPPED", stopping.getDesiredStatus());
         } finally {
             finishStart.countDown();
         }
 
         launch.get(5, TimeUnit.SECONDS);
-        assertEquals("STOPPED", service.describeTasks(null, List.of(taskArn.get()), REGION).getFirst().getLastStatus());
+        EcsTask stopped = awaitLastStatus(
+                () -> service.describeTasks(null, List.of(taskArn.get()), REGION).getFirst(),
+                EcsTask::getLastStatus, Duration.ofSeconds(5), "STOPPED");
+        assertEquals("STOPPED", stopped.getLastStatus());
         verify(containerManager).stopTaskAndCollectExitCodes(handle);
         service.stopManagedContainers();
     }
@@ -367,6 +450,8 @@ class EcsServiceTeardownTest {
                 null, null, List.of(), REGION);
         String taskArn = service.runTask(null, "retry-removal", 1, LaunchType.FARGATE, null, null,
                 List.of(), null, REGION).getFirst().getTaskArn();
+        awaitLastStatus(() -> service.describeTasks(null, List.of(taskArn), REGION).getFirst(),
+                EcsTask::getLastStatus, Duration.ofSeconds(5), "RUNNING");
 
         service.stopTask(null, taskArn, null, REGION);
         assertEquals("STOPPING", service.describeTasks(null, List.of(taskArn), REGION).getFirst().getLastStatus());
@@ -410,6 +495,8 @@ class EcsServiceTeardownTest {
                 null, null, List.of(), REGION);
         String taskArn = service.runTask(null, "unknown-exit", 1, LaunchType.FARGATE, null, null,
                 List.of(), null, REGION).getFirst().getTaskArn();
+        awaitLastStatus(() -> service.describeTasks(null, List.of(taskArn), REGION).getFirst(),
+                EcsTask::getLastStatus, Duration.ofSeconds(5), "RUNNING");
 
         EcsTask stopped = service.stopTask(null, taskArn, null, REGION);
         assertEquals("STOPPED", stopped.getLastStatus());
@@ -449,6 +536,8 @@ class EcsServiceTeardownTest {
                 null, null, List.of(), REGION);
         String taskArn = service.runTask(null, "concurrent-stop", 1, LaunchType.FARGATE, null, null,
                 List.of(), null, REGION).getFirst().getTaskArn();
+        awaitLastStatus(() -> service.describeTasks(null, List.of(taskArn), REGION).getFirst(),
+                EcsTask::getLastStatus, Duration.ofSeconds(5), "RUNNING");
 
         CompletableFuture<EcsTask> first = CompletableFuture.supplyAsync(() ->
                 service.stopTask(null, taskArn, null, REGION));
@@ -586,6 +675,8 @@ class EcsServiceTeardownTest {
                 null, null, List.of(), REGION);
         String taskArn = service.runTask(null, "retry-fam", 1, LaunchType.FARGATE, null, null,
                 List.of(), null, REGION).getFirst().getTaskArn();
+        awaitLastStatus(() -> service.describeTasks(null, List.of(taskArn), REGION).getFirst(),
+                EcsTask::getLastStatus, Duration.ofSeconds(5), "RUNNING");
 
         service.stopTask(null, taskArn, null, REGION);
         verify(containerManager, times(1)).stopTaskAndCollectExitCodes(handle);

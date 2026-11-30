@@ -14,7 +14,10 @@ import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeSet;
+import java.util.function.Function;
+import java.util.regex.Pattern;
 
 /**
  * Proper tokenizer/parser/evaluator for DynamoDB filter expressions and key condition expressions.
@@ -22,6 +25,9 @@ import java.util.TreeSet;
  * {@code (#f0 = :v0)AND(#f1 BETWEEN :v1 AND :v2)}.
  */
 final class ExpressionEvaluator {
+
+    static final Set<String> CONDITION_FUNCTIONS = Set.of(
+            "attribute_exists", "attribute_not_exists", "attribute_type", "begins_with", "contains", "size");
 
     private ExpressionEvaluator() {}
 
@@ -44,8 +50,6 @@ final class ExpressionEvaluator {
         // Punctuation
         LPAREN, RPAREN, COMMA, DOT, LBRACKET, RBRACKET,
         NUMBER,          // list index digits
-        // Functions
-        FUNCTION,        // attribute_exists, attribute_not_exists, begins_with, contains, size
         UNKNOWN,         // any other character
         // End
         EOF
@@ -83,7 +87,9 @@ final class ExpressionEvaluator {
 
             if (isDigit(c)) {
                 int start = i;
-                while (i < len && isDigit(expression.charAt(i))) {
+                i++;
+                // DynamoDB reads a leading 0 as a number of its own, so a[01] fails on "1".
+                while (c != '0' && i < len && isDigit(expression.charAt(i))) {
                     i++;
                 }
                 tokens.add(new Token(TokenType.NUMBER, expression.substring(start, i), start));
@@ -133,13 +139,8 @@ final class ExpressionEvaluator {
             if (isNameStartChar(c)) {
                 int start = i;
                 while (i < len && isNameChar(expression.charAt(i))) i++;
-                // Check for function names that contain underscores (attribute_exists, etc.)
-                // and multi-word function names
                 String word = expression.substring(start, i);
 
-                // Handle "attribute_exists", "attribute_not_exists" — need to consume underscores and following parts
-                // Actually the loop above already handles underscores via isNameChar.
-                // Check for known functions
                 String wordLower = word.toLowerCase();
                 switch (wordLower) {
                     case "and" -> tokens.add(new Token(TokenType.AND, word, start));
@@ -147,9 +148,6 @@ final class ExpressionEvaluator {
                     case "not" -> tokens.add(new Token(TokenType.NOT, word, start));
                     case "in" -> tokens.add(new Token(TokenType.IN, word, start));
                     case "between" -> tokens.add(new Token(TokenType.BETWEEN, word, start));
-                    case "attribute_exists", "attribute_not_exists", "begins_with", "contains", "size",
-                         "attribute_type" ->
-                        tokens.add(new Token(TokenType.FUNCTION, word, start));
                     default -> tokens.add(new Token(TokenType.IDENTIFIER, word, start));
                 }
                 continue;
@@ -216,14 +214,8 @@ final class ExpressionEvaluator {
             return advance();
         }
 
-        // DynamoDB quotes the text from the token before the failing one through the token after it.
         private IllegalArgumentException syntaxError() {
-            Token token = peek();
-            int from = pos > 0 ? tokens.get(pos - 1).pos() : 0;
-            int to = pos + 1 < tokens.size() ? tokens.get(pos + 1).end() : expression.length();
-            String text = token.type() == TokenType.EOF ? "<EOF>" : token.value();
-            return new IllegalArgumentException(
-                    "token: \"%s\", near: \"%s\"".formatted(text, expression.substring(from, to)));
+            return new IllegalArgumentException(syntaxErrorDetail(expression, tokens, pos));
         }
 
         Expr parseExpression() {
@@ -271,25 +263,17 @@ final class ExpressionEvaluator {
                 return inner;
             }
 
-            // Function call as condition (attribute_exists, attribute_not_exists, begins_with, contains, size)
-            if (current.type() == TokenType.FUNCTION) {
-                String funcName = advance().value();
-                expect(TokenType.LPAREN);
-                List<Operand> args = parseOperandList();
-                expect(TokenType.RPAREN);
-
-                // If followed by a comparator, this is "size(path) = :val" — treat as comparison
-                if (isComparator(peek().type())) {
-                    TokenType op = advance().type();
-                    Operand right = parseOperand();
-                    return new CompareExpr(new FunctionOperand(funcName, args), op, right);
+            Operand left;
+            if (atCall()) {
+                FunctionOperand call = parseCall();
+                TokenType following = peek().type();
+                if (!isComparator(following) && following != TokenType.IN && following != TokenType.BETWEEN) {
+                    return new FunctionCallExpr(call.functionName(), call.args());
                 }
-
-                return new FunctionCallExpr(funcName, args);
+                left = call;
+            } else {
+                left = parseOperand();
             }
-
-            // Operand followed by comparator, IN, or BETWEEN
-            Operand left = parseOperand();
 
             Token next = peek();
             if (next.type() == TokenType.IN) {
@@ -318,13 +302,8 @@ final class ExpressionEvaluator {
         private Operand parseOperand() {
             Token current = peek();
 
-            // Function as operand (e.g. size(path))
-            if (current.type() == TokenType.FUNCTION) {
-                String funcName = advance().value();
-                expect(TokenType.LPAREN);
-                List<Operand> args = parseOperandList();
-                expect(TokenType.RPAREN);
-                return new FunctionOperand(funcName, args);
+            if (atCall()) {
+                return parseCall();
             }
 
             // Placeholder :value
@@ -359,6 +338,18 @@ final class ExpressionEvaluator {
             throw syntaxError();
         }
 
+        private boolean atCall() {
+            return peek().type() == TokenType.IDENTIFIER && tokens.get(pos + 1).type() == TokenType.LPAREN;
+        }
+
+        private FunctionOperand parseCall() {
+            String name = advance().value();
+            expect(TokenType.LPAREN);
+            List<Operand> args = parseOperandList();
+            expect(TokenType.RPAREN);
+            return new FunctionOperand(name, args);
+        }
+
         private String parseListIndex() {
             advance(); // consume [
             String index = expect(TokenType.NUMBER).value();
@@ -381,6 +372,15 @@ final class ExpressionEvaluator {
                    type == TokenType.LT || type == TokenType.LE ||
                    type == TokenType.GT || type == TokenType.GE;
         }
+    }
+
+    // DynamoDB quotes the text from the token before the failing one through the token after it.
+    static String syntaxErrorDetail(String expression, List<Token> tokens, int pos) {
+        Token token = tokens.get(pos);
+        int from = pos > 0 ? tokens.get(pos - 1).pos() : 0;
+        int to = pos + 1 < tokens.size() ? tokens.get(pos + 1).end() : expression.length();
+        String text = token.type() == TokenType.EOF ? "<EOF>" : token.value();
+        return "token: \"%s\", near: \"%s\"".formatted(text, expression.substring(from, to));
     }
 
     // ── Parse helper ──
@@ -414,14 +414,12 @@ final class ExpressionEvaluator {
     static void validateExpression(String expression, String exprType,
                                    JsonNode exprAttrNames, JsonNode exprAttrValues) {
         validateSyntax(expression, exprType);
-        validateSemantics(expression, exprType, exprAttrNames, exprAttrValues);
+        validateSemantics(parse(expression), exprType, exprAttrNames, exprAttrValues, false);
     }
 
     /**
      * The tokenize/parse/redundant-parentheses half of {@link #validateExpression}, split out so
-     * callers can run an undefined-#name/:value check between this and {@link #validateSemantics}:
-     * DynamoDB reports a syntax or redundant-parentheses error before an undefined placeholder,
-     * but an undefined placeholder before a semantic error like {@code contains(x, x)}.
+     * callers can run other checks between this and {@link #validateSemantics}.
      */
     static void validateSyntax(String expression, String exprType) {
         if (expression == null || expression.isEmpty()) {
@@ -437,10 +435,26 @@ final class ExpressionEvaluator {
         }
     }
 
-    /** The semantic half of {@link #validateExpression}; see {@link #validateSyntax}. */
+    /**
+     * The semantic half of {@link #validateExpression}, which also refuses an undefined #name or
+     * :value. DynamoDB checks the conditions in written order, and the names and values of a
+     * condition before its other errors.
+     */
     static void validateSemantics(String expression, String exprType,
                                    JsonNode exprAttrNames, JsonNode exprAttrValues) {
-        validateSemantics(parse(expression), exprType, exprAttrNames, exprAttrValues);
+        validateSemantics(parse(expression), exprType, exprAttrNames, exprAttrValues, true);
+    }
+
+    static AwsException undefinedName(String exprType, String name) {
+        return new AwsException("ValidationException", "Invalid " + exprType
+                + ": An expression attribute name used in the document path is not defined; attribute name: "
+                + name, 400);
+    }
+
+    static AwsException undefinedValue(String exprType, String value) {
+        return new AwsException("ValidationException", "Invalid " + exprType
+                + ": An expression attribute value used in expression is not defined; attribute value: "
+                + value, 400);
     }
 
     // A pair of parentheses is redundant when its entire content is itself a single
@@ -472,43 +486,129 @@ final class ExpressionEvaluator {
         return -1;
     }
 
-    private static void validateSemantics(Expr expr, String exprType,
-                                          JsonNode names, JsonNode values) {
+    private static final Map<TokenType, String> ORDERING_OPERATORS = Map.of(
+            TokenType.LT, "<", TokenType.LE, "<=", TokenType.GT, ">", TokenType.GE, ">=");
+
+    private static void validateSemantics(Expr expr, String exprType, JsonNode names, JsonNode values,
+                                          boolean requireDefined) {
         if (expr == null) return;
+        conditionOperands(expr).forEach(operand -> checkOperand(operand, exprType, names, values, requireDefined));
         switch (expr) {
-            case AndExpr a -> a.operands().forEach(o -> validateSemantics(o, exprType, names, values));
-            case OrExpr o -> o.operands().forEach(x -> validateSemantics(x, exprType, names, values));
-            case NotExpr n -> validateSemantics(n.operand(), exprType, names, values);
+            case AndExpr a -> a.operands().forEach(o -> validateSemantics(o, exprType, names, values, requireDefined));
+            case OrExpr o -> o.operands().forEach(x -> validateSemantics(x, exprType, names, values, requireDefined));
+            case NotExpr n -> validateSemantics(n.operand(), exprType, names, values, requireDefined);
             case FunctionCallExpr f -> validateFunction(f, exprType, names, values);
-            case BetweenExpr b -> validateBetween(b, exprType, values);
+            case CompareExpr c when ORDERING_OPERATORS.containsKey(c.op()) ->
+                    requireOrderedOperands(ORDERING_OPERATORS.get(c.op()), exprType, values, c.left(), c.right());
+            case BetweenExpr b -> {
+                requireOrderedOperands("BETWEEN", exprType, values, b.value(), b.low(), b.high());
+                validateBetween(b, exprType, values);
+            }
             default -> {}
         }
     }
 
-    // AWS rejects a BETWEEN whose bounds are the wrong way round when it parses the
-    // expression, rather than letting the condition fail at evaluation time.
+    private static List<Operand> conditionOperands(Expr condition) {
+        return switch (condition) {
+            case CompareExpr c -> List.of(c.left(), c.right());
+            case BetweenExpr b -> List.of(b.value(), b.low(), b.high());
+            case InExpr in -> {
+                List<Operand> operands = new ArrayList<>();
+                operands.add(in.value());
+                operands.addAll(in.candidates());
+                yield operands;
+            }
+            case FunctionCallExpr f -> f.args();
+            default -> List.of();
+        };
+    }
+
+    private static void checkOperand(Operand operand, String exprType, JsonNode names, JsonNode values,
+                                     boolean requireDefined) {
+        switch (operand) {
+            case PathOperand path when requireDefined -> {
+                for (String segment : path.segments()) {
+                    if (segment.startsWith("#") && (names == null || !names.has(segment))) {
+                        throw undefinedName(exprType, segment);
+                    }
+                    if (DynamoDbReservedWords.isReserved(segment)) {
+                        throw DynamoDbReservedWords.reservedWord(exprType, segment);
+                    }
+                }
+            }
+            case PlaceholderOperand placeholder when requireDefined -> {
+                if (values == null || !values.has(placeholder.name())) {
+                    throw undefinedValue(exprType, placeholder.name());
+                }
+            }
+            case FunctionOperand function -> {
+                function.args().forEach(arg -> checkOperand(arg, exprType, names, values, requireDefined));
+                requireKnownFunction(function.functionName(), exprType);
+            }
+            default -> {}
+        }
+    }
+
+    private static void requireKnownFunction(String name, String exprType) {
+        if (!CONDITION_FUNCTIONS.contains(name)) {
+            throw invalidExpression(exprType, DynamoDbPartiQLParser.invalidFunctionName(name));
+        }
+    }
+
+    private static void requireOrderedOperands(String operator, String exprType, JsonNode values,
+                                               Operand... operands) {
+        for (Operand operand : operands) {
+            String type = operandValueType(operand, values);
+            if (type != null && !DynamoDbPartiQLParser.ORDERED_TYPES.contains(type)) {
+                throw incorrectOperandType(exprType, operator, type);
+            }
+        }
+    }
+
+    private static AwsException invalidExpression(String exprType, String message) {
+        return new AwsException("ValidationException", "Invalid " + exprType + ": " + message, 400);
+    }
+
+    private static AwsException incorrectOperandType(String exprType, String operator, String type) {
+        return invalidExpression(exprType, DynamoDbPartiQLParser.incorrectOperandType(operator, type));
+    }
+
+    // AWS rejects a BETWEEN with bounds of different types or the wrong way round when it parses
+    // the expression, rather than letting the condition fail at evaluation time.
     private static void validateBetween(BetweenExpr between, String exprType, JsonNode values) {
-        JsonNode low = placeholderValue(between.low(), values);
-        JsonNode high = placeholderValue(between.high(), values);
+        String message = betweenBoundsError(placeholderValue(between.low(), values),
+                placeholderValue(between.high(), values), ExpressionEvaluator::displayAttributeValue);
+        if (message != null) {
+            throw invalidExpression(exprType, message);
+        }
+    }
+
+    static String betweenBoundsError(JsonNode low, JsonNode high, Function<JsonNode, String> display) {
         if (low == null || high == null) {
-            return;
+            return null;
         }
-        String lowType = low.fieldNames().next();
-        if (!lowType.equals(high.fieldNames().next()) || compareBoundValues(low, high) <= 0) {
-            return;
+        try {
+            if (!low.fieldNames().next().equals(high.fieldNames().next())) {
+                return DynamoDbPartiQLParser.betweenTypeMismatch(displayWrapped(low, display),
+                        displayWrapped(high, display));
+            }
+            if (compareBoundValues(low, high) > 0) {
+                return DynamoDbPartiQLParser.betweenReversed(displayWrapped(low, display),
+                        displayWrapped(high, display));
+            }
+        } catch (NumberFormatException ignored) {
+            // Another check refuses a number that does not parse.
         }
-        // AWS wraps the ConditionExpression form in its validation-error envelope, but reports
-        // the FilterExpression and KeyConditionExpression forms on their own.
-        String envelope = "ConditionExpression".equals(exprType) ? "1 validation error detected: " : "";
-        throw new AwsException("ValidationException", envelope
-                + "Invalid " + exprType + ": The BETWEEN operator requires upper bound to be greater than "
-                + "or equal to lower bound; lower bound operand: " + displayAttributeValue(low)
-                + ", upper bound operand: " + displayAttributeValue(high), 400);
+        return null;
+    }
+
+    private static String displayWrapped(JsonNode value, Function<JsonNode, String> display) {
+        return "AttributeValue: {" + value.fieldNames().next() + ":" + display.apply(value) + "}";
     }
 
     // DynamoDB orders strings by their UTF-8 bytes, which differs from Java's UTF-16
     // ordering above the basic plane: U+E000 sorts before U+10000 on AWS but after it here.
-    private static int compareBoundValues(JsonNode low, JsonNode high) {
+    static int compareBoundValues(JsonNode low, JsonNode high) {
         if (low.has("S") && high.has("S")) {
             return Arrays.compareUnsigned(
                     low.get("S").asText().getBytes(StandardCharsets.UTF_8),
@@ -542,13 +642,22 @@ final class ExpressionEvaluator {
     }
 
     private static String displayAttributeValue(JsonNode value) {
-        String type = value.fieldNames().next();
-        return "AttributeValue: {" + type + ":" + value.get(type).asText() + "}";
+        return value.get(value.fieldNames().next()).asText();
     }
 
     private static void validateFunction(FunctionCallExpr f, String exprType,
                                          JsonNode names, JsonNode values) {
+        requireKnownFunction(f.functionName(), exprType);
         String name = f.functionName().toLowerCase();
+        if (name.equals("attribute_exists") || name.equals("attribute_not_exists")) {
+            if (f.args().size() != 1) {
+                throw invalidExpression(exprType,
+                        DynamoDbPartiQLParser.incorrectOperandCount(f.functionName(), f.args().size()));
+            }
+            if (!(f.args().getFirst() instanceof PathOperand)) {
+                throw invalidExpression(exprType, DynamoDbPartiQLParser.documentPathRequired(f.functionName()));
+            }
+        }
         if (name.equals("contains") && f.args().size() >= 2
                 && operandsIdentical(f.args().get(0), f.args().get(1), names)) {
             throw new AwsException("ValidationException",
@@ -559,9 +668,7 @@ final class ExpressionEvaluator {
         if (name.equals("begins_with") && f.args().size() >= 2) {
             String type = operandValueType(f.args().get(1), values);
             if (type != null && !type.equals("S") && !type.equals("B")) {
-                throw new AwsException("ValidationException",
-                        "Invalid " + exprType + ": Incorrect operand type for operator or function; "
-                        + "operator or function: begins_with, operand type: " + type, 400);
+                throw incorrectOperandType(exprType, "begins_with", type);
             }
         }
     }
@@ -679,6 +786,7 @@ final class ExpressionEvaluator {
     // ── Evaluator ──
 
     private static final String DOT_ESCAPE = "\uFF0E";
+    private static final Pattern LIST_INDEX_SEGMENT = Pattern.compile("\\[\\d+\\]");
 
     /**
      * Evaluates a parsed expression against a DynamoDB item.
@@ -837,7 +945,11 @@ final class ExpressionEvaluator {
 
         JsonNode searchAttrValue = resolveAttributeValue(searchOperand, item, exprAttrNames, exprAttrValues);
         if (searchAttrValue == null) return false;
+        return contains(attrNode, searchAttrValue);
+    }
 
+    // Shared with the legacy CONTAINS and NOT_CONTAINS operators.
+    static boolean contains(JsonNode attrNode, JsonNode searchAttrValue) {
         // List membership
         if (attrNode.has("L")) {
             for (JsonNode element : attrNode.get("L")) {
@@ -1017,7 +1129,7 @@ final class ExpressionEvaluator {
         for (int i = 0; i < segments.size(); i++) {
             if (current == null) return null;
             String segment = segments.get(i);
-            if (segment.matches("\\[\\d+\\]")) {
+            if (LIST_INDEX_SEGMENT.matcher(segment).matches()) {
                 // List index navigation
                 int idx = Integer.parseInt(segment.substring(1, segment.length() - 1));
                 JsonNode listNode = current.has("L") ? current.get("L") : (current.isArray() ? current : null);

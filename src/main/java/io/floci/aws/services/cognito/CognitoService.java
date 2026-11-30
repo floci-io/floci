@@ -19,8 +19,10 @@ import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ReservedTags;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
@@ -68,6 +70,7 @@ import javax.crypto.spec.SecretKeySpec;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyFactory;
 import java.security.KeyPair;
@@ -102,12 +105,13 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
 import static io.floci.aws.core.common.ReservedTags.rejectUnknownReservedTags;
 
 @ApplicationScoped
-public class CognitoService implements ResourceProvider {
+public class CognitoService implements ResourceProvider, StoredResourceArns {
     private static final int DEFAULT_REFRESH_TOKEN_VALIDITY_DAYS = 30;
     private static final Duration MIN_ACCESS_AND_ID_TOKEN_VALIDITY = Duration.ofMinutes(5);
     private static final Duration MAX_ACCESS_AND_ID_TOKEN_VALIDITY = Duration.ofDays(1);
@@ -156,6 +160,12 @@ public class CognitoService implements ResourceProvider {
     // knowable from a registered IdP, which floci does not model, so they stay null.
     private static final Set<String> NAMED_PROVIDER_TYPES =
             Set.of("Facebook", "Google", "LoginWithAmazon", "SignInWithApple");
+
+    // scope is included because AWS changes it only through scopesToAdd and scopesToSuppress.
+    private static final Set<String> MACHINE_TOKEN_PROTECTED_CLAIMS = Set.of(
+            "sub", "client_id", "event_id", "version", "acr", "amr", "auth_time", "azp", "exp", "iat",
+            "iss", "jti", "nbf", "nonce", "origin_jti", "token_use", "username", "device_key", "at_hash",
+            "scope");
 
 
     /**
@@ -216,7 +226,8 @@ public class CognitoService implements ResourceProvider {
     }
 
     private Object userLock(String poolId, String username) {
-        String key = userKey(poolId, username);
+        UserPool pool = poolStore.get(poolId).orElse(null);
+        String key = userKey(poolId, pool == null ? username : signInKey(pool, username));
         return userLocks[Math.floorMod(key.hashCode(), USER_LOCK_STRIPES)];
     }
 
@@ -259,7 +270,7 @@ public class CognitoService implements ResourceProvider {
                 lambdaService,
                 acmService,
                 new VerificationCodeService(storageFactory, clock),
-                new CognitoMessageDispatcher(sesService, snsService, regionResolver.getDefaultRegion()),
+                new CognitoMessageDispatcher(sesService, snsService, regionResolver),
                 certificateManager,
                 clock,
                 emulatorConfig.services().cognito().enforceTokenValidityLimits(),
@@ -455,7 +466,7 @@ public class CognitoService implements ResourceProvider {
         populateUserPool(pool, request);
         requireCustomSenderKey(pool, true, region);
 
-        ensureJwtSigningKeys(pool);
+        ensureSigningKeyId(pool);
         ensureRefreshTokenSecret(pool);
         poolStore.put(id, pool);
         LOG.infov("Created User Pool: {0}", id);
@@ -825,9 +836,9 @@ public class CognitoService implements ResourceProvider {
     public UserPool describeUserPool(String id) {
         UserPool pool = poolStore.get(id)
                 .orElseThrow(() -> userPoolNotFound(id));
-        boolean generatedKeys = ensureJwtSigningKeys(pool);
+        boolean generatedKeyId = ensureSigningKeyId(pool);
         boolean generatedSecret = ensureRefreshTokenSecret(pool);
-        if (generatedKeys || generatedSecret) {
+        if (generatedKeyId || generatedSecret) {
             poolStore.put(id, pool);
         }
         return pool;
@@ -1126,6 +1137,41 @@ public class CognitoService implements ResourceProvider {
         return new HashMap<>(pool.getUserPoolTags() != null ? pool.getUserPoolTags() : Map.of());
     }
 
+    @Override
+    public String namespace() {
+        return "cognito-idp";
+    }
+
+    /** A request names a user pool by the id Cognito minted, which its ARN ends in, so there is nothing to find. */
+    @Override
+    public Optional<String> find(String type, List<String> names, String region) {
+        return Optional.empty();
+    }
+
+    /**
+     * The tags of the user pool whose ARN is {@code arn}, in the request's account, where the handlers read: an ARN of
+     * another account names none. Read in place under the pool's id, a pool stored before storage was account-aware
+     * included, and matched on the whole ARN, or on the id for a pool stored before pools recorded their ARN, as
+     * {@link #describeUserPoolByArn} matches it. Tag calls store a new map under the pool's lock, so the read is of
+     * one whole set.
+     */
+    @Override
+    public Map<String, String> storedTags(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, "cognito-idp")) {
+            return Map.of();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        if (!parsed.accountId().equals(regionResolver.getAccountId()) || !parsed.resource().startsWith("userpool/")) {
+            return Map.of();
+        }
+        Map<String, String> tags = AccountAwareStorageBackend.readInAccount(poolStore, parsed.accountId(),
+                        parsed.resource().substring("userpool/".length()))
+                .filter(pool -> pool.getArn() == null || arn.equals(pool.getArn()))
+                .map(UserPool::getUserPoolTags)
+                .orElse(Map.of());
+        return new LinkedHashMap<>(tags);
+    }
+
     private static String extractUserPoolIdFromArn(String resourceArn) {
         if (resourceArn == null || resourceArn.isBlank()) {
             throw new AwsException("InvalidParameterException", "ResourceArn is required", 400);
@@ -1207,10 +1253,14 @@ public class CognitoService implements ResourceProvider {
         }
         // Same lock as the provider mutations: a create or update that interleaves with
         // this cascade would otherwise reinstate a provider for a pool that is going away.
-        synchronized (identityProviderLock) {
-            identityProviderStore.scan(k -> k.startsWith(prefix))
-                    .forEach(p -> identityProviderStore.delete(identityProviderKey(id, p.getProviderName())));
-            poolStore.delete(id);
+        // The pool lock as well: a first use generating the pool's signing key pair writes the stored
+        // pool back under it, and must not reinstate a pool deleted while the key pair was made.
+        synchronized (poolLock(id)) {
+            synchronized (identityProviderLock) {
+                identityProviderStore.scan(k -> k.startsWith(prefix))
+                        .forEach(p -> identityProviderStore.delete(identityProviderKey(id, p.getProviderName())));
+                poolStore.delete(id);
+            }
         }
     }
 
@@ -1827,7 +1877,7 @@ public class CognitoService implements ResourceProvider {
     private static final String CERTIFICATE_NOT_USABLE = "The specified SSL certificate doesn't exist, "
             + "isn't in us-east-1 region, isn't valid, or doesn't include a valid certificate chain."; // partition-literal: AWS's message text
     /** The partitions where AWS documents user pool custom domains as not available. */
-    private static final Set<String> CUSTOM_DOMAIN_UNAVAILABLE_PARTITIONS = Set.of("aws-us-gov", "aws-eusc");
+    private static final Set<String> CUSTOM_DOMAIN_UNAVAILABLE_PARTITIONS = Set.of("aws-us-gov", "aws-eusc", "aws-cn");
 
     /**
      * Creates either an Amazon Cognito prefix domain ({@code customDomainConfig == null})
@@ -2052,8 +2102,13 @@ public class CognitoService implements ResourceProvider {
      * User pool custom domains are not available in AWS GovCloud (US) or in the AWS European
      * Sovereign Cloud: both guides say "Custom domains for user pools are not available"
      * (https://docs.aws.amazon.com/govcloud-us/latest/UserGuide/govcloud-cog.html,
-     * https://docs.aws.eu/esc/latest/userguide/cognito.html). Prefix domains are. No source shows
-     * AWS's message for the refusal, so the wording is Floci's own.
+     * https://docs.aws.eu/esc/latest/userguide/cognito.html). Nor in the China Regions, whose guides
+     * say "Amazon Cognito User Pools are not currently available in the China (Beijing) Region"
+     * (https://docs.amazonaws.cn/en_us/aws/latest/userguide/cognito.html) and "Amazon CloudFront in
+     * the China Regions currently does not support Amazon Certificate Manager"
+     * (https://docs.amazonaws.cn/en_us/aws/latest/userguide/cloudfront.html), so no ACM certificate
+     * could front one. Prefix domains are. No source shows AWS's message for the refusal, so the
+     * wording is Floci's own.
      */
     private static void requireCustomDomainsAvailable(String region) {
         AwsPartition partition = AwsPartitions.forRegionOrCommercial(region);
@@ -2318,24 +2373,22 @@ public class CognitoService implements ResourceProvider {
         // Claimed before the username is checked, so an overlapping request for it is refused here
         // rather than passing the check while this one is in its trigger and invoking the trigger
         // again. That includes a function calling back for the username it was given.
-        String inFlightKey = regionResolver.getAccountId() + "::" + userKey(userPoolId, username);
+        String inFlightKey = regionResolver.getAccountId() + "::" + userKey(userPoolId, signInKey(pool, username));
         if (!userCreatesInFlight.add(inFlightKey)) {
-            throw new AwsException("UsernameExistsException", "User already exists", 400);
+            throw new AwsException("UsernameExistsException", "User account already exists", 400);
         }
         try {
-            aliasHolderToMove(pool, username, forceAliasCreation);
+            requireUsernameAvailable(pool, username);
             String password = initialPassword(pool, temporaryPassword);
             CognitoUser user = newAdminCreatedUser(pool, username, attributes, password);
 
-            // Before anything is stored, so a trigger that refuses the user leaves the pool unchanged,
-            // including the alias a ForceAliasCreation request would move.
+            // Before anything is stored, so a trigger that refuses the user leaves the pool unchanged.
             authFlowHandler.firePreSignUpForAdminCreateUser(pool, user, validationData, clientMetadata);
             Invitation invitation = "SUPPRESS".equals(messageAction) ? null : new Invitation(password,
                     deliveryMediums, invitationCustomMessage(pool, user, deliveryMediums, clientMetadata));
 
             synchronized (lock) {
-                return storeAdminCreatedUserUnderUserLock(userPoolId, username, forceAliasCreation, user,
-                        invitation);
+                return storeAdminCreatedUserUnderUserLock(userPoolId, username, user, invitation);
             }
         } finally {
             userCreatesInFlight.remove(inFlightKey);
@@ -2400,7 +2453,7 @@ public class CognitoService implements ResourceProvider {
 
     /** The user a RESEND for {@code username} names, refused unless it awaits its first sign-in. */
     private CognitoUser resendTarget(UserPool pool, String username) {
-        CognitoUser existing = userStore.get(userKey(pool.getId(), username)).orElse(null);
+        CognitoUser existing = findUserByUsername(pool, username);
         if (usesAliasUsernames(pool) && existing == null) {
             existing = findUserByAlias(pool.getId(), aliasAttributeForValue(pool, username), username);
         }
@@ -2417,31 +2470,19 @@ public class CognitoService implements ResourceProvider {
     }
 
     /**
-     * The user whose verified alias an AdminCreateUser for {@code username} moves to the new user,
-     * or null when no user has that username or alias. Throws when one does and the request
-     * cannot take it: {@code UsernameExistsException} for a username or an unverified alias, and
-     * {@code AliasExistsException} for a verified alias without ForceAliasCreation.
+     * Refuses an AdminCreateUser for {@code username} when a user already has it as their username
+     * or, in a {@code UsernameAttributes} pool, as their sign-in email or phone number. AWS answers
+     * {@code UsernameExistsException} there whether or not the address is verified, and
+     * ForceAliasCreation does not move it to the new user.
      */
-    private CognitoUser aliasHolderToMove(UserPool pool, String username, boolean forceAliasCreation) {
-        CognitoUser existing = userStore.get(userKey(pool.getId(), username)).orElse(null);
-        String aliasAttribute = null;
+    private void requireUsernameAvailable(UserPool pool, String username) {
+        CognitoUser existing = findUserByUsername(pool, username);
         if (usesAliasUsernames(pool) && existing == null) {
-            aliasAttribute = aliasAttributeForValue(pool, username);
-            existing = findUserByAlias(pool.getId(), aliasAttribute, username);
+            existing = findUserByAlias(pool.getId(), aliasAttributeForValue(pool, username), username);
         }
-        if (existing == null) {
-            return null;
+        if (existing != null) {
+            throw new AwsException("UsernameExistsException", "User account already exists", 400);
         }
-        boolean existingAliasVerified = aliasAttribute != null
-                && "true".equalsIgnoreCase(existing.getAttributes().get(aliasAttribute + "_verified"));
-        if (!existingAliasVerified) {
-            throw new AwsException("UsernameExistsException", "User already exists", 400);
-        }
-        if (!forceAliasCreation) {
-            throw new AwsException("AliasExistsException",
-                    "An account with the given " + aliasAttribute + " already exists.", 400);
-        }
-        return existing;
     }
 
     /**
@@ -2497,6 +2538,7 @@ public class CognitoService implements ResourceProvider {
             resolvedAttributes.put("sub", canonicalUsername);
         }
 
+        validateCustomAttributes(pool, resolvedAttributes);
         validateEmailAttribute(resolvedAttributes, false);
 
         CognitoUser user = new CognitoUser();
@@ -2588,26 +2630,15 @@ public class CognitoService implements ResourceProvider {
         }
     }
 
-    private CognitoUser storeAdminCreatedUserUnderUserLock(String userPoolId, String username,
-                                                           boolean forceAliasCreation, CognitoUser user,
+    private CognitoUser storeAdminCreatedUserUnderUserLock(String userPoolId, String username, CognitoUser user,
                                                            Invitation invitation) {
         // Read again under the lock rather than reused from before the triggers: while they ran, the
-        // pool may have been deleted, another request may have taken the username or alias, and
-        // the alias holder may have been updated or deleted, which writing back an earlier read
-        // would undo.
+        // pool may have been deleted or another request may have taken the username.
         UserPool pool = describeUserPool(userPoolId);
-        CognitoUser aliasHolder = aliasHolderToMove(pool, username, forceAliasCreation);
+        requireUsernameAvailable(pool, username);
         // Sent once nothing else can refuse the request and before anything is stored, so a failed
-        // delivery leaves no user behind and the alias where it was.
+        // delivery leaves no user behind.
         deliverInvitation(pool, user, invitation);
-        if (aliasHolder != null) {
-            String aliasAttribute = aliasAttributeForValue(pool, username);
-            aliasHolder.getAttributes().remove(aliasAttribute);
-            aliasHolder.getAttributes().put(aliasAttribute + "_verified", "false");
-            aliasHolder.setLastModifiedDate(System.currentTimeMillis() / 1000L);
-            userStore.put(userKey(userPoolId, aliasHolder.getUsername()), aliasHolder);
-        }
-
         userStore.put(userKey(userPoolId, user.getUsername()), user);
         LOG.infov("Created user {0} in pool {1}", user.getUsername(), userPoolId);
         return user;
@@ -2637,8 +2668,8 @@ public class CognitoService implements ResourceProvider {
             canonicalUsername = existing != null ? existing.getUsername() : UUID.randomUUID().toString();
             resolvedAttributes.put("sub", canonicalUsername);
         } else {
-            canonicalUsername = username;
-            existing = userStore.get(userKey(userPoolId, username)).orElse(null);
+            existing = findUserByUsername(pool, username);
+            canonicalUsername = existing == null ? username : existing.getUsername();
         }
         String key = userKey(userPoolId, canonicalUsername);
 
@@ -2814,6 +2845,7 @@ public class CognitoService implements ResourceProvider {
             Map<String, String> clientMetadata, List<AttributeCodeMessage> messages) {
         CognitoUser currentUser = adminGetUser(userPoolId, username);
         UserPool pool = describeUserPool(userPoolId);
+        validateCustomAttributes(pool, attributes);
         boolean stagesContactUpdate = attributes.entrySet().stream()
                 .anyMatch(attribute -> isVerifiableContactAttribute(attribute.getKey())
                         && shouldVerifyAttribute(pool, attribute.getKey())
@@ -3434,13 +3466,31 @@ public class CognitoService implements ResourceProvider {
 
     public CognitoGroup updateGroup(String userPoolId, String groupName, String description,
                                      Integer precedence, String roleArn) {
+        CognitoGroup group = rewriteGroup(userPoolId, groupName, stored -> {
+            if (description != null) stored.setDescription(description);
+            if (precedence != null) stored.setPrecedence(precedence);
+            if (roleArn != null) stored.setRoleArn(roleArn);
+        });
+        LOG.infov("Updated Cognito group: {0} in pool {1}", groupName, userPoolId);
+        return group;
+    }
+
+    /**
+     * Writes the group description exactly as given, null included, which {@link #updateGroup} reads
+     * as "keep". Only a CloudFormation update that drops the description calls it.
+     */
+    public CognitoGroup replaceGroupDescription(String userPoolId, String groupName, String description) {
+        CognitoGroup group = rewriteGroup(userPoolId, groupName, stored -> stored.setDescription(description));
+        LOG.infov("Replaced Cognito group description: {0} in pool {1}", groupName, userPoolId);
+        return group;
+    }
+
+    /** Reads the stored group, applies {@code change} to it, stamps the modification date and stores it. */
+    private CognitoGroup rewriteGroup(String userPoolId, String groupName, Consumer<CognitoGroup> change) {
         CognitoGroup group = getGroup(userPoolId, groupName);
-        if (description != null) group.setDescription(description);
-        if (precedence != null) group.setPrecedence(precedence);
-        if (roleArn != null) group.setRoleArn(roleArn);
+        change.accept(group);
         group.setLastModifiedDate(System.currentTimeMillis() / 1000L);
         groupStore.put(groupKey(userPoolId, groupName), group);
-        LOG.infov("Updated Cognito group: {0} in pool {1}", groupName, userPoolId);
         return group;
     }
 
@@ -3510,7 +3560,8 @@ public class CognitoService implements ResourceProvider {
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Client not found",
                         400));
         String userPoolId = client.getUserPoolId();
-        String inFlightKey = regionResolver.getAccountId() + "::" + userKey(userPoolId, username);
+        UserPool pool = describeUserPool(userPoolId);
+        String inFlightKey = regionResolver.getAccountId() + "::" + userKey(userPoolId, signInKey(pool, username));
         if (!userCreatesInFlight.add(inFlightKey)) {
             throw new AwsException("UsernameExistsException", "User already exists", 400);
         }
@@ -3539,6 +3590,7 @@ public class CognitoService implements ResourceProvider {
             resolvedAttributes.put("sub", canonicalUsername);
         }
 
+        validateCustomAttributes(pool, resolvedAttributes);
         validateEmailAttribute(resolvedAttributes, false);
 
         String key = userKey(userPoolId, canonicalUsername);
@@ -3604,7 +3656,8 @@ public class CognitoService implements ResourceProvider {
                     Map<String, Object> customMessage = authFlowHandler.fireCustomMessage(
                             pool, client, triggerUser, "CustomMessage_SignUp", clientMetadata);
                     messageDispatcher.dispatch(pool, triggerUser, VerificationCode.Purpose.SIGNUP_CONFIRMATION,
-                            code, List.of(deliveryTarget.deliveryMedium()), customMessage);
+                            code, List.of(deliveryTarget.deliveryMedium()), customMessage,
+                            () -> signUpConfirmationLink(client, triggerUser, code));
                 }
             } catch (VerificationCodeException e) {
                 rollbackSignUpConfirmationArtifacts(user);
@@ -3632,7 +3685,7 @@ public class CognitoService implements ResourceProvider {
     private void requireAvailableSignUpUsername(UserPool pool, String username) {
         boolean exists = usesAliasUsernames(pool)
                 ? findUserByAlias(pool.getId(), aliasAttributeForValue(pool, username), username) != null
-                : userStore.get(userKey(pool.getId(), username)).isPresent();
+                : findUserByUsername(pool, username) != null;
         if (exists) {
             throw new AwsException("UsernameExistsException", "User already exists", 400);
         }
@@ -3661,6 +3714,24 @@ public class CognitoService implements ResourceProvider {
         }
         authFlowHandler.firePostConfirmation(pool, client, triggerUser,
                 clientMetadata, "PostConfirmation_ConfirmSignUp");
+    }
+
+    /**
+     * Confirms a sign-up opened from a shared-host link. The request carries no AWS credential,
+     * so it arrives in the default account. The client id is unique across accounts, and the
+     * confirmation runs in the account that owns that client. A custom domain pins its account
+     * before the controller calls {@link #confirmSignUp} instead of this method.
+     */
+    void confirmSignUpFromSharedHost(String clientId, String username, String confirmationCode) {
+        if (clientStore instanceof AccountAwareStorageBackend<UserPoolClient> aware) {
+            String accountId = aware.findAnyAccountEntry(clientId)
+                    .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Client not found", 400))
+                    .account();
+            RequestScopes.runAs(accountId, () ->
+                    confirmSignUp(clientId, username, confirmationCode, Map.of()));
+            return;
+        }
+        confirmSignUp(clientId, username, confirmationCode, Map.of());
     }
 
     private CognitoUser confirmSignUpUnderUserLock(UserPoolClient client, UserPool pool, String username,
@@ -3742,7 +3813,8 @@ public class CognitoService implements ResourceProvider {
                 Map<String, Object> customMessage = authFlowHandler.fireCustomMessage(
                         pool, client, user, "CustomMessage_ResendCode", clientMetadata);
                 messageDispatcher.dispatch(pool, user, VerificationCode.Purpose.SIGNUP_CONFIRMATION,
-                        code, List.of(deliveryTarget.deliveryMedium()), customMessage);
+                        code, List.of(deliveryTarget.deliveryMedium()), customMessage,
+                        () -> signUpConfirmationLink(client, user, code));
             }
         } catch (VerificationCodeException e) {
             throw mapVerificationCodeException(e);
@@ -4250,7 +4322,7 @@ public class CognitoService implements ResourceProvider {
         }
         if (!domains.isEmpty()) {
             // A prefix domain is <prefix>.auth.<region>.amazoncognito.<partition suffix>.
-            String region = AwsArnUtils.regionOrDefault(pool.getArn(), regionResolver.getDefaultRegion());
+            String region = regionResolver.regionOf(pool.getArn());
             return domains.get(0).getDomain() + ".auth." + region + "."
                     + AwsRegions.dnsSuffixFor(region).replaceFirst("^amazonaws", "amazoncognito");
         }
@@ -4603,6 +4675,7 @@ public class CognitoService implements ResourceProvider {
             Map<String, String> clientMetadata, List<AttributeCodeMessage> messages) {
         UserPool pool = describeUserPool(poolId);
         CognitoUser currentUser = adminGetUser(poolId, username);
+        validateCustomAttributes(pool, attributes);
         validateEmailAttribute(attributes, true);
 
         // Validate every entry (alias availability) before mutating the user or issuing any
@@ -4702,6 +4775,17 @@ public class CognitoService implements ResourceProvider {
         return deliveryDetails;
     }
 
+    static void validateCustomAttributes(UserPool pool, Map<String, String> attributes) {
+        List<Map<String, Object>> schema = pool.getSchemaAttributes();
+        for (String name : attributes.keySet()) {
+            if (name != null && name.startsWith("custom:")
+                    && (schema == null || schema.stream().noneMatch(attribute -> name.equals(attribute.get("Name"))))) {
+                throw new AwsException("InvalidParameterException", "Attributes did not conform to the schema: "
+                        + name + ": Attribute does not exist in the schema.", 400);
+            }
+        }
+    }
+
     private static void validateEmailAttribute(Map<String, String> attributes, boolean allowDeletion) {
         if (attributes == null || !attributes.containsKey("email")) {
             return;
@@ -4748,6 +4832,16 @@ public class CognitoService implements ResourceProvider {
      */
     public Map<String, Object> issueClientCredentialsToken(String clientId, String clientSecret, String scope,
                                                            String requiredPoolId) {
+        return issueClientCredentialsToken(clientId, clientSecret, scope, requiredPoolId, Map.of());
+    }
+
+    /**
+     * @param clientMetadata the token request's {@code aws_client_metadata}, passed to a V3_0 pre
+     *                       token generation trigger
+     */
+    public Map<String, Object> issueClientCredentialsToken(String clientId, String clientSecret, String scope,
+                                                           String requiredPoolId,
+                                                           Map<String, String> clientMetadata) {
         UserPoolClient client = clientStore.get(clientId)
                 .filter(c -> requiredPoolId == null || requiredPoolId.equals(c.getUserPoolId()))
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Client not found", 400));
@@ -4755,9 +4849,11 @@ public class CognitoService implements ResourceProvider {
         validateClientAllowsClientCredentials(client);
         validateClientSecret(client, clientSecret);
         String normalizedScope = resolveAuthorizedScopes(client, pool.getId(), scope);
+        ClaimsOverride override = authFlowHandler.preTokenGenerationForClientCredentials(pool, client,
+                List.of(normalizedScope.split(" ")), clientMetadata);
 
         Map<String, Object> response = new LinkedHashMap<>();
-        response.put("access_token", generateClientAccessToken(client, pool, normalizedScope));
+        response.put("access_token", generateClientAccessToken(client, pool, normalizedScope, override));
         response.put("token_type", "Bearer");
         response.put("expires_in", resolveAccessTokenLifetimeSeconds(client));
         return response;
@@ -4807,6 +4903,24 @@ public class CognitoService implements ResourceProvider {
                 .orElse(baseUrl + "/cognito-idp/oauth2/" + operation);
     }
 
+    /**
+     * The URL in a {@code CONFIRM_WITH_LINK} sign-up or resend email. A custom domain serves
+     * {@code /confirmUser}. Otherwise the link is on Floci's own host. A prefix domain is stored
+     * but not served, so it is not used here.
+     */
+    private String signUpConfirmationLink(UserPoolClient client, CognitoUser user, String code) {
+        String query = "client_id=" + urlEncode(client.getClientId())
+                + "&user_name=" + urlEncode(user.getUsername())
+                + "&confirmation_code=" + urlEncode(code);
+        return findCustomDomainForPool(client.getUserPoolId())
+                .map(domain -> "https://" + domain.getDomain() + "/confirmUser?" + query)
+                .orElse(baseUrl + "/cognito-idp/confirmUser?" + query);
+    }
+
+    private static String urlEncode(String value) {
+        return URLEncoder.encode(value, StandardCharsets.UTF_8);
+    }
+
     // ──────────────────────────── Private helpers ────────────────────────────
 
     private static AwsException userPoolNotFound(String userPoolId) {
@@ -4822,9 +4936,16 @@ public class CognitoService implements ResourceProvider {
     /**
      * Mints new access and ID tokens from a refresh token, as the sign-in that issued it did: an OAuth
      * grant's access token keeps the grant's scopes, and has an ID token only with {@code openid}.
-     * Shared by {@code GetTokensFromRefreshToken} and the OAuth token endpoint's refresh_token grant.
+     * Shared by {@code GetTokensFromRefreshToken} and the OAuth token endpoint's refresh_token grant,
+     * which has no {@code ClientMetadata} to pass.
      */
     public Map<String, Object> getTokensFromRefreshToken(String clientId, String refreshToken) {
+        return getTokensFromRefreshToken(clientId, refreshToken, Map.of());
+    }
+
+    /** As above, with the request's {@code ClientMetadata}, which reaches only the PreTokenGeneration trigger. */
+    public Map<String, Object> getTokensFromRefreshToken(String clientId, String refreshToken,
+                                                         Map<String, String> clientMetadata) {
         if (refreshToken == null) {
             throw new AwsException("InvalidParameterException", "RefreshToken is required", 400);
         }
@@ -4858,7 +4979,8 @@ public class CognitoService implements ResourceProvider {
 
         UserPool pool = describeUserPool(poolId);
         CognitoUser user = adminGetUser(poolId, username);
-        ClaimsOverride override = authFlowHandler.preTokenGenerationForRefresh(pool, client, user, scopes);
+        ClaimsOverride override = authFlowHandler.preTokenGenerationForRefresh(pool, client, user, scopes,
+                clientMetadata);
 
         // Use refresh token UUID as origin_jti for derived tokens
         Map<String, Object> result = new HashMap<>();
@@ -5217,8 +5339,14 @@ public class CognitoService implements ResourceProvider {
         if (override.preferredRole() != null) {
             claims.put("cognito:preferred_role", override.preferredRole());
         }
-        // V2 access-token scope mutations.
-        if (isAccess && (override.scopesToAdd() != null || override.scopesToSuppress() != null)) {
+        if (isAccess) {
+            applyScopeOverride(claims, override);
+        }
+    }
+
+    /** V2/V3 access-token scope mutations. */
+    private static void applyScopeOverride(Map<String, Object> claims, ClaimsOverride override) {
+        if (override.scopesToAdd() != null || override.scopesToSuppress() != null) {
             Object existing = claims.get("scope");
             List<String> current = new ArrayList<>();
             if (existing instanceof String s && !s.isBlank()) {
@@ -5282,31 +5410,62 @@ public class CognitoService implements ResourceProvider {
         return signJwt(header, payload, getSigningPrivateKey(pool));
     }
 
-    private String generateClientAccessToken(UserPoolClient client, UserPool pool, String scope) {
-        String headerJson = String.format(
-                "{\"alg\":\"RS256\",\"typ\":\"JWT\",\"kid\":\"%s\"}",
-                escapeJson(getSigningKeyId(pool)));
-        String header = Base64Url.encode(headerJson);
-
+    private String generateClientAccessToken(UserPoolClient client, UserPool pool, String scope,
+                                             ClaimsOverride override) {
         long now = System.currentTimeMillis() / 1000L;
         long lifetimeSeconds = resolveAccessTokenLifetimeSeconds(client);
-        StringBuilder payloadJson = new StringBuilder();
-        payloadJson.append("{")
-                .append("\"iss\":\"").append(escapeJson(getIssuer(pool.getId()))).append("\",")
-                .append("\"version\":2,")
-                .append("\"sub\":\"").append(escapeJson(client.getClientId())).append("\",")
-                .append("\"client_id\":\"").append(escapeJson(client.getClientId())).append("\",")
-                .append("\"token_use\":\"access\",")
-                .append("\"exp\":").append(now + lifetimeSeconds).append(",")
-                .append("\"iat\":").append(now).append(",")
-                .append("\"jti\":\"").append(UUID.randomUUID()).append("\"");
+        Map<String, Object> claims = new LinkedHashMap<>();
+        claims.put("iss", getIssuer(pool.getId()));
+        claims.put("version", 2);
+        claims.put("sub", client.getClientId());
+        claims.put("client_id", client.getClientId());
+        claims.put("token_use", "access");
+        claims.put("exp", now + lifetimeSeconds);
+        claims.put("iat", now);
+        claims.put("jti", UUID.randomUUID().toString());
         if (scope != null && !scope.isBlank()) {
-            payloadJson.append(",\"scope\":\"").append(escapeJson(scope)).append("\"");
+            claims.put("scope", scope);
         }
-        payloadJson.append("}");
+        applyClientCredentialsOverride(claims, override, client.getClientId());
+        return signJwt(encodeJwtHeader(pool), encodeJsonBase64Url(claims), getSigningPrivateKey(pool));
+    }
 
-        String payload = Base64Url.encode(payloadJson.toString());
-        return signJwt(header, payload, getSigningPrivateKey(pool));
+    /**
+     * Applies a V3_0 pre token generation response to a client-credentials access token. Only
+     * {@code accessTokenGeneration} reaches a machine identity: it has no ID token and no groups, so
+     * {@code idTokenGeneration} and {@code groupOverrideDetails} are ignored, as on AWS.
+     */
+    private static void applyClientCredentialsOverride(Map<String, Object> claims, ClaimsOverride override,
+                                                       String clientId) {
+        if (override == null) {
+            return;
+        }
+        if (override.accessClaimsToSuppress() != null) {
+            override.accessClaimsToSuppress().stream()
+                    .filter(claim -> !isMachineTokenProtectedClaim(claim))
+                    .forEach(claims::remove);
+        }
+        if (override.accessClaimsToAddOrOverride() != null) {
+            override.accessClaimsToAddOrOverride().forEach((claim, value) -> {
+                if (isMachineTokenProtectedClaim(claim)) {
+                    return;
+                }
+                // AWS accepts an aud claim only when it names the client the token is issued to.
+                if ("aud".equals(claim) && !clientId.equals(value)) {
+                    return;
+                }
+                claims.put(claim, value);
+            });
+        }
+        applyScopeOverride(claims, override);
+    }
+
+    /**
+     * The claims AWS lets no pre token generation trigger add, modify or suppress in an access token
+     * issued to a machine identity, and any claim in the reserved {@code cognito:} namespace.
+     */
+    private static boolean isMachineTokenProtectedClaim(String claim) {
+        return MACHINE_TOKEN_PROTECTED_CLAIMS.contains(claim) || claim.startsWith("cognito:");
     }
 
     private void validateClientSecret(UserPoolClient client, String clientSecret) {
@@ -5617,7 +5776,7 @@ public class CognitoService implements ResourceProvider {
     }
 
     String getSigningKeyId(UserPool pool) {
-        ensureJwtSigningKeys(pool);
+        ensureSigningKeyId(pool);
         return pool.getSigningKeyId();
     }
 
@@ -5646,37 +5805,77 @@ public class CognitoService implements ResourceProvider {
         }
     }
 
-    private boolean ensureJwtSigningKeys(UserPool pool) {
+    private boolean ensureSigningKeyId(UserPool pool) {
         synchronized (pool) {
-            boolean changed = false;
-
-            if (pool.getSigningKeyId() == null || pool.getSigningKeyId().isBlank()) {
-                pool.setSigningKeyId(pool.getId());
-                changed = true;
+            if (pool.getSigningKeyId() != null && !pool.getSigningKeyId().isBlank()) {
+                return false;
             }
-
-            if (pool.getSigningPrivateKey() == null || pool.getSigningPrivateKey().isBlank()
-                    || pool.getSigningPublicKey() == null || pool.getSigningPublicKey().isBlank()) {
-                try {
-                    KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
-                    generator.initialize(2048);
-                    KeyPair keyPair = generator.generateKeyPair();
-
-                    pool.setSigningPrivateKey(
-                            Base64.getEncoder().encodeToString(keyPair.getPrivate().getEncoded()));
-                    pool.setSigningPublicKey(
-                            Base64.getEncoder().encodeToString(keyPair.getPublic().getEncoded()));
-                    changed = true;
-                } catch (Exception e) {
-                    throw new RuntimeException("Failed to generate Cognito RSA signing keypair", e);
-                }
-            }
-
-            if (changed && pool.getId() != null) {
+            pool.setSigningKeyId(pool.getId());
+            if (pool.getId() != null) {
                 pool.setLastModifiedDate(System.currentTimeMillis() / 1000L);
             }
+            return true;
+        }
+    }
 
-            return changed;
+    /**
+     * Generates the pool's RSA signing key pair the first time a token is signed or its JWKS is read,
+     * rather than on CreateUserPool, since a 2048-bit key costs tens of milliseconds. The pool lock
+     * serialises this with UpdateUserPool, which replaces the stored pool with a copy: the key pair
+     * goes on the stored pool and on the caller's instance, so the JWKS and every token share it.
+     * Generating it is not a change the caller made, so it leaves LastModifiedDate alone.
+     */
+    private void ensureJwtSigningKeys(UserPool pool) {
+        if (hasSigningKeyPair(pool)) {
+            return;
+        }
+        Object lock = pool.getId() != null ? poolLock(pool.getId()) : pool;
+        synchronized (lock) {
+            UserPool stored = pool.getId() != null
+                    ? poolStore.get(pool.getId()).filter(p -> Objects.equals(p.getArn(), pool.getArn())).orElse(null)
+                    : null;
+            if (stored != null && stored != pool && hasSigningKeyPair(stored)) {
+                copySigningKeyPair(stored, pool);
+                return;
+            }
+            if (hasSigningKeyPair(pool)) {
+                return;
+            }
+            ensureSigningKeyId(pool);
+            try {
+                KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
+                generator.initialize(2048);
+                KeyPair keyPair = generator.generateKeyPair();
+                synchronized (pool) {
+                    pool.setSigningPublicKey(
+                            Base64.getEncoder().encodeToString(keyPair.getPublic().getEncoded()));
+                    pool.setSigningPrivateKey(
+                            Base64.getEncoder().encodeToString(keyPair.getPrivate().getEncoded()));
+                }
+            } catch (Exception e) {
+                throw new RuntimeException("Failed to generate Cognito RSA signing keypair", e);
+            }
+            if (stored != null) {
+                if (stored != pool) {
+                    copySigningKeyPair(pool, stored);
+                }
+                poolStore.put(stored.getId(), stored);
+            }
+        }
+    }
+
+    private static boolean hasSigningKeyPair(UserPool pool) {
+        synchronized (pool) {
+            return pool.getSigningPrivateKey() != null && !pool.getSigningPrivateKey().isBlank()
+                    && pool.getSigningPublicKey() != null && !pool.getSigningPublicKey().isBlank();
+        }
+    }
+
+    private static void copySigningKeyPair(UserPool from, UserPool to) {
+        synchronized (to) {
+            to.setSigningKeyId(from.getSigningKeyId());
+            to.setSigningPublicKey(from.getSigningPublicKey());
+            to.setSigningPrivateKey(from.getSigningPrivateKey());
         }
     }
 
@@ -6136,6 +6335,19 @@ public class CognitoService implements ResourceProvider {
         }
     }
 
+    /**
+     * The id of the Floci pool that issued and signed this token, after the same alg, issuer, kid
+     * and signature checks Cognito applies to its own tokens; empty when any of them fails.
+     */
+    public Optional<String> verifiedIssuingPoolId(String token) {
+        try {
+            return Optional.of(verifyJwtSignatureAndIssuer(token).poolId());
+        } catch (Exception e) {
+            LOG.debug("Token not verified as issued by a Floci pool", e);
+            return Optional.empty();
+        }
+    }
+
     private VerifiedJwt verifyJwtSignatureAndIssuer(String token) throws Exception {
         if (token == null || token.isBlank()) {
             throw new IllegalArgumentException("missing token");
@@ -6530,7 +6742,7 @@ public class CognitoService implements ResourceProvider {
         String encryptedCode;
         try {
             encryptedCode = customSenderCodeEncryptor.encrypt((String) pool.getLambdaConfig().get("KMSKeyID"),
-                    pool.getId(), code, AwsArnUtils.regionOrDefault(pool.getArn(), regionResolver.getDefaultRegion()));
+                    pool.getId(), code, regionResolver.regionOf(pool.getArn()));
         } catch (AwsException e) {
             // Measured (eu-west-1, 2026-10-16): a disabled key and one pending deletion fail the
             // request, sign-in included, with these CodeDeliveryFailureExceptions.
@@ -6578,7 +6790,8 @@ public class CognitoService implements ResourceProvider {
         String prefix = pool.getId() + "::";
         boolean conflict = userStore.scan(key -> key.startsWith(prefix)).stream()
                 .filter(candidate -> !candidate.getUsername().equals(currentUser.getUsername()))
-                .filter(candidate -> value.equals(candidate.getAttributes().get(attributeName)))
+                .filter(candidate -> matchesSignInAttribute(pool, attributeName, value,
+                        candidate.getAttributes().get(attributeName)))
                 .anyMatch(candidate -> !aliasAttribute
                         || isActiveAliasAttribute(candidate, attributeName));
         if (conflict) {
@@ -6735,19 +6948,21 @@ public class CognitoService implements ResourceProvider {
 
     private boolean matchesAliasOrUsernameAttribute(UserPool pool, CognitoUser user,
             String username) {
-        if (username.equals(user.getAttributes().get("sub"))) {
+        if ((!usesAliasUsernames(pool)
+                && signInKey(pool, username).equals(signInKey(pool, user.getUsername())))
+                || username.equals(user.getAttributes().get("sub"))) {
             return true;
         }
 
         for (String attribute : pool.getAliasAttributes()) {
-            if (username.equals(user.getAttributes().get(attribute))
+            if (matchesSignInAttribute(pool, attribute, username, user.getAttributes().get(attribute))
                     && isActiveAliasAttribute(user, attribute)) {
                 return true;
             }
         }
 
         for (String attribute : pool.getUsernameAttributes()) {
-            if (username.equals(user.getAttributes().get(attribute))) {
+            if (matchesSignInAttribute(pool, attribute, username, user.getAttributes().get(attribute))) {
                 return true;
             }
         }
@@ -6805,11 +7020,40 @@ public class CognitoService implements ResourceProvider {
         throw new AwsException("InvalidParameterException", expected, 400);
     }
 
+    private boolean isCaseInsensitive(UserPool pool) {
+        return pool.getUsernameConfiguration() != null
+                && Boolean.FALSE.equals(pool.getUsernameConfiguration().get("CaseSensitive"));
+    }
+
+    String signInKey(UserPool pool, String value) {
+        return value != null && isCaseInsensitive(pool) ? value.toLowerCase(Locale.ROOT) : value;
+    }
+
+    private boolean matchesSignInAttribute(UserPool pool, String attribute, String supplied, String stored) {
+        return switch (attribute) {
+            case "email", "preferred_username" -> signInKey(pool, supplied).equals(signInKey(pool, stored));
+            default -> supplied.equals(stored);
+        };
+    }
+
+    private CognitoUser findUserByUsername(UserPool pool, String username) {
+        CognitoUser exact = userStore.get(userKey(pool.getId(), username)).orElse(null);
+        if (exact != null || usesAliasUsernames(pool) || !isCaseInsensitive(pool)) {
+            return exact;
+        }
+        String prefix = pool.getId() + "::";
+        String key = signInKey(pool, username);
+        return userStore.scan(k -> k.startsWith(prefix)).stream()
+                .filter(user -> key.equals(signInKey(pool, user.getUsername())))
+                .findFirst().orElse(null);
+    }
+
     /** Finds the single user in a pool whose {@code aliasAttr} equals {@code aliasValue}, or null. */
     private CognitoUser findUserByAlias(String poolId, String aliasAttr, String aliasValue) {
+        UserPool pool = describeUserPool(poolId);
         String prefix = poolId + "::";
         return userStore.scan(k -> k.startsWith(prefix)).stream()
-                .filter(u -> aliasValue.equals(u.getAttributes().get(aliasAttr)))
+                .filter(u -> matchesSignInAttribute(pool, aliasAttr, aliasValue, u.getAttributes().get(aliasAttr)))
                 .findFirst()
                 .orElse(null);
     }

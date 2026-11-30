@@ -29,23 +29,26 @@ import io.floci.aws.services.cognito.verification.VerificationCode;
 import io.floci.aws.services.cognito.verification.VerificationCodeException;
 import io.floci.aws.services.cognito.verification.VerificationCodeService;
 import io.floci.aws.testing.MutableClock;
+import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.Execution;
 import org.junit.jupiter.api.parallel.ExecutionMode;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
-
-import javax.crypto.Mac;
-import javax.crypto.spec.SecretKeySpec;
+import org.mockito.ArgumentMatchers;
 
 import java.lang.management.ManagementFactory;
 import java.lang.management.ThreadInfo;
 import java.lang.management.ThreadMXBean;
 import java.nio.charset.StandardCharsets;
+import java.security.Signature;
+import java.security.interfaces.RSAPublicKey;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -53,6 +56,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -69,7 +73,9 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
+import static io.floci.aws.services.cognito.CognitoSecretHashTestHelper.secretHash;
 import static io.floci.aws.testing.InlineMocks.inlineMock;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
@@ -79,7 +85,21 @@ import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.*;
 
 @Execution(ExecutionMode.CONCURRENT)
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class CognitoServiceTest {
+
+    @Test
+    void adminUpdateUserAttributesRejectsUndeclaredCustomAttribute() {
+        UserPool pool = service.createUserPool(Map.of("PoolName", "CustomAttributeValidation"), "us-east-1");
+        service.adminCreateUser(pool.getId(), "alice", Map.of(), "TempPass1!");
+
+        AwsException error = assertThrows(AwsException.class, () -> service.adminUpdateUserAttributes(
+                pool.getId(), "alice", Map.of("custom:undeclared", "x")));
+
+        assertEquals("InvalidParameterException", error.getErrorCode());
+        assertTrue(error.getMessage().contains("Attribute does not exist in the schema"));
+        assertFalse(service.adminGetUser(pool.getId(), "alice").getAttributes().containsKey("custom:undeclared"));
+    }
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
     /** What AWS's DescribeUserPool reports for a pool created without a SignInPolicy. */
@@ -400,6 +420,119 @@ class CognitoServiceTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
+    void signingKeyPairIsMadeOnFirstUseAndTheJwksVerifiesEveryLaterToken() throws Exception {
+        UserPool pool = createPoolAndUser();
+        long lastModified = pool.getLastModifiedDate();
+        assertNull(poolStore.get(pool.getId()).orElseThrow().getSigningPrivateKey(),
+                "CreateUserPool leaves the key pair to the first token or JWKS read");
+
+        RSAPublicKey jwksKey = service.getSigningPublicKey(service.describeUserPool(pool.getId()));
+        UserPoolClient client = openClient(service, pool.getId(), "lazy-key-client", false);
+        Map<String, Object> auth = service.initiateAuth(client.getClientId(), "USER_PASSWORD_AUTH",
+                Map.of("USERNAME", "alice", "PASSWORD", "Perm1234!"));
+        String token = (String) ((Map<String, Object>) auth.get("AuthenticationResult")).get("IdToken");
+
+        UserPool described = service.describeUserPool(pool.getId());
+        assertEquals(jwksKey, service.getSigningPublicKey(described), "the JWKS is stable across fetches");
+        assertTrue(signatureVerifies(token, jwksKey), "the JWKS fetched before sign-in verifies the token");
+        assertEquals(lastModified, described.getLastModifiedDate(), "making the key pair is not a pool update");
+    }
+
+    @Test
+    void signingKeyPairSurvivesAPersistenceRoundTripAndAPersistedPoolWithoutOneGetsOne() throws Exception {
+        UserPool pool = service.createUserPool(Map.of("PoolName", "persisted"), "us-east-1");
+        RSAPublicKey original = service.getSigningPublicKey(service.describeUserPool(pool.getId()));
+
+        UserPool reloaded = MAPPER.readValue(MAPPER.writeValueAsBytes(poolStore.get(pool.getId()).orElseThrow()),
+                UserPool.class);
+        poolStore.put(reloaded.getId(), reloaded);
+        assertEquals(original, service.getSigningPublicKey(service.describeUserPool(pool.getId())),
+                "a persisted pool keeps the key pair it already signs with");
+
+        reloaded.setSigningPublicKey(null);
+        reloaded.setSigningPrivateKey(null);
+        UserPool legacy = MAPPER.readValue(MAPPER.writeValueAsBytes(reloaded), UserPool.class);
+        poolStore.put(legacy.getId(), legacy);
+        RSAPublicKey generated = service.getSigningPublicKey(service.describeUserPool(pool.getId()));
+        assertNotNull(poolStore.get(pool.getId()).orElseThrow().getSigningPrivateKey(),
+                "a pool persisted without a key pair gets one stored on first use");
+        assertEquals(generated, service.getSigningPublicKey(service.describeUserPool(pool.getId())));
+    }
+
+    @Test
+    void concurrentFirstUsesOfAPoolAgreeOnOneSigningKeyPair() throws Exception {
+        UserPool pool = service.createUserPool(Map.of("PoolName", "racing"), "us-east-1");
+        int threads = 8;
+        ExecutorService executor = Executors.newFixedThreadPool(threads);
+        CountDownLatch start = new CountDownLatch(1);
+        try {
+            List<Future<RSAPublicKey>> keys = new ArrayList<>();
+            for (int i = 0; i < threads; i++) {
+                int index = i;
+                keys.add(executor.submit(() -> {
+                    start.await();
+                    if (index % 2 == 0) {
+                        service.updateUserPool(Map.of("UserPoolId", pool.getId(), "PoolName", "racing-" + index),
+                                "us-east-1");
+                    }
+                    UserPool copy = MAPPER.convertValue(service.describeUserPool(pool.getId()), UserPool.class);
+                    return service.getSigningPublicKey(copy);
+                }));
+            }
+            start.countDown();
+            Set<RSAPublicKey> distinct = new HashSet<>();
+            for (Future<RSAPublicKey> key : keys) {
+                distinct.add(key.get(30, TimeUnit.SECONDS));
+            }
+            assertEquals(1, distinct.size(), "every caller signs with the key pair the JWKS serves");
+            assertEquals(distinct.iterator().next(),
+                    service.getSigningPublicKey(service.describeUserPool(pool.getId())));
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void aFirstUseRacingDeleteUserPoolNeverBringsThePoolBack() throws Exception {
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            for (int round = 0; round < 5; round++) {
+                UserPool pool = service.createUserPool(Map.of("PoolName", "deleted-" + round), "us-east-1");
+                CountDownLatch start = new CountDownLatch(1);
+                Future<?> firstUse = executor.submit(() -> {
+                    start.await();
+                    return service.getSigningPublicKey(service.describeUserPool(pool.getId()));
+                });
+                Future<?> delete = executor.submit(() -> {
+                    start.await();
+                    service.deleteUserPool(pool.getId());
+                    return null;
+                });
+                start.countDown();
+                delete.get(30, TimeUnit.SECONDS);
+                try {
+                    firstUse.get(30, TimeUnit.SECONDS);
+                } catch (ExecutionException expected) {
+                    // The delete may land first, and the first use then finds no pool: that is fine.
+                }
+                AwsException gone = assertThrows(AwsException.class, () -> service.describeUserPool(pool.getId()));
+                assertEquals("ResourceNotFoundException", gone.getErrorCode(), "round " + round);
+            }
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    private static boolean signatureVerifies(String jwt, RSAPublicKey key) throws Exception {
+        int lastDot = jwt.lastIndexOf('.');
+        Signature verifier = Signature.getInstance("SHA256withRSA");
+        verifier.initVerify(key);
+        verifier.update(jwt.substring(0, lastDot).getBytes(StandardCharsets.UTF_8));
+        return verifier.verify(Base64.getUrlDecoder().decode(jwt.substring(lastDot + 1)));
+    }
+
+    @Test
     void restoreUserPoolClientSettingsPutsBackWhatAnUpdateChanged() {
         UserPool pool = service.createUserPool(Map.of("PoolName", "pool"), "us-east-1");
         UserPoolClient client = service.createUserPoolClient(pool.getId(), "web", false, false, List.of(), List.of());
@@ -622,6 +755,52 @@ class CognitoServiceTest {
                         Map.of("USERNAME", "alice", "PASSWORD", "Perm1234!")));
 
         assertEquals("USER_PASSWORD_AUTH flow not enabled for this client", exception.getMessage());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"USER_PASSWORD_AUTH", "ADMIN_USER_PASSWORD_AUTH", "ADMIN_NO_SRP_AUTH"})
+    void passwordAuthHidesUnknownUsersWhenPreventUserExistenceErrorsIsEnabled(String flow) {
+        UserPool pool = createPoolAndUser();
+        UserPoolClient client = openClient(service, pool.getId(), "hidden-password-client", false);
+        client.setPreventUserExistenceErrors("ENABLED");
+
+        AwsException wrongPassword = assertThrows(AwsException.class, () -> passwordAuth(
+                pool, client, flow, "alice", "wrong"));
+        AwsException unknownUser = assertThrows(AwsException.class, () -> passwordAuth(
+                pool, client, flow, "nobody", "wrong"));
+
+        assertEquals("NotAuthorizedException", wrongPassword.getErrorCode());
+        assertEquals("Incorrect username or password", wrongPassword.getMessage());
+        assertEquals(wrongPassword.getErrorCode(), unknownUser.getErrorCode());
+        assertEquals(wrongPassword.getMessage(), unknownUser.getMessage());
+        assertEquals(wrongPassword.getHttpStatus(), unknownUser.getHttpStatus());
+        assertNotNull(passwordAuth(pool, client, flow, "alice", "Perm1234!").get("AuthenticationResult"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "USER_PASSWORD_AUTH, LEGACY", "USER_PASSWORD_AUTH,",
+            "ADMIN_USER_PASSWORD_AUTH, LEGACY", "ADMIN_USER_PASSWORD_AUTH,",
+            "ADMIN_NO_SRP_AUTH, LEGACY", "ADMIN_NO_SRP_AUTH,"
+    })
+    void passwordAuthPreservesUnknownUserErrorsForLegacyClients(String flow, String prevention) {
+        UserPool pool = createPoolAndUser();
+        UserPoolClient client = openClient(service, pool.getId(), "legacy-password-client", false);
+        client.setPreventUserExistenceErrors(prevention);
+
+        AwsException unknownUser = assertThrows(AwsException.class, () -> passwordAuth(
+                pool, client, flow, "nobody", "wrong"));
+
+        assertEquals("UserNotFoundException", unknownUser.getErrorCode());
+        assertEquals("User not found", unknownUser.getMessage());
+    }
+
+    private Map<String, Object> passwordAuth(UserPool pool, UserPoolClient client, String flow,
+                                            String username, String password) {
+        Map<String, String> parameters = Map.of("USERNAME", username, "PASSWORD", password);
+        return "USER_PASSWORD_AUTH".equals(flow)
+                ? service.initiateAuth(client.getClientId(), flow, parameters)
+                : service.adminInitiateAuth(pool.getId(), client.getClientId(), flow, parameters);
     }
 
     private static final List<String> ALL_AUTH_FLOWS = List.of("ALLOW_USER_PASSWORD_AUTH",
@@ -1810,6 +1989,26 @@ class CognitoServiceTest {
         assertEquals(Map.of("env", "test", "team", "platform"), service.listTagsForResource(pool.getArn()));
     }
 
+    /**
+     * IAM's tag lookup reads the tags of the user pool whose ARN it is given, as tag calls leave them; nothing for an
+     * ARN of another account or Region, or of no pool.
+     */
+    @Test
+    void storedTagsAreTheTagsOfTheUserPoolTheArnNames() {
+        UserPool pool = service.createUserPool(
+                Map.of("PoolName", "TaggedPool", "UserPoolTags", Map.of("env", "dev")),
+                "us-east-1"
+        );
+        service.tagResource(pool.getArn(), Map.of("team", "data"));
+        service.untagResource(pool.getArn(), List.of("env"));
+
+        assertEquals(Map.of("team", "data"), service.storedTags(pool.getArn()));
+        assertEquals(Map.of(), service.storedTags(pool.getArn().replace(":000000000000:", ":111122223333:")));
+        assertEquals(Map.of(), service.storedTags(pool.getArn().replace(":us-east-1:", ":eu-west-1:")));
+        assertEquals(Map.of(), service.storedTags(pool.getArn() + "x"));
+        assertEquals(Map.of(), service.storedTags("arn:aws:s3:::pool"));
+    }
+
     @Test
     void tagResourceRejectsReservedKey() {
         UserPool pool = service.createUserPool(Map.of("PoolName", "TaggedPool"), "us-east-1");
@@ -2358,7 +2557,8 @@ class CognitoServiceTest {
         when(verificationCodeService.issue(any(), any(), eq(VerificationCode.Purpose.SIGNUP_CONFIRMATION), any()))
                 .thenReturn("123456");
         doThrow(new RuntimeException("SES unavailable")).when(messageDispatcher)
-                .dispatch(any(), any(), eq(VerificationCode.Purpose.SIGNUP_CONFIRMATION), eq("123456"), any(), any());
+                .dispatch(any(), any(), eq(VerificationCode.Purpose.SIGNUP_CONFIRMATION), eq("123456"), any(), any(),
+                        ArgumentMatchers.<Supplier<String>>any());
 
         CognitoService serviceWithVerification = new CognitoService(
                 new InMemoryStorage<>(),
@@ -2706,6 +2906,7 @@ class CognitoServiceTest {
                 mock(TlsCertificateManager.class));
         UserPool pool = serviceWithVerification.createUserPool(Map.of(
                 "PoolName", "AdminPendingContactPool",
+                "Schema", List.of(Map.of("Name", "note", "AttributeDataType", "String", "Mutable", true)),
                 "AutoVerifiedAttributes", List.of("email", "phone_number"),
                 "UserAttributeUpdateSettings", Map.of(
                         "AttributesRequireVerificationBeforeUpdate", List.of("email", "phone_number"))),
@@ -5491,11 +5692,7 @@ class CognitoServiceTest {
         UserPool pool = createPoolAndUser();
         UserPoolClient client = openClient(service, pool.getId(), "c", true);
 
-        Mac mac = Mac.getInstance("HmacSHA256");
-        mac.init(new SecretKeySpec(
-                client.getClientSecret().getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
-        String secretHash = Base64.getEncoder().encodeToString(
-                mac.doFinal(("alice" + client.getClientId()).getBytes(StandardCharsets.UTF_8)));
+        String secretHash = secretHash(client.getClientId(), client.getClientSecret(), "alice");
 
         Map<String, Object> result = service.initiateAuth(client.getClientId(), "USER_PASSWORD_AUTH",
                 Map.of("USERNAME", "alice",
@@ -5977,6 +6174,224 @@ class CognitoServiceTest {
         return service.createUserPool(req, "us-east-1");
     }
 
+    @Nested
+    class CaseInsensitiveSignIn {
+        private UserPool pool() {
+            return service.createUserPool(Map.of("PoolName", "case-insensitive",
+                    "UsernameAttributes", List.of("email"),
+                    "UsernameConfiguration", Map.of("CaseSensitive", false)), "us-east-1");
+        }
+
+        @ParameterizedTest
+        @ValueSource(booleans = {false, true})
+        void emailLookupRespectsExplicitCaseSensitivity(boolean caseSensitive) {
+            UserPool pool = pool();
+            pool.setUsernameConfiguration(Map.of("CaseSensitive", caseSensitive));
+            CognitoUser user = service.adminCreateUser(pool.getId(), "Fixture@Example.com", Map.of(), null);
+            assertEquals(user.getUsername(), service.adminGetUser(pool.getId(), "Fixture@Example.com").getUsername());
+            if (caseSensitive) {
+                AwsException error = assertThrows(AwsException.class,
+                        () -> service.adminGetUser(pool.getId(), "fixture@example.com"));
+                assertEquals("UserNotFoundException", error.getErrorCode());
+            } else {
+                assertEquals(user.getUsername(), service.adminGetUser(pool.getId(), "fixture@example.com").getUsername());
+            }
+        }
+
+        @Test
+        void omittedCaseSensitivityKeepsExactEmailMatching() {
+            UserPool pool = createEmailAliasPool();
+            service.adminCreateUser(pool.getId(), "fixture@example.com", Map.of(), null);
+            AwsException error = assertThrows(AwsException.class,
+                    () -> service.adminGetUser(pool.getId(), "Fixture@Example.com"));
+            assertEquals("UserNotFoundException", error.getErrorCode());
+        }
+
+        @ParameterizedTest
+        @ValueSource(booleans = {false, true})
+        void passwordAndSrpAuthKeepCanonicalIdentity(boolean admin) throws Exception {
+            UserPool pool = pool();
+            String password = "Valid-password123!";
+            CognitoUser user = service.adminCreateUser(pool.getId(), "fixture@example.com", Map.of(), null);
+            service.adminSetUserPassword(pool.getId(), user.getUsername(), password, true);
+            UserPoolClient client = service.createUserPoolClient(pool.getId(), "client", true, false, List.of(), List.of());
+            client.setExplicitAuthFlows(List.of("ALLOW_USER_PASSWORD_AUTH", "ALLOW_ADMIN_USER_PASSWORD_AUTH",
+                    "ALLOW_USER_SRP_AUTH"));
+            String supplied = "Fixture@Example.com";
+            String secretHash = secretHash(client.getClientId(), client.getClientSecret(), supplied);
+            Map<String, String> params = Map.of("USERNAME", supplied, "PASSWORD", password, "SECRET_HASH", secretHash);
+            Map<String, Object> authenticated = initiateAuth(admin, pool, client, "USER_PASSWORD_AUTH", params);
+            Map<?, ?> tokens = (Map<?, ?>) authenticated.get("AuthenticationResult");
+            String accessToken = (String) tokens.get("AccessToken");
+            JsonNode claims = new ObjectMapper().readTree(Base64.getUrlDecoder().decode(accessToken.split("\\.")[1]));
+            assertEquals(user.getUsername(), claims.path("sub").asText());
+            assertEquals(user.getUsername(), claims.path("username").asText());
+
+            Map<String, String> srpParams = Map.of("USERNAME", supplied,
+                    "SRP_A", CognitoSrpTestClient.publicA(), "SECRET_HASH", secretHash);
+            Map<String, Object> started = initiateAuth(admin, pool, client, "USER_SRP_AUTH", srpParams);
+            Map<?, ?> challenge = (Map<?, ?>) started.get("ChallengeParameters");
+            assertEquals(user.getUsername(), challenge.get("USER_ID_FOR_SRP"));
+            Map<String, String> proof = new HashMap<>(CognitoSrpTestClient.proof(
+                    pool.getId(), user.getUsername(), password, challenge));
+            proof.put("SECRET_HASH", secretHash(client.getClientId(), client.getClientSecret(), user.getUsername()));
+            Map<String, Object> completed = respondToChallenge(admin, pool, client, "PASSWORD_VERIFIER", (String) started.get("Session"), proof);
+            assertNotNull(completed.get("AuthenticationResult"));
+        }
+
+        private Map<String, Object> initiateAuth(boolean admin, UserPool pool, UserPoolClient client,
+                                                 String flow, Map<String, String> params) {
+            return admin ? service.adminInitiateAuth(pool.getId(), client.getClientId(),
+                    "USER_PASSWORD_AUTH".equals(flow) ? "ADMIN_USER_PASSWORD_AUTH" : flow, params)
+                    : service.initiateAuth(client.getClientId(), flow, params);
+        }
+
+        private Map<String, Object> respondToChallenge(boolean admin, UserPool pool, UserPoolClient client,
+                                                      String challenge, String session, Map<String, String> responses) {
+            return admin ? service.adminRespondToAuthChallenge(pool.getId(), client.getClientId(),
+                    challenge, session, responses)
+                    : service.respondToAuthChallenge(client.getClientId(), challenge, session, responses);
+        }
+
+        @ParameterizedTest
+        @CsvSource({"false,false", "true,false", "false,true", "true,true", "false,default", "true,default"})
+        void srpChallengeRespectsUsernameCaseSensitivity(boolean admin, String setting) throws Exception {
+            UserPool pool = service.createUserPool(Map.of("PoolName", "classic-srp-case"), "us-east-1");
+            if (!"default".equals(setting)) {
+                pool.setUsernameConfiguration(Map.of("CaseSensitive", Boolean.parseBoolean(setting)));
+            }
+            String password = "Valid-password123!";
+            CognitoUser user = service.adminCreateUser(pool.getId(), "Fixture", Map.of(), null);
+            service.adminSetUserPassword(pool.getId(), user.getUsername(), password, true);
+            UserPoolClient client = service.createUserPoolClient(pool.getId(), "client", true, false, List.of(), List.of());
+            client.setExplicitAuthFlows(List.of("ALLOW_USER_SRP_AUTH"));
+            String supplied = "false".equals(setting) ? "fixture" : user.getUsername();
+            Map<String, Object> started = initiateAuth(admin, pool, client, "USER_SRP_AUTH",
+                    Map.of("USERNAME", supplied, "SRP_A", CognitoSrpTestClient.publicA(),
+                            "SECRET_HASH", secretHash(client.getClientId(), client.getClientSecret(), supplied)));
+            Map<?, ?> challenge = (Map<?, ?>) started.get("ChallengeParameters");
+            assertEquals("Fixture", challenge.get("USER_ID_FOR_SRP"));
+            String session = (String) started.get("Session");
+            Map<String, String> proof = new HashMap<>(CognitoSrpTestClient.proof(
+                    pool.getId(), user.getUsername(), password, challenge));
+            proof.remove("USERNAME");
+            assertEquals("InvalidParameterException", assertThrows(AwsException.class,
+                    () -> respondToChallenge(admin, pool, client, "PASSWORD_VERIFIER", session, proof)).getErrorCode());
+            proof.put("USERNAME", "other");
+            proof.put("SECRET_HASH", secretHash(client.getClientId(), client.getClientSecret(), "other"));
+            assertEquals("NotAuthorizedException", assertThrows(AwsException.class,
+                    () -> respondToChallenge(admin, pool, client, "PASSWORD_VERIFIER", session, proof)).getErrorCode());
+            proof.put("USERNAME", "fixture");
+            proof.put("SECRET_HASH", secretHash(client.getClientId(), client.getClientSecret(), "fixture"));
+            if (!"false".equals(setting)) {
+                assertEquals("NotAuthorizedException", assertThrows(AwsException.class,
+                        () -> respondToChallenge(admin, pool, client, "PASSWORD_VERIFIER", session, proof)).getErrorCode());
+                proof.put("USERNAME", user.getUsername());
+                proof.put("SECRET_HASH", secretHash(client.getClientId(), client.getClientSecret(), user.getUsername()));
+            }
+            Map<?, ?> tokens = (Map<?, ?>) respondToChallenge(admin, pool, client, "PASSWORD_VERIFIER", session, proof).get("AuthenticationResult");
+            String accessToken = (String) tokens.get("AccessToken");
+            JsonNode claims = new ObjectMapper().readTree(Base64.getUrlDecoder().decode(accessToken.split("\\.")[1]));
+            assertEquals("Fixture", claims.path("username").asText());
+            assertEquals(user.getAttributes().get("sub"), claims.path("sub").asText());
+        }
+
+        @ParameterizedTest
+        @CsvSource({"false,false", "true,false", "false,true", "true,true", "false,default", "true,default"})
+        void newPasswordChallengeRespectsUsernameCaseSensitivity(boolean admin, String setting) throws Exception {
+            UserPool pool = service.createUserPool(Map.of("PoolName", "classic-password-case"), "us-east-1");
+            if (!"default".equals(setting)) {
+                pool.setUsernameConfiguration(Map.of("CaseSensitive", Boolean.parseBoolean(setting)));
+            }
+            String temporaryPassword = "Temporary-password123!";
+            CognitoUser user = service.adminCreateUser(pool.getId(), "Fixture", Map.of(), temporaryPassword);
+            UserPoolClient client = service.createUserPoolClient(pool.getId(), "client", true, false, List.of(), List.of());
+            client.setExplicitAuthFlows(List.of("ALLOW_USER_PASSWORD_AUTH", "ALLOW_ADMIN_USER_PASSWORD_AUTH"));
+            String supplied = "false".equals(setting) ? "fixture" : user.getUsername();
+            Map<String, Object> started = initiateAuth(admin, pool, client, "USER_PASSWORD_AUTH",
+                    Map.of("USERNAME", supplied, "PASSWORD", temporaryPassword,
+                            "SECRET_HASH", secretHash(client.getClientId(), client.getClientSecret(), supplied)));
+            assertEquals("NEW_PASSWORD_REQUIRED", started.get("ChallengeName"));
+            String session = (String) started.get("Session");
+            String newPassword = "Permanent-password123!";
+            Map<String, String> responses = new HashMap<>(Map.of("NEW_PASSWORD", newPassword));
+            assertEquals("NotAuthorizedException", assertThrows(AwsException.class,
+                    () -> respondToChallenge(admin, pool, client, "NEW_PASSWORD_REQUIRED", session, responses))
+                    .getErrorCode());
+            responses.put("USERNAME", "other");
+            responses.put("SECRET_HASH", secretHash(client.getClientId(), client.getClientSecret(), "other"));
+            assertEquals("NotAuthorizedException", assertThrows(AwsException.class,
+                    () -> respondToChallenge(admin, pool, client, "NEW_PASSWORD_REQUIRED", session, responses))
+                    .getErrorCode());
+            responses.put("USERNAME", "fixture");
+            responses.put("SECRET_HASH", secretHash(client.getClientId(), client.getClientSecret(), "fixture"));
+            if (!"false".equals(setting)) {
+                assertEquals("NotAuthorizedException", assertThrows(AwsException.class,
+                        () -> respondToChallenge(admin, pool, client, "NEW_PASSWORD_REQUIRED", session, responses))
+                        .getErrorCode());
+                responses.put("USERNAME", user.getUsername());
+                responses.put("SECRET_HASH", secretHash(client.getClientId(), client.getClientSecret(), user.getUsername()));
+            }
+            Map<?, ?> tokens = (Map<?, ?>) respondToChallenge(admin, pool, client, "NEW_PASSWORD_REQUIRED",
+                    session, responses).get("AuthenticationResult");
+            assertNotNull(tokens.get("AccessToken"));
+            assertEquals("Fixture", service.adminGetUser(pool.getId(), supplied).getUsername());
+            assertNotNull(initiateAuth(admin, pool, client, "USER_PASSWORD_AUTH",
+                    Map.of("USERNAME", supplied, "PASSWORD", newPassword, "SECRET_HASH",
+                            secretHash(client.getClientId(), client.getClientSecret(), supplied)))
+                    .get("AuthenticationResult"));
+        }
+
+        @Test
+        void duplicateEmailCreationAndUpdatesUseTheSameComparison() {
+            UserPool pool = pool();
+            CognitoUser user = service.adminCreateUser(pool.getId(), "fixture@example.com",
+                    Map.of("email_verified", "true"), null);
+            AwsException duplicate = assertThrows(AwsException.class,
+                    () -> service.adminCreateUser(pool.getId(), "Fixture@Example.com", Map.of(), null));
+            assertEquals("UsernameExistsException", duplicate.getErrorCode());
+            UserPoolClient client = service.createUserPoolClient(pool.getId(), "client", false, false, List.of(), List.of());
+            AwsException signup = assertThrows(AwsException.class, () -> service.signUp(client.getClientId(),
+                    "Fixture@Example.com", "Valid-password123!", Map.of(), Map.of(), Map.of()));
+            assertEquals("UsernameExistsException", signup.getErrorCode());
+
+            CognitoUser other = service.adminCreateUser(pool.getId(), "other@example.com", Map.of(), null);
+            AwsException update = assertThrows(AwsException.class, () -> service.adminUpdateUserAttributes(
+                    pool.getId(), other.getUsername(), Map.of("email", "Fixture@Example.com")));
+            assertEquals("AliasExistsException", update.getErrorCode());
+            service.adminSetUserPassword(pool.getId(), other.getUsername(), "Valid-password123!", true);
+            client.setExplicitAuthFlows(List.of("ALLOW_USER_PASSWORD_AUTH"));
+            Map<?, ?> tokens = (Map<?, ?>) service.initiateAuth(client.getClientId(), "USER_PASSWORD_AUTH",
+                    Map.of("USERNAME", other.getUsername(), "PASSWORD", "Valid-password123!"))
+                    .get("AuthenticationResult");
+            AwsException selfUpdate = assertThrows(AwsException.class, () -> service.updateUserAttributes(
+                    (String) tokens.get("AccessToken"), Map.of("email", "Fixture@Example.com")));
+            assertEquals("AliasExistsException", selfUpdate.getErrorCode());
+            service.adminUpdateUserAttributes(pool.getId(), user.getUsername(), Map.of("email", "Changed@Example.com"));
+            assertEquals(user.getUsername(), service.adminGetUser(pool.getId(), "changed@example.com").getUsername());
+            assertThrows(AwsException.class, () -> service.adminGetUser(pool.getId(), "fixture@example.com"));
+            assertEquals(user.getUsername(), service.adminGetUser(pool.getId(), user.getUsername()).getAttributes().get("sub"));
+        }
+
+        @Test
+        void classicUsernameAndPreferredUsernameAliasRespectTheSetting() {
+            UserPool pool = service.createUserPool(Map.of("PoolName", "classic-case-insensitive",
+                    "AliasAttributes", List.of("preferred_username"),
+                    "UsernameConfiguration", Map.of("CaseSensitive", false)), "us-east-1");
+            CognitoUser user = service.adminCreateUser(pool.getId(), "Fixture",
+                    Map.of("preferred_username", "Nickname"), null);
+            assertEquals(user.getUsername(), service.adminGetUser(pool.getId(), "fixture").getUsername());
+            assertEquals(user.getUsername(), service.adminGetUser(pool.getId(), "NICKNAME").getUsername());
+            AwsException duplicate = assertThrows(AwsException.class,
+                    () -> service.adminCreateUser(pool.getId(), "FIXTURE", Map.of(), null));
+            assertEquals("UsernameExistsException", duplicate.getErrorCode());
+            UserPoolClient client = service.createUserPoolClient(pool.getId(), "client", false, false, List.of(), List.of());
+            AwsException signup = assertThrows(AwsException.class, () -> service.signUp(client.getClientId(),
+                    "FIXTURE", "Valid-password123!", Map.of(), Map.of(), Map.of()));
+            assertEquals("UsernameExistsException", signup.getErrorCode());
+        }
+    }
+
     private static boolean isUuid(String value) {
         try {
             UUID.fromString(value);
@@ -6346,7 +6761,7 @@ class CognitoServiceTest {
     }
 
     @Test
-    void emailAliasPoolVerifiedDuplicateThrowsAliasExists() {
+    void emailAliasPoolVerifiedDuplicateWithVerifiedFlagThrowsUsernameExists() {
         UserPool pool = createEmailAliasPool();
         service.adminCreateUser(pool.getId(), "dupe@b.com",
                 new HashMap<>(Map.of("email", "dupe@b.com", "email_verified", "true")), null);
@@ -6354,33 +6769,46 @@ class CognitoServiceTest {
         AwsException ex = assertThrows(AwsException.class,
                 () -> service.adminCreateUser(pool.getId(), "dupe@b.com",
                         new HashMap<>(Map.of("email", "dupe@b.com", "email_verified", "true")), null));
-        assertEquals("AliasExistsException", ex.getErrorCode());
+        assertEquals("UsernameExistsException", ex.getErrorCode());
+        assertEquals("User account already exists", ex.getMessage());
     }
 
     @Test
-    void emailAliasPoolAliasExistsUsesExistingVerificationNotIncoming() {
+    void emailAliasPoolVerifiedDuplicateWithoutVerifiedFlagThrowsUsernameExists() {
         UserPool pool = createEmailAliasPool();
-        // Existing owner holds a *verified* alias.
         service.adminCreateUser(pool.getId(), "owner@b.com",
                 new HashMap<>(Map.of("email", "owner@b.com", "email_verified", "true")), null);
 
-        // The second create omits email_verified from its own payload. The exception
-        // type must be driven by the existing owner's verified alias -> AliasExistsException.
         AwsException ex = assertThrows(AwsException.class,
                 () -> service.adminCreateUser(pool.getId(), "owner@b.com",
                         new HashMap<>(Map.of("email", "owner@b.com")), null));
-        assertEquals("AliasExistsException", ex.getErrorCode());
+        assertEquals("UsernameExistsException", ex.getErrorCode());
     }
 
     @Test
-    void emailAliasPoolIncomingVerifiedFlagCannotForceAliasExists() {
+    void emailAliasPoolForceAliasCreationDoesNotTakeAVerifiedUsername() {
         UserPool pool = createEmailAliasPool();
-        // Existing owner's alias is *unverified*, so the alias is not reserved.
+        CognitoUser first = service.adminCreateUser(pool.getId(), "move@b.com",
+                new HashMap<>(Map.of("email", "move@b.com", "email_verified", "true")), null);
+
+        AwsException ex = assertThrows(AwsException.class,
+                () -> service.adminCreateUser(pool.getId(), "move@b.com",
+                        new HashMap<>(Map.of("email", "move@b.com", "email_verified", "true")), null, null, true));
+        assertEquals("UsernameExistsException", ex.getErrorCode());
+
+        List<CognitoUser> users = service.listUsers(pool.getId(), null);
+        assertEquals(1, users.size());
+        assertEquals(first.getUsername(), users.get(0).getUsername());
+        assertEquals("move@b.com", users.get(0).getAttributes().get("email"));
+        assertEquals("true", users.get(0).getAttributes().get("email_verified"));
+    }
+
+    @Test
+    void emailAliasPoolUnverifiedDuplicateWithVerifiedFlagThrowsUsernameExists() {
+        UserPool pool = createEmailAliasPool();
         service.adminCreateUser(pool.getId(), "unv@b.com",
                 new HashMap<>(Map.of("email", "unv@b.com")), null);
 
-        // A caller-supplied email_verified=true must not upgrade the decision:
-        // the existing owner is unverified -> UsernameExistsException, not AliasExistsException.
         AwsException ex = assertThrows(AwsException.class,
                 () -> service.adminCreateUser(pool.getId(), "unv@b.com",
                         new HashMap<>(Map.of("email", "unv@b.com", "email_verified", "true")), null));
@@ -6388,34 +6816,15 @@ class CognitoServiceTest {
     }
 
     @Test
-    void emailAliasPoolForceAliasCreationReclaimsWithoutIncomingVerifiedFlag() {
+    void emailAliasPoolUnverifiedDuplicateWithoutVerifiedFlagThrowsUsernameExists() {
         UserPool pool = createEmailAliasPool();
-        CognitoUser first = service.adminCreateUser(pool.getId(), "reclaim@b.com",
-                new HashMap<>(Map.of("email", "reclaim@b.com", "email_verified", "true")), null);
+        service.adminCreateUser(pool.getId(), "unv@b.com",
+                new HashMap<>(Map.of("email", "unv@b.com")), null);
 
-        // ForceAliasCreation reclaim keys off the existing owner's verified alias and
-        // must not require the caller to re-send email_verified in the new payload.
-        CognitoUser second = service.adminCreateUser(pool.getId(), "reclaim@b.com",
-                new HashMap<>(Map.of("email", "reclaim@b.com")), null, null, true);
-
-        assertNotEquals(first.getUsername(), second.getUsername());
-        assertEquals(second.getUsername(), service.adminGetUser(pool.getId(), "reclaim@b.com").getUsername());
-        assertNull(service.adminGetUser(pool.getId(), first.getUsername()).getAttributes().get("email"));
-    }
-
-    @Test
-    void emailAliasPoolForceAliasCreationMigratesVerifiedAlias() {
-        UserPool pool = createEmailAliasPool();
-        CognitoUser first = service.adminCreateUser(pool.getId(), "move@b.com",
-                new HashMap<>(Map.of("email", "move@b.com", "email_verified", "true")), null);
-
-        CognitoUser second = service.adminCreateUser(pool.getId(), "move@b.com",
-                new HashMap<>(Map.of("email", "move@b.com", "email_verified", "true")), null, null, true);
-
-        assertNotEquals(first.getUsername(), second.getUsername());
-        // The alias now resolves to the new user; the previous user lost it.
-        assertEquals(second.getUsername(), service.adminGetUser(pool.getId(), "move@b.com").getUsername());
-        assertNull(service.adminGetUser(pool.getId(), first.getUsername()).getAttributes().get("email"));
+        AwsException ex = assertThrows(AwsException.class,
+                () -> service.adminCreateUser(pool.getId(), "unv@b.com",
+                        new HashMap<>(Map.of("email", "unv@b.com")), null));
+        assertEquals("UsernameExistsException", ex.getErrorCode());
     }
 
     @Test
@@ -7178,25 +7587,92 @@ class CognitoServiceTest {
             AwsException lookup = assertThrows(AwsException.class, () -> svc.adminGetUser(pool.getId(), "alice"));
             assertEquals("UserNotFoundException", lookup.getErrorCode());
         }
+    }
 
-        @Test
-        void failedInvitationDelivery_withForceAliasCreation_leavesTheAliasWithItsHolder() {
-            Map<String, Object> poolRequest = Map.of("PoolName", "AliasInvitePool",
-                    "UsernameAttributes", List.of("email"));
-            UserPool pool = svc.createUserPool(poolRequest, "us-east-1");
-            CognitoUser holder = create(pool, "alice@example.com", Map.of("email_verified", "true"), "Temp1234!",
-                    "SUPPRESS", List.of("EMAIL"));
-            failDelivery();
+    // --- replaceGroupDescription: a service method that does not exist on main ---
 
-            AwsException failure = assertThrows(AwsException.class, () -> svc.adminCreateUser(pool.getId(),
-                    "alice@example.com", Map.of("email_verified", "true"), null, null, true, List.of("EMAIL"),
-                    Map.of(), Map.of()));
+    private UserPool poolWithGroup(String groupName, String description) {
+        UserPool pool = service.createUserPool(Map.of("PoolName", "replace-pool-" + groupName), "us-east-1");
+        service.createGroup(pool.getId(), groupName, description, 7, "arn:aws:iam::000000000000:role/admins");
+        return pool;
+    }
 
-            assertEquals("CodeDeliveryFailureException", failure.getErrorCode());
-            CognitoUser after = svc.adminGetUser(pool.getId(), holder.getUsername());
-            assertEquals("alice@example.com", after.getAttributes().get("email"));
-            assertEquals("true", after.getAttributes().get("email_verified"));
-            assertEquals(holder.getUsername(), svc.adminGetUser(pool.getId(), "alice@example.com").getUsername());
-        }
+    @Test
+    void replaceGroupDescriptionStoresTheGivenValueAndReturnsTheUpdatedGroup() {
+        UserPool pool = poolWithGroup("set", "old");
+
+        CognitoGroup returned = service.replaceGroupDescription(pool.getId(), "set", "new");
+
+        assertEquals("new", returned.getDescription());
+        assertEquals("new", service.getGroup(pool.getId(), "set").getDescription());
+    }
+
+    @Test
+    void replaceGroupDescriptionWithNullClearsTheStoredValue() {
+        UserPool pool = poolWithGroup("nulled", "old");
+
+        CognitoGroup returned = service.replaceGroupDescription(pool.getId(), "nulled", null);
+
+        assertNull(returned.getDescription());
+        assertNull(service.getGroup(pool.getId(), "nulled").getDescription());
+    }
+
+    @Test
+    void replaceGroupDescriptionStoresTheEmptyStringAsGiven() {
+        UserPool pool = poolWithGroup("blank", "old");
+
+        service.replaceGroupDescription(pool.getId(), "blank", "");
+
+        assertEquals("", service.getGroup(pool.getId(), "blank").getDescription());
+    }
+
+    @Test
+    void replaceGroupDescriptionLeavesPrecedenceAndRoleArnUntouched() {
+        UserPool pool = poolWithGroup("others", "old");
+
+        service.replaceGroupDescription(pool.getId(), "others", null);
+
+        CognitoGroup stored = service.getGroup(pool.getId(), "others");
+        assertEquals(Integer.valueOf(7), stored.getPrecedence());
+        assertEquals("arn:aws:iam::000000000000:role/admins", stored.getRoleArn());
+    }
+
+    @Test
+    void replaceGroupDescriptionOnAnUnknownGroupThrowsWhatUpdateGroupThrows() {
+        UserPool pool = poolWithGroup("known", "old");
+        AwsException fromUpdate = assertThrows(AwsException.class,
+                () -> service.updateGroup(pool.getId(), "absent", "x", null, null));
+
+        AwsException fromReplace = assertThrows(AwsException.class,
+                () -> service.replaceGroupDescription(pool.getId(), "absent", "x"));
+
+        assertEquals(fromUpdate.getErrorCode(), fromReplace.getErrorCode());
+        assertEquals(fromUpdate.getHttpStatus(), fromReplace.getHttpStatus());
+    }
+
+    @Test
+    void replaceGroupDescriptionKeepsTheBookkeepingOfUpdateGroup() {
+        UserPool pool = poolWithGroup("books", "old");
+        long longAgo = 1_000L;
+        service.getGroup(pool.getId(), "books").setLastModifiedDate(longAgo);
+        assertEquals(longAgo, service.getGroup(pool.getId(), "books").getLastModifiedDate());
+
+        CognitoGroup returned = service.replaceGroupDescription(pool.getId(), "books", null);
+
+        assertTrue(returned.getLastModifiedDate() > longAgo);
+        assertTrue(service.getGroup(pool.getId(), "books").getLastModifiedDate() > longAgo);
+    }
+
+    // --- direct UpdateGroup without a description keeps it: unchanged from main ---
+
+    @Test
+    void updateGroupWithoutADescriptionKeepsTheStoredDescription() {
+        UserPool pool = poolWithGroup("update-keeps", "kept");
+
+        service.updateGroup(pool.getId(), "update-keeps", null, 3, null);
+
+        CognitoGroup stored = service.getGroup(pool.getId(), "update-keeps");
+        assertEquals("kept", stored.getDescription());
+        assertEquals(Integer.valueOf(3), stored.getPrecedence());
     }
 }

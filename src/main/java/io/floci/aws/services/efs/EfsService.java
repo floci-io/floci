@@ -25,6 +25,7 @@ import io.floci.aws.services.efs.model.DescribeMountTargetsResponse;
 import io.floci.aws.services.efs.model.FileSystem;
 import io.floci.aws.services.efs.model.FileSystemProtectionDescription;
 import io.floci.aws.services.efs.model.FileSystemSize;
+import io.floci.aws.services.efs.model.IpAddressType;
 import io.floci.aws.services.efs.model.LifeCycleState;
 import io.floci.aws.services.efs.model.LifecyclePolicy;
 import io.floci.aws.services.efs.model.ListTagsForResourceResponse;
@@ -42,8 +43,10 @@ import org.jboss.logging.Logger;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
@@ -53,6 +56,8 @@ import java.util.stream.Collectors;
 public class EfsService implements Resettable {
 
     private static final Logger LOG = Logger.getLogger(EfsService.class);
+    private static final String DEFAULT_IPV4_ADDRESS = "10.0.0.10";
+    private static final String DEFAULT_IPV6_ADDRESS = "2001:db8::10";
 
     private final StorageBackend<String, FileSystem> fileSystemStore;
     private final StorageBackend<String, MountTarget> mountTargetStore;
@@ -211,6 +216,21 @@ public class EfsService implements Resettable {
         return response;
     }
 
+    /** The Region's stored file system of the id; empty for one EFS holds none of. */
+    public Optional<FileSystem> findFileSystem(String region, String fileSystemId) {
+        return fileSystemId == null ? Optional.empty() : fileSystemStore.get(regionKey(region, fileSystemId));
+    }
+
+    /** The Region's stored mount target of the id; empty for one EFS holds none of. */
+    public Optional<MountTarget> findMountTarget(String region, String mountTargetId) {
+        return mountTargetId == null ? Optional.empty() : mountTargetStore.get(regionKey(region, mountTargetId));
+    }
+
+    /** The Region's stored access point of the id; empty for one EFS holds none of. */
+    public Optional<AccessPointDescription> findAccessPoint(String region, String accessPointId) {
+        return accessPointId == null ? Optional.empty() : accessPointStore.get(regionKey(region, accessPointId));
+    }
+
     public FileSystem getFileSystem(String region, String fileSystemId) {
         FileSystem fs = fileSystemStore.get(regionKey(region, fileSystemId)).orElse(null);
         if (fs == null) {
@@ -360,6 +380,41 @@ public class EfsService implements Resettable {
         return res;
     }
 
+    /**
+     * The tags of the caller's file system or access point of the id, as a copy taken under the lock its tag changes
+     * hold, so a concurrent change is seen whole or not at all; empty when EFS holds no such resource in the Region or
+     * the one it holds has another ARN than {@code arn}. The resource is found before its lock is taken, so an id or a
+     * Region EFS holds nothing of leaves no lock behind.
+     */
+    public Map<String, String> storedTags(String region, String resourceId, String arn) {
+        if (tagsOf(region, resourceId, arn) == null) {
+            return Map.of();
+        }
+        synchronized (lockFor(regionKey(region, resourceId))) {
+            List<Tag> tags = tagsOf(region, resourceId, arn);
+            Map<String, String> found = new LinkedHashMap<>();
+            for (Tag tag : tags == null ? List.<Tag>of() : tags) {
+                if (tag.getKey() != null) {
+                    found.put(tag.getKey(), tag.getValue());
+                }
+            }
+            return found;
+        }
+    }
+
+    /** The stored tag list of the file system or access point of the id and ARN; null for none EFS holds. */
+    private List<Tag> tagsOf(String region, String resourceId, String arn) {
+        if (resourceId.startsWith("fs-")) {
+            return findFileSystem(region, resourceId).filter(fs -> arn.equals(fs.getFileSystemArn()))
+                    .map(FileSystem::getTags).orElse(null);
+        }
+        if (resourceId.startsWith("fsap-")) {
+            return findAccessPoint(region, resourceId).filter(ap -> arn.equals(ap.getAccessPointArn()))
+                    .map(AccessPointDescription::getTags).orElse(null);
+        }
+        return null;
+    }
+
     private List<Tag> getResourceTags(String region, String resourceId) {
         if (resourceId.startsWith("fs-")) {
             return getFileSystem(region, resourceId).getTags();
@@ -394,6 +449,17 @@ public class EfsService implements Resettable {
     // --- Mount Targets ---
 
     public MountTarget createMountTarget(CreateMountTargetRequest request, String region) {
+        if (request.getSubnetId() == null || request.getSubnetId().isBlank()) {
+            throw EfsException.badRequest("SubnetId is required.");
+        }
+        IpAddressType addressType = request.getIpAddressType() != null
+                ? request.getIpAddressType() : IpAddressType.IPV4_ONLY;
+        if (addressType == IpAddressType.IPV6_ONLY && request.getIpAddress() != null) {
+            throw EfsException.badRequest("IpAddress cannot be specified when IpAddressType is IPV6_ONLY.");
+        }
+        if (addressType == IpAddressType.IPV4_ONLY && request.getIpv6Address() != null) {
+            throw EfsException.badRequest("Ipv6Address cannot be specified when IpAddressType is IPV4_ONLY.");
+        }
         synchronized (lockFor(regionKey(region, request.getFileSystemId()))) {
             FileSystem fs = getFileSystem(region, request.getFileSystemId());
             
@@ -411,7 +477,13 @@ public class EfsService implements Resettable {
             mt.setMountTargetId(mtId);
             mt.setFileSystemId(request.getFileSystemId());
             mt.setSubnetId(request.getSubnetId());
-            mt.setIpAddress(request.getIpAddress() != null ? request.getIpAddress() : "10.0.0.10");
+            if (addressType != IpAddressType.IPV6_ONLY) {
+                mt.setIpAddress(request.getIpAddress() != null ? request.getIpAddress() : DEFAULT_IPV4_ADDRESS);
+            }
+            if (addressType != IpAddressType.IPV4_ONLY) {
+                mt.setIpv6Address(request.getIpv6Address() != null ? request.getIpv6Address() : DEFAULT_IPV6_ADDRESS);
+            }
+            mt.setIpAddressType(request.getIpAddressType());
             mt.setLifeCycleState(LifeCycleState.available);
             mt.setVpcId("vpc-12345678");
             mt.setAvailabilityZoneName(region + "a");

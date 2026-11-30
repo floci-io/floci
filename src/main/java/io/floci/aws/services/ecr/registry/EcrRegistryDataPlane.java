@@ -2,12 +2,16 @@ package io.floci.aws.services.ecr.registry;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.NetworkExposureGuard;
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.AwsPartitions;
+import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.services.ecr.EcrService;
 import io.vertx.core.Vertx;
 import io.vertx.core.buffer.Buffer;
 import io.vertx.core.http.HttpClient;
 import io.vertx.core.http.HttpClientOptions;
 import io.vertx.core.http.HttpClientRequest;
+import io.vertx.core.http.HttpClientResponse;
 import io.vertx.core.http.HttpMethod;
 import io.vertx.core.http.RequestOptions;
 import io.vertx.core.json.JsonArray;
@@ -18,10 +22,12 @@ import io.vertx.ext.web.RoutingContext;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
+import org.jboss.logging.Logger;
 
 import java.net.URI;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -35,8 +41,15 @@ import java.util.regex.Pattern;
 @ApplicationScoped
 public class EcrRegistryDataPlane {
 
+    private static final Logger LOG = Logger.getLogger(EcrRegistryDataPlane.class);
     private static final Pattern ECR_HOST = Pattern.compile(
             "^([0-9]{12})\\.dkr\\.ecr\\.([a-z0-9-]+)\\.localhost(?:\\.floci\\.io)?(?::[0-9]+)?$");
+    /**
+     * An account's registry host as AWS names it, {@code <account>.dkr.ecr.<region>.<dnsSuffix>}, which containerd sends
+     * as a mirror request's {@code ns} when an EKS node's registries.yaml mirrors it to Floci.
+     */
+    private static final Pattern AWS_ECR_HOST = Pattern.compile(
+            "^([0-9]{12})\\.dkr\\.ecr\\.([a-z0-9-]+)\\.(" + AwsPartitions.dnsSuffixRegex() + ")(?::[0-9]+)?$");
     private static final String MANIFESTS_PATH = "/manifests/";
     private static final long REPOSITORY_LOCK_POLL_MILLIS = 5;
     /**
@@ -80,29 +93,147 @@ public class EcrRegistryDataPlane {
             return;
         }
 
-        context.request().pause();
-
-        RegistryRequest registryRequest = request.get();
-        if (!registryRequest.repositoryName().isEmpty()) {
-            registryRequest = registryRequest.withStorageRepositoryName(
-                    ecrService.registryRepositoryName(
-                            registryRequest.repositoryName(), registryRequest.accountId(), registryRequest.region()));
-        }
-        String immutableTag = immutableTag(context, registryRequest);
-        if (immutableTag != null && !ecrService.claimImmutableTag(immutableTag)) {
-            context.request().resume();
-            imageTagAlreadyExists(context, registryRequest);
+        boolean isWrite = isWriteRequest(context.request().method());
+        // Bug #6150: Refuse mutating write requests with HTTP 503 while garbage collection runs
+        if (isWrite && !registryManager.tryAcquireWriteAdmission()) {
+            registryUnavailable(context, "ECR registry is temporarily unavailable while garbage collection is in progress.");
             return;
         }
 
-        Exchange exchange = new Exchange(immutableTag, manifestWriteRepository(context, registryRequest));
-        // A client that goes away, by resetting its HTTP/2 stream or closing the connection, ends
-        // the exchange at any point, the registry check included: otherwise the registry keeps
-        // waiting for the rest of a body with a Content-Length, and the exchange's connection,
-        // client and immutable tag lock stay.
-        context.response().closeHandler(closed -> exchange.end());
-        context.request().exceptionHandler(failure -> exchange.end());
-        lockRepositoryWritesThenCheck(context, registryRequest, exchange);
+        context.request().pause();
+        RegistryRequest registryRequest = request.get();
+        if (registryRequest.repositoryName().isEmpty()) {
+            admit(context, registryRequest, isWrite);
+        } else if (registryManager.isCatalogReconciled()) {
+            String storage;
+            try {
+                storage = ecrService.registryRepositoryName(
+                        registryRequest.repositoryName(), registryRequest.accountId(), registryRequest.region());
+            } catch (RuntimeException e) {
+                // The registry may have been recovered since its catalog was read, so a name that catalog does
+                // not place is checked against the registry running now before it is refused.
+                resolveAfterTheCatalogThenAdmit(context, registryRequest, isWrite);
+                return;
+            }
+            admit(context, registryRequest.withStorageRepositoryName(storage), isWrite);
+        } else {
+            resolveAfterTheCatalogThenAdmit(context, registryRequest, isWrite);
+        }
+    }
+
+    /**
+     * Until the catalog of the registry running now has been read, a name with no metadata cannot be told from a
+     * repository whose images the registry holds, so the registry is started, or recovered, and its catalog read
+     * first, off the event loop, before the name is resolved.
+     *
+     * <p>Exactly one of the client leaving and the read finishing takes the request on: a client that goes away
+     * meanwhile gives its write admission back at once, so garbage collection does not wait on a write that can
+     * no longer come.
+     */
+    private void resolveAfterTheCatalogThenAdmit(RoutingContext context, RegistryRequest registryRequest,
+                                                 boolean writeAdmitted) {
+        AtomicBoolean waiting = new AtomicBoolean(true);
+        context.response().closeHandler(closed -> {
+            if (waiting.compareAndSet(true, false) && writeAdmitted) {
+                registryManager.releaseWriteAdmission();
+            }
+        });
+        vertx.<String>executeBlocking(promise -> {
+            try {
+                registryManager.ensureStarted();
+                registryManager.ensureCatalogReconciled();
+                promise.complete(ecrService.registryRepositoryName(
+                        registryRequest.repositoryName(), registryRequest.accountId(), registryRequest.region()));
+            } catch (Exception e) {
+                promise.fail(e);
+            }
+        }).onComplete(result -> {
+            if (!waiting.compareAndSet(true, false)) {
+                return;
+            }
+            if (context.response().closed()) {
+                if (writeAdmitted) {
+                    registryManager.releaseWriteAdmission();
+                }
+            } else if (result.failed()) {
+                refuseUnresolved(context, registryRequest, writeAdmitted, result.cause());
+            } else {
+                try {
+                    admit(context, registryRequest.withStorageRepositoryName(result.result()), writeAdmitted);
+                } catch (Throwable t) {
+                    // admit gave back what it took. Off the router's call stack nothing else answers the failure,
+                    // so it gets the 500 the synchronous path's would.
+                    context.request().resume();
+                    context.fail(t);
+                }
+            }
+        });
+    }
+
+    /**
+     * Answers a request whose repository could not be resolved: {@code 404 NAME_UNKNOWN} for one nobody created, as
+     * ECR answers before any byte reaches the registry, and unavailable for anything else.
+     */
+    private void refuseUnresolved(RoutingContext context, RegistryRequest registryRequest,
+                                  boolean writeAdmissionHeld, Throwable failure) {
+        if (writeAdmissionHeld) {
+            registryManager.releaseWriteAdmission();
+        }
+        context.request().resume();
+        if (failure instanceof AwsException aws && "RepositoryNotFoundException".equals(aws.getErrorCode())) {
+            if (!context.response().ended() && !context.response().closed()) {
+                context.response().putHeader("Docker-Distribution-API-Version", "registry/2.0");
+                registryError(context, 404, "NAME_UNKNOWN", aws.getMessage());
+            }
+            return;
+        }
+        LOG.debugv(failure, "Could not resolve ECR repository {0} in registry {1}",
+                registryRequest.repositoryName(), registryRequest.accountId());
+        registryUnavailable(context);
+    }
+
+    /** Takes a resolved request on to its immutable-tag claim, its repository write lock and the registry. */
+    private void admit(RoutingContext context, RegistryRequest registryRequest, boolean writeAdmitted) {
+        boolean writeAdmissionHeld = writeAdmitted;
+        Exchange activeExchange = null;
+        String immutableTag = null;
+        boolean tagClaimed = false;
+        try {
+            immutableTag = immutableTag(context, registryRequest);
+            if (immutableTag != null) {
+                if (!ecrService.claimImmutableTag(immutableTag)) {
+                    context.request().resume();
+                    if (writeAdmissionHeld) {
+                        writeAdmissionHeld = false;
+                        registryManager.releaseWriteAdmission();
+                    }
+                    imageTagAlreadyExists(context, registryRequest);
+                    return;
+                }
+                tagClaimed = true;
+            }
+
+            Exchange exchange = new Exchange(immutableTag, manifestWriteRepository(context, registryRequest),
+                    isWriteRequest(context.request().method()));
+            activeExchange = exchange;
+            writeAdmissionHeld = false;
+            context.response().closeHandler(closed -> exchange.end());
+            context.request().exceptionHandler(failure -> exchange.end());
+
+            lockRepositoryWritesThenCheck(context, registryRequest, exchange);
+        } catch (Throwable t) {
+            if (activeExchange != null) {
+                activeExchange.end();
+            } else {
+                if (tagClaimed) {
+                    release(immutableTag);
+                }
+                if (writeAdmissionHeld) {
+                    registryManager.releaseWriteAdmission();
+                }
+            }
+            throw t;
+        }
     }
 
     /**
@@ -133,6 +264,12 @@ public class EcrRegistryDataPlane {
      */
     private void lockRepositoryWritesThenCheck(RoutingContext context, RegistryRequest request, Exchange exchange) {
         if (exchange.ended() || exchange.holdingWriteLock()) {
+            return;
+        }
+        // Bug #6150: If GC began while polling for the repository write lock, refuse the queued write request
+        if (registryManager.isGarbageCollecting() && isWriteRequest(context.request().method())) {
+            exchange.end();
+            registryUnavailable(context, "ECR registry is temporarily unavailable while garbage collection is in progress.");
             return;
         }
         String repository = exchange.writeLockRepository();
@@ -211,6 +348,12 @@ public class EcrRegistryDataPlane {
                 // registry.
                 return;
             }
+            if (exchange.isWrite() && registryManager.isGarbageCollecting()) {
+                context.request().resume();
+                exchange.end();
+                registryUnavailable(context, "ECR registry is temporarily unavailable while garbage collection is in progress.");
+                return;
+            }
             if (result.failed()) {
                 context.request().resume();
                 exchange.end();
@@ -254,8 +397,7 @@ public class EcrRegistryDataPlane {
                     failUnlessGone(context, 502);
                     return;
                 }
-                copyResponseHeaders(context, upstreamResponse.result(), request);
-                upstreamResponse.result().pipeTo(context.response()).onComplete(ignored -> exchange.end());
+                handleRegistryResponse(context, request, exchange, upstreamResponse.result());
             });
             Buffer waitingBody = exchange.replayBody();
             if (waitingBody == null) {
@@ -273,14 +415,87 @@ public class EcrRegistryDataPlane {
         });
     }
 
+    private void handleRegistryResponse(RoutingContext context, RegistryRequest request, Exchange exchange,
+                                        HttpClientResponse upstream) {
+        if (exchange.ended()) {
+            return;
+        }
+        Runnable update = exchange.holdingWriteLock() ? manifestMetadataUpdate(context, request, upstream) : null;
+        if (update == null) {
+            forwardResponse(context, request, exchange, upstream);
+            return;
+        }
+        upstream.pause();
+        exchange.updatingManifestMetadata = true;
+        vertx.executeBlocking(() -> {
+            try {
+                update.run();
+            } catch (RuntimeException firstFailure) {
+                LOG.debugv(firstFailure, "Retrying ECR manifest metadata update for {0}", request.storageRepositoryName());
+                update.run();
+            }
+            return null;
+        }, false).onComplete(result -> {
+            exchange.updatingManifestMetadata = false;
+            if (result.failed()) {
+                LOG.warnv(result.cause(), "Registry accepted {0} {1}, but the ECR manifest metadata update failed",
+                        context.request().method(), request.backendUri());
+            }
+            if (exchange.endRequested) {
+                exchange.end();
+            } else {
+                forwardResponse(context, request, exchange, upstream);
+            }
+        });
+    }
+
+    private Runnable manifestMetadataUpdate(RoutingContext context, RegistryRequest request,
+                                             HttpClientResponse upstream) {
+        HttpMethod method = context.request().method();
+        if (method == HttpMethod.PUT && upstream.statusCode() == 201) {
+            String digest = upstream.getHeader("Docker-Content-Digest");
+            if (digest != null && !digest.isBlank()) {
+                Instant pushedAt = Instant.now();
+                return () -> ecrService.recordImagePush(request.accountId(), request.region(),
+                        request.repositoryName(), digest, pushedAt);
+            }
+        }
+        if (method == HttpMethod.DELETE && upstream.statusCode() == 202) {
+            String path = context.request().path();
+            String digest = path.substring(path.lastIndexOf('/') + 1);
+            // Registry V2 deletes a manifest by digest. A tag alone does not identify this metadata.
+            if (digest.contains(":")) {
+                return () -> ecrService.removeImagePush(request.accountId(), request.region(),
+                        request.repositoryName(), digest);
+            }
+        }
+        return null;
+    }
+
+    private static void forwardResponse(RoutingContext context, RegistryRequest request, Exchange exchange,
+                                        HttpClientResponse upstream) {
+        copyResponseHeaders(context, upstream, request);
+        upstream.pipeTo(context.response()).onComplete(ignored -> exchange.end());
+    }
+
     private static void registryUnavailable(RoutingContext context) {
+        registryUnavailable(context, "ECR registry is unavailable. Check Docker and registry connectivity. "
+                + "When running Floci in Docker, use a user-defined network shared with the registry "
+                + "(FLOCI_SERVICES_ECR_DOCKER_NETWORK).");
+    }
+
+    private static void registryUnavailable(RoutingContext context, String message) {
         if (!context.response().ended() && !context.response().closed()) {
-            String message = "ECR registry is unavailable. Check Docker and registry connectivity. "
-                    + "When running Floci in Docker, use a user-defined network shared with the registry "
-                    + "(FLOCI_SERVICES_ECR_DOCKER_NETWORK).";
             context.response().putHeader("Docker-Distribution-API-Version", "registry/2.0");
             registryError(context, 503, "UNAVAILABLE", message);
         }
+    }
+
+    private static boolean isWriteRequest(HttpMethod method) {
+        return method == HttpMethod.POST
+                || method == HttpMethod.PUT
+                || method == HttpMethod.PATCH
+                || method == HttpMethod.DELETE;
     }
 
     /** Answers {@code status} unless the response is already written or its client went away. */
@@ -307,7 +522,7 @@ public class EcrRegistryDataPlane {
     }
 
     private static void copyResponseHeaders(RoutingContext context,
-                                            io.vertx.core.http.HttpClientResponse upstream,
+                                            HttpClientResponse upstream,
                                             RegistryRequest request) {
         context.response().setStatusCode(upstream.statusCode());
         upstream.headers().forEach(header -> {
@@ -359,15 +574,24 @@ public class EcrRegistryDataPlane {
 
         private final String immutableTag;
         private final String writeLockRepository;
+        private final boolean isWrite;
         private final AtomicBoolean writeLockHeld = new AtomicBoolean();
         private final AtomicBoolean ended = new AtomicBoolean();
+        private final AtomicBoolean admissionReleased = new AtomicBoolean();
         private Buffer waitingBody;
         private boolean waitingBodyRead;
+        private boolean updatingManifestMetadata;
+        private boolean endRequested;
         private HttpClient client;
 
-        private Exchange(String immutableTag, String writeLockRepository) {
+        private Exchange(String immutableTag, String writeLockRepository, boolean isWrite) {
             this.immutableTag = immutableTag;
             this.writeLockRepository = writeLockRepository;
+            this.isWrite = isWrite;
+        }
+
+        private boolean isWrite() {
+            return isWrite;
         }
 
         private boolean ended() {
@@ -430,19 +654,41 @@ public class EcrRegistryDataPlane {
             return registryClient;
         }
 
+        private void releaseAdmission() {
+            if (isWrite && admissionReleased.compareAndSet(false, true)) {
+                registryManager.releaseWriteAdmission();
+            }
+        }
+
         private void end() {
+            if (updatingManifestMetadata) {
+                // Keep the repository lock until the metadata write finishes, even on disconnect.
+                endRequested = true;
+                return;
+            }
             if (!ended.compareAndSet(false, true)) {
                 return;
             }
             releaseWriteLock();
             if (client == null) {
-                release(immutableTag);
+                try {
+                    releaseAdmission();
+                } finally {
+                    release(immutableTag);
+                }
                 return;
             }
             // Closing the client closes the exchange's registry connection, which the registry
-            // sees and aborts on. The tag is free only once it is closed, so another write of the
-            // tag cannot start its check while this one can still reach the registry.
-            client.close().onComplete(closed -> release(immutableTag));
+            // sees and aborts on. The tag and write admission are free only once it is closed, so
+            // another write of the tag or garbage collection cannot start while this one can still
+            // reach the registry.
+            client.close().onComplete(closed -> {
+                try {
+                    releaseAdmission();
+                } finally {
+                    release(immutableTag);
+                }
+            });
         }
 
         private void releaseWriteLock() {
@@ -457,11 +703,8 @@ public class EcrRegistryDataPlane {
         if (!registryPath.startsWith("/v2/")) {
             return Optional.empty();
         }
-        Matcher hostMatch = ECR_HOST.matcher(host == null ? "" : host);
-        if (!hostMatch.matches()) {
-            hostMatch = ECR_HOST.matcher(queryParameter(query, "ns"));
-        }
-        if (hostMatch.matches()) {
+        Matcher hostMatch = registryHost(host, query);
+        if (hostMatch != null) {
             String repository = "/v2/".equals(registryPath) ? "" : repositoryName(registryPath.substring("/v2/".length()));
             String storageRepositoryName = hostMatch.group(1) + "/" + hostMatch.group(2) + "/" + repository;
             String backendUri = repository.isEmpty()
@@ -473,8 +716,9 @@ public class EcrRegistryDataPlane {
                     storageRepositoryName, repository, backendUri,
                     tag(path)));
         }
-        // A loopback host is the address Floci itself hands the Docker daemon for the ECS, Lambda
-        // and EMR Serverless images it pulls, path style in either URI style (see rewriteImageUri).
+        // A loopback host is the address Floci itself hands a Docker daemon other than Docker Desktop
+        // for the ECS, Lambda and EMR Serverless images it pulls, path style in either URI style
+        // (see rewriteImageUri).
         if (!"path".equalsIgnoreCase(uriStyle) && !isLoopbackHost(host)) {
             return Optional.empty();
         }
@@ -493,6 +737,25 @@ public class EcrRegistryDataPlane {
         return Optional.of(new RegistryRequest(segments[0], segments[1], repository,
                 storageRepositoryName, storageRepositoryName,
                 registryPath + querySuffix(query, true), tag(registryPath)));
+    }
+
+    /**
+     * The registry a request is for: its host when that is a Floci repository host, else the registry a mirror request
+     * names in {@code ns}, a Floci repository host or an account's AWS registry host in that region's partition. A request
+     * with an AWS registry host in its {@code Host} header is not routed here.
+     */
+    private static Matcher registryHost(String host, String query) {
+        Matcher byHost = ECR_HOST.matcher(host == null ? "" : host);
+        if (byHost.matches()) {
+            return byHost;
+        }
+        String namespace = queryParameter(query, "ns");
+        Matcher byNamespace = ECR_HOST.matcher(namespace);
+        if (byNamespace.matches()) {
+            return byNamespace;
+        }
+        Matcher mirrored = AWS_ECR_HOST.matcher(namespace);
+        return mirrored.matches() && AwsRegions.dnsSuffixFor(mirrored.group(2)).equals(mirrored.group(3)) ? mirrored : null;
     }
 
     private static boolean isLoopbackHost(String host) {
