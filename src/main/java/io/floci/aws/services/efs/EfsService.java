@@ -43,6 +43,7 @@ import org.jboss.logging.Logger;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -377,6 +378,33 @@ public class EfsService implements Resettable {
         res.setTags(page.items());
         res.setNextToken(page.nextToken());
         return res;
+    }
+
+    /**
+     * The tags of the caller's file system or access point of the id, as a copy taken under the lock its tag changes
+     * hold, so a concurrent change is seen whole or not at all; empty when EFS holds no such resource in the Region or
+     * the one it holds has another ARN than {@code arn}.
+     */
+    public Map<String, String> storedTags(String region, String resourceId, String arn) {
+        synchronized (lockFor(regionKey(region, resourceId))) {
+            List<Tag> tags;
+            if (resourceId.startsWith("fs-")) {
+                tags = findFileSystem(region, resourceId).filter(fs -> arn.equals(fs.getFileSystemArn()))
+                        .map(FileSystem::getTags).orElse(null);
+            } else if (resourceId.startsWith("fsap-")) {
+                tags = findAccessPoint(region, resourceId).filter(ap -> arn.equals(ap.getAccessPointArn()))
+                        .map(AccessPointDescription::getTags).orElse(null);
+            } else {
+                tags = null;
+            }
+            Map<String, String> found = new LinkedHashMap<>();
+            for (Tag tag : tags == null ? List.<Tag>of() : tags) {
+                if (tag.getKey() != null) {
+                    found.put(tag.getKey(), tag.getValue());
+                }
+            }
+            return found;
+        }
     }
 
     private List<Tag> getResourceTags(String region, String resourceId) {
