@@ -1541,10 +1541,14 @@ public class DynamoDbService {
                                     for (String setType : new String[]{"SS", "NS", "BS"}) {
                                         if (curAttr.has(setType) && value.has(setType)) {
                                             Set<String> removeSet = new HashSet<>();
-                                            for (JsonNode v : value.get(setType)) removeSet.add(setMemberKey(setType, v));
+                                            for (JsonNode v : value.get(setType)) {
+                                                removeSet.add(setMemberKey(setType, v));
+                                            }
                                             ArrayNode newArr = objectMapper.createArrayNode();
                                             for (JsonNode v : curAttr.get(setType)) {
-                                                if (!removeSet.contains(setMemberKey(setType, v))) newArr.add(v);
+                                                if (!removeSet.contains(setMemberKey(setType, v))) {
+                                                    newArr.add(v);
+                                                }
                                             }
                                             if (newArr.isEmpty()) {
                                                 item.remove(attrName);
@@ -1577,8 +1581,12 @@ public class DynamoDbService {
                                                 item.set(attrName, value);
                                             } else {
                                                 Set<String> existingSet = new LinkedHashSet<>();
-                                                for (JsonNode v : curAttr.get(setType)) existingSet.add(setMemberKey(setType, v));
-                                                for (JsonNode v : value.get(setType)) existingSet.add(setMemberKey(setType, v));
+                                                for (JsonNode v : curAttr.get(setType)) {
+                                                    existingSet.add(setMemberKey(setType, v));
+                                                }
+                                                for (JsonNode v : value.get(setType)) {
+                                                    existingSet.add(setMemberKey(setType, v));
+                                                }
                                                 ArrayNode newArr = objectMapper.createArrayNode();
                                                 for (String s : existingSet) newArr.add(s);
                                                 ((ObjectNode) curAttr).set(setType, newArr);
@@ -4274,7 +4282,9 @@ public class DynamoDbService {
             List<String> remaining = new ArrayList<>();
             existingValue.get("NS").forEach(n -> {
                 String member = setMemberKey("NS", n);
-                if (!toRemove.contains(member)) remaining.add(member);
+                if (!toRemove.contains(member)) {
+                    remaining.add(member);
+                }
             });
             if (remaining.isEmpty()) return null;
             ArrayNode arrayNode = result.putArray("NS");
@@ -5255,7 +5265,11 @@ public class DynamoDbService {
                 }
                 if (attrValue.has("NS") && compareAttr.has("N")) {
                     String target = extractScalarValue(compareAttr);
-                    for (JsonNode elem : attrValue.get("NS")) { if (target.equals(setMemberKey("NS", elem))) yield true; }
+                    for (JsonNode elem : attrValue.get("NS")) {
+                        if (target.equals(setMemberKey("NS", elem))) {
+                            yield true;
+                        }
+                    }
                     yield false;
                 }
                 yield false;
@@ -5271,7 +5285,11 @@ public class DynamoDbService {
                 }
                 if (attrValue.has("NS") && compareAttr.has("N")) {
                     String target = extractScalarValue(compareAttr);
-                    for (JsonNode elem : attrValue.get("NS")) { if (target.equals(setMemberKey("NS", elem))) yield false; }
+                    for (JsonNode elem : attrValue.get("NS")) {
+                        if (target.equals(setMemberKey("NS", elem))) {
+                            yield false;
+                        }
+                    }
                     yield true;
                 }
                 yield true;
