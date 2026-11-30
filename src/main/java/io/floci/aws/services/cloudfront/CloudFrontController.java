@@ -1758,6 +1758,11 @@ public class CloudFrontController {
     @Path("/realtime-log-config")
     public Response createRealtimeLogConfig(String body) {
         try {
+            // Create is addressed by Name alone; the ARN fallback in the parser is for Get/Update/Delete.
+            if (XmlParser.extractFirst(body, "Name", "").isEmpty()) {
+                throw new AwsException("InvalidArgument", "a real-time log configuration is identified by its "
+                        + "Name, so the Name must not be empty", 400);
+            }
             RealtimeLogConfig cfg = parseRealtimeLogConfig(body);
             cfg = service.createRealtimeLogConfig(cfg);
             String xml = new XmlBuilder()
@@ -4450,12 +4455,10 @@ public class CloudFrontController {
                         + "Kinesis names the Kinesis data stream to send to, but the request submits one with "
                         + "no KinesisStreamConfig", 400);
             }
-            if (k != null) {
-                Map<String, Object> kin = new LinkedHashMap<>();
-                kin.put("RoleARN", directChildText(k, "RoleARN"));
-                kin.put("StreamARN", directChildText(k, "StreamARN"));
-                ep.put("KinesisStreamConfig", kin);
-            }
+            Map<String, Object> kin = new LinkedHashMap<>();
+            kin.put("RoleARN", directChildText(k, "RoleARN"));
+            kin.put("StreamARN", directChildText(k, "StreamARN"));
+            ep.put("KinesisStreamConfig", kin);
             endPoints.add(ep);
         }
         cfg.setEndPoints(endPoints);

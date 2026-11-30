@@ -232,6 +232,21 @@ class CloudFrontManagementProtocolTest {
     }
 
     @Test
+    void realtimeLogConfigCreateRefusesEmptyOrMissingName() {
+        String ns = " xmlns=\"" + AwsNamespaces.CLOUDFRONT + "\"";
+        String arn = "<ARN>arn:aws:cloudfront::000000000000:realtime-log-config/x</ARN>";
+        for (String inner : new String[] {"<Name></Name>", "<Name></Name>" + arn, arn, ""}) {
+            given().contentType("application/xml")
+                .body("<CreateRealtimeLogConfigRequest" + ns + ">" + inner + "</CreateRealtimeLogConfigRequest>")
+                .when().post(API + "realtime-log-config").then()
+                .statusCode(400)
+                .body(hasXPath("//*[local-name()='Code']/text()", equalTo("InvalidArgument")))
+                .body(hasXPath("//*[local-name()='Message']/text()", equalTo(
+                        "a real-time log configuration is identified by its Name, so the Name must not be empty")));
+        }
+    }
+
+    @Test
     void realtimeLogConfigUpdateWithoutSamplingRateKeepsSavedRate() {
         String name = "rtlc-" + UUID.randomUUID();
         given().contentType("application/xml").body(rtlcCreate(name))
