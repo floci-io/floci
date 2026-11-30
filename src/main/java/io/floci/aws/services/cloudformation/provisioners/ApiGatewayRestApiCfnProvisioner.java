@@ -291,6 +291,10 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         JsonNode modelSnapshot = MODEL.equals(resource.getResourceType())
                 ? CfnRollback.updateSnapshot(resource, MODEL_SNAPSHOT_ATTR) : null;
         if (modelSnapshot != null) {
+            if (CfnRollback.undoCreatedByUpdate(resource, modelSnapshot, MODEL_SNAPSHOT_ATTR, null,
+                    (createdName, region) -> deleteEntity(resource, createdName, region))) {
+                return true;
+            }
             apiGatewayService.restoreModel(modelSnapshot.path("region").asText(),
                     modelSnapshot.path("apiId").asText(), modelSnapshot.path("name").asText(),
                     CfnRollback.snapshotText(modelSnapshot, "description"),
@@ -301,6 +305,10 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         JsonNode validatorSnapshot = REQUEST_VALIDATOR.equals(resource.getResourceType())
                 ? CfnRollback.updateSnapshot(resource, VALIDATOR_SNAPSHOT_ATTR) : null;
         if (validatorSnapshot != null) {
+            if (CfnRollback.undoCreatedByUpdate(resource, validatorSnapshot, VALIDATOR_SNAPSHOT_ATTR,
+                    "RequestValidatorId", (createdId, region) -> deleteEntity(resource, createdId, region))) {
+                return true;
+            }
             apiGatewayService.updateRequestValidator(validatorSnapshot.path("region").asText(),
                     validatorSnapshot.path("apiId").asText(), validatorSnapshot.path("validatorId").asText(),
                     List.of(replacePatchOp("/validateRequestBody",
@@ -815,9 +823,8 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         String region = ctx.region();
         String apiId = ctx.resolveOptional(props, "RestApiId");
         String declared = ctx.resolveOptional(props, "Name");
-        if (declared != null && !declared.matches("[A-Za-z0-9]+")) {
-            throw new AwsException("BadRequestException",
-                    "Invalid model name specified: " + declared + " (it must be alphanumeric)", 400);
+        if (declared != null) {
+            ApiGatewayService.requireModelName(declared);
         }
         ProvisionContext.NamedChange named = ctx.changes(MODEL, props, declared, r.getLogicalId(), 0, false,
                 generated -> generated.replaceAll("[^A-Za-z0-9]", ""));
@@ -861,6 +868,10 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
             apiGatewayService.createModel(region, apiId, req);
         }
         r.setPhysicalId(name);
+        if (live == null && ctx.isUpdate() && !replaces) {
+            // The model the update started from is gone, so this one is the update's to undo.
+            CfnRollback.recordCreatedByUpdate(r, ctx, MODEL_SNAPSHOT_ATTR);
+        }
         recordLocation(r, ctx, new Location(apiId, name, MODEL_KIND));
         ReplacementCleanup.record(r, ctx, attributesBefore);
     }
@@ -905,6 +916,10 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         }
         r.setPhysicalId(validatorId);
         r.getAttributes().put("RequestValidatorId", validatorId);
+        if (live == null && ctx.isUpdate() && !replaces) {
+            // The validator the update started from is gone, so this one is the update's to undo.
+            CfnRollback.recordCreatedByUpdate(r, ctx, VALIDATOR_SNAPSHOT_ATTR);
+        }
         recordLocation(r, ctx, new Location(apiId, validatorId, REQUEST_VALIDATOR_KIND));
         ReplacementCleanup.record(r, ctx, attributesBefore);
     }

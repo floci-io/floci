@@ -2511,13 +2511,18 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
 
     // ──────────────────────────── Models ────────────────────────────
 
-    public Model createModel(String region, String apiId, Map<String, Object> request) {
-        getRestApi(region, apiId);
-        String name = (String) request.get("name");
+    /** A model name is alphanumeric, which the API and a stack's Model both require. */
+    public static void requireModelName(String name) {
         if (name == null || !name.matches("[A-Za-z0-9]+")) {
             throw new AwsException("BadRequestException",
                     "Invalid model name specified: " + name + " (it must be alphanumeric)", 400);
         }
+    }
+
+    public synchronized Model createModel(String region, String apiId, Map<String, Object> request) {
+        getRestApi(region, apiId);
+        String name = (String) request.get("name");
+        requireModelName(name);
         if (modelStore.get(modelKey(region, apiId, name)).isPresent()) {
             throw new AwsException("ConflictException", "Model name already exists for this REST API", 409);
         }

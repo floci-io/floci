@@ -799,6 +799,39 @@ class ApiGatewayRestApiCfnProvisionerTest {
     }
 
     @Test
+    void failedUpdateDeletesTheModelItRecreatedBecauseThePriorWasGone() throws Exception {
+        when(api.getModel("us-east-1", "api-1", "Item"))
+                .thenThrow(new AwsException("NotFoundException", "Invalid model name specified", 404));
+        StackResource r = resource("AWS::ApiGateway::Model", "Item");
+        provisioner.provision(r, props("{\"RestApiId\": \"api-1\", \"Name\": \"Item\", \"Description\": \"new\"}"),
+                ctx("Item", props("{\"RestApiId\": \"api-1\", \"Name\": \"Item\", \"Description\": \"old\"}")));
+        verify(api).createModel(eq("us-east-1"), eq("api-1"), anyMap());
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(api).deleteModel("us-east-1", "api-1", "Item");
+        assertEquals("Item", r.getPhysicalId());
+    }
+
+    @Test
+    void failedUpdateDeletesTheRequestValidatorItRecreatedBecauseThePriorWasGone() throws Exception {
+        when(api.getRequestValidator("us-east-1", "api-1", "val-1"))
+                .thenThrow(new AwsException("NotFoundException", "Invalid Request Validator identifier", 404));
+        RequestValidator created = new RequestValidator();
+        created.setId("val-2");
+        when(api.createRequestValidator(eq("us-east-1"), eq("api-1"), anyMap())).thenReturn(created);
+        StackResource r = resource("AWS::ApiGateway::RequestValidator", "Check");
+        provisioner.provision(r, props("{\"RestApiId\": \"api-1\", \"Name\": \"body-only\"}"),
+                ctx("val-1", props("{\"RestApiId\": \"api-1\", \"Name\": \"body-only\"}")));
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(api).deleteRequestValidator("us-east-1", "api-1", "val-2");
+        assertEquals("val-1", r.getPhysicalId());
+        assertEquals("val-1", r.getAttributes().get("RequestValidatorId"));
+    }
+
+    @Test
     void methodWithAKindNamedVerbIsDeletedAsAMethod() throws Exception {
         StackResource r = resource("AWS::ApiGateway::Method", "Custom");
         provisioner.provision(r, props("""
