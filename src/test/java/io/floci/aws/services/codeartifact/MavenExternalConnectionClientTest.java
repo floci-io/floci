@@ -172,6 +172,17 @@ class MavenExternalConnectionClientTest {
     }
 
     @Test
+    void aBidiOverrideInThePathDoesNotReorderTheLogLine() throws IOException {
+        server.createContext("/", exchange -> respondEmpty(exchange, 429));
+
+        List<String> warnings = warnings(() -> assertFalse(
+                client.exists("fake", "com/example/\u202Eraj.tegdiw\u202C")));
+
+        assertEquals(List.of("External connection fake answered 429 for com/example/?raj.tegdiw?,"
+                + " treating it as not found"), warnings);
+    }
+
+    @Test
     void fetchAssetEncodesAFragmentCharacterInTheFilenameInsteadOfTruncatingThePath() throws IOException {
         byte[] content = "jar-content".getBytes(StandardCharsets.UTF_8);
         server.createContext("/", exchange -> {

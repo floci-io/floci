@@ -57,7 +57,7 @@ public class MavenExternalConnectionClient {
             "public:maven-googleandroid", "https://dl.google.com/dl/android/maven2",
             "public:maven-gradleplugins", "https://plugins.gradle.org/m2");
 
-    private static final Pattern LINE_BREAKS_AND_CONTROLS = Pattern.compile("[\\p{Cc}\\p{Zl}\\p{Zp}]");
+    private static final Pattern UNPRINTABLE = Pattern.compile("[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]");
 
     private final HttpClient httpClient;
     private final Map<String, String> baseUrls;
@@ -201,10 +201,11 @@ public class MavenExternalConnectionClient {
 
     /**
      * {@code gav} reaches the log from the request path, where a percent-encoded line break decodes
-     * to a real one: left in, a caller could end this log line and start one of their own.
+     * to a real one: left in, a caller could end this log line and start one of their own. A format
+     * character such as a bidi override goes too, since it changes how the rest of the line reads.
      */
     private static String loggable(String gav) {
-        return LINE_BREAKS_AND_CONTROLS.matcher(gav).replaceAll("?");
+        return UNPRINTABLE.matcher(gav).replaceAll("?");
     }
 
     /**
