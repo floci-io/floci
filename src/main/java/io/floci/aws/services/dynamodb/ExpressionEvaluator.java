@@ -1249,6 +1249,11 @@ final class ExpressionEvaluator {
             }
             return Integer.compare(aBytes.length, bBytes.length);
         }
+        // DynamoDB orders strings by their UTF-8 bytes, which differs from Java's UTF-16 order above U+FFFF.
+        if (a.has("S") && b.has("S")) {
+            return Arrays.compareUnsigned(a.get("S").asText().getBytes(StandardCharsets.UTF_8),
+                    b.get("S").asText().getBytes(StandardCharsets.UTF_8));
+        }
         String aStr = a.has("S") ? a.get("S").asText() : extractScalarValue(a);
         String bStr = b.has("S") ? b.get("S").asText() : extractScalarValue(b);
         if (aStr == null) aStr = "";
