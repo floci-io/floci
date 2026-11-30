@@ -1,6 +1,7 @@
 package io.floci.aws.services.configservice;
 
 import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
@@ -983,15 +984,30 @@ public class AwsConfigService {
     /** Put is an upsert: a second Put with the same name keeps the ARN and CreationTime and moves
      *  LastUpdatedTime. Tags apply at creation only, like the other taggable Config resources.
      *  ConfigRequestShapes has checked the model's name, account id and RoleArn constraints; what is
-     *  left is that exactly one of AccountAggregationSources and OrganizationAggregationSource is
-     *  given (the model's operation documentation says to specify one or the other). */
+     *  left is the source rules, in the order the reference checks them: exactly one source kind, then
+     *  each source's region selection, then AggregatorFilters (stored and echoed as given, only
+     *  checked for carrying ResourceType or ServicePrincipal). */
     public ConfigurationAggregator putConfigurationAggregator(String region, String name,
             List<AccountAggregationSource> accountSources, OrganizationAggregationSource orgSource,
-            List<Map<String, String>> tagList) {
+            List<Map<String, String>> tagList, JsonNode filters) {
         boolean hasAccounts = accountSources != null && !accountSources.isEmpty();
-        if (hasAccounts == (orgSource != null)) {
-            throw new AwsException("InvalidParameterValueException",
-                    "Specify exactly one of AccountAggregationSources or OrganizationAggregationSource.", 400);
+        if (hasAccounts && orgSource != null) {
+            throw invalidAggregator("The configuration aggregator cannot be created because your request "
+                    + "contains both the AccountAggregationSource and the OrganizationAggregationSource. "
+                    + "Include only one aggregation source and try again.");
+        }
+        if (!hasAccounts && orgSource == null) {
+            throw invalidAggregator("The configuration aggregator cannot be created because your request "
+                    + "is missing both the AccountAggregationSource and the OrganizationAggregationSource. "
+                    + "Include one aggregation source and try again.");
+        }
+        if (hasAccounts) {
+            accountSources.forEach(s -> checkAggregatedRegions(s.allAwsRegions(), s.awsRegions()));
+        } else {
+            checkAggregatedRegions(orgSource.allAwsRegions(), orgSource.awsRegions());
+        }
+        if (filters != null && !filters.hasNonNull("ResourceType") && !filters.hasNonNull("ServicePrincipal")) {
+            throw invalidAggregator("AggregatorFilters requires either ResourceType or ServicePrincipal");
         }
         synchronized (lockFor(aggregatorLockKey(region, name))) {
             Map<String, ConfigurationAggregator> store = aggregatorsFor(region);
@@ -999,11 +1015,11 @@ public class AwsConfigService {
             long now = now();
             ConfigurationAggregator aggregator = existing != null
                     ? new ConfigurationAggregator(name, existing.configurationAggregatorArn(),
-                            hasAccounts ? accountSources : null, orgSource, existing.creationTime(), now)
+                            hasAccounts ? accountSources : null, orgSource, existing.creationTime(), now, filters)
                     : new ConfigurationAggregator(name,
                             AwsArnUtils.Arn.of("config", region, regionResolver.getAccountId(),
                                     "config-aggregator/config-aggregator-" + shortId()).toString(),
-                            hasAccounts ? accountSources : null, orgSource, now, now);
+                            hasAccounts ? accountSources : null, orgSource, now, now, filters);
             if (existing == null && tagList != null && !tagList.isEmpty()) {
                 applyTags(aggregator.configurationAggregatorArn(), tagList);
             }
@@ -1029,7 +1045,24 @@ public class AwsConfigService {
             }
         }
         result.sort(Comparator.comparing(ConfigurationAggregator::configurationAggregatorName));
-        return paginate(result, limit, nextToken, 10);
+        return paginate(result, limit, nextToken, 100);
+    }
+
+    private static void checkAggregatedRegions(Boolean allAwsRegions, List<String> awsRegions) {
+        boolean all = Boolean.TRUE.equals(allAwsRegions);
+        boolean listed = awsRegions != null && !awsRegions.isEmpty();
+        if (all && listed) {
+            throw invalidAggregator("Your configuration aggregator contains a list of regions and also "
+                    + "specifies the use of all regions. You must choose one of these options.");
+        }
+        if (!all && !listed) {
+            throw invalidAggregator("Your request does not specify any regions. Select AWS Config-supported "
+                    + "regions and try again.");
+        }
+    }
+
+    private static AwsException invalidAggregator(String message) {
+        return new AwsException("InvalidParameterValueException", message, 400);
     }
 
     public void deleteConfigurationAggregator(String region, String name) {

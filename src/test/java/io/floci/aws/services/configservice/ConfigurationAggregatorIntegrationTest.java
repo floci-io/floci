@@ -92,15 +92,39 @@ class ConfigurationAggregatorIntegrationTest {
     @Test
     void rejectsInvalidSources() {
         String org = "{\"RoleArn\": \"arn:aws:iam::000000000000:role/r\"}";
-        String[] notOneSource = {
-            "{\"ConfigurationAggregatorName\": \"v1\"}",
-            "{\"ConfigurationAggregatorName\": \"v2\", \"AccountAggregationSources\": " + ACCOUNTS
-                    + ", \"OrganizationAggregationSource\": " + org + "}",
+        String both = "The configuration aggregator cannot be created because your request contains both the "
+                + "AccountAggregationSource and the OrganizationAggregationSource. Include only one aggregation "
+                + "source and try again.";
+        String neither = "The configuration aggregator cannot be created because your request is missing both the "
+                + "AccountAggregationSource and the OrganizationAggregationSource. Include one aggregation "
+                + "source and try again.";
+        String bothRegionForms = "Your configuration aggregator contains a list of regions and also specifies the "
+                + "use of all regions. You must choose one of these options.";
+        String noRegions = "Your request does not specify any regions. Select AWS Config-supported regions and "
+                + "try again.";
+        String[][] rejected = {
+            {"{\"ConfigurationAggregatorName\": \"v1\"}", neither},
+            {"{\"ConfigurationAggregatorName\": \"v2\", \"AccountAggregationSources\": " + ACCOUNTS
+                    + ", \"OrganizationAggregationSource\": " + org + "}", both},
+            {"{\"ConfigurationAggregatorName\": \"v6\", \"AccountAggregationSources\": "
+                    + "[{\"AccountIds\": [\"111122223333\"], \"AllAwsRegions\": true, \"AwsRegions\": [\"us-east-1\"]}]}",
+                    bothRegionForms},
+            {"{\"ConfigurationAggregatorName\": \"v7\", \"AccountAggregationSources\": "
+                    + "[{\"AccountIds\": [\"111122223333\"]}]}", noRegions},
+            {"{\"ConfigurationAggregatorName\": \"v8\", \"OrganizationAggregationSource\": "
+                    + "{\"RoleArn\": \"arn:aws:iam::000000000000:role/r\", \"AllAwsRegions\": true, "
+                    + "\"AwsRegions\": [\"us-east-1\"]}}", bothRegionForms},
+            {"{\"ConfigurationAggregatorName\": \"v9\", \"OrganizationAggregationSource\": " + org + "}",
+                    noRegions},
         };
-        for (String body : notOneSource) {
-            call("PutConfigurationAggregator", body).then().statusCode(400)
-                .body("__type", equalTo("InvalidParameterValueException"));
+        for (String[] c : rejected) {
+            call("PutConfigurationAggregator", c[0]).then().statusCode(400)
+                .body("__type", equalTo("InvalidParameterValueException"))
+                .body("message", equalTo(c[1]));
         }
+        call("PutConfigurationAggregator", "{\"ConfigurationAggregatorName\": \"v10\", "
+                + "\"AccountAggregationSources\": " + ACCOUNTS + ", \"AggregatorFilters\": {}}")
+            .then().statusCode(400).body("__type", equalTo("InvalidParameterValueException"));
         // Constraints the Config model states on the shapes are ConfigRequestShapes' ValidationException.
         String[] badShape = {
             "{\"ConfigurationAggregatorName\": \"v3\", \"AccountAggregationSources\": [{\"AccountIds\": [\"12\"]}]}",
@@ -119,5 +143,28 @@ class ConfigurationAggregatorIntegrationTest {
     void describeLimitOutOfRangeIsInvalidLimit() {
         call("DescribeConfigurationAggregators", "{\"Limit\": 101}").then().statusCode(400)
             .body("__type", equalTo("InvalidLimitException"));
+    }
+
+    @Test
+    void aggregatorFiltersAreEchoedOnPutAndDescribe() {
+        String filters = "{\"ResourceType\": {\"Type\": \"INCLUDE\", \"Value\": [\"AWS::EC2::Instance\"]}}";
+        call("PutConfigurationAggregator", "{\"ConfigurationAggregatorName\": \"agg-filters\", "
+                + "\"AccountAggregationSources\": " + ACCOUNTS + ", \"AggregatorFilters\": " + filters + "}")
+            .then().statusCode(200)
+            .body("ConfigurationAggregator.AggregatorFilters.ResourceType.Type", equalTo("INCLUDE"));
+        call("DescribeConfigurationAggregators", "{\"ConfigurationAggregatorNames\": [\"agg-filters\"]}")
+            .then().body("ConfigurationAggregators[0].AggregatorFilters.ResourceType.Value[0]",
+                equalTo("AWS::EC2::Instance"));
+    }
+
+    @Test
+    void describeDefaultPageSizeIsOneHundred() {
+        for (int i = 0; i < 12; i++) {
+            call("PutConfigurationAggregator", "{\"ConfigurationAggregatorName\": \"agg-page-" + i + "\", "
+                    + "\"AccountAggregationSources\": " + ACCOUNTS + "}").then().statusCode(200);
+        }
+        call("DescribeConfigurationAggregators", "{}").then()
+            .body("ConfigurationAggregators.size()", greaterThanOrEqualTo(12))
+            .body("NextToken", nullValue());
     }
 }

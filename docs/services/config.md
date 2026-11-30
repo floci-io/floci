@@ -68,7 +68,7 @@ An omitted or empty list selects all recorders; one unknown name returns
 |---|---|
 | `PutConformancePack` | Create or update a conformance pack |
 | `DeleteConformancePack` | Delete a conformance pack |
-| `DescribeConformancePacks` | List conformance packs, paginated via `Limit`/`NextToken` |
+| `DescribeConformancePacks` | List conformance packs, paginated via `Limit`/`NextToken` (default page 100) |
 | `DescribeConformancePackStatus` | Get the deployment status of conformance packs |
 
 ### Aggregation Authorizations
@@ -76,15 +76,15 @@ An omitted or empty list selects all recorders; one unknown name returns
 | Action | Description |
 |---|---|
 | `PutAggregationAuthorization` | Authorize an account and region to aggregate this account's Config data |
-| `DescribeAggregationAuthorizations` | List aggregation authorizations, paginated via `Limit`/`NextToken` |
+| `DescribeAggregationAuthorizations` | List aggregation authorizations, paginated via `Limit`/`NextToken` (default page 100) |
 | `DeleteAggregationAuthorization` | Revoke an aggregation authorization |
 
 ### Configuration Aggregators
 
 | Action | Description |
 |---|---|
-| `PutConfigurationAggregator` | Create or update (same ARN, `LastUpdatedTime` moves) an aggregator from exactly one of `AccountAggregationSources` or `OrganizationAggregationSource`; creation `Tags` are visible through the tagging actions |
-| `DescribeConfigurationAggregators` | List aggregators, optionally by name (unknown name fails with `NoSuchConfigurationAggregatorException`), paginated via `Limit`/`NextToken` |
+| `PutConfigurationAggregator` | Create or update (same ARN, `LastUpdatedTime` moves) an aggregator from exactly one of `AccountAggregationSources` or `OrganizationAggregationSource`, each naming `AllAwsRegions` or `AwsRegions` but not both; `AggregatorFilters` is stored and echoed (only checked for `ResourceType` or `ServicePrincipal`, not applied); creation `Tags` are visible through the tagging actions |
+| `DescribeConfigurationAggregators` | List aggregators, optionally by name (unknown name fails with `NoSuchConfigurationAggregatorException`), paginated via `Limit`/`NextToken` (default page 100) |
 | `DeleteConfigurationAggregator` | Delete an aggregator and its tags |
 
 ### Tagging
