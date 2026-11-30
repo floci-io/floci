@@ -4039,6 +4039,14 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
     private static final Set<String> UPDATE_METHOD_PATHS = Set.of("/authorizationType", "/authorizerId",
             "/authorizationScopes", "/apiKeyRequired", "/requestValidatorId", "/operationName");
 
+    private List<String> parseAuthorizationScopes(String value) {
+        try {
+            return value == null || value.isBlank() ? List.of() : JSON.readValue(value, new TypeReference<List<String>>() {});
+        } catch (Exception e) {
+            throw new AwsException("BadRequestException", "Invalid authorizationScopes", 400);
+        }
+    }
+
     public MethodConfig updateMethod(String region, String apiId, String resourceId, String httpMethod, List<Map<String, String>> patchOperations) {
         MethodConfig method = getMethod(region, apiId, resourceId, httpMethod);
         if (patchOperations != null) {
@@ -4057,6 +4065,9 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                 if ("replace".equals(opType)) {
                     if ("/authorizationType".equals(path)) nextAuthType = value;
                     else if ("/authorizerId".equals(path)) nextAuthorizerId = value;
+                }
+                if ("replace".equals(opType) && "/authorizationScopes".equals(path)) {
+                    parseAuthorizationScopes(value);
                 }
                 if ("/apiKeyRequired".equals(path)) {
                     if (!"replace".equals(opType)) {
@@ -4117,14 +4128,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                 if (!"replace".equals(opType)) continue;
                 if ("/authorizationType".equals(path)) method.setAuthorizationType(value);
                 else if ("/authorizerId".equals(path)) method.setAuthorizerId(value);
-                else if ("/authorizationScopes".equals(path)) {
-                    try {
-                        method.setAuthorizationScopes(value == null || value.isBlank()
-                                ? List.of() : JSON.readValue(value, new TypeReference<List<String>>() {}));
-                    } catch (Exception e) {
-                        throw new AwsException("BadRequestException", "Invalid authorizationScopes", 400);
-                    }
-                }
+                else if ("/authorizationScopes".equals(path)) method.setAuthorizationScopes(parseAuthorizationScopes(value));
                 else if ("/apiKeyRequired".equals(path)) method.setApiKeyRequired(Boolean.parseBoolean(value));
                 else if ("/requestValidatorId".equals(path)) {
                     method.setRequestValidatorId(value == null || value.isEmpty() ? null : value);

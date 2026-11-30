@@ -184,6 +184,8 @@ AWS service quotas.
 | **Account** | GetAccount, UpdateAccount |
 | **Tags** | TagResource, UntagResource, GetTags (ListTagsForResource) |
 
+`UpdateMethod` refuses an unknown or immutable patch path with `Invalid patch path <path>` and applies nothing. `CUSTOM` or `COGNITO_USER_POOLS` needs an `authorizerId` on the method or in the same patch, and `/authorizationScopes/<scope>` adds or removes one scope.
+
 Documentation part listing covers created parts. The `UNDOCUMENTED` location status does not
 discover API locations without documentation content yet.
 
