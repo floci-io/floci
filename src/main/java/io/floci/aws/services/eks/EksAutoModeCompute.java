@@ -637,7 +637,8 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
                 }
                 String held = EksAutoModeConsolidation.evictionHeld(workloads.get(nodeName), blocking);
                 if (held != null) {
-                    LOG.infov("EKS Auto Mode underutilized node {0} ({1}) of cluster {2}, replaced by {3}, stays "
+                    // Checked every pass while the pod stays, as the other per-pass states are: at debug.
+                    LOG.debugv("EKS Auto Mode underutilized node {0} ({1}) of cluster {2}, replaced by {3}, stays "
                             + "until {4}", nodeName, entry.getKey(), cluster.getName(), entry.getValue(), held);
                     continue;
                 }
