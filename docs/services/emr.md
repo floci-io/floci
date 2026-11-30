@@ -856,9 +856,11 @@ holding the driver and its executors, or a command or a script. The cluster itse
   From `emr-7.14.0` on, "When you select Trino as the only application at launch, Amazon EMR no longer starts YARN and
   HDFS. To add Hadoop and HDFS to a Trino cluster, these applications will need to be explicitly added to the list of
   applications at cluster launch": a cluster whose `Applications` name Trino alone runs neither, its primary node the
-  metastore EMR still installs with Trino, and Trino, and its core and task nodes nothing, as Floci runs Trino workers
-  only on the core and task nodes it runs for YARN and HDFS. Its metastore's warehouse is still in HDFS, so a schema
-  there needs a location of its own, in S3: a
+  metastore EMR still installs with Trino, and Trino, and each of its core and task nodes that runs a Trino worker
+  that worker alone, in a container of its own on the cluster's network with its node's host name and instance
+  metadata, as the node has no YARN or HDFS daemon whose network it would share; its nodes past `trino.max-workers` run
+  nothing. Its workers start and go with its nodes, a resize's among them, as on a cluster with YARN. Its metastore's
+  warehouse is still in HDFS, so a schema there needs a location of its own, in S3: a
   `CREATE SCHEMA` without one fails, "Call From ... failed on connection exception" (measured on Hive 3.1.3). A bare
   `trino-exchange-manager` spools in HDFS too, so on such a cluster its `exchange.base-directories` names S3. With
   `trino-connector-hive` setting `hive.metastore` to `glue`, as the Release Guide's "Launch an Amazon EMR cluster with
@@ -993,9 +995,11 @@ holding the driver and its executors, or a command or a script. The cluster itse
   goes to `stdout.gz` and `stderr.gz` under `<LogUri>/<cluster-id>/node/<instance-id>/bootstrap-actions/<n>/`,
   as the Management Guide's bootstrap failure pages give the folder. Bootstrap actions "run on cluster after
   Amazon EMR launches the instance", on each node: where a cluster's core and task nodes run in containers of their
-  own (see **YARN**), each runs them too, in a container of its own beside the primary node's, as that node, its files
-  saying so (see **Node files**), its instance metadata its own (see **Instance metadata**), its output under its own
-  instance id, and is kept as the image that node runs from, so it holds what its own actions installed. A node a
+  own (see **YARN**, and **Trino** for a cluster with Trino alone), each runs them too, in a container of its own
+  beside the primary node's, as that node, its files saying so (see **Node files**), its instance metadata its own
+  (see **Instance metadata**), its output under its own instance id, and is kept as the image that node runs from, so
+  it holds what its own actions installed, or, on a node that runs a Trino worker alone, as the image its worker
+  copies its password authenticator's files from. A node a
   resize adds runs them before it starts, as "If you add nodes to a running cluster, bootstrap actions also run on
   those nodes in the same way", and one that leaves keeps its image only until the cluster ends, so one added again
   runs them again; a bootstrap that cannot run for the nodes a resize adds ends the cluster with `INTERNAL_ERROR`, as

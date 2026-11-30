@@ -571,7 +571,8 @@ public class ContainerLifecycleManager {
     /**
      * Applies endpoint IPAM while the container is still in CREATED state. docker-java does not
      * expose Docker's {@code NetworkingConfig} on create, but it does expose the equivalent
-     * network-connect endpoint, so the container is reconnected before it starts.
+     * network-connect endpoint, so the container is reconnected before it starts, with the alias
+     * of its {@code dnsName} it was created with, which the endpoint it left took with it.
      */
     private void attachNetworkBeforeStart(String containerId, ContainerSpec spec) {
         if (!connectsAfterStart(spec)) {
@@ -581,6 +582,9 @@ public class ContainerLifecycleManager {
                     .exec();
         }
         ContainerNetwork endpoint = new ContainerNetwork().withIpamConfig(new LinkLocalIpam(spec.linkLocalIps()));
+        if (spec.dnsName() != null) {
+            endpoint.withAliases(spec.dnsName());
+        }
         dockerClient.connectToNetworkCmd()
                 .withContainerId(containerId)
                 .withNetworkId(spec.networkMode())

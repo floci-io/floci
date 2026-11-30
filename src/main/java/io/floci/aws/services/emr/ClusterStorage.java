@@ -83,8 +83,9 @@ public interface ClusterStorage {
      * step's container resolves to the address given, on the network given, the metastore's URI, and YARN's
      * ResourceManager with the address Floci has on that network, the metastore and YARN only on a network of the
      * cluster's own, where Trino's coordinator runs too, in a container of its own on the primary node's network,
-     * when {@code hiveMetastore} asks for it. Its core and task nodes, {@code yarn}'s, run in containers of their own
-     * on that network, and {@code yarn} is read as they start, so a resize since the step was queued counts. A failure
+     * when {@code hiveMetastore} asks for it, and its workers ({@link Trino}). Its core and task nodes, {@code yarn}'s,
+     * run in containers of their own on that network, and {@code yarn} is read as they start, so a resize since the
+     * step was queued counts, as Trino's own nodes are. A failure
      * to start them is thrown, and {@link Stopped} once {@code stopped} says the step is past starting, or a teardown
      * has stopped the HDFS.
      */
@@ -98,6 +99,15 @@ public interface ClusterStorage {
      * carry on. Clusters no step has started yet get theirs when one does.
      */
     void resize(String clusterId, Supplier<Yarn> yarn);
+
+    /**
+     * Brings the Trino workers of {@code clusterId}, a cluster whose Trino has nodes of its own
+     * ({@link Trino#ownNodes}), to its core and task nodes as they are at that moment, when a step has started its
+     * Trino: a worker on a node that is new starts, and one on a node that is no longer wanted goes, while the rest
+     * carry on. Clusters no step has started yet get theirs when one does.
+     */
+    default void resizeTrino(String clusterId) {
+    }
 
     /**
      * Puts the logs of the YARN applications on {@code clusterId}'s nodes in {@code logFolder}, an S3 folder
@@ -142,16 +152,27 @@ public interface ClusterStorage {
      * authenticator, and the image its bootstrap actions left, null where it has none, from which the files those
      * properties name are copied into the coordinator's container ({@link EmrTrino#authenticatorFiles}), as EMR's
      * Trino finds what they wrote on the primary node it runs on, and into a worker's from its node's own, else that
-     * one. Every node reaches S3 and Glue as the metastore does.
+     * one. Every node reaches S3 and Glue as the metastore does. Its workers run on {@code yarn}'s nodes, sharing each
+     * node's network, on a cluster that runs YARN, and on {@code ownNodes}, its core and task nodes as they are when
+     * read, on one with Trino alone from emr-7.14.0, whose nodes run no YARN or HDFS
+     * ({@link EmrSparkSteps#trinoAlone}): there a worker is all its node runs, in a container of its own on the
+     * cluster's network at its node's host name. {@code ownNodes} is null on any other cluster.
      */
     record Trino(String image, int memoryMb, Map<String, Map<String, String>> connectors, Map<String, String> config,
                  Map<String, String> node, Map<String, String> log, Map<String, String> environment,
                  Map<String, String> exchangeManager, Map<String, String> passwordAuthenticator,
-                 String bootstrapImage, int maxWorkers, int workerMemoryMb) {
+                 String bootstrapImage, int maxWorkers, int workerMemoryMb, Supplier<List<Node>> ownNodes) {
 
-        /** These nodes' first {@code maxWorkers}, the core nodes first, as they come, each of which runs a worker. */
+        /**
+         * The nodes that run its workers: {@code yarn}'s, else its own, read now, else none
+         * ({@link #workers(List, int)}).
+         */
         List<Node> workers(Yarn yarn) {
-            List<Node> nodes = yarn != null ? yarn.nodes() : List.of();
+            return workers(yarn != null ? yarn.nodes() : ownNodes != null ? ownNodes.get() : List.of(), maxWorkers);
+        }
+
+        /** The first {@code maxWorkers} of {@code nodes}, the core nodes first, as they come, each running a worker. */
+        static List<Node> workers(List<Node> nodes, int maxWorkers) {
             return List.copyOf(nodes.subList(0, Math.max(0, Math.min(maxWorkers, nodes.size()))));
         }
     }
