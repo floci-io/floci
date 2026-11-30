@@ -1,13 +1,12 @@
 package io.floci.aws.services.ssm;
 
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
 import io.floci.aws.testing.SignedIamUsers;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.Test;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ssm.SsmClient;
 import software.amazon.awssdk.services.ssm.model.ParameterNotFoundException;
@@ -31,7 +30,8 @@ class SsmDenialStatusSdkIntegrationTest {
     @Test
     void deniedReadHasSharedJsonStatusBeforeParameterLookup() throws Exception {
         try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "ssm-denial-");
-             SsmClient client = client(user.accessKeyId(), user.secretAccessKey())) {
+             SsmClient client = AwsTestClients.create(SsmClient.builder(), user.accessKeyId(),
+                     user.secretAccessKey(), Region.US_EAST_1, endpoint)) {
             SsmException denied = assertThrows(SsmException.class,
                     () -> client.getParameter(request -> request.name("/denied-" + UUID.randomUUID())));
 
@@ -45,8 +45,9 @@ class SsmDenialStatusSdkIntegrationTest {
     void deniedWriteHasSharedJsonStatusAndCreatesNoParameter() throws Exception {
         String name = "/denied-write-" + UUID.randomUUID();
         try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "ssm-denial-");
-             SsmClient client = client(user.accessKeyId(), user.secretAccessKey());
-             SsmClient root = client("test", "test")) {
+             SsmClient client = AwsTestClients.create(SsmClient.builder(), user.accessKeyId(),
+                     user.secretAccessKey(), Region.US_EAST_1, endpoint);
+             SsmClient root = AwsTestClients.create(SsmClient.builder(), "test", Region.US_EAST_1, endpoint)) {
             try {
                 SsmException denied = assertThrows(SsmException.class,
                         () -> client.putParameter(request -> request.name(name).value("blocked")
@@ -80,8 +81,9 @@ class SsmDenialStatusSdkIntegrationTest {
                   ]
                 }
                 """);
-             SsmClient client = client(user.accessKeyId(), user.secretAccessKey());
-             SsmClient root = client("test", "test")) {
+             SsmClient client = AwsTestClients.create(SsmClient.builder(), user.accessKeyId(),
+                     user.secretAccessKey(), Region.US_EAST_1, endpoint);
+             SsmClient root = AwsTestClients.create(SsmClient.builder(), "test", Region.US_EAST_1, endpoint)) {
             try {
                 client.putParameter(request -> request.name(name).value("allowed").type(ParameterType.STRING));
                 assertEquals("allowed", client.getParameter(request -> request.name(name)).parameter().value());
@@ -89,12 +91,6 @@ class SsmDenialStatusSdkIntegrationTest {
                 deleteIfPresent(root, name);
             }
         }
-    }
-
-    private SsmClient client(String accessKeyId, String secretAccessKey) {
-        return SsmClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                .credentialsProvider(StaticCredentialsProvider.create(
-                        AwsBasicCredentials.create(accessKeyId, secretAccessKey))).build();
     }
 
     private void deleteIfPresent(SsmClient client, String name) {

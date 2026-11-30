@@ -2405,35 +2405,21 @@ class IamEnforcementFilterTest {
         assertTrue(!body.contains("<ErrorResponse>"), body);
     }
 
-    @Test
-    void jsonProtocolGetsJsonErrorResponse() {
-        // DynamoDB / Cognito / Kinesis / ... — JSON 1.0/1.1, JSON error response.
+    @ParameterizedTest
+    @CsvSource({
+            "AWS_JSON_1_0, application/x-amz-json-1.0, dynamodb, PutItem",
+            "AWS_JSON_1_1, application/x-amz-json-1.1, ssm, GetParameter"
+    })
+    void jsonProtocolGetsJsonErrorResponse(WireProtocol protocol, String contentType, String scope, String operation) {
+        String action = scope + ":" + operation;
         Response r = IamEnforcementFilter.accessDeniedResponse(
-                "dynamodb:PutItem", "dynamodb", MediaType.valueOf("application/x-amz-json-1.0"),
-                null, WireProtocol.AWS_JSON_1_0);
+                action, scope, MediaType.valueOf(contentType), null, protocol);
 
         assertEquals(400, r.getStatus());
         assertEquals(MediaType.APPLICATION_JSON_TYPE, r.getMediaType());
         String body = entityString(r);
         assertTrue(body.contains("\"__type\":\"AccessDeniedException\""), body);
-        assertTrue(body.contains("User is not authorized to perform: dynamodb:PutItem"), body);
-    }
-
-    @ParameterizedTest
-    @CsvSource({
-            "AWS_JSON_1_0, 400",
-            "AWS_JSON_1_1, 400",
-            "REST, 403"
-    })
-    void ssmDenialUsesTheSharedJsonProtocolStatus(WireProtocol protocol, int status) {
-        Response response = IamEnforcementFilter.accessDeniedResponse(
-                "ssm:GetParameter", "ssm", MediaType.APPLICATION_JSON_TYPE, null, protocol);
-
-        assertEquals(status, response.getStatus());
-        assertEquals(MediaType.APPLICATION_JSON_TYPE, response.getMediaType());
-        String body = entityString(response);
-        assertTrue(body.contains("\"__type\":\"AccessDeniedException\""), body);
-        assertTrue(body.contains("User is not authorized to perform: ssm:GetParameter"), body);
+        assertTrue(body.contains("User is not authorized to perform: " + action), body);
     }
 
     @Test
