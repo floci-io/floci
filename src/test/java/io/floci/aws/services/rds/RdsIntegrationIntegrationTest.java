@@ -30,6 +30,7 @@ import static io.floci.aws.testing.AwsSdkErrors.assertAwsError;
 import static io.floci.aws.testing.RdsRequests.rdsClient;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
@@ -144,6 +145,61 @@ class RdsIntegrationIntegrationTest {
             assertThat(rds.describeIntegrations(request -> {}).integrations(), empty());
             assertThrows(IntegrationNotFoundException.class, () -> rds.describeIntegrations(request -> request
                     .integrationIdentifier(created.integrationArn())));
+        }
+    }
+
+    @Test
+    void integrationTagsRoundTripThroughTagOperations() {
+        try (RdsClient rds = rdsClient("us-east-1", ACCOUNT);
+             RedshiftServerlessClient serverless = serverlessClient()) {
+            String sourceArn = createSource(rds);
+            String targetArn = createTarget(serverless);
+            CreateIntegrationResponse created = rds.createIntegration(request -> request
+                    .integrationName("orders-zero-etl").sourceArn(sourceArn).targetArn(targetArn)
+                    .dataFilter(FILTER).tags(Tag.builder().key("team").value("data").build()));
+            String integrationArn = created.integrationArn();
+
+            assertThat(rds.listTagsForResource(request -> request.resourceName(integrationArn)).tagList(),
+                    contains(Tag.builder().key("team").value("data").build()));
+
+            rds.addTagsToResource(request -> request.resourceName(integrationArn)
+                    .tags(Tag.builder().key("environment").value("test").build()));
+            assertThat(rds.listTagsForResource(request -> request.resourceName(integrationArn)).tagList(),
+                    containsInAnyOrder(Tag.builder().key("team").value("data").build(),
+                            Tag.builder().key("environment").value("test").build()));
+
+            rds.removeTagsFromResource(request -> request.resourceName(integrationArn).tagKeys("team"));
+            assertThat(rds.listTagsForResource(request -> request.resourceName(integrationArn)).tagList(),
+                    contains(Tag.builder().key("environment").value("test").build()));
+            assertThat(rds.describeIntegrations(request -> request.integrationIdentifier(integrationArn))
+                    .integrations().getFirst().tags(),
+                    contains(Tag.builder().key("environment").value("test").build()));
+        }
+    }
+
+    @Test
+    void integrationTagsRejectAnArnEndingInTheIntegrationName() {
+        try (RdsClient rds = rdsClient("us-east-1", ACCOUNT);
+             RedshiftServerlessClient serverless = serverlessClient()) {
+            String sourceArn = createSource(rds);
+            String targetArn = createTarget(serverless);
+            CreateIntegrationResponse created = rds.createIntegration(request -> request
+                    .integrationName("orders-zero-etl").sourceArn(sourceArn).targetArn(targetArn)
+                    .dataFilter(FILTER).tags(Tag.builder().key("team").value("data").build()));
+            String integrationArn = created.integrationArn();
+            String nameArn = integrationArn.substring(0, integrationArn.lastIndexOf(':') + 1)
+                    + "orders-zero-etl";
+
+            assertThrows(IntegrationNotFoundException.class, () -> rds.listTagsForResource(
+                    request -> request.resourceName(nameArn)));
+            assertThrows(IntegrationNotFoundException.class, () -> rds.addTagsToResource(
+                    request -> request.resourceName(nameArn)
+                            .tags(Tag.builder().key("environment").value("test").build())));
+            assertThrows(IntegrationNotFoundException.class, () -> rds.removeTagsFromResource(
+                    request -> request.resourceName(nameArn).tagKeys("team")));
+
+            assertThat(rds.listTagsForResource(request -> request.resourceName(integrationArn)).tagList(),
+                    contains(Tag.builder().key("team").value("data").build()));
         }
     }
 
