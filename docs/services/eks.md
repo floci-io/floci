@@ -531,9 +531,12 @@ launches nodes on AWS. Floci checks every 10 seconds.
   whose workload pods have stayed the same for the pool's `consolidateAfter` is consolidated, as AWS consolidated it
   within about 90 seconds of a 30-second `consolidateAfter`. When its pods fit on the pool's other Ready nodes, it is
   tainted, drained and removed as an empty node is, and its pods are placed again there. Otherwise, when a smaller
-  instance type the pool allows (fewer vCPUs, or as many and less memory) holds its pods, a node of that type is
-  launched for them, and the old node goes once the new one is joined and Ready, as AWS launched the replacement first.
-  One node of a pool a pass, and only while no pod waits for room. A node stays while one of its pods is annotated
+  instance type the pool allows (fewer vCPUs, or as many and less memory) has room for every one of its pods, a node
+  of that type is launched for them, and the old node goes once the new one is joined and Ready, as AWS launched the
+  replacement first. Before it goes, the old node is checked again as at the start (its pool, its pods'
+  annotations, the disruption budgets, and room for its pods on the new node); when it may no longer go, it stays, and
+  the new node, empty, goes as an empty node does. One node of a pool a pass, a finished replacement among them, and
+  only while no pod waits for room; a node removed earlier in the pass has no room for another's pods. A node stays while one of its pods is annotated
   `karpenter.sh/do-not-disrupt: "true"`, or pinned to named nodes, or covered by a PodDisruptionBudget that allows no
   disruption now (`status.disruptionsAllowed` 0), as AWS kept it ("Pdb prevents pod evictions"). The budgets that cover
   `Underutilized` count as those covering `Empty` do for empty nodes, so a budget of `nodes: "0"` for that reason keeps

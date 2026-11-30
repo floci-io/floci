@@ -1323,6 +1323,139 @@ class EksAutoModeComputeTest {
     }
 
     /**
+     * A node an empty node's removal took earlier in the pass has no room for another's pods: of a Ready node running
+     * a pod and an empty one, the empty one goes and the other stays, with nowhere else for its pod.
+     */
+    @Test
+    void aNodeRemovedEarlierInThePassHasNoRoomForAnUnderutilizedNodesPods() {
+        Instance busy = autoModeInstance("i-a", "node-a", "c7a.large");
+        Instance empty = autoModeInstance("i-c", "node-c", "c7a.large");
+        instancesByState(List.of(busy, empty), List.of(), List.of());
+        lists.put("nodepools", POOLS.replace("\"spec\": {\"template\"",
+                "\"spec\": {\"disruption\": {\"consolidateAfter\": \"30s\", \"budgets\": [{\"nodes\": \"100%\"}]}, "
+                        + "\"template\""));
+        lists.put("nodes", "{\"items\": [" + readyNode("node-a") + ", " + readyNode("node-c") + "]}");
+        lists.put("pods", "{\"items\": [" + runningPod("web-1", "node-a", "300m", "") + "]}");
+
+        compute.reconcile(cluster("prod"), REGION);
+        clock.advance(Duration.ofSeconds(31));
+        compute.reconcile(cluster("prod"), REGION);
+
+        verify(ec2).terminateInstances(REGION, List.of("i-c"));
+        verify(ec2, never()).terminateInstances(REGION, List.of("i-a"));
+    }
+
+    /**
+     * A node is replaced only by a type with room for every one of its pods: a 4-vCPU node running a 1000m pod and
+     * a 900m pod that selects the 4-vCPU type stays, though a 2-vCPU node would hold the first pod.
+     */
+    @Test
+    void aNodeIsntReplacedByATypeOneOfItsPodsCantRunOn() {
+        Instance big = autoModeInstance("i-big", "node-big", "c7a.xlarge");
+        instancesByState(List.of(big), List.of(), List.of());
+        lists.put("nodepools", POOLS.replace("\"spec\": {\"template\"",
+                "\"spec\": {\"disruption\": {\"consolidateAfter\": \"30s\"}, \"template\""));
+        lists.put("nodes", "{\"items\": [" + readyNode("node-big") + "]}");
+        lists.put("pods", "{\"items\": [" + runningPod("web-1", "node-big", "1000m", "") + ", "
+                + runningPod("web-2", "node-big", "900m", "").replace("\"spec\": {",
+                        "\"spec\": {\"nodeSelector\": {\"node.kubernetes.io/instance-type\": \"c7a.xlarge\"}, ")
+                + "]}");
+
+        compute.reconcile(cluster("prod"), REGION);
+        clock.advance(Duration.ofSeconds(31));
+        compute.reconcile(cluster("prod"), REGION);
+
+        verifyNoInstanceLaunched();
+        verify(ec2, never()).terminateInstances(anyString(), anyList());
+    }
+
+    /**
+     * A replacement is called off when its node may no longer go once the replacement is Ready: a pod annotated
+     * {@code karpenter.sh/do-not-disrupt} since the replacement launched keeps the old node.
+     */
+    @Test
+    void aDoNotDisruptPodAddedWhileTheReplacementJoinsKeepsTheOldNode() {
+        Instance big = startReplacingAnOversizedNode();
+        lists.put("pods", "{\"items\": [" + runningPod("web-1", "node-big", "300m",
+                "\"annotations\": {\"karpenter.sh/do-not-disrupt\": \"true\"}, ") + "]}");
+        lists.put("nodes", "{\"items\": [" + readyNode("node-big") + ", " + readyNode("node-new") + "]}");
+        Instance replacement = autoModeInstance("i-1", "node-new", "c7a.large");
+        instancesByState(List.of(big, replacement), List.of(), List.of());
+
+        clock.advance(Duration.ofSeconds(31));
+        compute.reconcile(cluster("prod"), REGION);
+
+        verify(ec2, never()).terminateInstances(REGION, List.of("i-big"));
+        verify(clusterManager, never()).execInContainerForResult("k3s-1", new String[]{"kubectl", "drain",
+                "node-big", "--ignore-daemonsets", "--delete-emptydir-data", "--force", "--timeout=10s",
+                "--grace-period=0"}, 15);
+    }
+
+    /**
+     * A replacement that ends counts as its pool's one consolidation of the pass: another of the pool's nodes, due
+     * and whose pods fit elsewhere, waits for the next pass.
+     */
+    @Test
+    void aFinishedReplacementIsThePoolsOneConsolidationOfThePass() {
+        Instance big = startReplacingAnOversizedNode();
+        Instance a = autoModeInstance("i-a", "node-a", "c7a.large");
+        Instance b = autoModeInstance("i-b", "node-b", "c7a.large");
+        Instance replacement = autoModeInstance("i-1", "node-new", "c7a.large");
+        instancesByState(List.of(big, replacement, a, b), List.of(), List.of());
+        lists.put("nodes", "{\"items\": [" + readyNode("node-big") + ", " + readyNode("node-a") + ", "
+                + readyNode("node-b") + "]}");
+        lists.put("pods", "{\"items\": [" + runningPod("web-1", "node-big", "300m", "") + ", "
+                + runningPod("web-2", "node-a", "800m", "") + ", " + runningPod("web-3", "node-b", "800m", "") + "]}");
+        // While the replacement joins, node-a's and node-b's pods stay the same for consolidateAfter.
+        compute.reconcile(cluster("prod"), REGION);
+        clock.advance(Duration.ofSeconds(31));
+        lists.put("nodes", lists.get("nodes").replace("]}", ", " + readyNode("node-new") + "]}"));
+
+        compute.reconcile(cluster("prod"), REGION);
+
+        verify(ec2).terminateInstances(REGION, List.of("i-big"));
+        verify(ec2, never()).terminateInstances(REGION, List.of("i-a"));
+        verify(ec2, never()).terminateInstances(REGION, List.of("i-b"));
+    }
+
+    /**
+     * Turning compute off forgets how long each node's pods have stayed the same: turned on again, a node waits its
+     * pool's consolidateAfter from the start.
+     */
+    @Test
+    void turningComputeOffForgetsTheUnderutilizedNodesWaits() {
+        twoNodesEachRunningAPod("\"consolidateAfter\": \"30s\"", "");
+        Cluster cluster = cluster("prod");
+        compute.reconcile(cluster, REGION);
+        clock.advance(Duration.ofSeconds(20));
+
+        compute.removeNodes(cluster, REGION);
+        compute.reconcile(cluster, REGION);
+        clock.advance(Duration.ofSeconds(11));
+        compute.reconcile(cluster, REGION);
+
+        verify(ec2, never()).terminateInstances(REGION, List.of("i-a"));
+    }
+
+    /**
+     * A 4-vCPU node running a 300m pod whose replacement, a 2-vCPU node, has launched (as i-1, on node-new) and not
+     * joined yet; the instance replaced, i-big on node-big.
+     */
+    private Instance startReplacingAnOversizedNode() {
+        Instance big = autoModeInstance("i-big", "node-big", "c7a.xlarge");
+        instancesByState(List.of(big), List.of(), List.of());
+        lists.put("nodepools", POOLS.replace("\"spec\": {\"template\"",
+                "\"spec\": {\"disruption\": {\"consolidateAfter\": \"30s\"}, \"template\""));
+        lists.put("nodes", "{\"items\": [" + readyNode("node-big") + "]}");
+        lists.put("pods", "{\"items\": [" + runningPod("web-1", "node-big", "300m", "") + "]}");
+        compute.reconcile(cluster("prod"), REGION);
+        clock.advance(Duration.ofSeconds(31));
+        compute.reconcile(cluster("prod"), REGION);
+        verifyInstanceLaunched();
+        return big;
+    }
+
+    /**
      * Two Ready nodes of the general-purpose pool, {@code disruption} its disruption settings, each running a pod of
      * 800m labelled {@code app: web} with {@code metadata} (more of the pods' metadata, ending in a comma, or empty);
      * the instances, i-a on node-a and i-b on node-b.
