@@ -439,6 +439,8 @@ final class EmrServiceFixture {
         when(config.services().emr().trino().enabled()).thenReturn(true);
         when(config.services().emr().trino().image()).thenReturn("trinodb/trino:%s");
         when(config.services().emr().trino().memoryMb()).thenReturn(2048);
+        when(config.services().emr().trino().maxWorkers()).thenReturn(4);
+        when(config.services().emr().trino().workerMemoryMb()).thenReturn(1024);
         return new EmrService(storage, config, new RegionResolver(REGION, ACCOUNT), publisher, clock,
                 mock(EmrService.Wakeups.class), runner, bootstrap, clusterStorage, releaseImages, this::handToThread,
                 iam);

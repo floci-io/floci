@@ -740,7 +740,9 @@ floci:
       trino:
         enabled: false                      # true = run Trino on a docker cluster that installs Trino
         # image: trinodb/trino:%s           # %s = the release's Trino version
-        # memory-mb: 2048                   # its container's memory, 80% of which is Trino's heap
+        # memory-mb: 2048                   # its coordinator's container's memory, 80% of which is Trino's heap
+        # max-workers: 4                    # the most workers a cluster runs, one per core or task node; 0 = none
+        # worker-memory-mb: 2048            # each worker's container's memory, 80% of which is Trino's heap
       # Remove the step drivers a previous run of this deployment left on the daemon, and the images
       # bootstrap actions left for clusters that are gone or have ended, when the EMR service starts.
       # Scoped to this deployment's own containers and images.

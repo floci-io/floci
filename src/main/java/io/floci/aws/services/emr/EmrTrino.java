@@ -11,10 +11,13 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
- * Trino on the primary node of a {@code docker} cluster whose {@code Applications} name it, with
- * {@code floci.services.emr.trino.enabled} on: no AWS image carries Trino, so its coordinator, which runs the queries
- * too, as a cluster of one node's does, runs from the Trino project's image of the version the release's page in the
- * Release Guide gives, in a container of its own that shares the primary node's network, as a daemon of that node.
+ * Trino on a {@code docker} cluster whose {@code Applications} name it, with
+ * {@code floci.services.emr.trino.enabled} on: no AWS image carries Trino, so its coordinator runs on the primary node
+ * from the Trino project's image of the version the release's page in the Release Guide gives, in a container of its
+ * own that shares the primary node's network, as a daemon of that node, and a worker the same way on each of the core
+ * and task nodes Floci runs, up to {@code trino.max-workers}, in EMR's "coordinator-worker model". The coordinator runs
+ * the queries too only on a cluster with no workers, as Trino's deployment guide has a coordinator with workers run
+ * none, and a cluster of one node run them.
  * "By default, Amazon EMR configures the Presto web interface on the Presto coordinator to use port 8889 (for PrestoDB
  * and Trino)", where it listens unless the cluster's {@code trino-config} sets {@code http-server.http.port}, which
  * classification changes "Trino's config.properties file". Its catalogs are the {@code hive} one and those the
@@ -97,40 +100,36 @@ final class EmrTrino {
     static final String LOG_VARIABLE = "FLOCI_TRINO_LOG";
     static final String EXCHANGE_VARIABLE = "FLOCI_TRINO_EXCHANGE";
     static final String PASSWORD_AUTHENTICATOR_VARIABLE = "FLOCI_TRINO_PASSWORD_AUTHENTICATOR";
-    /** The cluster's NameNode, which Trino reaches on the primary node whose network it shares. */
-    static final String NAMENODE = "hdfs://localhost:8020";
     /**
      * The Hadoop configuration Trino's {@code hdfs} exchange manager reads, as EMR's {@code hdfs.config.resources}
-     * names "the paths to core-site.xml, hdfs-site.xml files": its default file system the cluster's NameNode, without
-     * which Trino takes an {@code hdfs://} directory for another file system's, "Wrong FS ... expected: file:///".
+     * names "the paths to core-site.xml, hdfs-site.xml files", which the entrypoint writes from the variable after
+     * ({@link #exchangeSite}).
      */
     static final String EXCHANGE_HDFS_CONFIG = "/etc/trino/exchange-core-site.xml";
-    static final String EXCHANGE_CORE_SITE = "<configuration><property><name>fs.defaultFS</name><value>" + NAMENODE
-            + "</value></property></configuration>";
+    static final String EXCHANGE_SITE_VARIABLE = "FLOCI_TRINO_EXCHANGE_SITE";
+    /**
+     * The property of Trino's {@code config.properties} that holds the secret its nodes sign their requests to each
+     * other with, which Trino needs with authentication on and every node shares.
+     */
+    static final String SHARED_SECRET = "internal-communication.shared-secret";
     /** The prefix of the variables it writes its catalogs from, one each, the rest of whose name names it. */
     static final String CATALOG_PREFIX = "FLOCI_TRINO_CATALOG_";
     /**
-     * The Trino container's entrypoint: its configuration, with a shared secret for Trino's internal communication
-     * unless the cluster's {@code trino-config} names one, as EMR "automatically configures a shared secret key for
-     * secure internal communication between cluster nodes ... and you can override the configuration with your own
-     * secret key", without which Trino refuses to start with authentication on, a new one each time it starts, which
-     * its one node shares with none; the cluster's node and log properties after those of its image's own files, which
-     * a property given twice takes the later of, so an image of the cluster's own keeps its settings; its password
-     * authenticator, where the cluster gives one; and the catalogs Floci gives it alone, as EMR's Trino has the
-     * catalogs the cluster configures; then Trino, as its image starts it. Where {@code node.properties} gives the node
-     * no id, its image names it after its host, the primary node's, whose dots Trino refuses in a node's id, so Floci
-     * names it with hyphens instead.
+     * A Trino container's entrypoint, the coordinator's or a worker's: its configuration, as Floci gives it, the
+     * cluster's shared secret in it ({@link #config}); the cluster's node and log properties after those of its image's
+     * own files, which a property given twice takes the later of, so an image of the cluster's own keeps its settings;
+     * its exchange manager and password authenticator, where the cluster gives them; and the catalogs Floci gives it
+     * alone, as EMR's Trino has the catalogs the cluster configures; then Trino, as its image starts it. Where
+     * {@code node.properties} gives the node no id, its image names it after its host, the node's, whose dots Trino
+     * refuses in a node's id, so Floci names it with hyphens instead.
      */
     static final String ENTRYPOINT = "printf '%s\\n' \"$" + CONFIG_VARIABLE + "\" > /etc/trino/config.properties"
-            + " && { grep -q '^internal-communication\\.shared-secret=' /etc/trino/config.properties"
-            + " || printf 'internal-communication.shared-secret=%s\\n' \"$(head -c 32 /dev/urandom | base64 -w0)\""
-            + " >> /etc/trino/config.properties; }"
             + " && { [ -z \"$" + NODE_VARIABLE + "\" ] || printf '\\n%s\\n' \"$" + NODE_VARIABLE + "\""
             + " >> /etc/trino/node.properties; }"
             + " && { [ -z \"$" + LOG_VARIABLE + "\" ] || printf '\\n%s\\n' \"$" + LOG_VARIABLE + "\""
             + " >> /etc/trino/log.properties; }"
             + " && { [ -z \"$" + EXCHANGE_VARIABLE + "\" ] || { printf '%s\\n' \"$" + EXCHANGE_VARIABLE + "\""
-            + " > /etc/trino/exchange-manager.properties && printf '%s\\n' '" + EXCHANGE_CORE_SITE + "' > "
+            + " > /etc/trino/exchange-manager.properties && printf '%s\\n' \"$" + EXCHANGE_SITE_VARIABLE + "\" > "
             + EXCHANGE_HDFS_CONFIG + "; }; }"
             + " && { [ -z \"$" + PASSWORD_AUTHENTICATOR_VARIABLE + "\" ] || printf '%s\\n' \"$"
             + PASSWORD_AUTHENTICATOR_VARIABLE + "\" > /etc/trino/password-authenticator.properties; }"
@@ -146,7 +145,7 @@ final class EmrTrino {
     private static final String USE_LOCAL_HDFS = "exchange.use-local-hdfs";
     private static final String BASE_DIRECTORIES = "exchange.base-directories";
     // "spooling occurs in the trino-exchange/ directory by default", relative, so in the HDFS home of the user Trino
-    // runs as, its image's trino, on the cluster's NameNode, which Trino reaches on the primary node it shares.
+    // runs as, its image's trino, on the cluster's NameNode.
     private static final String DEFAULT_EXCHANGE_DIRECTORY = "trino-exchange/";
     private static final String HDFS_HOME = "/user/trino/";
     private static final String METASTORE_URI = "hive.metastore.uri";
@@ -213,20 +212,67 @@ final class EmrTrino {
     static final List<String> READY_CHECK = List.of("/usr/lib/trino/bin/health-check");
 
     /**
-     * The coordinator's {@code config.properties}: a coordinator that runs the queries too, on its {@link #port}, its
-     * discovery at that port unless the cluster's {@code trino-config} names another; the scheme a client reached it
-     * over through Floci taken from {@code X-Forwarded-Proto}, as it names the query's next pages by the host and
-     * scheme it was asked on; and that classification's properties after these, each in its place.
+     * The coordinator's {@code config.properties}: a coordinator that runs the queries too only where the cluster has
+     * no workers, on its {@link #port}, its discovery at that port unless the cluster's {@code trino-config} names
+     * another; the scheme a client reached it over through Floci taken from {@code X-Forwarded-Proto}, as it names the
+     * query's next pages by the host and scheme it was asked on; the cluster's {@code secret}, as EMR "automatically
+     * configures a shared secret key for secure internal communication between cluster nodes"; and that
+     * classification's properties after these, each in its place, as "you can override the configuration with your own
+     * secret key".
      */
-    static Map<String, String> config(Map<String, String> classification) {
+    static Map<String, String> config(Map<String, String> classification, boolean withWorkers, String secret) {
         Map<String, String> config = new LinkedHashMap<>();
         config.put("coordinator", "true");
-        config.put("node-scheduler.include-coordinator", "true");
+        config.put("node-scheduler.include-coordinator", String.valueOf(!withWorkers));
         config.put("http-server.http.port", String.valueOf(PORT));
         config.put("discovery.uri", "http://localhost:" + port(classification));
         config.put("http-server.process-forwarded", "true");
+        config.put(SHARED_SECRET, secret);
         config.putAll(classification);
         return config;
+    }
+
+    /**
+     * A worker's {@code config.properties}: no coordinator, on the cluster's {@link #port}, finding the coordinator
+     * on the primary node named {@code primaryHost} at that port; the cluster's {@code secret}; and the cluster's
+     * {@code trino-config} after these, as "configuration properties must be set on the coordinator and all worker
+     * nodes" unless Trino says otherwise of one.
+     */
+    static Map<String, String> workerConfig(Map<String, String> classification, String primaryHost, String secret) {
+        Map<String, String> config = new LinkedHashMap<>();
+        config.put("coordinator", "false");
+        config.put("http-server.http.port", String.valueOf(PORT));
+        config.put("discovery.uri", server(primaryHost, port(classification)));
+        config.put(SHARED_SECRET, secret);
+        config.putAll(classification);
+        return config;
+    }
+
+    /**
+     * A worker's {@code node.properties} additions: the address the other nodes reach it at, its node's
+     * {@code host}, which Trino would otherwise pick from the node's addresses, link-local ones and those of other
+     * networks among them; then the cluster's {@code trino-node}, each in its place.
+     */
+    static Map<String, String> workerNode(Map<String, String> classification, String host) {
+        Map<String, String> node = new LinkedHashMap<>();
+        node.put("node.internal-address", host);
+        node.putAll(classification);
+        return node;
+    }
+
+    /** The cluster's NameNode, on the primary node named {@code primaryHost}, as every node reaches it. */
+    static String namenode(String primaryHost) {
+        return "hdfs://" + primaryHost + ":8020";
+    }
+
+    /**
+     * The Hadoop configuration for Trino's {@code hdfs} exchange manager ({@link #EXCHANGE_HDFS_CONFIG}): its default
+     * file system the cluster's {@code namenode}, without which Trino takes an {@code hdfs://} directory for another
+     * file system's, "Wrong FS ... expected: file:///".
+     */
+    static String exchangeSite(String namenode) {
+        return "<configuration><property><name>fs.defaultFS</name><value>" + namenode
+                + "</value></property></configuration>";
     }
 
     /**
@@ -236,10 +282,12 @@ final class EmrTrino {
      * spooling "in the trino-exchange/ directory", or where {@code exchange.base-directories} says, which with
      * {@code exchange.use-local-hdfs} names HDFS directories. The Trino project's Trino takes neither EMR's
      * {@code exchange.use-local-hdfs} nor an {@code hdfs://} directory in a {@code filesystem} exchange manager, so a
-     * directory with no scheme is the cluster's HDFS in its own {@code hdfs} exchange manager; one in S3 is Floci's S3
-     * at {@code endpoint} in {@code region}, by path; and the classification's other properties come after these.
+     * directory with no scheme is the cluster's HDFS, at {@code namenode}, in its own {@code hdfs} exchange manager,
+     * the same on every node, as the coordinator names the files its workers spool to; one in S3 is Floci's S3 at
+     * {@code endpoint} in {@code region}, by path; and the classification's other properties come after these.
      */
-    static Map<String, String> exchangeManager(Map<String, String> classification, String endpoint, String region) {
+    static Map<String, String> exchangeManager(Map<String, String> classification, String namenode, String endpoint,
+                                               String region) {
         List<String> directories = new ArrayList<>();
         for (String directory : classification.getOrDefault(BASE_DIRECTORIES, DEFAULT_EXCHANGE_DIRECTORY).split(",")) {
             String trimmed = directory.trim();
@@ -247,7 +295,7 @@ final class EmrTrino {
                 continue;
             }
             directories.add(trimmed.contains("://") ? trimmed
-                    : NAMENODE + (trimmed.startsWith("/") ? trimmed : HDFS_HOME + trimmed));
+                    : namenode + (trimmed.startsWith("/") ? trimmed : HDFS_HOME + trimmed));
         }
         boolean hdfs = directories.stream().anyMatch(directory -> directory.startsWith("hdfs://"));
         Map<String, String> exchange = new LinkedHashMap<>();
@@ -274,27 +322,28 @@ final class EmrTrino {
      * Trino's catalogs, by name: {@code hive}, then each that {@code connectors}, the cluster's
      * {@code trino-connector-<catalog>} classifications' properties by catalog, name (see {@link #catalog}).
      */
-    static Map<String, Map<String, String>> catalogs(Map<String, Map<String, String>> connectors, String endpoint,
-                                                     String region) {
+    static Map<String, Map<String, String>> catalogs(Map<String, Map<String, String>> connectors,
+                                                     String metastoreHost, String endpoint, String region) {
         Map<String, Map<String, String>> catalogs = new LinkedHashMap<>();
-        catalogs.put(HIVE, catalog(HIVE, connectors.getOrDefault(HIVE, Map.of()), endpoint, region));
+        catalogs.put(HIVE, catalog(HIVE, connectors.getOrDefault(HIVE, Map.of()), metastoreHost, endpoint, region));
         connectors.forEach((name, classification) -> catalogs.computeIfAbsent(name,
-                catalog -> catalog(catalog, classification, endpoint, region)));
+                catalog -> catalog(catalog, classification, metastoreHost, endpoint, region)));
         return catalogs;
     }
 
     /**
      * A catalog: the connector of its name, as the Release Guide's Delta Lake tutorial gives {@code delta} no
      * {@code connector.name} of its own; for {@code hive}, {@code delta}, {@code hudi} and {@code iceberg}, the
-     * cluster's metastore, which runs beside Trino on the primary node, or Floci's Glue where the classification says
+     * cluster's metastore on the primary node, at {@code metastoreHost}, {@code localhost} for the coordinator beside
+     * it and the primary node's host for a worker, or Floci's Glue where the classification says
      * {@code glue} ({@code hive.metastore}, or Iceberg's {@code iceberg.catalog.type}), and Floci's S3 at
      * {@code endpoint} in {@code region}, by path, with the HDFS of the cluster's warehouse through Hadoop's file
      * system; for {@code delta}, writes to S3, which the tutorial makes with only a metastore configured; and the
      * classification's properties after these, each in its place. Credentials come from the container's environment,
      * as neither file system has a setting for a session's token.
      */
-    static Map<String, String> catalog(String name, Map<String, String> classification, String endpoint,
-                                       String region) {
+    static Map<String, String> catalog(String name, Map<String, String> classification, String metastoreHost,
+                                       String endpoint, String region) {
         Map<String, String> catalog = new LinkedHashMap<>();
         catalog.put("connector.name", CONNECTORS.getOrDefault(name, name));
         if (LAKES.contains(name)) {
@@ -305,7 +354,7 @@ final class EmrTrino {
                 catalog.put("hive.metastore.glue.region", region);
                 catalog.put("hive.metastore.glue.endpoint-url", endpoint);
             } else if (type == null || "thrift".equalsIgnoreCase(type) || "hive_metastore".equalsIgnoreCase(type)) {
-                catalog.put(METASTORE_URI, "thrift://localhost:" + EmrClusterStorage.HIVE_METASTORE_PORT);
+                catalog.put(METASTORE_URI, "thrift://" + metastoreHost + ":" + EmrClusterStorage.HIVE_METASTORE_PORT);
             }
             catalog.put("fs.native-s3.enabled", "true");
             catalog.put("fs.hadoop.enabled", "true");

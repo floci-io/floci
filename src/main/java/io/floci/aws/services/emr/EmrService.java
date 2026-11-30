@@ -203,10 +203,12 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     // Whether a cluster whose Applications name Pig gets Apache Pig in its image (floci.services.emr.pig.enabled).
     private final boolean pigEnabled;
     // Whether a cluster whose Applications name Trino runs it (floci.services.emr.trino.enabled), from which image, the
-    // release's Trino version for %s, and with how much memory.
+    // release's Trino version for %s, with how much memory for its coordinator, and how many workers with how much.
     private final boolean trinoEnabled;
     private final String trinoImageTemplate;
     private final int trinoMemoryMb;
+    private final int trinoMaxWorkers;
+    private final int trinoWorkerMemoryMb;
     // What the NodeManager of a cluster that runs YARN offers its containers.
     private final ClusterStorage.Yarn nodeManager;
     private final int maxWorkerNodes;
@@ -392,6 +394,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         this.trinoEnabled = config.services().emr().trino().enabled();
         this.trinoImageTemplate = trinoEnabled ? config.services().emr().trino().image() : null;
         this.trinoMemoryMb = trinoEnabled ? config.services().emr().trino().memoryMb() : 0;
+        this.trinoMaxWorkers = trinoEnabled ? config.services().emr().trino().maxWorkers() : 0;
+        this.trinoWorkerMemoryMb = trinoEnabled ? config.services().emr().trino().workerMemoryMb() : 0;
         this.nodeManager = new ClusterStorage.Yarn(config.services().emr().yarnNodeMemoryMb(),
                 config.services().emr().yarnNodeVcores());
         this.maxWorkerNodes = config.services().emr().yarnMaxWorkerNodes();
@@ -3153,7 +3157,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 EmrSparkSteps.trinoEnvironment(cluster.getConfigurations(), SNAPSHOT_MAPPER),
                 EmrSparkSteps.trinoExchangeManager(cluster.getConfigurations(), SNAPSHOT_MAPPER),
                 EmrSparkSteps.trinoPasswordAuthenticator(cluster.getConfigurations(), SNAPSHOT_MAPPER),
-                cluster.getBootstrapImage());
+                cluster.getBootstrapImage(), trinoMaxWorkers, trinoWorkerMemoryMb);
         boolean withHdfs = !EmrSparkSteps.trinoAlone(cluster.getReleaseLabel(), cluster.getApplications(),
                 SNAPSHOT_MAPPER);
         ClusterStorage.HiveMetastore hiveMetastore = withHiveImage(cluster)

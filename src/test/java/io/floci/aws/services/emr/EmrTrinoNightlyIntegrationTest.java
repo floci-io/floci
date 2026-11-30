@@ -1,6 +1,7 @@
 package io.floci.aws.services.emr;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.PullImageResultCallback;
@@ -67,7 +68,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * {@code trino-exchange-manager} spools a fault-tolerant query in the cluster's HDFS. A
  * cluster with no step starts its Trino as it becomes ready, and a client outside the cluster queries it through Floci
  * on the cluster's own host. With {@code trino-password-authenticator}, Trino checks passwords against a file a
- * bootstrap action wrote, over HTTPS alone.
+ * bootstrap action wrote, over HTTPS alone. A core node runs a Trino worker, which runs the cluster's queries.
  *
  * <p>A nightly check: it pulls the Trino image of {@code emr-7.5.0}'s Trino, 446, about 1 GB, and the release's Spark
  * and Hive images.
@@ -277,6 +278,28 @@ class EmrTrinoNightlyIntegrationTest {
 
     // A schema in the bucket's warehouse folder, an external table over the CSV, a table of each item's sum, then the
     // sums.
+    // A core node runs a Trino worker, in EMR's "coordinator-worker model", and the coordinator, which then runs none
+    // of the work, leaves the queries to it: a table it makes in Floci's S3, through the metastore on the primary node,
+    // and the nodes Trino knows, the coordinator and the worker.
+    @Test
+    @Timeout(value = 7, unit = TimeUnit.MINUTES)
+    void aCoreNodeRunsATrinoWorkerThatRunsTheClustersQueries() {
+        String schema = bucket.replace('-', '_');
+        startCluster("[{\"Classification\": \"trino-connector-tpch\", \"Properties\": {}}]", null, 1);
+
+        String query = trinoStep("CREATE SCHEMA hive." + schema + " WITH (location = '" + s3Uri("warehouse/")
+                + "'); CREATE TABLE hive." + schema + ".nation AS SELECT nationkey, name FROM tpch.tiny.nation; "
+                + "SELECT count(*) FROM hive." + schema + ".nation; "
+                + "SELECT coordinator, count(*) FROM system.runtime.nodes GROUP BY coordinator ORDER BY coordinator");
+
+        assertEquals("COMPLETED", state(query), () -> logs(query));
+        String logs = logs(query);
+        assertTrue(logs.contains("\"25\"\n"), logs);
+        assertTrue(logs.contains("\"false\",\"1\"\n\"true\",\"1\""), logs);
+        assertFalse(s3.listObjectsV2(request -> request.bucket(bucket).prefix("warehouse/nation/")).contents()
+                .isEmpty());
+    }
+
     private String tables(String schema) {
         return "CREATE SCHEMA hive." + schema + " WITH (location = '" + s3Uri("warehouse/") + "'); "
                 + "CREATE TABLE hive." + schema + ".sales (id integer, item varchar, qty integer) WITH (format = "
@@ -293,6 +316,11 @@ class EmrTrinoNightlyIntegrationTest {
     // A cluster with Trino and configurations, and bootstrapActions unless that is null.
 
     private void startCluster(String configurations, String bootstrapActions) {
+        startCluster(configurations, bootstrapActions, 0);
+    }
+
+    // The same with coreNodes core nodes.
+    private void startCluster(String configurations, String bootstrapActions, int coreNodes) {
         ObjectNode request = JSON.createObjectNode().put("Name", "trino").put("ReleaseLabel", "emr-7.5.0")
                 .put("LogUri", s3Uri("logs/"));
         try {
@@ -304,9 +332,14 @@ class EmrTrinoNightlyIntegrationTest {
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
-        request.putObject("Instances").put("KeepJobFlowAliveWhenNoSteps", true).putArray("InstanceGroups")
-                .addObject().put("Name", "primary").put("InstanceRole", "MASTER").put("InstanceType", "m5.xlarge")
+        ArrayNode groups = request.putObject("Instances").put("KeepJobFlowAliveWhenNoSteps", true)
+                .putArray("InstanceGroups");
+        groups.addObject().put("Name", "primary").put("InstanceRole", "MASTER").put("InstanceType", "m5.xlarge")
                 .put("InstanceCount", 1);
+        if (coreNodes > 0) {
+            groups.addObject().put("Name", "core").put("InstanceRole", "CORE").put("InstanceType", "m5.xlarge")
+                    .put("InstanceCount", coreNodes);
+        }
         clusterId = emr("RunJobFlow", request.toString()).then().statusCode(200).extract().jsonPath()
                 .getString("JobFlowId");
         cleanup.register(() -> terminateClusterAndAwaitCleanup(clusterId, emrService));
