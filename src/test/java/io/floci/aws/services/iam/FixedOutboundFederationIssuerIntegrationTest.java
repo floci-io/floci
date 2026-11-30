@@ -94,6 +94,9 @@ class FixedOutboundFederationIssuerIntegrationTest {
      */
     @Test
     void theConfiguredIssuerIsReportedCarriedAndAnsweredFor() throws Exception {
+        // The assertion below is a fresh enable, and the default account's federation outlives the
+        // method that turned it on, so unwind whatever an earlier one left rather than order them.
+        iam(DEFAULT_ACCOUNT, "DisableOutboundWebIdentityFederation").when().post("/");
         assertEquals(ISSUER, iam(DEFAULT_ACCOUNT, "EnableOutboundWebIdentityFederation")
                 .when().post("/").then().statusCode(200)
                 .extract().path(ENABLE_RESPONSE));
