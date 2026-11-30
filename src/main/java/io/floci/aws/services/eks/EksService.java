@@ -1419,11 +1419,6 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             throw clusterNotFound(name);
         }
         if (updates.isEmpty()) {
-            if (requestedVpc != null && (requestedVpc.getSubnetIds() != null || requestedVpc.getSecurityGroupIds() != null)) {
-                throw new AwsException("InvalidParameterException", "Cluster is already at the desired configuration with "
-                        + "subnetIds: " + requestedVpc.getSubnetIds() + " and securityGroupIds: "
-                        + requestedVpc.getSecurityGroupIds(), 400);
-            }
             throw new AwsException("InvalidParameterException", "UpdateClusterConfig supports resourcesVpcConfig, "
                     + "deletionProtection, logging, accessConfig.authenticationMode, upgradePolicy.supportType and the EKS Auto Mode "
                     + "configuration only", 400);
@@ -1713,7 +1708,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
 
     /**
      * Checks the subnets and security groups of an UpdateClusterConfig as EKS does (at least two subnets, all
-     * in the cluster's VPC, at most five security groups) and returns whether either list differs from the stored one.
+     * in the cluster's VPC, at most five security groups) and returns whether either list is named, which records an update even when it matches the stored one.
      */
     private boolean requireVpcResourcesChange(ResourcesVpcConfig requested, ResourcesVpcConfig stored) {
         List<String> subnets = requested.getSubnetIds();
@@ -1734,10 +1729,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             throw new AwsException("InvalidParameterException",
                     "resourcesVpcConfig.securityGroupIds must specify at most 5 security groups", 400);
         }
-        return (subnets != null && !new HashSet<>(subnets).equals(new HashSet<>(stored == null || stored.getSubnetIds() == null
-                        ? List.of() : stored.getSubnetIds())))
-                || (groups != null && !new HashSet<>(groups).equals(new HashSet<>(stored == null || stored.getSecurityGroupIds() == null
-                        ? List.of() : stored.getSecurityGroupIds())));
+        return subnets != null || groups != null;
     }
 
     /**

@@ -1516,7 +1516,7 @@ class EksServiceTest {
     }
 
     @Test
-    void resubmittingTheStoredSubnetsAloneIsReportedAsAlreadyAtTheDesiredConfiguration() {
+    void resubmittingTheStoredSubnetsAloneRecordsAVpcConfigUpdate() {
         EksAddonService addons = mock(EksAddonService.class);
         EksService service = serviceRecordingUpdates(addons);
         ResourcesVpcConfig created = new ResourcesVpcConfig();
@@ -1529,8 +1529,8 @@ class EksServiceTest {
 
         ResourcesVpcConfig same = new ResourcesVpcConfig();
         same.setSubnetIds(List.of(defaultSubnet("a"), defaultSubnet("b")));
-        AwsException e = assertThrows(AwsException.class, () -> service.updateClusterConfig("vpc-same", vpcUpdate(same)));
-        assertTrue(e.getMessage().startsWith("Cluster is already at the desired configuration"), e.getMessage());
+        service.updateClusterConfig("vpc-same", vpcUpdate(same));
+        verify(addons).recordUpdate(any(), eq("VpcConfigUpdate"), any(), any(), any());
     }
 
     @Test
