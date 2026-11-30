@@ -3157,7 +3157,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 EmrSparkSteps.trinoEnvironment(cluster.getConfigurations(), SNAPSHOT_MAPPER),
                 EmrSparkSteps.trinoExchangeManager(cluster.getConfigurations(), SNAPSHOT_MAPPER),
                 EmrSparkSteps.trinoPasswordAuthenticator(cluster.getConfigurations(), SNAPSHOT_MAPPER),
-                cluster.getBootstrapImage(), trinoMaxWorkers, trinoWorkerMemoryMb);
+                cluster.getBootstrapImage(), trinoMaxWorkers, trinoWorkerMemoryMb,
+                trinoOwnNodes(cluster) ? currentNodes(cluster, accountId, region) : null);
         boolean withHdfs = !EmrSparkSteps.trinoAlone(cluster.getReleaseLabel(), cluster.getApplications(),
                 SNAPSHOT_MAPPER);
         ClusterStorage.HiveMetastore hiveMetastore = withHiveImage(cluster)
@@ -3535,13 +3536,41 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 () -> call(() -> clusterStore.get(clusterId).map(this::yarnOf).orElse(asked)));
     }
 
-    // A resize reaches the nodes of a cluster a step has started them on, on another thread, as they take a while;
-    // on any other cluster the first step starts those it asks for then.
+    // A cluster's core and task nodes when they are read, which may be later than now; those of now, if it has gone by
+    // then.
+    private Supplier<List<ClusterStorage.Node>> currentNodes(EmrCluster cluster, String accountId, String region) {
+        String clusterId = cluster.getId();
+        List<ClusterStorage.Node> asked = workerNodes(cluster);
+        return () -> RequestScopes.callAs(accountId, region,
+                () -> call(() -> clusterStore.get(clusterId).map(this::workerNodes).orElse(asked)));
+    }
+
+    // Whether a cluster's Trino has nodes of its own (ClusterStorage.Trino.ownNodes): Floci runs its Trino, and it has
+    // Trino alone from emr-7.14.0, whose core and task nodes run Trino's workers and no YARN or HDFS.
+    private boolean trinoOwnNodes(EmrCluster cluster) {
+        return runsTrino(cluster)
+                && EmrSparkSteps.trinoAlone(cluster.getReleaseLabel(), cluster.getApplications(), SNAPSHOT_MAPPER);
+    }
+
+    // The core and task nodes a cluster runs in containers of their own: YARN's (see runsYarn), else, where its Trino
+    // has nodes of its own, those that run its workers (trino.max-workers), each worker its node's container; none
+    // elsewhere.
+    private List<ClusterStorage.Node> containerNodes(EmrCluster cluster) {
+        if (runsYarn(cluster)) {
+            return workerNodes(cluster);
+        }
+        return trinoOwnNodes(cluster) ? ClusterStorage.Trino.workers(workerNodes(cluster), trinoMaxWorkers) : List.of();
+    }
+
+    // A resize reaches the nodes of a cluster a step has started them on, on another thread, as they take a while, and
+    // the workers of a Trino with nodes of its own, which follow its nodes; on any other cluster the first step starts
+    // those it asks for then.
     private void resizeNodes(EmrCluster cluster) {
-        if (cluster.isStorageCreated() && runsYarn(cluster)) {
+        boolean yarnNodes = runsYarn(cluster);
+        if (cluster.isStorageCreated() && (yarnNodes || trinoOwnNodes(cluster))) {
             String accountId = regionResolver.getAccountId();
             String region = regionOf(cluster);
-            Supplier<ClusterStorage.Yarn> yarn = currentYarn(cluster, accountId, region);
+            Supplier<ClusterStorage.Yarn> yarn = yarnNodes ? currentYarn(cluster, accountId, region) : null;
             String clusterId = cluster.getId();
             stepExecutor.execute(() -> {
                 // A node it adds runs the cluster's bootstrap actions before it starts; one that failed them ends it.
@@ -3552,9 +3581,14 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                             e.getMessage());
                     return;
                 }
-                if (RequestScopes.callAs(accountId, region,
+                if (!RequestScopes.callAs(accountId, region,
                         () -> call(() -> clusterStore.get(clusterId).filter(EmrService::nodesMayStart).isPresent()))) {
+                    return;
+                }
+                if (yarn != null) {
                     clusterStorage.resize(clusterId, yarn);
+                } else {
+                    clusterStorage.resizeTrino(clusterId);
                 }
             });
         }
@@ -3823,14 +3857,11 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 cluster.getId() + "/node/" + instanceId + "/bootstrap-actions/");
     }
 
-    // A cluster's core and task nodes that run its bootstrap actions and have no image of their own yet: on a cluster
-    // whose nodes run in containers of their own (see runsYarn), none elsewhere.
+    // A cluster's core and task nodes that run its bootstrap actions and have no image of their own yet: those it runs
+    // in containers of their own (see containerNodes).
     private List<BootstrapNode> nodesToBootstrap(EmrCluster cluster, String accountId) {
-        if (!runsYarn(cluster)) {
-            return List.of();
-        }
         List<BootstrapNode> nodes = new ArrayList<>();
-        for (ClusterStorage.Node node : workerNodes(cluster)) {
+        for (ClusterStorage.Node node : containerNodes(cluster)) {
             if (node.image() == null) {
                 int dash = node.id().indexOf('-');
                 Instance instance = nodeInstance(cluster, accountId, Integer.parseInt(node.id().substring(0, dash)),
@@ -3977,7 +4008,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     // whose nodes run none of their own.
     private AddedNodes addedNodes(String clusterId, String accountId) {
         Optional<EmrCluster> found = clusterStore.get(clusterId).filter(EmrService::nodesMayStart);
-        if (found.isEmpty() || found.get().getBootstrapImage() == null || !runsYarn(found.get())) {
+        if (found.isEmpty() || found.get().getBootstrapImage() == null
+                || !runsYarn(found.get()) && !trinoOwnNodes(found.get())) {
             return null;
         }
         EmrCluster cluster = found.get();

@@ -1132,7 +1132,8 @@ class EmrServiceContainerStepsTest {
                 "glue"), "tpch", Map.of()), Map.of("http-server.http.port", "8890"),
                 Map.of("node.environment", "production"), Map.of("io.trino", "DEBUG"),
                 Map.of("DB_PASSWORD", "s3cret"), Map.of(), Map.of("password-authenticator.name", "ldap", "ldap.url",
-                "ldaps://ldap.example.com:636"), null, 4, 1024), fixture.clusterStorage.metastores.get(0).trino());
+                "ldaps://ldap.example.com:636"), null, 4, 1024, null),
+                fixture.clusterStorage.metastores.get(0).trino());
         SparkJobRunner.Job job = runner.jobs.get(0);
         assertEquals(args, job.command());
         String host = fixture.clusterStorage.hdfs.get(0).get(1);
@@ -1156,7 +1157,7 @@ class EmrServiceContainerStepsTest {
         fixture.runStepThread();
         assertEquals(List.of("true"), runner.jobs.get(0).command());
         assertEquals(new ClusterStorage.Trino("trinodb/trino:446", 2048, Map.of(), Map.of(), Map.of(), Map.of(),
-                Map.of(), null, Map.of(), null, 4, 1024), fixture.clusterStorage.metastores.get(0).trino());
+                Map.of(), null, Map.of(), null, 4, 1024, null), fixture.clusterStorage.metastores.get(0).trino());
         assertEquals(0, fixture.stepThreadsWaiting());
     }
 
@@ -1183,7 +1184,7 @@ class EmrServiceContainerStepsTest {
         assertEquals(new ClusterStorage.Trino("trinodb/trino:446", 2048, Map.of(),
                 Map.of("http-server.authentication.type", "PASSWORD"), Map.of(), Map.of(), Map.of(), null,
                 Map.of("password-authenticator.name", "file", "file.password-file", "/home/hadoop/password.db"),
-                "sha256:" + id, 4, 1024), bootstrapping.clusterStorage.metastores.get(0).trino());
+                "sha256:" + id, 4, 1024, null), bootstrapping.clusterStorage.metastores.get(0).trino());
     }
 
     @Test
@@ -1230,6 +1231,62 @@ class EmrServiceContainerStepsTest {
         assertEquals(List.of(true, true), fixture.clusterStorage.metastores.stream()
                 .map(ClusterStorage.HiveMetastore::hdfs).toList());
         assertEquals(2, fixture.clusterStorage.yarns.size());
+        // Their Trino's workers run on YARN's nodes.
+        assertTrue(fixture.clusterStorage.metastores.stream()
+                .allMatch(metastore -> metastore.trino().ownNodes() == null));
+    }
+
+    @Test
+    void aClusterWithTrinoAloneFromEmr714GivesItsTrinoItsNodesAsTheyAreWhenReadAndAResizeItsWorkers() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withTrino = fixture.withTrino();
+        EmrCluster requested = cluster("trino", true);
+        requested.setReleaseLabel("emr-7.14.0");
+        requested.setApplications(TRINO);
+        requested.setInstanceGroups(new ArrayList<>(List.of(group("MASTER", 1), group("CORE", 1), group("TASK", 1))));
+        EmrCluster cluster = withTrino.runJobFlow(requested, REGION);
+        fixture.runStepThread();
+        fixture.runStepThread();
+
+        // Its core and task nodes run Trino's workers, and no YARN.
+        ClusterStorage.Trino trino = fixture.clusterStorage.metastores.get(0).trino();
+        assertEquals(List.of("1-1", "2-1"), trino.ownNodes().get().stream().map(ClusterStorage.Node::id).toList());
+        assertEquals(List.of(), fixture.clusterStorage.yarns);
+        String task = cluster.getInstanceGroups().get(2).getId();
+
+        withTrino.modifyInstanceGroups(cluster.getId(), REGION,
+                List.of(new EmrService.InstanceGroupModification(task, 2, null)));
+        fixture.runStepThread();
+
+        // Its workers follow its nodes, read as the storage brings them there.
+        assertEquals(List.of(cluster.getId()), fixture.clusterStorage.trinoResizes);
+        assertEquals(List.of(), fixture.clusterStorage.resizes);
+        assertEquals(List.of("1-1", "2-1", "2-2"),
+                trino.ownNodes().get().stream().map(ClusterStorage.Node::id).toList());
+    }
+
+    @Test
+    void theNodesOfATrinoAloneRunTheBootstrapActionsAsThemselvesAndItsWorkersCopyFromWhatTheyLeft() {
+        EmrServiceFixture bootstrapping = EmrServiceFixture.docker(runner, bootstrap, null);
+        bootstrapping.clusterStorage.ownNetwork = true;
+        bootstrap.outcomes = ran -> BootstrapRunner.Outcome.succeeded("sha256:" + ran.name());
+        EmrService withTrino = bootstrapping.withTrino();
+        EmrCluster requested = bootstrapped(cluster("trino", true));
+        requested.setReleaseLabel("emr-7.14.0");
+        requested.setApplications(TRINO);
+        requested.setInstanceGroups(new ArrayList<>(List.of(group("MASTER", 1), group("CORE", 1), group("TASK", 1))));
+        String id = withTrino.runJobFlow(requested, REGION).getId();
+
+        while (bootstrapping.stepThreadsWaiting() > 0) {
+            bootstrapping.runStepThread();
+        }
+
+        // Each node as itself, as on a cluster whose nodes run YARN.
+        Map<String, String> roles = new HashMap<>();
+        bootstrap.bootstraps.forEach(ran -> roles.put(String.valueOf(ran.node()), ran.instanceRole()));
+        assertEquals(Map.of("null", "MASTER", "1-1", "CORE", "2-1", "TASK"), roles);
+        assertEquals(List.of("sha256:" + id + "-1-1", "sha256:" + id + "-2-1"), bootstrapping.clusterStorage.metastores
+                .get(0).trino().workers(null).stream().map(ClusterStorage.Node::image).toList());
     }
 
     @Test

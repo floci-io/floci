@@ -90,6 +90,8 @@ final class EmrServiceFixture {
         final List<Set<String>> kept = new ArrayList<>();
         // Each resize asked for: its cluster and the nodes it wants.
         final List<ClusterStorage.Yarn> resizes = new ArrayList<>();
+        // Each cluster whose Trino workers a resize brought to its nodes.
+        final List<String> trinoResizes = new ArrayList<>();
         boolean refuse;
         Runnable whileCreating = () -> { };
         // Whether a cluster's network has an instance metadata relay, as where its steps have a network of Floci's.
@@ -208,6 +210,11 @@ final class EmrServiceFixture {
         @Override
         public void resize(String clusterId, Supplier<Yarn> yarn) {
             resizes.add(yarn.get());
+        }
+
+        @Override
+        public void resizeTrino(String clusterId) {
+            trinoResizes.add(clusterId);
         }
 
         @Override

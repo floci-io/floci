@@ -86,6 +86,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.zip.GZIPInputStream;
 
@@ -138,7 +139,7 @@ class EmrClusterStorageTest {
     private static final ClusterStorage.HiveMetastore TRINO_METASTORE =
             new ClusterStorage.HiveMetastore("arn:aws:iam::123456789012:role/r", Map.of(),
                     new ClusterStorage.Trino("trinodb/trino:446", 2048, Map.of(), Map.of(), Map.of(), Map.of(),
-                            Map.of(), null, Map.of(), null, 0, 1024));
+                            Map.of(), null, Map.of(), null, 0, 1024, null));
 
     private final EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
     private final DockerClient docker = mock(DockerClient.class);
@@ -2087,7 +2088,7 @@ class EmrClusterStorageTest {
                 Map.of(), new ClusterStorage.Trino("trinodb/trino:446", 2048, Map.of(), Map.of(),
                         Map.of("node.environment", "production"), Map.of("io.trino", "DEBUG"),
                         Map.of("DB_PASSWORD", "s3cret"), Map.of("exchange.base-directories", "s3://spool/exchange"),
-                        authenticator, null, 0, 1024));
+                        authenticator, null, 0, 1024, null));
 
         ticking.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", metastore, null, NOT_STOPPED);
 
@@ -2137,9 +2138,7 @@ class EmrClusterStorageTest {
         verify(trinoSpec, times(3)).withEnv(eq(EmrTrino.CONFIG_VARIABLE), configs.capture());
         String coordinator = configs.getAllValues().get(0);
         assertTrue(coordinatorConfig(false, coordinator), coordinator);
-        String secret = coordinator.substring(coordinator.indexOf(EmrTrino.SHARED_SECRET + "=")
-                + EmrTrino.SHARED_SECRET.length() + 1).split("\n")[0];
-        String worker = EmrTrino.properties(EmrTrino.workerConfig(Map.of(), HOST, secret));
+        String worker = EmrTrino.properties(EmrTrino.workerConfig(Map.of(), HOST, secretIn(coordinator)));
         assertEquals(List.of(worker, worker), configs.getAllValues().subList(1, 3));
         // Each reached at its node's host, its catalogs' metastore on the primary node.
         verify(trinoSpec).withEnv(EmrTrino.NODE_VARIABLE, "node.internal-address=" + CORE_HOST);
@@ -2251,11 +2250,142 @@ class EmrClusterStorageTest {
         assertFalse(asked.isEmpty());
     }
 
+    @Test
+    void aTrinoWithNodesOfItsOwnRunsAWorkerOnEachOnTheClustersNetworkAtItsNodesHostName() {
+        WorkerStubs stubs = trinoAndWorkersStart(coreName, taskName);
+        ContainerBuilder.Builder trinoSpec = stubs.trino().spec();
+
+        ticking.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network",
+                trinoAlone(4, () -> List.of(CORE_NODE, TASK_NODE)), null, NOT_STOPPED);
+
+        // All its node runs, on the network its primary node is on, where the coordinator reaches it by its node's
+        // host, with the memory a worker gets: no container of the node's own starts.
+        verify(trinoSpec).withName(coreWorker);
+        verify(trinoSpec).withName(taskWorker);
+        verify(trinoSpec, times(2)).withNetworkMode(hdfsName);
+        verify(trinoSpec).withDnsName(CORE_HOST);
+        verify(trinoSpec).withDnsName(TASK_HOST);
+        verify(trinoSpec, times(2)).withMemoryMb(1024);
+        verify(spec, never()).withName(coreName);
+        verify(spec, never()).withName(taskName);
+        // The coordinator leaves the queries to them, and they find it on the primary node with its secret.
+        ArgumentCaptor<String> configs = ArgumentCaptor.forClass(String.class);
+        verify(trinoSpec, times(3)).withEnv(eq(EmrTrino.CONFIG_VARIABLE), configs.capture());
+        String coordinator = configs.getAllValues().get(0);
+        assertTrue(coordinatorConfig(false, coordinator), coordinator);
+        String worker = EmrTrino.properties(EmrTrino.workerConfig(Map.of(), HOST, secretIn(coordinator)));
+        assertEquals(List.of(worker, worker), configs.getAllValues().subList(1, 3));
+        verify(trinoSpec).withEnv(EmrTrino.NODE_VARIABLE, "node.internal-address=" + CORE_HOST);
+        assertFalse(stubs.asked().get(coreWorker).isEmpty());
+        assertFalse(stubs.asked().get(taskWorker).isEmpty());
+        runningNodes();
+        nodeVolumes();
+
+        ticking.remove("j-1");
+
+        // Each goes before the primary node's network, which it is on.
+        InOrder order = inOrder(lifecycle);
+        order.verify(lifecycle).removeIfExistsStrict(coreWorker);
+        order.verify(lifecycle).removeNetwork(hdfsName);
+        assertTrue(stubs.trino().removed().contains(taskWorker), stubs.trino().removed().toString());
+    }
+
+    @Test
+    void aWorkerOnANodeOfItsOwnIsThatNodeToItsInstanceMetadataUntilItGoes() {
+        ContainerBuilder.Builder trinoSpec = trinoAndWorkersStart(coreName).trino().spec();
+        EmrMetadataRelays relays = mock(EmrMetadataRelays.class);
+        Instance core = nodeInstance("i-00000000000000002");
+        when(relays.give("j-1", core)).thenReturn("169.254.0.2");
+        when(relays.serves("j-1")).thenReturn(true);
+        EmrClusterStorage storage = new EmrClusterStorage(lifecycle, containerBuilder, awsEnv, roleCredentials,
+                currentContainer, config, s3, Duration.ofSeconds(120),
+                () -> fiveSecondTicks.addAndGet(TimeUnit.SECONDS.toNanos(5)), Runnable::run, Duration.ZERO, relays);
+        storage.identify("j-1", Map.of("1-1", core)::get);
+        AtomicReference<List<ClusterStorage.Node>> nodes = new AtomicReference<>(List.of(CORE_NODE));
+        storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", trinoAlone(4, nodes::get), null,
+                NOT_STOPPED);
+        verify(trinoSpec).withLinkLocalIp("169.254.0.2");
+        nodes.set(List.of());
+
+        storage.resizeTrino("j-1");
+
+        verify(relays).release("169.254.0.2");
+    }
+
+    @Test
+    void aTrinoWithNodesOfItsOwnRunsNoMoreWorkersThanTrinoMaxWorkers() {
+        ContainerBuilder.Builder trinoSpec = trinoAndWorkersStart(coreName, taskName).trino().spec();
+
+        ticking.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network",
+                trinoAlone(1, () -> List.of(CORE_NODE, TASK_NODE)), null, NOT_STOPPED);
+
+        verify(trinoSpec).withName(coreWorker);
+        verify(trinoSpec, never()).withName(taskWorker);
+    }
+
+    @Test
+    void aResizeBringsTheWorkersOfATrinoWithNodesOfItsOwnToItsNodesAsTheyAreThen() {
+        WorkerStubs stubs = trinoAndWorkersStart(coreName, taskName);
+        ContainerBuilder.Builder trinoSpec = stubs.trino().spec();
+        AtomicReference<List<ClusterStorage.Node>> nodes = new AtomicReference<>(List.of(CORE_NODE));
+        ticking.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", trinoAlone(4, nodes::get), null,
+                NOT_STOPPED);
+        verify(trinoSpec).withName(coreWorker);
+        List<String> removed = stubs.trino().removed();
+        int before = removed.size();
+        nodes.set(List.of(TASK_NODE));
+
+        ticking.resizeTrino("j-1");
+
+        // The new node's worker joins the coordinator as it becomes ready; the leaving node's goes.
+        verify(trinoSpec).withName(taskWorker);
+        verify(trinoSpec).withDnsName(TASK_HOST);
+        assertTrue(removed.subList(before, removed.size()).contains(coreWorker), removed.toString());
+    }
+
+    @Test
+    void aWorkerStartedBeforeItsNodesOwnBootstrapEndedStartsAgainFromTheImageItLeft() {
+        WorkerStubs stubs = trinoAndWorkersStart(coreName);
+        ContainerBuilder.Builder trinoSpec = stubs.trino().spec();
+        // A node a resize added, whose bootstrap has not ended yet.
+        AtomicReference<List<ClusterStorage.Node>> nodes = new AtomicReference<>(List.of(CORE_NODE));
+        ticking.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", trinoAlone(4, nodes::get), null,
+                NOT_STOPPED);
+        runningOn(coreWorker, hdfsName);
+        ticking.resizeTrino("j-1");
+        verify(trinoSpec, times(1)).withName(coreWorker);
+        List<String> removed = stubs.trino().removed();
+        int before = removed.size();
+
+        nodes.set(List.of(new ClusterStorage.Node("1-1", CORE_HOST, true, "sha256:node")));
+        ticking.resizeTrino("j-1");
+
+        // Kept while its node has the same image; started again once the node's own bootstrap has left one, so its
+        // password authenticator's files are the node's.
+        verify(trinoSpec, times(2)).withName(coreWorker);
+        assertTrue(removed.subList(before, removed.size()).contains(coreWorker), removed.toString());
+    }
+
+    @Test
+    void aResizeBeforeAStepHasStartedTheClustersTrinoStartsNoWorker() {
+        storage.resizeTrino("j-1");
+
+        verify(lifecycle, never()).createAndStart(any());
+    }
+
+    // A cluster with Trino alone from emr-7.14.0, its primary node without HDFS, whose Trino runs up to maxWorkers
+    // workers on nodes of its own, as they are when read, each container getting 1024 MB.
+    private static ClusterStorage.HiveMetastore trinoAlone(int maxWorkers, Supplier<List<ClusterStorage.Node>> nodes) {
+        return new ClusterStorage.HiveMetastore("arn:aws:iam::123456789012:role/r", Map.of(),
+                new ClusterStorage.Trino("trinodb/trino:446", 2048, Map.of(), Map.of(), Map.of(), Map.of(), Map.of(),
+                        null, Map.of(), null, maxWorkers, 1024, nodes), false);
+    }
+
     // A cluster whose Trino runs up to maxWorkers workers, each container getting 1024 MB.
     private static ClusterStorage.HiveMetastore trinoWithWorkers(int maxWorkers) {
         return new ClusterStorage.HiveMetastore("arn:aws:iam::123456789012:role/r", Map.of(),
                 new ClusterStorage.Trino("trinodb/trino:446", 2048, Map.of(), Map.of(), Map.of(), Map.of(), Map.of(),
-                        null, Map.of(), null, maxWorkers, 1024));
+                        null, Map.of(), null, maxWorkers, 1024, null));
     }
 
     // Trino's coordinator as trinoStarts has it, and each node named so running in a container whose id is its name's
@@ -2402,7 +2532,7 @@ class EmrClusterStorageTest {
         ldap.put("ldap.ssl.keystore.path", "/home/hadoop/ldap/keystore.pem");
         return new ClusterStorage.HiveMetastore("arn:aws:iam::123456789012:role/r", Map.of(),
                 new ClusterStorage.Trino("trinodb/trino:446", memoryMb, Map.of(), Map.of(), Map.of(), Map.of(),
-                        Map.of(), null, ldap, "sha256:bootstrapped", 0, 1024));
+                        Map.of(), null, ldap, "sha256:bootstrapped", 0, 1024, null));
     }
 
     // An archive whose one file's header says it is size bytes, with none of its content after it.
@@ -3659,6 +3789,12 @@ class EmrClusterStorageTest {
     private static boolean coordinatorConfig(boolean includesItself, String config) {
         String expected = EmrTrino.properties(EmrTrino.config(Map.of(), !includesItself, "SECRET"));
         return Pattern.matches(Pattern.quote(expected).replace("SECRET", "\\E[A-Za-z0-9+/]{43}=\\Q"), config);
+    }
+
+    // The shared secret a Trino configuration gives its node.
+    private static String secretIn(String config) {
+        return config.substring(config.indexOf(EmrTrino.SHARED_SECRET + "=") + EmrTrino.SHARED_SECRET.length() + 1)
+                .split("\n")[0];
     }
 
     private static Container nodeOf(String clusterId, String name) {
