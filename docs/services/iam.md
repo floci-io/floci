@@ -4016,8 +4016,8 @@ floci populates:
   controls, GuardDuty for its detectors and Malware Protection plans, Cloud Map for its namespaces and services, Elastic
   Load Balancing for its load balancers, target groups, listeners and rules and its Classic Load Balancers, SQS for its
   queues, SNS for its topics, Kinesis Data Streams for its streams and consumers, EventBridge Pipes for its pipes,
-  Aurora DSQL for its clusters, EKS for its clusters, node groups, Fargate profiles, add-ons, Pod Identity
-  associations and access entries, Resource Groups for its groups, CloudWatch Logs for its log groups,
+  Aurora DSQL for its clusters, MemoryDB for its clusters, users and ACLs, EKS for its clusters, node groups,
+  Fargate profiles, add-ons, Pod Identity associations and access entries, Resource Groups for its groups, CloudWatch Logs for its log groups,
   destinations, delivery sources, delivery destinations and deliveries, Pricing Calculator for its workload
   estimates, and Amazon Managed Service for Prometheus for its workspaces and rule groups namespaces. Tag keys
   differing only in case are one condition key holding every value.

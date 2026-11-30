@@ -29,6 +29,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -708,22 +709,39 @@ public class MemoryDbService {
 
     // ──────────────────────────── Tags ────────────────────────────
 
-    public Map<String, String> listTags(String resourceArn) {
-        return taggedResource(resourceArn).tags();
+    /**
+     * The resource's tags, as a copy taken under the monitor its tag changes hold, so a concurrent change, IAM's read
+     * of them for an {@code aws:ResourceTag} condition included ({@link #storedTags}), sees them whole or not at all.
+     */
+    public synchronized Map<String, String> listTags(String resourceArn) {
+        return new LinkedHashMap<>(taggedResource(resourceArn).tags());
     }
 
-    public Map<String, String> tagResource(String resourceArn, Map<String, String> tags) {
+    /**
+     * The tags of the caller's cluster, user or ACL the ARN names, by key, as {@link #listTags} reads them; empty for
+     * an ARN of another account or Region, or one naming no resource MemoryDB holds.
+     */
+    public synchronized Map<String, String> storedTags(String resourceArn) {
+        try {
+            return new LinkedHashMap<>(taggedResource(resourceArn).tags());
+        } catch (AwsException expected) {
+            // A resource the service does not hold has no stored tags for IAM to read.
+            return Map.of();
+        }
+    }
+
+    public synchronized Map<String, String> tagResource(String resourceArn, Map<String, String> tags) {
         TaggedResource resource = taggedResource(resourceArn);
         resource.tags().putAll(tags);
         resource.save().run();
-        return resource.tags();
+        return new LinkedHashMap<>(resource.tags());
     }
 
-    public Map<String, String> untagResource(String resourceArn, List<String> tagKeys) {
+    public synchronized Map<String, String> untagResource(String resourceArn, List<String> tagKeys) {
         TaggedResource resource = taggedResource(resourceArn);
         tagKeys.forEach(resource.tags()::remove);
         resource.save().run();
-        return resource.tags();
+        return new LinkedHashMap<>(resource.tags());
     }
 
     // ──────────────────────────── Authentication ────────────────────────────
