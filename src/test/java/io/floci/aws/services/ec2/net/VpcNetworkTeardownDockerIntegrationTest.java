@@ -58,7 +58,7 @@ class VpcNetworkTeardownDockerIntegrationTest {
     @ValueSource(booleans = {false, true})
     void deletingDockerHostedVpcFreesItsCidrWithoutStoppingFloci(boolean restored) {
         String namespace = "vpc-delete-" + UUID.randomUUID();
-        EmulatorConfig config = config(namespace);
+        EmulatorConfig config = teardownConfig(namespace);
         Cidr4 cidr = freeCidr();
         String expectedAddress = cidr.addressAt(10).orElseThrow();
         CurrentContainerNetworkResolver resolver = mock(CurrentContainerNetworkResolver.class);
@@ -131,7 +131,7 @@ class VpcNetworkTeardownDockerIntegrationTest {
         // equal priority Floci's own network can lose it to the VPC network: here it is named to
         // sort after "floci-aws-", as a compose project's "<project>_default" often does.
         String namespace = "vpc-gw-" + UUID.randomUUID();
-        EmulatorConfig config = config(namespace);
+        EmulatorConfig config = teardownConfig(namespace);
         Cidr4 cidr = freeCidr();
         CurrentContainerNetworkResolver resolver = mock(CurrentContainerNetworkResolver.class);
         VpcNetworkManager manager = new VpcNetworkManager(config, docker, resolver);
@@ -178,7 +178,7 @@ class VpcNetworkTeardownDockerIntegrationTest {
                 .findFirst().orElseThrow(() -> new AssertionError("No default route: " + result.stdout()));
     }
 
-    private static EmulatorConfig config(String namespace) {
+    private static EmulatorConfig teardownConfig(String namespace) {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.port()).thenReturn(4650);
         when(config.services().ec2().mock()).thenReturn(false);
