@@ -33,12 +33,15 @@ final class EksNodeCapacity {
     }
 
     /**
-     * What a kubelet on a node of {@code type} reserves so it offers the instance type's size: a guest shares the
-     * Docker host's kernel, so its kubelet sees the host's CPUs and memory as its capacity, and the difference to the
-     * type is the system's. A host smaller than the type reserves nothing.
+     * What a kubelet on a node of {@code type} reserves so it offers what the type does ({@link #allocatable}): a
+     * guest shares the Docker host's kernel, so its kubelet sees the host's CPUs and memory as its capacity, and the
+     * difference to the type is the system's. nodeadm takes its CPU tiers from the cores it sees, the host's, so the
+     * CPU reserved leaves out what those tiers take beyond the type's own. A host smaller than the type reserves
+     * nothing.
      */
     static Reserved hostGap(CatalogInstanceType type, long hostMemoryBytes, int hostCpus) {
-        return new Reserved(Math.max(0, (hostCpus - type.vcpu) * 1000),
+        int beyondTiers = cpuReservationMilli(hostCpus) - cpuReservationMilli(type.vcpu);
+        return new Reserved(Math.max(0, (hostCpus - type.vcpu) * 1000 - beyondTiers),
                 Math.max(0, hostMemoryBytes / MIB - type.memoryMib));
     }
 

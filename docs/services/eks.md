@@ -501,7 +501,8 @@ launches nodes on AWS. Floci checks every 10 seconds.
   private DNS name or private address, as EKS approves it. Such a node offers its instance type's CPU and memory, as
   an Auto Mode node does: a guest shares the Docker host's kernel, so its kubelet sees the host's CPUs and memory,
   and the node's `NodeConfig` reserves the difference as `systemReserved` (Floci's own setting, read from the Docker
-  host; none when the host is no bigger than the type), with nodeadm's usual reservations on top. Otherwise the instance joins with the Ready node Floci registers and keeps Ready for
+  host, less what nodeadm's CPU tiers take from the host's cores beyond the type's own; none when the host is no
+  bigger than the type), with nodeadm's usual reservations on top. Otherwise the instance joins with the Ready node Floci registers and keeps Ready for
   every joined instance (see [Node metadata](#node-metadata-and-aws-outcome-alignment)), and pods are scheduled to
   it but don't start.
 - **Node.** The instance joins the cluster through its EKS bootstrap user data (a nodeadm `NodeConfig`), as any
