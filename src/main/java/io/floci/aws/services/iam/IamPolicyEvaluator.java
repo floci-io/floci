@@ -534,8 +534,11 @@ public class IamPolicyEvaluator {
                     simulationPolicyDecision(policies.identity(), loweredAction, resource, ctx),
                     resourceDecision, boundaryDecision);
         }
-        List<MatchedStatement> matched = new ArrayList<>(record.layer() == PolicyLayer.IDENTITY
-                ? matchedStatements(decision, caller, policies.identity(), loweredAction, resource, ctx) : List.of());
+        List<MatchedStatement> matched = new ArrayList<>();
+        if (record.layer() == PolicyLayer.IDENTITY
+                || (record.layer() == PolicyLayer.SERVICE_CONTROL && decision == SimulationDecision.EXPLICIT_DENY)) {
+            matched.addAll(matchedStatements(decision, caller, policies.identity(), loweredAction, resource, ctx));
+        }
         CachedDocument resourceDoc = resourcePolicy == null ? null : parseDocument(resourcePolicy.document());
         if (resourceDoc != null) {
             matched.addAll(matchedResourceStatements(record, resourceDoc, resourcePrincipal, relationship,
@@ -614,12 +617,16 @@ public class IamPolicyEvaluator {
      * the input policies that determine the result", where "even if multiple statements allow the
      * operation on the resource, if only one statement denies that operation, then the explicit
      * deny overrides any allow. In addition, the deny statement is the only entry included in the
-     * result". The simulator lists matching identity grants or the first matching identity deny.
+     * result". An allow reports every statement that contributed to the grant. An explicit deny
+     * reports the first matching identity deny, even when an SCP also denies the action, or the
+     * resource deny when the resource policy decided it. An implicit deny reports no identity
+     * statements. Only a cross-account implicit deny lists matching resource grants, and only
+     * in the resource-specific result.
      *
      * <p>Only the identity policies are read here. AWS says of this member that it "doesn't include
      * statements from service control policies (SCPs)" and that "only statements from
-     * identity-based and resource-based policies appear here", so a deny that came from an SCP,
-     * from a session policy or from the permissions boundary leaves the member empty, and the
+     * identity-based and resource-based policies appear here", so an explicit deny from an SCP,
+     * session policy or permissions boundary alone leaves the member empty, and the
      * boundary's own effect is reported by {@code PermissionsBoundaryDecisionDetail} instead, which
      * is what AWS's own same-account example shows for a boundary that allowed the action.
      */
@@ -661,9 +668,11 @@ public class IamPolicyEvaluator {
             return List.of(new MatchedStatement(source, document.positionOf(index)));
         }
         boolean crossAccount = relationship == ResourceAccountRelationship.CROSS_ACCOUNT;
-        if (record.outcome() == Outcome.ALLOW && (crossAccount || record.layer() == PolicyLayer.RESOURCE)) {
+        boolean implicitDeny = record.outcome() == Outcome.IMPLICIT_DENY;
+        boolean resourceGranted = record.outcome() == Outcome.ALLOW && (crossAccount || record.layer() == PolicyLayer.RESOURCE);
+        if ((implicitDeny && crossAccount) || resourceGranted) {
             List<Integer> indexes = new ArrayList<>();
-            if (boundaryDecision == SimulationDecision.IMPLICIT_DENY) {
+            if (!implicitDeny && boundaryDecision == SimulationDecision.IMPLICIT_DENY) {
                 anyResourceDirectIamUserAllow(document.statements(), principal, action, resource, ctx, indexes);
             } else {
                 strongestResourceAllow(document.statements(), principal, action, resource, ctx, indexes, crossAccount);

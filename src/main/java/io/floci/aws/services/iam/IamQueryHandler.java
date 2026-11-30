@@ -2604,6 +2604,9 @@ public class IamQueryHandler {
      */
     private static List<IamPolicyEvaluator.MatchedStatement> reportedStatements(
             List<IamPolicyEvaluator.SimulationReport> reports, IamPolicyEvaluator.SimulationDecision decision) {
+        if (decision == IamPolicyEvaluator.SimulationDecision.IMPLICIT_DENY) {
+            return List.of();
+        }
         List<IamPolicyEvaluator.MatchedStatement> reported = new ArrayList<>();
         for (IamPolicyEvaluator.SimulationReport report : reports) {
             if (report.decision() != decision) {

@@ -1202,16 +1202,22 @@ publishes no spelling for one, so only its position is reported. The positions a
 convention, which AWS's own example fixes to the character: its document opens the statement with a
 brace in column 15 of line 3 and the response reports column 16, so each position is the character
 just past the statement's braces. An explicit deny from either policy
-reports the one that denied, "the deny statement is the only entry included in the result", and an
-implicit deny reports none. The top-level list is "the union of matched statements across all
+reports the one that denied, "the deny statement is the only entry included in the result".
+If an SCP and an identity policy both explicitly deny the action, the result lists the matching identity deny.
+The top-level list is "the union of matched statements across all
 requested resources" held to the sentence beside it, "only statements that contributed to the
 reported decision are included", so an action allowed on one resource and denied on another reports
 the deny alone. An identity grant that decides an allow lists its matching identity statements.
 A cross-account allow lists both the identity and resource grants. A same-account allow decided
 by the resource policy alone lists only its matching resource grants, including a direct grant
-to an IAM user when a permissions boundary implicitly denies the action. Floci uses the request
-parameter name `ResourcePolicy` as the supplied resource policy's `SourcePolicyId` and reports
-type `resource` and positions in that document.
+to an IAM user when a permissions boundary implicitly denies the action. On an implicit deny,
+only a cross-account resource result lists all matching resource policy Allow statements.
+A same-account grant to the account root delegates to identity policies. A top-level implicit deny
+has an empty list. The [AWS cross-account simulation example](https://docs.aws.amazon.com/IAM/latest/APIReference/API_SimulatePrincipalPolicy.html#API_SimulatePrincipalPolicy_Example_3)
+shows both lists and reports the request parameter name `ResourcePolicy` as the `SourcePolicyId`,
+`Resource Policy` as the `SourcePolicyType`, and positions in the supplied document.
+The [Statement data type](https://docs.aws.amazon.com/IAM/latest/APIReference/API_Statement.html)
+lists `resource`, and Floci follows the example's response spelling, `Resource Policy`.
 
 `MissingContextValues` names the "context keys that are required by the included input policies but
 that were not provided by one of the input parameters". A key is wanted when a statement the
