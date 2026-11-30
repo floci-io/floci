@@ -8,6 +8,7 @@ import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.cloudwatch.dashboards.CloudWatchDashboardsService;
 import io.floci.aws.services.cloudwatch.metricstreams.model.MetricStream;
 import io.floci.aws.services.cloudwatch.metricstreams.model.MetricStreamFilter;
 import io.floci.aws.services.cloudwatch.metricstreams.model.MetricStreamStatisticsConfiguration;
@@ -23,7 +24,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.regex.Pattern;
 
 /**
  * CloudWatch metric streams. A stream is pure metadata here: Floci stores the definition and
@@ -40,7 +40,6 @@ public class CloudWatchMetricStreamsService {
 
     /** ListMetricStreams documents MaxResults as 1 to 500. */
     private static final int MAX_PAGE = 500;
-    private static final Pattern VALID_NAME = Pattern.compile("[A-Za-z0-9_-]+");
 
     private final StorageBackend<String, MetricStream> streamStore;
     private final RegionResolver regionResolver;
@@ -69,6 +68,7 @@ public class CloudWatchMetricStreamsService {
      */
     public MetricStream putMetricStream(MetricStream stream, String region) {
         requireParameter(stream.getName(), "Name");
+        requireValidName(stream.getName());
         requireParameter(stream.getFirehoseArn(), "FirehoseArn");
         requireParameter(stream.getRoleArn(), "RoleArn");
         requireParameter(stream.getOutputFormat(), "OutputFormat");
@@ -103,11 +103,15 @@ public class CloudWatchMetricStreamsService {
 
     public MetricStream getMetricStream(String name, String region) {
         requireParameter(name, "Name");
-        // The allowed characters come from the suite's check, not from the model, which gives only a length.
-        if (!VALID_NAME.matcher(name).matches()) {
+        requireValidName(name);
+        return streamStore.get(key(region, name)).orElseThrow(CloudWatchMetricStreamsService::notFound);
+    }
+
+    /** PutMetricStream's Name documentation gives the characters: A-Z, a-z, 0-9, "-" and "_". Get answers the same way. */
+    private static void requireValidName(String name) {
+        if (!CloudWatchDashboardsService.VALID_NAME.matcher(name).matches()) {
             throw new AwsException("InvalidParameterValue", "Invalid Name", 400);
         }
-        return streamStore.get(key(region, name)).orElseThrow(CloudWatchMetricStreamsService::notFound);
     }
 
     /** Deleting a stream that is not there is a no-op, which is how AWS answers it. */

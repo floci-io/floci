@@ -54,9 +54,9 @@ public class CloudWatchDashboardsService {
     private static final int MAX_TAGS = 50;
 
     private static final int MAX_NAME_LENGTH = 255;
-    // PutDashboard's DashboardName documentation: valid characters are A-Z, a-z, 0-9, "-", and "_".
     private static final int MAX_DELETE_NAMES = 100;
-    private static final Pattern VALID_NAME = Pattern.compile("[A-Za-z0-9_-]+");
+    /** PutDashboard's DashboardName documentation: valid characters are A-Z, a-z, 0-9, "-", and "_". Metric stream names share it. */
+    public static final Pattern VALID_NAME = Pattern.compile("[A-Za-z0-9_-]+");
 
     /** Separates the Region from the name in the keys dashboards were stored under before. */
     private static final String LEGACY_SEPARATOR = "::";
