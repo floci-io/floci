@@ -53,6 +53,19 @@ class ApiGatewayPutMethodIntegrationTest {
     }
 
     @Test
+    void rejectedPatchLeavesMethodUnchanged() {
+        String[] r = newResource();
+        given().contentType(ContentType.JSON)
+                .body("{\"authorizationType\":\"NONE\",\"operationName\":\"listPets\"}")
+                .put(url(r)).then().statusCode(201);
+        given().contentType(ContentType.JSON)
+                .body("{\"patchOperations\":[{\"op\":\"remove\",\"path\":\"/operationName\"},"
+                        + "{\"op\":\"replace\",\"path\":\"/authorizationScopes\",\"value\":\"[\"}]}")
+                .patch(url(r)).then().statusCode(400);
+        given().get(url(r)).then().statusCode(200).body("operationName", equalTo("listPets"));
+    }
+
+    @Test
     void replacingPathStillOverwritesExistingMethod() {
         String[] r = newResource();
         given().contentType(ContentType.JSON)

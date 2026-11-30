@@ -4014,6 +4014,9 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                         throw new AwsException("BadRequestException", "Invalid boolean value '" + value + "' for apiKeyRequired. Must be 'true' or 'false'", 400);
                     }
                 }
+                if ("/authorizationScopes".equals(path) && "replace".equals(opType)) {
+                    parseAuthorizationScopes(value);
+                }
                 // Checked here, before anything is applied: the method is the live stored object,
                 // so a failure halfway through the apply loop would leave earlier ops in place.
                 if (path.startsWith("/requestParameters/") && ("add".equals(opType) || "replace".equals(opType))) {
@@ -4053,12 +4056,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                 if ("/authorizationType".equals(path)) method.setAuthorizationType(value);
                 else if ("/authorizerId".equals(path)) method.setAuthorizerId(value);
                 else if ("/authorizationScopes".equals(path)) {
-                    try {
-                        method.setAuthorizationScopes(value == null || value.isBlank()
-                                ? List.of() : JSON.readValue(value, new TypeReference<List<String>>() {}));
-                    } catch (Exception e) {
-                        throw new AwsException("BadRequestException", "Invalid authorizationScopes", 400);
-                    }
+                    method.setAuthorizationScopes(parseAuthorizationScopes(value));
                 }
                 else if ("/apiKeyRequired".equals(path)) method.setApiKeyRequired(Boolean.parseBoolean(value));
                 else if ("/operationName".equals(path)) method.setOperationName(value == null || value.isEmpty() ? null : value);
@@ -4069,6 +4067,15 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         }
         resourceStore.put(resourceKey(region, apiId, resourceId), getResource(region, apiId, resourceId));
         return method;
+    }
+
+    private List<String> parseAuthorizationScopes(String value) {
+        try {
+            return value == null || value.isBlank()
+                    ? List.of() : JSON.readValue(value, new TypeReference<List<String>>() {});
+        } catch (Exception e) {
+            throw new AwsException("BadRequestException", "Invalid authorizationScopes", 400);
+        }
     }
 
     public Integration updateIntegration(String region, String apiId, String resourceId, String httpMethod, List<Map<String, String>> patchOperations) {
