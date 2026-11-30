@@ -947,7 +947,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
             req.put("requestModels", resolveStringMap(props, "RequestModels", engine));
         }
 
-        apiGatewayService.putMethod(region, apiId, resourceId, httpMethod, req);
+        apiGatewayService.putMethodReplacing(region, apiId, resourceId, httpMethod, req);
         // putMethod upper-cases the method, so a change of case alone names the same method. The
         // prior id stays, or the cleanup would delete the method as the one this update replaced.
         String physicalId = apiId + "-" + resourceId + "-" + httpMethod;
