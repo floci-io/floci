@@ -3599,6 +3599,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             attachment.setState("deleted");
             attachment.setAssociationRouteTableId(null);
             attachment.setAssociationState(null);
+            attachment.setTags(List.of());
             transitGatewayVpcAttachments.put(key(region, attachmentId), attachment);
             removeTags(region, attachmentId);
             return attachment;
@@ -3740,7 +3741,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     /** Either side may delete. AWS reports {@code deleting} first; the settled state is returned. */
     public TransitGatewayPeeringAttachment deleteTransitGatewayPeeringAttachment(String region, String attachmentId) {
         synchronized (lockFor(attachmentId)) {
-            OwnedPeeringAttachment owned = getRequiredPeeringAttachment(region, attachmentId);
+            OwnedPeeringAttachment owned = getRequiredPeeringAttachment(region, attachmentId, true);
+            if ("deleted".equals(owned.attachment().getState())) {
+                return owned.attachment(); // a repeat delete is a no-op, as on AWS
+            }
             TransitGatewayPeeringAttachment attachment = withStoredTags(owned.attachment(), region);
             // Kept, like a rejected one, so the provider's delete waiter can still see "deleted".
             attachment.setState("deleted");
@@ -3763,10 +3767,15 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * {@link #allVpcPeeringConnections} uses.
      */
     private OwnedPeeringAttachment getRequiredPeeringAttachment(String region, String attachmentId) {
+        return getRequiredPeeringAttachment(region, attachmentId, false);
+    }
+
+    private OwnedPeeringAttachment getRequiredPeeringAttachment(String region, String attachmentId,
+                                                                boolean includeDeleted) {
         requirePeeringAttachmentIdForm(attachmentId);
         return findPeeringAttachment(attachmentId)
                 .filter(owned -> isPartyTo(owned.attachment(), callerAccountId(), region))
-                .filter(owned -> !"deleted".equals(owned.attachment().getState()))
+                .filter(owned -> includeDeleted || !"deleted".equals(owned.attachment().getState()))
                 .orElseThrow(() -> peeringAttachmentNotFound(attachmentId));
     }
 
@@ -4402,7 +4411,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return transitGatewayVpcAttachments.get(key(region, attachmentId))
                 .filter(attachment -> !"deleted".equals(attachment.getState()))
                 .orElseThrow(() -> new AwsException("InvalidTransitGatewayAttachmentID.NotFound",
-                        "Transit Gateway Attachment " + attachmentId + " was deleted or does not exist.", 400));
+                        "Transit Gateway VPC Attachment " + attachmentId + " was deleted or does not exist.", 400));
     }
 
     // ─── Instances ─────────────────────────────────────────────────────────────

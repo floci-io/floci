@@ -9603,7 +9603,8 @@ class Ec2ServiceTest {
                 if (attachment) {
                     List<TransitGatewayVpcAttachment> left =
                             service.describeTransitGatewayVpcAttachments("us-east-1", List.of(), Map.of());
-                    assertTrue(left.size() == 1 && "deleted".equals(left.get(0).getState()), what + " trial " + trial + ": tagging put the deleted record back");
+                    assertEquals(List.of("deleted"), left.stream().map(TransitGatewayVpcAttachment::getState).toList(),
+                            what + " trial " + trial + ": tagging put the deleted record back");
                 } else {
                     assertTrue(service.describeTransitGateways("us-east-1", List.of(), Map.of()).stream()
                                     .noneMatch(g -> g.getTransitGatewayId().equals(target)),
@@ -9665,8 +9666,11 @@ class Ec2ServiceTest {
                 Map.of("state", List.of("available"))).size());
         assertTrue(service.associationsOf("us-east-1", routeTableId).isEmpty());
         assertNull(described.get(0).getAssociationRouteTableId());
-        assertEquals("InvalidTransitGatewayAttachmentID.NotFound", assertThrows(AwsException.class,
-                () -> service.deleteTransitGatewayVpcAttachment("us-east-1", attachmentId)).getErrorCode());
+        AwsException repeat = assertThrows(AwsException.class,
+                () -> service.deleteTransitGatewayVpcAttachment("us-east-1", attachmentId));
+        assertEquals("InvalidTransitGatewayAttachmentID.NotFound", repeat.getErrorCode());
+        assertEquals("Transit Gateway VPC Attachment " + attachmentId + " was deleted or does not exist.",
+                repeat.getMessage());
         assertEquals("InvalidTransitGatewayAttachmentID.NotFound", assertThrows(AwsException.class,
                 () -> service.createTags("us-east-1", List.of(attachmentId), List.of(new Tag("a", "b"))))
                 .getErrorCode());
@@ -9676,6 +9680,17 @@ class Ec2ServiceTest {
         service.deleteSubnet("us-east-1", fixture[3]);
         service.deleteVpc("us-east-1", fixture[1]);
         service.deleteTransitGateway("us-east-1", fixture[0]);
+    }
+
+    @Test
+    void aDeletedVpcAttachmentDescribesWithoutTags() {
+        Ec2Service service = prefixListService();
+        String[] fixture = attachmentFixture(service);
+        String attachmentId = service.createTransitGatewayVpcAttachment("us-east-1", fixture[0],
+                fixture[1], List.of(fixture[2]), null, List.of(new Tag("Name", "gone"))).getTransitGatewayAttachmentId();
+        service.deleteTransitGatewayVpcAttachment("us-east-1", attachmentId);
+        assertTrue(service.describeTransitGatewayVpcAttachments("us-east-1", List.of(attachmentId), Map.of())
+                .get(0).getTags().isEmpty());
     }
 
     @Test
@@ -9702,8 +9717,10 @@ class Ec2ServiceTest {
 
         assertEquals(List.of("deleted"), service.describeTransitGatewayPeeringAttachments("us-east-1",
                 List.of(id), Map.of()).stream().map(TransitGatewayPeeringAttachment::getState).toList());
+        // A repeat delete is a no-op that returns the record still deleted.
+        assertEquals("deleted", service.deleteTransitGatewayPeeringAttachment("us-east-1", id).getState());
         assertEquals("InvalidTransitGatewayAttachmentID.NotFound", assertThrows(AwsException.class,
-                () -> service.deleteTransitGatewayPeeringAttachment("us-east-1", id)).getErrorCode());
+                () -> service.acceptTransitGatewayPeeringAttachment("us-east-1", id)).getErrorCode());
         assertEquals("InvalidTransitGatewayAttachmentID.NotFound", assertThrows(AwsException.class,
                 () -> service.createTags("us-east-1", List.of(id), List.of(new Tag("a", "b")))).getErrorCode());
         service.deleteTransitGateway("us-east-1", requester);
