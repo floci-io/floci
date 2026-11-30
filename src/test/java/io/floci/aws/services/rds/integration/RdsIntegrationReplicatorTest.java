@@ -283,9 +283,7 @@ class RdsIntegrationReplicatorTest {
 
     @Test
     void currentValuesReadsTheColumnsAsTheirOutputTextUnderTheKey() {
-        RdsContainerManager containers = mock(RdsContainerManager.class);
-        when(containers.queryPostgres(eq("container-1"), eq("postgres"), eq("orders"), anyString()))
-                .thenReturn("[\"huge-toast\", null]\n");
+        RdsContainerManager containers = rowsFromSource("[\"huge-toast\", null]\n".getBytes(StandardCharsets.UTF_8));
         RdsIntegrationSource realSource = new RdsIntegrationSource(mock(RdsService.class), containers,
                 new ObjectMapper());
         Map<String, String> keys = new LinkedHashMap<>();
@@ -299,18 +297,53 @@ class RdsIntegrationReplicatorTest {
         assertEquals("huge-toast", values.get().get("name"));
         assertTrue(values.get().containsKey("note"));
         assertNull(values.get().get("note"));
-        verify(containers).queryPostgres("container-1", "postgres", "orders",
-                "SELECT json_build_array("
+        verify(containers).queryPostgres(eq("container-1"), eq("postgres"), eq("orders"),
+                eq("SELECT json_build_array("
                         + "CASE WHEN \"name\" IS NULL THEN NULL ELSE format('%s', \"name\") END, "
                         + "CASE WHEN \"note\" IS NULL THEN NULL ELSE format('%s', \"note\") END) "
-                        + "FROM \"public\".\"it\"\"ems\" WHERE \"id\" = E'1' AND \"o'k\" = E'x'");
+                        + "FROM \"public\".\"it\"\"ems\" WHERE \"id\" = E'1' AND \"o'k\" = E'x'"),
+                any(OutputStream.class), eq(RdsIntegrationSource.ROW_READ_TIMEOUT_SECONDS));
+    }
+
+    @Test
+    void currentValuesRefusesARowLargerThanOneChangeWithoutHoldingIt() {
+        RdsContainerManager containers = rowsFromSource(new byte[RdsIntegrationSource.MAX_CHANGE_LINE_CHARS + 1]);
+        RdsIntegrationSource realSource = new RdsIntegrationSource(mock(RdsService.class), containers,
+                new ObjectMapper());
+
+        assertThrows(RdsIntegrationSource.RowTooLargeException.class, () -> realSource.currentValues(source,
+                "orders", "public", "items", Map.of("id", "1"), List.of("name")));
+    }
+
+    @Test
+    void failsTheDestinationWhenAnUnchangedValuesRowIsTooLarge() {
+        when(sources.currentValues(any(), anyString(), anyString(), anyString(), any(), any()))
+                .thenThrow(new RdsIntegrationSource.RowTooLargeException("row too large"));
+        transaction(() -> message(new PgOutputBytes().type('U').int32(ITEMS)
+                .byte1('N').int16(2).text("1").byte1('u')));
+
+        assertEquals(Poll.STOPPED, poll());
+
+        verify(integrations).failReplication(eq(integration), eq("orders"), eq("orders_dw"), eq(LOAD_ID),
+                anyString());
+        verify(sources).dropReplication(source, "orders", name);
+        verify(sources, never()).advance(any(), anyString(), anyString(), anyString());
+    }
+
+    private static RdsContainerManager rowsFromSource(byte[] output) {
+        RdsContainerManager containers = mock(RdsContainerManager.class);
+        doAnswer(invocation -> {
+            OutputStream out = invocation.getArgument(4);
+            out.write(output);
+            return null;
+        }).when(containers).queryPostgres(eq("container-1"), eq("postgres"), eq("orders"), anyString(),
+                any(OutputStream.class), anyInt());
+        return containers;
     }
 
     @Test
     void currentValuesIsEmptyWhenNoRowHasTheKey() {
-        RdsContainerManager containers = mock(RdsContainerManager.class);
-        when(containers.queryPostgres(eq("container-1"), eq("postgres"), eq("orders"), anyString()))
-                .thenReturn("\n");
+        RdsContainerManager containers = rowsFromSource("\n".getBytes(StandardCharsets.UTF_8));
         RdsIntegrationSource realSource = new RdsIntegrationSource(mock(RdsService.class), containers,
                 new ObjectMapper());
 

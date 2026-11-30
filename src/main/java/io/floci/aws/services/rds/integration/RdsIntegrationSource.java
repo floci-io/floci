@@ -18,6 +18,7 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.io.UncheckedIOException;
@@ -77,6 +78,15 @@ public class RdsIntegrationSource {
      * source row (~16 MiB binary message) without capping the total size of a multi-row batch.
      */
     static final int MAX_CHANGE_LINE_CHARS = 32 * 1024 * 1024;
+    /** How long reading one source row's values may take. */
+    static final int ROW_READ_TIMEOUT_SECONDS = 120;
+
+    /** Thrown when a source row read for its unchanged values is larger than one change may be. */
+    static final class RowTooLargeException extends IllegalStateException {
+        RowTooLargeException(String message) {
+            super(message);
+        }
+    }
 
     private final RdsService rdsService;
     private final RdsContainerManager containerManager;
@@ -214,7 +224,8 @@ public class RdsIntegrationSource {
     /**
      * The current text of {@code columns} in the source row under the primary key {@code keys}, by column name, or
      * nothing when no row has that key. Each value is the column type's output text, as {@code pgoutput} sends it,
-     * or null for SQL NULL.
+     * or null for SQL NULL. The row is read into memory no further than {@link #MAX_CHANGE_LINE_CHARS} bytes, the
+     * most one staged change may hold, past which it throws {@link RowTooLargeException}.
      */
     Optional<Map<String, String>> currentValues(Source source, String sourceDatabase, String schema, String table,
                                                 Map<String, String> keys, List<String> columns) {
@@ -233,7 +244,19 @@ public class RdsIntegrationSource {
                     .append(PostgresWire.quoteLiteral(key.getValue()));
             separator = " AND ";
         }
-        String output = query(source, sourceDatabase, sql.toString()).strip();
+        BoundedOutputStream rows = new BoundedOutputStream(MAX_CHANGE_LINE_CHARS);
+        try {
+            query(source, sourceDatabase, sql.toString(), rows, ROW_READ_TIMEOUT_SECONDS);
+        } catch (RuntimeException e) {
+            if (!rows.isExceeded()) {
+                throw e;
+            }
+        }
+        if (rows.isExceeded()) {
+            throw new RowTooLargeException("A row of " + schema + "." + table + " exceeded the "
+                    + MAX_CHANGE_LINE_CHARS + "-byte limit of one change");
+        }
+        String output = rows.toString(StandardCharsets.UTF_8).strip();
         if (output.isEmpty()) {
             return Optional.empty();
         }
@@ -276,6 +299,37 @@ public class RdsIntegrationSource {
         } catch (RuntimeException e) {
             deleteStaged(staged);
             throw e;
+        }
+    }
+
+    /** Keeps up to {@code maxBytes} in memory and drops the rest, recording that it did. */
+    private static final class BoundedOutputStream extends ByteArrayOutputStream {
+        private final long maxBytes;
+        private boolean exceeded;
+
+        private BoundedOutputStream(long maxBytes) {
+            this.maxBytes = maxBytes;
+        }
+
+        @Override
+        public synchronized void write(int b) {
+            write(new byte[] {(byte) b}, 0, 1);
+        }
+
+        @Override
+        public synchronized void write(byte[] b, int off, int len) {
+            if (exceeded || len <= 0) {
+                return;
+            }
+            if (len > maxBytes - count) {
+                exceeded = true;
+                return;
+            }
+            super.write(b, off, len);
+        }
+
+        private synchronized boolean isExceeded() {
+            return exceeded;
         }
     }
 
