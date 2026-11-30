@@ -45,8 +45,8 @@ public class AppConfigService {
 
     private final RegionScopedStorage<Application> applicationStore;
     private final RegionScopedStorage<Environment> environmentStore;
-    private final StorageBackend<String, ConfigurationProfile> profileStore;
-    private final StorageBackend<String, DeploymentStrategy> strategyStore;
+    private final RegionScopedStorage<ConfigurationProfile> profileStore;
+    private final RegionScopedStorage<DeploymentStrategy> strategyStore;
     private final StorageBackend<String, HostedConfigurationVersion> versionStore;
     private final StorageBackend<String, Deployment> deploymentStore;
     private final StorageBackend<String, String> activeConfigStore; // envId::profileId -> versionNumber
@@ -57,6 +57,7 @@ public class AppConfigService {
     private static final int MAX_MONITORS = 5;
     private static final int MAX_ARN_LENGTH = 2048;
     private static final String APPLICATION_RESOURCE = "application/";
+    private static final String STRATEGY_RESOURCE = "deploymentstrategy/";
     private static final Pattern ROLE_ARN = Pattern.compile("arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::\\d{12}:role/.*");
 
     @Inject
@@ -920,8 +921,9 @@ public class AppConfigService {
     }
 
     /**
-     * The tags of the application or environment {@code arn} names by its ids, read in the ARN's account and Region,
-     * which IAM gives a condition on a resource's tags; empty for any other resource, or for one it does not hold.
+     * The tags of the application, environment, configuration profile or deployment strategy {@code arn} names by its
+     * ids, read in the ARN's account and Region, which IAM gives a condition on a resource's tags; empty for any other
+     * resource, or for one it does not hold.
      */
     public Map<String, String> storedTags(String arn) {
         if (!AwsArnUtils.isArnFor(arn, "appconfig")) {
@@ -930,9 +932,24 @@ public class AppConfigService {
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
         String id = parsed.resource().startsWith(APPLICATION_RESOURCE)
                 ? parsed.resource().substring(APPLICATION_RESOURCE.length()) : "";
+        if (parsed.resource().startsWith(STRATEGY_RESOURCE)) {
+            String strategyId = parsed.resource().substring(STRATEGY_RESOURCE.length());
+            return strategyStore.readInAccount(parsed.accountId(), parsed.region(), strategyId)
+                    .filter(strategy -> strategyId.equals(strategy.getId()))
+                    .map(DeploymentStrategy::getTags)
+                    .orElse(Map.of());
+        }
         String[] environmentPath = id.split("/", -1);
         if (environmentPath.length == 3 && "environment".equals(environmentPath[1])) {
             return storedEnvironmentTags(parsed, environmentPath[0], environmentPath[2]);
+        }
+        if (environmentPath.length == 3 && "configurationprofile".equals(environmentPath[1])) {
+            String appId = environmentPath[0];
+            String profileId = environmentPath[2];
+            return profileStore.readInAccount(parsed.accountId(), parsed.region(), profileId)
+                    .filter(profile -> profileId.equals(profile.getId()) && appId.equals(profile.getApplicationId()))
+                    .map(ConfigurationProfile::getTags)
+                    .orElse(Map.of());
         }
         if (id.isEmpty() || id.contains("/")) {
             return Map.of();

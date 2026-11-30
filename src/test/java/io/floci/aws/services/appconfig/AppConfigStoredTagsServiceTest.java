@@ -47,4 +47,32 @@ class AppConfigStoredTagsServiceTest {
         assertEquals(Map.of(), service.storedTags(environment.replace(ACCOUNT, "111111111111")));
         assertEquals(Map.of(), service.storedTags(environment.replace(REGION, "us-west-2")));
     }
+
+    @Test
+    void storedTagsReadTheConfigurationProfileTheArnNamesInItsApplicationAccountAndRegion() {
+        String appId = service.createApplication(Map.of("Name", "app")).getId();
+        String otherAppId = service.createApplication(Map.of("Name", "other")).getId();
+        String profileId = service.createConfigurationProfile(appId, Map.of("Name", "profile",
+                "LocationUri", "hosted", "Tags", Map.of("Protected", "true"))).getId();
+        String profile = "arn:aws:appconfig:" + REGION + ":" + ACCOUNT + ":application/" + appId
+                + "/configurationprofile/" + profileId;
+
+        assertEquals(Map.of("Protected", "true"), service.storedTags(profile));
+        assertEquals(Map.of(), service.storedTags(profile.replace(appId, otherAppId)));
+        assertEquals(Map.of(), service.storedTags(profile.replace(ACCOUNT, "111111111111")));
+        assertEquals(Map.of(), service.storedTags(profile.replace(REGION, "us-west-2")));
+    }
+
+    @Test
+    void storedTagsReadTheDeploymentStrategyTheArnNamesInItsAccountAndRegion() {
+        String strategyId = service.createDeploymentStrategy(Map.of("Name", "strategy",
+                "Tags", Map.of("Protected", "true"))).getId();
+        String strategy = "arn:aws:appconfig:" + REGION + ":" + ACCOUNT + ":deploymentstrategy/" + strategyId;
+
+        assertEquals(Map.of("Protected", "true"), service.storedTags(strategy));
+        assertEquals(Map.of(), service.storedTags(strategy.replace(ACCOUNT, "111111111111")));
+        assertEquals(Map.of(), service.storedTags(strategy.replace(REGION, "us-west-2")));
+        assertEquals(Map.of(), service.storedTags("arn:aws:appconfig:" + REGION + ":" + ACCOUNT
+                + ":deploymentstrategy/AppConfig.AllAtOnce"));
+    }
 }
