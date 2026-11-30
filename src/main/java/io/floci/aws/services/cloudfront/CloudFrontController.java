@@ -4420,20 +4420,36 @@ public class CloudFrontController {
         String name = XmlParser.extractFirst(body, "Name", null);
         String arn = XmlParser.extractFirst(body, "ARN", null);
         // Name wins; otherwise the full ARN goes to the service, which matches it against the stored ARN.
-        cfg.setName(name != null ? name : arn);
+        cfg.setName(name != null && !name.isEmpty() ? name : arn);
         String sr = XmlParser.extractFirst(body, "SamplingRate", "100");
+        long rate;
         try {
-            cfg.setSamplingRate(Long.parseLong(sr));
-        } catch (NumberFormatException ignored) {
-            cfg.setSamplingRate(100);
+            rate = Long.parseLong(sr.trim());
+        } catch (NumberFormatException e) {
+            rate = 0;
         }
+        if (rate < 1 || rate > 100) {
+            throw new AwsException("InvalidArgument",
+                    "The parameter SamplingRate must be an integer greater than 0 and less than or equal to 100.", 400);
+        }
+        cfg.setSamplingRate(rate);
         cfg.setFields(XmlParser.extractAll(body, "Field"));
         List<Map<String, Object>> endPoints = new ArrayList<>();
         XmlParser.XmlElement eps = XmlParser.extractElementTree(body, "EndPoints");
         for (XmlParser.XmlElement member : eps == null ? List.<XmlParser.XmlElement>of() : eps.children()) {
             Map<String, Object> ep = new LinkedHashMap<>();
-            ep.put("StreamType", directChildText(member, "StreamType"));
+            String streamType = directChildText(member, "StreamType");
+            ep.put("StreamType", streamType);
             XmlParser.XmlElement k = member.child("KinesisStreamConfig");
+            if (!"Kinesis".equals(streamType)) {
+                throw new AwsException("InvalidArgument", "An argument is invalid: the only valid EndPoint "
+                        + "StreamType is Kinesis but the request submits " + streamType, 400);
+            }
+            if (k == null) {
+                throw new AwsException("InvalidArgument", "An argument is invalid: an EndPoint of StreamType "
+                        + "Kinesis names the Kinesis data stream to send to, but the request submits one with "
+                        + "no KinesisStreamConfig", 400);
+            }
             if (k != null) {
                 Map<String, Object> kin = new LinkedHashMap<>();
                 kin.put("RoleARN", directChildText(k, "RoleARN"));

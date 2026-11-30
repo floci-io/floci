@@ -268,7 +268,7 @@ class CloudFrontManagementProtocolTest {
     }
 
     @Test
-    void realtimeLogConfigEndpointWithoutKinesisConfigKeepsMembersAligned() {
+    void realtimeLogConfigEndpointsKeepMembersAligned() {
         String name = "rtlc-" + UUID.randomUUID();
         given().contentType("application/xml")
             .body("""
@@ -276,7 +276,10 @@ class CloudFrontManagementProtocolTest {
                   <Name>%s</Name><SamplingRate>50</SamplingRate>
                   <Fields><Field>timestamp</Field></Fields>
                   <EndPoints>
-                    <member><StreamType>Other</StreamType></member>
+                    <member><StreamType>Kinesis</StreamType><KinesisStreamConfig>
+                      <RoleARN>arn:aws:iam::000000000000:role/first</RoleARN>
+                      <StreamARN>arn:aws:kinesis:us-east-1:000000000000:stream/first</StreamARN>
+                    </KinesisStreamConfig></member>
                     <member><StreamType>Kinesis</StreamType><KinesisStreamConfig>
                       <RoleARN>arn:aws:iam::000000000000:role/r</RoleARN>
                       <StreamARN>arn:aws:kinesis:us-east-1:000000000000:stream/s</StreamARN>
@@ -286,11 +289,43 @@ class CloudFrontManagementProtocolTest {
             .when().post(API + "realtime-log-config").then().statusCode(201);
         given().contentType("application/xml").body(rtlcGet(name))
             .when().post(API + "get-realtime-log-config").then()
-            .body(hasXPath("count(//*[local-name()='EndPoints']/*[local-name()='member'][1]"
-                    + "/*[local-name()='KinesisStreamConfig'])", equalTo("0")))
+            .body(hasXPath("//*[local-name()='EndPoints']/*[local-name()='member'][1]"
+                    + "/*[local-name()='KinesisStreamConfig']/*[local-name()='RoleARN']/text()",
+                    equalTo("arn:aws:iam::000000000000:role/first")))
             .body(hasXPath("//*[local-name()='EndPoints']/*[local-name()='member'][2]"
                     + "/*[local-name()='KinesisStreamConfig']/*[local-name()='RoleARN']/text()",
                     equalTo("arn:aws:iam::000000000000:role/r")));
+    }
+
+    @Test
+    void realtimeLogConfigRejectsInvalidSamplingRateAndEndpoints() {
+        String ep = "<EndPoints><member>%s</member></EndPoints>";
+        String kin = "<StreamType>Kinesis</StreamType><KinesisStreamConfig><RoleARN>r</RoleARN>"
+                + "<StreamARN>s</StreamARN></KinesisStreamConfig>";
+        String[][] cases = {
+            {"<SamplingRate>abc</SamplingRate>" + ep.formatted(kin),
+                "The parameter SamplingRate must be an integer greater than 0 and less than or equal to 100."},
+            {"<SamplingRate>0</SamplingRate>" + ep.formatted(kin),
+                "The parameter SamplingRate must be an integer greater than 0 and less than or equal to 100."},
+            {"<SamplingRate>101</SamplingRate>" + ep.formatted(kin),
+                "The parameter SamplingRate must be an integer greater than 0 and less than or equal to 100."},
+            {ep.formatted("<StreamType>Other</StreamType>"),
+                "An argument is invalid: the only valid EndPoint StreamType is Kinesis but the request "
+                        + "submits Other"},
+            {ep.formatted("<StreamType>Kinesis</StreamType>"),
+                "An argument is invalid: an EndPoint of StreamType Kinesis names the Kinesis data stream to "
+                        + "send to, but the request submits one with no KinesisStreamConfig"},
+        };
+        for (String[] c : cases) {
+            given().contentType("application/xml")
+                .body("<CreateRealtimeLogConfigRequest xmlns=\"" + AwsNamespaces.CLOUDFRONT + "\"><Name>rtlc-"
+                        + UUID.randomUUID() + "</Name><Fields><Field>timestamp</Field></Fields>" + c[0]
+                        + "</CreateRealtimeLogConfigRequest>")
+                .when().post(API + "realtime-log-config").then()
+                .statusCode(400)
+                .body(hasXPath("//*[local-name()='Code']/text()", equalTo("InvalidArgument")))
+                .body(hasXPath("//*[local-name()='Message']/text()", equalTo(c[1])));
+        }
     }
 
     @Test
