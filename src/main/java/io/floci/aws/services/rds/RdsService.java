@@ -3693,6 +3693,23 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     private record TagHandle(Map<String, String> tags, Consumer<Map<String, String>> save) {}
 
     /**
+     * Resolves tags for an RDS resource type owned outside this service. {@code tags} returns null
+     * only for a missing resource on a stored-only read; otherwise it throws the resource type's
+     * not-found fault.
+     */
+    public interface TagResourceResolver {
+        Map<String, String> readTags(String region, String resourceId, boolean storedOnly);
+
+        void saveTags(String region, String resourceId, Map<String, String> tags);
+    }
+
+    private final Map<String, TagResourceResolver> tagResourceResolvers = new ConcurrentHashMap<>();
+
+    public void registerTagResourceResolver(String type, TagResourceResolver resolver) {
+        tagResourceResolvers.put(type, resolver);
+    }
+
+    /**
      * Resolves a tagging ResourceName to its backing resource.
      *
      * RDS tags can be attached to many resource types (DB instances, clusters, subnet groups, ...),
@@ -3746,6 +3763,14 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         String resourceId = id;
         String targetArn = AwsArnUtils.isArn(resourceName) ? resourceName
                 : regionResolver.buildArn("rds", effectiveRegion, type + ":" + resourceId);
+        TagResourceResolver externalResolver = tagResourceResolvers.get(type);
+        if (externalResolver != null) {
+            Map<String, String> tags = externalResolver.readTags(effectiveRegion, resourceId, storedOnly);
+            if (tags == null) {
+                return null;
+            }
+            return new TagHandle(tags, updated -> externalResolver.saveTags(effectiveRegion, resourceId, updated));
+        }
         return switch (type) {
             case "db" -> {
                 DbInstance instance = readTagResource(instances, targetArn, resourceId, DbInstance::getDbInstanceArn)

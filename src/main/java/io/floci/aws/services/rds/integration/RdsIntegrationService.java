@@ -24,6 +24,7 @@ import org.jboss.logging.Logger;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -47,7 +48,7 @@ import java.util.regex.Pattern;
  * Deviations are documented in {@code docs/services/rds.md}.
  */
 @ApplicationScoped
-public class RdsIntegrationService implements Resettable {
+public class RdsIntegrationService implements Resettable, RdsService.TagResourceResolver {
 
     private static final Logger LOG = Logger.getLogger(RdsIntegrationService.class);
 
@@ -88,6 +89,7 @@ public class RdsIntegrationService implements Resettable {
         this.redshiftServerlessService = redshiftServerlessService;
         this.regionResolver = regionResolver;
         this.clock = clock;
+        rdsService.registerTagResourceResolver("integration", this);
     }
 
     public record CreateRequest(String integrationName, String sourceArn, String targetArn, String kmsKeyId,
@@ -141,6 +143,29 @@ public class RdsIntegrationService implements Resettable {
         LOG.infov("Created RDS integration {0} from {1} to {2}", integration.getIntegrationArn(),
                 integration.getSourceArn(), integration.getTargetArn());
         return withStatus(integration, Integration.STATUS_CREATING);
+    }
+
+    @Override
+    public Map<String, String> readTags(String region, String resourceId, boolean storedOnly) {
+        synchronized (lock) {
+            try {
+                return new LinkedHashMap<>(requireIntegration(region, resourceId).getTags());
+            } catch (AwsException e) {
+                if (storedOnly && "IntegrationNotFoundFault".equals(e.getErrorCode())) {
+                    return null;
+                }
+                throw e;
+            }
+        }
+    }
+
+    @Override
+    public void saveTags(String region, String resourceId, Map<String, String> tags) {
+        synchronized (lock) {
+            Integration integration = requireIntegration(region, resourceId);
+            integration.setTags(tags);
+            integrations.put(key(region, integration.integrationId()), integration);
+        }
     }
 
     /** The Region's integrations, oldest first, narrowed by an identifier and the filters. */
