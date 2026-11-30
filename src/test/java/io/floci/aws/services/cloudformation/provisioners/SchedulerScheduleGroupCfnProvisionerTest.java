@@ -154,6 +154,18 @@ class SchedulerScheduleGroupCfnProvisionerTest {
         assertEquals("ResourceNotFoundException", missing.getErrorCode());
         assertEquals("old", schedulerService.getScheduleGroup("old", "us-east-1").getName());
         assertEquals("old", r.getPhysicalId());
+
+        // Retry the rename and complete the update to clean up the prior group.
+        provisioner.provision(r, mapper.createObjectNode().put("Name", "new"),
+                IotCfnProvisionerTestSupport.ctx("old", oldProps));
+        assertEquals("old", schedulerService.getScheduleGroup("old", "us-east-1").getName());
+        provisioner.completeUpdate(r);
+
+        AwsException missingPrior = assertThrows(AwsException.class,
+                () -> schedulerService.getScheduleGroup("old", "us-east-1"),
+                "The prior schedule group should be deleted after update completion");
+        assertEquals("ResourceNotFoundException", missingPrior.getErrorCode());
+        assertEquals("new", schedulerService.getScheduleGroup("new", "us-east-1").getName());
     }
 
     @Test
