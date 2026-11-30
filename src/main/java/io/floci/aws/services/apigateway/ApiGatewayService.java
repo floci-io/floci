@@ -4790,6 +4790,10 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
             if (keySource != null) {
                 api.setApiKeySource(apiKeySource(keySource));
             }
+            Object compression = topExtensions.get("x-amazon-apigateway-minimum-compression-size");
+            if (compression != null) {
+                api.setMinimumCompressionSize(minimumCompressionSize(compression));
+            }
             apiStore.put(apiKey(region, apiId), api);
             Map<String, Object> validators = (Map<String, Object>) topExtensions
                     .get("x-amazon-apigateway-request-validators");

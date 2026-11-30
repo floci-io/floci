@@ -14,6 +14,7 @@ import java.util.Map;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasKey;
+import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.not;
 
 /**
@@ -160,5 +161,45 @@ class ApiGatewayMinimumCompressionSizeIntegrationTest {
         patch(apiId, replace("/name", "renamed"), replace("/minimumCompressionSize", "1k")).statusCode(400);
 
         get(apiId).body("name", equalTo("compression-refused"), "minimumCompressionSize", equalTo(1024));
+    }
+
+    /** The size an OpenAPI definition sets through x-amazon-apigateway-minimum-compression-size, on import and on put. */
+    @Test
+    void anImportedOrPutDefinitionSetsTheSize() {
+        String apiId = given().contentType(ContentType.JSON).body(definition("compression-imported", 2048))
+                .post("/restapis?mode=import").then().statusCode(201)
+                .body(MEMBER, equalTo(2048))
+                .extract().path("id");
+        apiIds.add(apiId);
+        get(apiId).body(MEMBER, equalTo(2048));
+
+        given().contentType(ContentType.JSON).body(definition("compression-merged", 512))
+                .put("/restapis/" + apiId + "?mode=merge").then().statusCode(200);
+        get(apiId).body(MEMBER, equalTo(512));
+
+        given().contentType(ContentType.JSON).body(definition("compression-overwritten", 0))
+                .put("/restapis/" + apiId + "?mode=overwrite").then().statusCode(200);
+        get(apiId).body(MEMBER, equalTo(0));
+    }
+
+    @Test
+    void anImportedSizeOutOfRangeIsRefused() {
+        given().contentType(ContentType.JSON).body(definition("compression-imported-too-big", 10485761))
+                .post("/restapis?mode=import").then().statusCode(400)
+                .body("message", equalTo(OUT_OF_RANGE));
+
+        given().get("/restapis").then().statusCode(200)
+                .body("item.findAll { it.name == 'compression-imported-too-big' }", hasSize(0));
+    }
+
+    private static String definition(String title, int size) {
+        return """
+                {
+                  "openapi": "3.0.1",
+                  "info": {"title": "%s", "version": "1"},
+                  "x-amazon-apigateway-minimum-compression-size": %d,
+                  "paths": {}
+                }
+                """.formatted(title, size);
     }
 }
