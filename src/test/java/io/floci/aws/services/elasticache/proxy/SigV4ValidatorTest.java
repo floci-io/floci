@@ -424,4 +424,39 @@ class SigV4ValidatorTest {
 
         assertEquals(List.of("IAM token references unregistered access key=AKIDINJECTEDLINE"), messages);
     }
+
+    /**
+     * A token that does not parse as a URI is quoted whole in the parser's own message, line
+     * breaks included, so that message is stripped before it is logged.
+     */
+    @Test
+    void unparseableTokenLogStripsLineBreaks() {
+        SigV4Validator validator = new SigV4Validator(
+                IamServiceTestHelper.iamServiceWithAccessKey("AKIDCACHE", "secret-cache"));
+
+        List<String> messages = LogCapture.capture(SigV4Validator.class,
+                        () -> assertFalse(validator.validate("cache-cluster-01\r\nFORGED/?Action=connect",
+                                "cache-cluster-01", "default")))
+                .stream().map(LogCapture::formatted).toList();
+
+        assertEquals(1, messages.size(), "expected one validation error, got: " + messages);
+        assertTrue(messages.get(0).startsWith("IAM token validation error: "), messages.get(0));
+        assertTrue(messages.get(0).contains("cache-cluster-01FORGED/?Action=connect"), messages.get(0));
+    }
+
+    /** The token's own {@code User} is logged when it is not the one that authenticated. */
+    @Test
+    void userMismatchLogStripsLineBreaksFromTheTokensUser() throws Exception {
+        IamService iamService = IamServiceTestHelper.iamServiceWithAccessKey("AKIDCACHE", "secret-cache");
+        SigV4Validator validator = new SigV4Validator(iamService);
+        String token = SigV4TokenTestHelper.createElastiCacheToken(
+                "cache-cluster-01", "alice\r\nFORGED\u202E", "AKIDCACHE", "secret-cache",
+                Instant.now().minusSeconds(60), 900);
+
+        List<String> messages = LogCapture.capture(SigV4RequestValidator.class,
+                        () -> assertFalse(validator.validate(token, "cache-cluster-01", "default")))
+                .stream().map(LogCapture::formatted).toList();
+
+        assertEquals(List.of("IAM token User mismatch: expected=default, got=aliceFORGED"), messages);
+    }
 }

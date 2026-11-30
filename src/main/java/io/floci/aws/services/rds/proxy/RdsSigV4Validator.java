@@ -102,7 +102,8 @@ public class RdsSigV4Validator {
             return !enforcementEnabled.getAsBoolean()
                     || isAllowedToConnect(credential[0], clientUsername, binding);
         } catch (Exception e) {
-            LOG.debugv("RDS IAM token validation error: {0}", e.getMessage());
+            LOG.debugv("RDS IAM token validation error: {0}",
+                    SigV4RequestValidator.sanitizeForLog(e.getMessage()));
             return false;
         }
     }

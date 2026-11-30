@@ -65,7 +65,7 @@ public class SigV4Validator {
             return requestValidator.validate(rawQuery, clusterId, "User", false, expectedUsername, "IAM token",
                     ownerAccountId);
         } catch (Exception e) {
-            LOG.debugv("IAM token validation error: {0}", e.getMessage());
+            LOG.debugv("IAM token validation error: {0}", SigV4RequestValidator.sanitizeForLog(e.getMessage()));
             return false;
         }
     }

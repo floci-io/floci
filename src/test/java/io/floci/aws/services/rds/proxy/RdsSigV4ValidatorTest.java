@@ -737,4 +737,24 @@ class RdsSigV4ValidatorTest {
         assertFalse(refusals.get(0).matches("(?s).*[\\p{Cf}\\p{Zl}\\p{Zp}].*"),
                 "no format character or line separator may remain in the warning: " + refusals.get(0));
     }
+
+    /**
+     * A token that does not parse as a URI is quoted whole in the parser's own message, line
+     * breaks included, so that message is stripped before it is logged.
+     */
+    @Test
+    void unparseableTokenLogStripsLineBreaks() {
+        IamService iamService = IamServiceTestHelper.iamServiceWithUserPolicy(
+                "AKIDRDS", "secret-rds", "jane", S3_ONLY_POLICY);
+        RdsSigV4Validator validator = new RdsSigV4Validator(iamService, () -> true);
+
+        List<String> messages = LogCapture.capture(RdsSigV4Validator.class,
+                        () -> assertFalse(validator.validate("db.example.local\r\nFORGED:3307/?Action=connect",
+                                "jane", exampleBinding())))
+                .stream().map(LogCapture::formatted).toList();
+
+        assertEquals(1, messages.size(), "expected one validation error, got: " + messages);
+        assertTrue(messages.get(0).startsWith("RDS IAM token validation error: "), messages.get(0));
+        assertTrue(messages.get(0).contains("db.example.localFORGED:3307/?Action=connect"), messages.get(0));
+    }
 }

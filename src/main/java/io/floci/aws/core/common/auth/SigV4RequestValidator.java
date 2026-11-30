@@ -126,7 +126,7 @@ public final class SigV4RequestValidator {
 
             if (expectedIdentityValue != null && !expectedIdentityValue.equals(identity)) {
                 LOG.debugv("{0} {1} mismatch: expected={2}, got={3}",
-                        logLabel, identityParamName, expectedIdentityValue, identity);
+                        logLabel, identityParamName, sanitizeForLog(expectedIdentityValue), sanitizeForLog(identity));
                 return false;
             }
 
@@ -186,7 +186,7 @@ public final class SigV4RequestValidator {
             return valid;
 
         } catch (Exception e) {
-            LOG.debugv("{0} validation error: {1}", logLabel, e.getMessage());
+            LOG.debugv("{0} validation error: {1}", logLabel, sanitizeForLog(e.getMessage()));
             return false;
         }
     }
