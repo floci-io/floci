@@ -110,18 +110,23 @@ class S3TablesTest {
     @Test
     @Order(3)
     void getsAndListsResourcesWithPrefixes() {
-        String bucketId = client.getTableBucket(GetTableBucketRequest.builder().tableBucketARN(bucketArn).build())
-                .tableBucketId();
+        GetTableBucketResponse bucket = client.getTableBucket(
+                GetTableBucketRequest.builder().tableBucketARN(bucketArn).build());
+        String bucketId = bucket.tableBucketId();
         assertThat(client.listTableBuckets(ListTableBucketsRequest.builder().prefix("table-bucket").build()).tableBuckets())
-                .anyMatch(bucket -> bucketName.equals(bucket.name()) && bucketId.equals(bucket.tableBucketId()));
+                .anyMatch(summary -> bucketName.equals(summary.name()) && bucketId.equals(summary.tableBucketId()));
         GetNamespaceResponse namespace = client.getNamespace(
                 GetNamespaceRequest.builder().tableBucketARN(bucketArn).namespace(NAMESPACE).build());
         assertThat(namespace.namespace()).containsExactly(NAMESPACE);
         assertThat(namespace.namespaceId()).isNotBlank();
         assertThat(namespace.tableBucketId()).isEqualTo(bucketId);
+        assertThat(namespace.ownerAccountId()).isEqualTo(bucket.ownerAccountId());
+        assertThat(namespace.createdBy()).isEqualTo(bucket.ownerAccountId());
         assertThat(client.listNamespaces(ListNamespacesRequest.builder().tableBucketARN(bucketArn).prefix("anal").build())
                 .namespaces()).anyMatch(summary -> summary.namespace().contains(NAMESPACE)
-                        && namespace.namespaceId().equals(summary.namespaceId()));
+                        && namespace.namespaceId().equals(summary.namespaceId())
+                        && bucket.ownerAccountId().equals(summary.ownerAccountId())
+                        && bucket.ownerAccountId().equals(summary.createdBy()));
         assertThat(client.getTable(GetTableRequest.builder()
                         .tableBucketARN(bucketArn).namespace(NAMESPACE).name(tableName).build()))
                 .satisfies(table -> {

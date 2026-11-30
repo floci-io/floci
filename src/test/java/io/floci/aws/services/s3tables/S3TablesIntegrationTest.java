@@ -281,7 +281,7 @@ class S3TablesIntegrationTest {
 
     @Test
     @Order(7)
-    void sdkReadsOneIdForTheBucketAndForTheNamespaceOnEveryOperationThatReturnsThem() {
+    void sdkReadsTheIdsOfTheBucketAndNamespaceAndTheNamespaceOwnerOnEveryOperationThatReturnsThem() {
         try (S3TablesClient client = AwsTestClients.create(S3TablesClient.builder(), ACCOUNT_ID, Region.of(REGION))) {
             GetTableBucketResponse bucket = client.getTableBucket(request -> request.tableBucketARN(BUCKET_ARN));
             GetNamespaceResponse namespace = client.getNamespace(request -> request.tableBucketARN(BUCKET_ARN)
@@ -306,6 +306,8 @@ class S3TablesIntegrationTest {
                     listedNamespace.tableBucketId(), listedTable.tableBucketId()), everyItem(equalTo(bucket.tableBucketId())));
             assertThat(List.of(table.namespaceId(), listedNamespace.namespaceId(), listedTable.namespaceId()),
                     everyItem(equalTo(namespace.namespaceId())));
+            assertThat(List.of(namespace.createdBy(), namespace.ownerAccountId(), listedNamespace.createdBy(),
+                    listedNamespace.ownerAccountId()), everyItem(equalTo(ACCOUNT_ID)));
         }
     }
 

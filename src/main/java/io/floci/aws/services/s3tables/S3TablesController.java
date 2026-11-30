@@ -345,6 +345,8 @@ public class S3TablesController {
 
     private Map<String, Object> namespaceSummary(String tableBucketArn, Namespace namespace) {
         Map<String, Object> response = namespaceRepresentation(tableBucketArn, namespace);
+        response.put("createdBy", namespace.getOwnerAccountId());
+        response.put("ownerAccountId", namespace.getOwnerAccountId());
         response.put("namespaceId", namespace.getNamespaceId());
         response.put("tableBucketId", namespace.getTableBucketId());
         return response;

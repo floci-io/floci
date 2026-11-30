@@ -143,6 +143,7 @@ public class S3TablesService {
         Namespace value = new Namespace(namespaceName, now());
         value.setNamespaceId(newId());
         value.setTableBucketId(bucket.getTableBucketId());
+        value.setOwnerAccountId(regionResolver.getAccountId());
         bucket.getNamespaces().put(namespaceName, value);
         persist(bucket, region);
         return value;
@@ -341,8 +342,9 @@ public class S3TablesService {
     /**
      * Gives a table bucket, and each namespace and table in it, persisted before they had ids the ids they would
      * keep: derived from the bucket's ARN and the namespace's name rather than minted, so every read gives the same
-     * one, after a restart too, whether or not a later save stores it. One pass fills them all, and a bucket that has
-     * its id holds only namespaces and tables created with theirs, so only a bucket without one is walked.
+     * one, after a restart too, whether or not a later save stores it. Such a namespace takes its bucket's owner as
+     * its own. One pass fills them all, and a bucket that has its id holds only namespaces and tables created with
+     * theirs, so only a bucket without one is walked.
      */
     private TableBucket withIds(TableBucket bucket) {
         if (bucket.getTableBucketId() != null) {
@@ -355,6 +357,9 @@ public class S3TablesService {
             }
             if (namespace.getTableBucketId() == null) {
                 namespace.setTableBucketId(bucket.getTableBucketId());
+            }
+            if (namespace.getOwnerAccountId() == null) {
+                namespace.setOwnerAccountId(bucket.getOwnerAccountId());
             }
             for (S3Table table : namespace.getTables().values()) {
                 if (table.getNamespaceId() == null) {

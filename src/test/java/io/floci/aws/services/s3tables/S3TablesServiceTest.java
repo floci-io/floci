@@ -39,6 +39,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -244,6 +245,7 @@ class S3TablesServiceTest {
         assertTrue(UUID_FORM.matcher(analytics.getNamespaceId()).matches(), analytics.getNamespaceId());
         assertNotEquals(analytics.getNamespaceId(), staging.getNamespaceId());
         assertEquals(bucket.getTableBucketId(), analytics.getTableBucketId());
+        assertEquals(ACCOUNT_ID, analytics.getOwnerAccountId());
         assertEquals(analytics.getNamespaceId(), table.getNamespaceId());
         assertEquals(bucket.getTableBucketId(), table.getTableBucketId());
         assertEquals(bucket.getTableBucketId(), service.listTableBuckets(null, REGION).getFirst().getTableBucketId());
@@ -262,7 +264,8 @@ class S3TablesServiceTest {
 
     /**
      * A bucket, namespace and table stored before they had ids read the same ids on every read and after a restart,
-     * whether or not anything saved them in between, and a namespace created in that bucket repeats its id.
+     * whether or not anything saved them in between, and a namespace created in that bucket repeats its id. The
+     * namespace, stored without an owner too, reads its bucket's.
      */
     @Test
     void resourcesStoredBeforeIdsReadTheSameIdsEveryTimeAndAfterARestart(@TempDir Path directory) throws Exception {
@@ -284,6 +287,7 @@ class S3TablesServiceTest {
             assertTrue(ids.stream().allMatch(id -> UUID_FORM.matcher(id).matches()), ids.toString());
             assertNotEquals(ids.get(0), ids.get(1));
             assertEquals(ids.get(0), reader.createNamespace(arn, List.of("staging"), REGION).getTableBucketId());
+            assertEquals(ACCOUNT_ID, reader.getNamespace(arn, "analytics", REGION).getOwnerAccountId());
         } finally {
             StorageTestBackends.close(first);
         }
@@ -291,7 +295,9 @@ class S3TablesServiceTest {
         for (Path restarted : List.of(snapshot, unsaved)) {
             StorageBackend<String, TableBucket> backend = openSnapshot(restarted);
             try {
-                assertEquals(ids, ids(persistentService(backend), arn), restarted.toString());
+                S3TablesService reader = persistentService(backend);
+                assertEquals(ids, ids(reader, arn), restarted.toString());
+                assertEquals(ACCOUNT_ID, reader.getNamespace(arn, "analytics", REGION).getOwnerAccountId());
             } finally {
                 StorageTestBackends.close(backend);
             }
@@ -489,7 +495,10 @@ class S3TablesServiceTest {
                 namespace.getTableBucketId(), table.getNamespaceId(), table.getTableBucketId());
     }
 
-    /** Rewrites {@code snapshot} as a Floci from before ids wrote it: without the id keys, not with null ones. */
+    /**
+     * Rewrites {@code snapshot} as a Floci from before ids wrote it: without the id keys, not with null ones, and
+     * without a namespace's owner. A namespace is the object holding {@code tables}.
+     */
     private static void withoutIdKeys(Path snapshot) throws IOException {
         ObjectMapper mapper = new ObjectMapper();
         JsonNode root = mapper.readTree(snapshot.toFile());
@@ -498,6 +507,9 @@ class S3TablesServiceTest {
             JsonNode node = pending.removeLast();
             if (node instanceof ObjectNode object) {
                 object.remove(List.of("tableBucketId", "namespaceId"));
+                if (object.has("tables")) {
+                    object.remove("ownerAccountId");
+                }
             }
             node.forEach(pending::add);
         }
@@ -505,6 +517,10 @@ class S3TablesServiceTest {
         String written = Files.readString(snapshot);
         assertTrue(written.contains("\"analytics\"") && !written.contains("tableBucketId")
                 && !written.contains("namespaceId"), written);
+        assertFalse(root.findValues("tables").isEmpty(), written);
+        for (JsonNode namespace : root.findParents("tables")) {
+            assertFalse(namespace.has("ownerAccountId"), written);
+        }
     }
 
     private static TableBucket legacyBucket(String arn) {
