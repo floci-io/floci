@@ -532,6 +532,20 @@ class CognitoServiceTest {
     }
 
     @Test
+    void adminRefreshTokenAuthRequiresAllowRefreshTokenAuthWhenClientUsesAllowValues() {
+        UserPool pool = createPoolAndUser();
+        UserPoolClient client = clientWithFlows(pool, "ALLOW_USER_PASSWORD_AUTH");
+
+        for (String flow : List.of("REFRESH_TOKEN_AUTH", "REFRESH_TOKEN")) {
+            AwsException exception = assertThrows(AwsException.class, () ->
+                    service.adminInitiateAuth(pool.getId(), client.getClientId(), flow,
+                            Map.of("REFRESH_TOKEN", "irrelevant")));
+            assertEquals("InvalidParameterException", exception.getErrorCode());
+            assertEquals("Auth flow not enabled for this client", exception.getMessage());
+        }
+    }
+
+    @Test
     void adminInitiateAuthRejectsFlowsTheClientDoesNotAllow() {
         UserPool pool = createPoolAndUser();
         UserPoolClient client = clientWithFlows(pool, "ALLOW_USER_SRP_AUTH");
