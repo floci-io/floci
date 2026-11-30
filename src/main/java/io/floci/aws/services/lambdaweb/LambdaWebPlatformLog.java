@@ -21,7 +21,6 @@ import java.util.UUID;
 final class LambdaWebPlatformLog {
 
     static final String INIT_TYPE = "native-http";
-    private static final String RUNTIME_VERSION = "nodejs.web24.v30";
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final long MIB = 1024 * 1024;
     private static final DateTimeFormatter CONSOLE_TIME =
@@ -68,10 +67,11 @@ final class LambdaWebPlatformLog {
 
     synchronized void initStart() {
         initStarted = System.nanoTime();
+        String runtimeVersion = "nodejs26.x".equals(runtime) ? "nodejs.web26.v8" : "nodejs.web24.v30";
         ObjectNode record = JSON.createObjectNode();
-        record.put("runtimeVersion", runtime + ":" + RUNTIME_VERSION);
+        record.put("runtimeVersion", runtime + ":" + runtimeVersion);
         record.put("runtimeVersionArn", AwsArnUtils.Arn.of("lambda", region, "",
-                "runtime/" + runtime + "/version/" + RUNTIME_VERSION).toString());
+                "runtime/" + runtime + "/version/" + runtimeVersion).toString());
         record.put("functionName", functionName);
         record.put("revisionId", revisionId);
         record.put("instanceId", instanceId);

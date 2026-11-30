@@ -6,6 +6,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -15,6 +17,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.eq;
@@ -50,6 +53,26 @@ class LambdaWebPlatformLogTest {
         assertEquals("2026-10-18T13:49:33Z", LambdaWebLogs.timestamp(Instant.parse("2026-10-18T13:49:33.000Z"), 3));
         assertEquals("2026-10-18T13:50:09.0405147Z",
                 LambdaWebLogs.timestamp(Instant.parse("2026-10-18T13:50:09.040514700Z"), 9));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "nodejs24.x, nodejs.web24.v30",
+            "nodejs26.x, nodejs.web26.v8"
+    })
+    void initStartReportsTheVersionOfTheConfiguredRuntime(String runtime, String runtimeVersion) {
+        LambdaWebPlatformLog platform = new LambdaWebPlatformLog(
+                logs.open("111122223333", "eu-west-1", "eu-west-1", GROUP, STREAM, "INFO"), "eu-west-1", "web",
+                "rev-abcde", runtime, "INFO", this::datapoint);
+
+        platform.initStart();
+
+        JsonPath event = JsonPath.from(firstMessage());
+        assertEquals("platform.initStart", event.getString("type"));
+        assertAll(
+                () -> assertEquals(runtime + ":" + runtimeVersion, event.getString("record.runtimeVersion")),
+                () -> assertEquals("arn:aws:lambda:eu-west-1::runtime/" + runtime + "/version/" + runtimeVersion,
+                        event.getString("record.runtimeVersionArn")));
     }
 
     @Test
