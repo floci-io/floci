@@ -203,7 +203,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     // Whether a cluster whose Applications name Pig gets Apache Pig in its image (floci.services.emr.pig.enabled).
     private final boolean pigEnabled;
     // The query engines a cluster whose Applications name one runs, by engine, each with its settings: Trino where
-    // floci.services.emr.trino.enabled runs it.
+    // floci.services.emr.trino.enabled runs it, and PrestoDB where floci.services.emr.presto.enabled does, Trino first,
+    // as "Trino and Presto can't run simultaneously on the same cluster".
     private final Map<EmrQueryEngine, EngineSettings> engineSettings;
     // What the NodeManager of a cluster that runs YARN offers its containers.
     private final ClusterStorage.Yarn nodeManager;
@@ -387,9 +388,18 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         this.hiveImageTemplate = config.services().emr().hiveImageTemplate().orElse(null);
         this.dockerNetwork = config.services().emr().dockerNetwork().orElse(null);
         this.pigEnabled = config.services().emr().pig().enabled();
+        Map<EmrQueryEngine, EngineSettings> engines = new LinkedHashMap<>();
         EmulatorConfig.EmrTrinoConfig trino = config.services().emr().trino();
-        this.engineSettings = trino.enabled() ? Map.of(EmrTrino.ENGINE, new EngineSettings(trino.image(),
-                trino.memoryMb(), trino.maxWorkers(), trino.workerMemoryMb())) : Map.of();
+        if (trino.enabled()) {
+            engines.put(EmrTrino.ENGINE, new EngineSettings(trino.image(), trino.memoryMb(), trino.maxWorkers(),
+                    trino.workerMemoryMb()));
+        }
+        EmulatorConfig.EmrPrestoConfig presto = config.services().emr().presto();
+        if (presto.enabled()) {
+            engines.put(EmrPresto.ENGINE, new EngineSettings(presto.image(), presto.memoryMb(), presto.maxWorkers(),
+                    presto.workerMemoryMb()));
+        }
+        this.engineSettings = Collections.unmodifiableMap(engines);
         this.nodeManager = new ClusterStorage.Yarn(config.services().emr().yarnNodeMemoryMb(),
                 config.services().emr().yarnNodeVcores());
         this.maxWorkerNodes = config.services().emr().yarnMaxWorkerNodes();
@@ -1065,10 +1075,17 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
 
     /**
      * A cluster's query engine as clients outside the cluster reach it: the cluster's account, Region, id and state,
-     * the engine, and the port it listens on.
+     * the engine, the port it listens on, and why it does not run with the cluster's configuration, null where it does
+     * ({@link EmrQueryEngine#refusal}).
      */
     public record QueryEngineCluster(String accountId, String region, String clusterId, String state,
-                                     EmrQueryEngine engine, int port) {
+                                     EmrQueryEngine engine, int port, String refusal) {
+
+        /** One whose engine runs. */
+        public QueryEngineCluster(String accountId, String region, String clusterId, String state,
+                                  EmrQueryEngine engine, int port) {
+            this(accountId, region, clusterId, state, engine, port, null);
+        }
     }
 
     /**
@@ -1085,12 +1102,14 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         String accountId = entry.accountId();
         String region = entry.value().getRegion();
         return RequestScopes.callAs(accountId, region, () -> findDescribedCluster(entry.key()))
-                .filter(this::runsQueryEngine)
+                .filter(cluster -> runsOnClusters() && clusterStorage.ownNetwork(dockerNetwork)
+                        && queryEngineOf(cluster) != null)
                 .map(cluster -> {
                     EmrQueryEngine engine = queryEngineOf(cluster);
+                    Map<String, String> config = EmrSparkSteps.engineConfig(engine, cluster.getConfigurations(),
+                            SNAPSHOT_MAPPER);
                     return new QueryEngineCluster(accountId, region, cluster.getId(), cluster.getState(), engine,
-                            EmrQueryEngine.port(EmrSparkSteps.engineConfig(engine, cluster.getConfigurations(),
-                                    SNAPSHOT_MAPPER)));
+                            EmrQueryEngine.port(config), engine.refusal(config));
                 });
     }
 
@@ -3210,7 +3229,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                         application != null ? application : List.of(), command, Duration.ZERO,
                         EmrSparkSteps.logFolder(cluster, step), null,
                         stepEnvironment(step, cluster, command != null && pig,
-                                runsQueryEngine(cluster) ? queryEngineOf(cluster) : null),
+                                runsQueryEngine(cluster) ? runningEngineOf(cluster) : null),
                         List.of(),
                         storage, EmrSparkSteps.coreSite(cluster.getConfigurations(), SNAPSHOT_MAPPER),
                         EmrSparkSteps.sparkLog4j2(cluster.getConfigurations(), SNAPSHOT_MAPPER),
@@ -3245,7 +3264,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             }
             String accountId = regionResolver.getAccountId();
             String clusterId = cluster.getId();
-            EmrQueryEngine engine = queryEngineOf(cluster);
+            EmrQueryEngine engine = runningEngineOf(cluster);
             LOG.infov("EMR cluster {0} starts its {1}, which clients outside the cluster reach at {2}", clusterId,
                     engine.application(), engine.address(baseUrl, clusterId));
             try {
@@ -3446,7 +3465,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         String release = cluster.getReleaseLabel();
         String spark = EmrServerlessSparkRunner.image(imageTemplate, release);
         String hive = hdfsImage(release);
-        EmrQueryEngine engine = queryEngineOf(cluster);
+        EmrQueryEngine engine = runningEngineOf(cluster);
         String engineImage = engineImage(cluster);
         return () -> releaseImages.image(release, spark, hive, withHive, withPig, engine, engineImage);
     }
@@ -3459,13 +3478,21 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     }
 
     // Whether a cluster runs Floci's query engine: in the docker runner mode, on a network of the cluster's own, where
-    // its primary node runs the metastore, with an engine (queryEngineOf).
+    // its primary node runs the metastore, with an engine that runs with its configuration (runningEngineOf).
     private boolean runsQueryEngine(EmrCluster cluster) {
-        return runsOnClusters() && clusterStorage.ownNetwork(dockerNetwork) && queryEngineOf(cluster) != null;
+        return runsOnClusters() && clusterStorage.ownNetwork(dockerNetwork) && runningEngineOf(cluster) != null;
     }
 
-    // The query engine a cluster runs: one its Applications name, whose setting runs it (engineSettings), where its
-    // release's version of it is known (EmrQueryEngine.image); null otherwise.
+    // The query engine a cluster runs (queryEngineOf), but none where it does not run with the cluster's
+    // <engine>-config (EmrQueryEngine.refusal), as nothing of it starts then, its image not even pulled.
+    private EmrQueryEngine runningEngineOf(EmrCluster cluster) {
+        EmrQueryEngine engine = queryEngineOf(cluster);
+        return engine == null || engine.refusal(EmrSparkSteps.engineConfig(engine, cluster.getConfigurations(),
+                SNAPSHOT_MAPPER)) != null ? null : engine;
+    }
+
+    // The query engine a cluster has: one its Applications name, whose setting runs it (engineSettings), where its
+    // release's version of it is known (EmrQueryEngine.image); null otherwise. It may not run (runningEngineOf).
     private EmrQueryEngine queryEngineOf(EmrCluster cluster) {
         for (Map.Entry<EmrQueryEngine, EngineSettings> settings : engineSettings.entrySet()) {
             EmrQueryEngine engine = settings.getKey();
@@ -3478,9 +3505,9 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         return null;
     }
 
-    // The image a cluster's query engine runs from (queryEngineOf); null where it runs none.
+    // The image a cluster's query engine runs from (runningEngineOf); null where it runs none.
     private String engineImage(EmrCluster cluster) {
-        EmrQueryEngine engine = queryEngineOf(cluster);
+        EmrQueryEngine engine = runningEngineOf(cluster);
         return engine == null ? null
                 : engine.image(engineSettings.get(engine).imageTemplate(), cluster.getReleaseLabel());
     }
@@ -3488,7 +3515,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     // A cluster's query engine as its storage starts it, from the engine's settings and the cluster's classifications
     // for it, its workers on nodes of its own where it has them (engineOwnNodes); null where it runs none.
     private ClusterStorage.QueryEngine queryEngine(EmrCluster cluster, String accountId, String region) {
-        EmrQueryEngine engine = queryEngineOf(cluster);
+        EmrQueryEngine engine = runningEngineOf(cluster);
         if (engine == null) {
             return null;
         }
@@ -3595,7 +3622,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             return workerNodes(cluster);
         }
         return engineOwnNodes(cluster) ? ClusterStorage.QueryEngine.workers(workerNodes(cluster),
-                engineSettings.get(queryEngineOf(cluster)).maxWorkers()) : List.of();
+                engineSettings.get(runningEngineOf(cluster)).maxWorkers()) : List.of();
     }
 
     // A resize reaches the nodes of a cluster a step has started them on, on another thread, as they take a while, and

@@ -892,6 +892,13 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         // Its query engine's too, Trino's about 1 GB at its first pull, where it runs: beside the metastore, on a
         // network of the cluster's own.
         QueryEngine queryEngine = hiveMetastore != null && !shared ? hiveMetastore.queryEngine() : null;
+        String refusal = queryEngine != null ? queryEngine.engine().refusal(queryEngine.config()) : null;
+        if (refusal != null) {
+            // Failing closed: it does not start, its image not even pulled, as it would not keep out who the cluster
+            // means it to, and the rest of the cluster carries on without it.
+            LOG.warnv("The {0} does not start: {1}", engineWho(clusterId, queryEngine.engine()), refusal);
+            queryEngine = null;
+        }
         String engineImageId = queryEngine == null ? null : lifecycleManager.resolveImageForLaunch(
                 containerBuilder.resolveImage(queryEngine.image()), ImagePullBehavior.PREFER_CACHED, null).imageId();
         long deadline = nanoTime.getAsLong() + hdfsStartTimeout.toNanos();
@@ -1527,8 +1534,9 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                                    String network, boolean shared, HiveMetastore hiveMetastore, Yarn yarn) {
         String name = hdfsName(clusterId);
         // One left stopped goes first, and a removal Docker refuses fails the start as it is, not as a name clash: the
-        // query engine on its network before it.
-        for (EmrQueryEngine engine : EmrQueryEngine.all()) {
+        // query engine on its network before it, the cluster's, else any.
+        for (EmrQueryEngine engine : hiveMetastore != null && hiveMetastore.queryEngine() != null
+                ? List.of(hiveMetastore.queryEngine().engine()) : EmrQueryEngine.all()) {
             removeEngine(engineName(clusterId, engine));
         }
         lifecycleManager.removeIfExistsStrict(name);
@@ -2026,10 +2034,11 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                 lifecycleManager.lastLogLines(name, NODE_LOG_LINES, NODE_LOG_READ));
     }
 
-    // Removes cluster clusterId's coordinator of each engine, as removeEngineKnown does. Whether they are gone.
-    private boolean removeEnginesKnown(String clusterId) {
+    // Removes cluster clusterId's coordinator, as removeEngineKnown does: of the engine of run, what this process
+    // started it from, else of each engine. Whether they are gone.
+    private boolean removeEnginesKnown(String clusterId, EngineCluster run) {
         boolean gone = true;
-        for (EmrQueryEngine engine : EmrQueryEngine.all()) {
+        for (EmrQueryEngine engine : run != null ? List.of(run.queryEngine().engine()) : EmrQueryEngine.all()) {
             gone &= removeEngineKnown(engineName(clusterId, engine));
         }
         return gone;
@@ -2457,7 +2466,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     private void stopIfStopped(String clusterId, long teardown, BooleanSupplier stopped) {
         if (teardowns.get() != teardown) {
             // Its query engine first, which shares the HDFS container's network.
-            removeEnginesKnown(clusterId);
+            removeEnginesKnown(clusterId, engineClusters.get(clusterId));
             removeKnown(hdfsName(clusterId));
             throw new ClusterStorage.Stopped("Floci stopped the HDFS of EMR cluster " + clusterId);
         }
@@ -2502,7 +2511,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         nodeRequests.remove(clusterId);
         draining.remove(clusterId);
         departed.remove(clusterId);
-        engineClusters.remove(clusterId);
+        EngineCluster run = engineClusters.remove(clusterId);
         // Its query engine's workers first, which share their nodes' networks or are on the cluster's, those this
         // process knows even where Docker lists no node, then any that goes with its node.
         boolean nodesGone = true;
@@ -2525,7 +2534,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             nodesGone = false;
         }
         // Its query engine before its primary node, whose network it shares.
-        boolean engineGone = removeEnginesKnown(clusterId);
+        boolean engineGone = removeEnginesKnown(clusterId, run);
         boolean containerGone = engineGone && removeKnown(hdfsName(clusterId));
         // Its relay goes, trusted no more, and every address given on its network with it.
         boolean relayGone = relays == null || relays.stop(clusterId);

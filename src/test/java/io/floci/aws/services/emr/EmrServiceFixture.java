@@ -442,12 +442,25 @@ final class EmrServiceFixture {
      * its steps' threads this fixture's, and its events not delivered.
      */
     EmrService withTrino() {
+        return withEngines(true, false);
+    }
+
+    /**
+     * A new service on the same storage and clock, as {@link #restart} builds, with Floci's Trino, PrestoDB, both or
+     * neither on at their defaults, its steps' threads this fixture's, and its events not delivered.
+     */
+    EmrService withEngines(boolean trino, boolean presto) {
         EmulatorConfig config = config(false);
-        when(config.services().emr().trino().enabled()).thenReturn(true);
+        when(config.services().emr().trino().enabled()).thenReturn(trino);
         when(config.services().emr().trino().image()).thenReturn("trinodb/trino:%s");
         when(config.services().emr().trino().memoryMb()).thenReturn(2048);
         when(config.services().emr().trino().maxWorkers()).thenReturn(4);
         when(config.services().emr().trino().workerMemoryMb()).thenReturn(1024);
+        when(config.services().emr().presto().enabled()).thenReturn(presto);
+        when(config.services().emr().presto().image()).thenReturn("prestodb/presto:%s");
+        when(config.services().emr().presto().memoryMb()).thenReturn(2048);
+        when(config.services().emr().presto().maxWorkers()).thenReturn(4);
+        when(config.services().emr().presto().workerMemoryMb()).thenReturn(1024);
         return new EmrService(storage, config, new RegionResolver(REGION, ACCOUNT), publisher, clock,
                 mock(EmrService.Wakeups.class), runner, bootstrap, clusterStorage, releaseImages, this::handToThread,
                 iam);

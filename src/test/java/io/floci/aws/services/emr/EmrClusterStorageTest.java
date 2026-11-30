@@ -2374,6 +2374,56 @@ class EmrClusterStorageTest {
         verify(lifecycle, never()).createAndStart(any());
     }
 
+    @Test
+    void prestoRunsBesideTheMetastoreUnderItsOwnNameWithItsOwnEntrypointAndReadiness() {
+        String prestoName = ContainerStorageHelper.dockerName(config, "emr-j-1-presto");
+        when(lifecycle.createAndStart(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo("c-6", Map.of()));
+        TrinoStubs presto = engineStarts(prestoName, "prestodb/presto:0.287");
+        ClusterStorage.HiveMetastore metastore = new ClusterStorage.HiveMetastore("arn:aws:iam::123456789012:role/r",
+                Map.of(), new ClusterStorage.QueryEngine(EmrPresto.ENGINE, "prestodb/presto:0.287", 2048, Map.of(),
+                        Map.of(), Map.of(), Map.of(), Map.of(), null, Map.of(), null, 0, 1024, null));
+
+        ticking.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", metastore, null, NOT_STOPPED);
+
+        ContainerBuilder.Builder spec = presto.spec();
+        verify(spec).withName(prestoName);
+        verify(spec).withEntrypoint(List.of("/bin/bash", "-c", EmrPresto.ENTRYPOINT));
+        verify(spec).withLabels(argThat(labels -> EmrPresto.COMPONENT.equals(
+                labels.get(ContainerStorageHelper.COMPONENT_LABEL))));
+        // PrestoDB's discovery server on the coordinator, which runs the queries, as the cluster has no workers.
+        verify(spec).withEnv(EmrQueryEngine.CONFIG_VARIABLE, EmrQueryEngine.properties(
+                EmrPresto.ENGINE.config(Map.of(), false, "unused")));
+        verify(spec).withEnv(EmrQueryEngine.CATALOG_PREFIX + "hive", EmrQueryEngine.properties(
+                EmrPresto.catalog("hive", Map.of(), "localhost", "http://host.docker.internal:4566", "us-east-1")));
+        assertEquals(EmrPresto.READY_CHECK, presto.asked().get(0));
+
+        ticking.remove("j-1");
+
+        // It goes before the primary node, whose network it shares, and no Trino is looked for.
+        List<String> removed = presto.removed();
+        assertEquals(List.of(prestoName, hdfsName), removed.subList(removed.size() - 2, removed.size()));
+        assertFalse(removed.contains(ContainerStorageHelper.dockerName(config, "emr-j-1-trino")));
+    }
+
+    @Test
+    void prestoDoesNotStartWhereTheClusterAsksItToAuthenticateAndTheClusterCarriesOn() {
+        String prestoName = ContainerStorageHelper.dockerName(config, "emr-j-1-presto");
+        when(lifecycle.createAndStart(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo("c-6", Map.of()));
+        TrinoStubs presto = engineStarts(prestoName, "prestodb/presto:0.287");
+        ClusterStorage.HiveMetastore metastore = new ClusterStorage.HiveMetastore("arn:aws:iam::123456789012:role/r",
+                Map.of(), new ClusterStorage.QueryEngine(EmrPresto.ENGINE, "prestodb/presto:0.287", 2048, Map.of(),
+                        Map.of("http-server.authentication.type", "PASSWORD"), Map.of(), Map.of(), Map.of(), null,
+                        Map.of("password-authenticator.name", "file"), null, 0, 1024, null));
+
+        SparkJobRunner.Storage started = ticking.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE,
+                "floci-network", metastore, null, NOT_STOPPED);
+
+        // It would let in every client, with no password or a wrong one; the metastore serves the cluster's steps.
+        verify(presto.spec(), never()).withName(prestoName);
+        assertEquals("thrift://" + HOST + ":9083", started.hiveMetastore());
+        assertTrue(ticking.queryEngineInterface("j-1", 8889).isEmpty());
+    }
+
     // A cluster with Trino alone from emr-7.14.0, its primary node without HDFS, whose Trino runs up to maxWorkers
     // workers on nodes of its own, as they are when read, each container getting 1024 MB.
     private static ClusterStorage.HiveMetastore trinoAlone(int maxWorkers, Supplier<List<ClusterStorage.Node>> nodes) {
@@ -2604,9 +2654,12 @@ class EmrClusterStorageTest {
         assertThrows(ClusterStorage.Stopped.class, () -> ticking.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE,
                 "floci-network", TRINO_METASTORE, null, NOT_STOPPED));
 
-        // Once made, it goes, before the HDFS it shares a network with, and is not waited for.
+        // Once made, it goes, before the HDFS it shares a network with, and is not waited for. The teardown has let go
+        // of which engine the cluster runs, so each engine's coordinator is looked for.
         List<String> afterMade = trino.removed().subList(trino.removed().indexOf("made") + 1, trino.removed().size());
-        assertEquals(List.of(trinoName, hdfsName), afterMade);
+        assertTrue(afterMade.indexOf(trinoName) >= 0 && afterMade.indexOf(trinoName) < afterMade.indexOf(hdfsName),
+                afterMade.toString());
+        assertEquals(hdfsName, afterMade.get(afterMade.size() - 1));
         assertEquals(List.of(), trino.asked());
         verify(roleCredentials).unregister("123456789012", "ASIATRINO");
     }
@@ -3749,6 +3802,11 @@ class EmrClusterStorageTest {
     // What a Trino container named trinoName meets beside a primary node that starts as c-6: its image, the query
     // it runs once its coordinator schedules on itself, failing first, its session, and the removals, in order.
     private TrinoStubs trinoStarts(String trinoName) {
+        return engineStarts(trinoName, "trinodb/trino:446");
+    }
+
+    // The same for a query engine's container named so, from image.
+    private TrinoStubs engineStarts(String trinoName, String image) {
         when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.NOT_RUNNING);
         when(lifecycle.probeContainer("c-6")).thenReturn(ContainerLiveness.RUNNING);
         when(lifecycle.resolveContainerNetworkIp("c-6", hdfsName)).thenReturn("172.18.0.7");
@@ -3759,8 +3817,8 @@ class EmrClusterStorageTest {
         // Trino's image, pulled as the HDFS's is, and its container, which runs a query once its coordinator
         // schedules on itself.
         ContainerBuilder.Builder trinoSpec = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
-        when(containerBuilder.resolveImage("trinodb/trino:446")).thenReturn("trinodb/trino:446");
-        when(lifecycle.resolveImageForLaunch("trinodb/trino:446", ImagePullBehavior.PREFER_CACHED, null))
+        when(containerBuilder.resolveImage(image)).thenReturn(image);
+        when(lifecycle.resolveImageForLaunch(image, ImagePullBehavior.PREFER_CACHED, null))
                 .thenReturn(new ImageCacheService.LaunchImage("sha256:trino", null));
         when(containerBuilder.newContainer("sha256:trino")).thenReturn(trinoSpec);
         when(trinoSpec.build()).thenReturn(new ContainerSpec("sha256:trino"));

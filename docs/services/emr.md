@@ -934,6 +934,35 @@ holding the driver and its executors, or a command or a script. The cluster itse
   loopback interface alone, as the node's web interfaces' are. It goes before its primary node, whose network it shares,
   when the cluster ends, on a reset and on a shutdown, and one an earlier Floci left goes when the EMR service starts,
   whatever its cluster, as its session went with that Floci: the cluster's next step, or a client, starts another.
+* **Presto**: "Presto, the previous version of Trino, is still available for use with Amazon EMR", which installs
+  `presto-coordinator` and `presto-worker` with it, so Floci runs PrestoDB on a cluster whose `Applications` name
+  Presto, the way it runs Trino (see **Trino**), only with `presto.enabled` on
+  (`FLOCI_SERVICES_EMR_PRESTO_ENABLED=true`), off by default, as its image is the Presto project's, about 4.2 GB to pull
+  and 4.8 GB on disk: from `presto.image`, `prestodb/presto:%s` by default, `%s` the release's Presto version without
+  AWS's `-amzn-N` suffix (0.287 for `emr-7.5.0` and `emr-7.14.0`), the coordinator with `presto.memory-mb` of memory and
+  each worker with `presto.worker-memory-mb`, 2048 by default each, up to `presto.max-workers`, 4 by default, 80% of
+  each container's memory PrestoDB's heap, where its image fixes 1 GB (EMR's `jvm.config` is "Not configurable"). "Trino
+  and Presto can't run simultaneously on the same cluster", so a cluster that names both runs Trino. It listens on 8889,
+  or on the `http-server.http.port` of the cluster's `presto-config`, and its classifications are EMR's:
+  `presto-config`, `presto-node`, `presto-log`, `presto-env`, `presto-password-authenticator` and each
+  `presto-connector-<catalog>`, which "Change values in Presto's" files as Trino's change Trino's; it has no exchange
+  manager. The coordinator runs PrestoDB's discovery server, which its workers announce themselves to; it runs the
+  queries too only on a cluster with no workers. Its `hive` catalog is PrestoDB's `hive-hadoop2` connector on the
+  cluster's metastore, or on Floci's Glue where `presto-connector-hive` sets `hive.metastore` to `glue`, and Floci's S3,
+  which it reaches with its container's credentials (measured on PrestoDB 0.287: a CSV table in S3 read through Glue, a
+  Parquet CTAS and an insert); `delta`, `hudi` and `iceberg` take the same metastore and S3, and a catalog whose plugin
+  its image lacks, `raptor` and `lakeformation` among them, stops PrestoDB, with what it logged. The image names a node
+  after its host, whose dots PrestoDB refuses ("is malformed"), so Floci names it with hyphens instead. PrestoDB takes a
+  password only over its own HTTPS, which EMR's "Using SSL/TLS and configuring LDAPS with Presto" pairs with in-transit
+  encryption: over plain HTTP it lets every request in whatever `presto-password-authenticator` configures, Floci's TLS
+  included, as it trusts no forwarded scheme (measured on PrestoDB 0.287). So where the cluster's `presto-config` sets
+  `http-server.authentication.type`, PrestoDB does not run, its image not even pulled, rather than let in every client:
+  the rest of the cluster carries on, its host answers `403` with why, and a step's `presto-cli` finds no server (see
+  **Known limitations**). A step runs `presto-cli`, as "PrestoDB and Trino both use the same command line executable,
+  `presto-cli`": the CLI of the same PrestoDB, copied into the cluster's image, to the coordinator, whose address it
+  reads from `FLOCI_PRESTO_SERVER`. Clients outside the cluster reach it at
+  `http://<cluster-id>.emr-presto.<floci-host>:<port>`, which Floci's certificate covers with `*.emr-presto.localhost`
+  and `*.emr-presto.localhost.floci.io`, as they reach Trino. No nightly check covers Presto.
 * **S3DistCp**: the image has no `s3-dist-cp`, so a `command-runner.jar` step whose
   first argument is `s3-dist-cp`, the Release Guide's form, runs Floci's own program instead, through
   `spark-submit` in the step's container, copying through Hadoop's file systems: `--src` and `--dest` take
@@ -1162,6 +1191,11 @@ holding the driver and its executors, or a command or a script. The cluster itse
   has password authentication need and which Floci does not apply, so Trino takes a password only through Floci with
   its TLS on, and a step's `trino-cli`, over plain HTTP, gets Trino's `403` once Trino takes passwords. With
   `docker-network` set to `host`, `container:<id>` or `none` it does not run, as the metastore service does not.
+- **Presto is the Presto project's PrestoDB, only with `presto.enabled`, and takes no password.** As for Trino, EMR
+  ships its own `-amzn` builds and Floci runs the project's image of the same version, started in the background as the
+  cluster becomes ready (see **Presto**). PrestoDB authenticates a client only over its own HTTPS, which Floci does not
+  give it, and lets every request in over HTTP, Floci's TLS included, so a cluster whose `presto-config` sets
+  `http-server.authentication.type` runs no PrestoDB at all.
 - **Tez's intermediate data is not compressed on YARN.** The images name the LZO codec for it, whose native library they
   lack, so Floci turns that compression off, which a `tez-site` classification can turn back on with a codec they have.
 - **No Hive metastore service in a network namespace the steps share.** With `docker-network` set to `host` or
@@ -1233,6 +1267,11 @@ its `STARTING` event, has its events sent after the rest of that call's.
 | `FLOCI_SERVICES_EMR_TRINO_MEMORY_MB` | `2048` | The memory of Trino's coordinator's container, in MiB, 80% of which is its heap |
 | `FLOCI_SERVICES_EMR_TRINO_MAX_WORKERS` | `4` | The most Trino workers a cluster runs, one on each core or task node Floci runs, core nodes first; 0 runs none, the coordinator then running the queries itself |
 | `FLOCI_SERVICES_EMR_TRINO_WORKER_MEMORY_MB` | `2048` | The memory of each Trino worker's container, in MiB, 80% of which is its heap |
+| `FLOCI_SERVICES_EMR_PRESTO_ENABLED` | `false` | Run PrestoDB's coordinator on the primary node of a `docker` cluster whose `Applications` name Presto, and its workers on the core and task nodes, with `presto-cli` for its steps (see [Running steps](#running-steps)) |
+| `FLOCI_SERVICES_EMR_PRESTO_IMAGE` | `prestodb/presto:%s` | The image PrestoDB runs from, `%s` the Presto version of the cluster's release; one with no `%s` serves every release |
+| `FLOCI_SERVICES_EMR_PRESTO_MEMORY_MB` | `2048` | The memory of PrestoDB's coordinator's container, in MiB, 80% of which is its heap |
+| `FLOCI_SERVICES_EMR_PRESTO_MAX_WORKERS` | `4` | The most PrestoDB workers a cluster runs, one on each core or task node Floci runs, core nodes first; 0 runs none, the coordinator then running the queries itself |
+| `FLOCI_SERVICES_EMR_PRESTO_WORKER_MEMORY_MB` | `2048` | The memory of each PrestoDB worker's container, in MiB, 80% of which is its heap |
 | `FLOCI_SERVICES_EMR_RECONCILE_CONTAINERS_ON_STARTUP` | `true` | Remove the step drivers and bootstrap containers a previous run of this Floci left on the Docker daemon, and the images bootstrap actions left for clusters that are gone or have ended, when the EMR service starts; turn it off when two Floci instances share a daemon with the same port and no resource namespace |
 
 ## Release catalogue
