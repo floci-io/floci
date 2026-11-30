@@ -45,7 +45,7 @@ Every other EventBridge V2 operation answers `UnsupportedOperation`.
 - A new bus is `ACTIVE` at once. AWS creates it in the `CREATING` state first; the `EventBusActive`
   waiter accepts either.
 - A bus name is unique per account and Region. Creating one that exists fails with
-  `ResourceAlreadyExistsException`.
+  `ResourceAlreadyExistsException` and `Resource already exists`.
 - A retried `CreateEventBus` or `CreateSubscriber` with the same `ClientToken` returns what the first
   call created. The same token with a different request fails with `IdempotentParameterMismatchException`.
 - `DeleteEventBus` fails with `ResourceInUseException` while the bus has subscribers or event sources.
@@ -68,6 +68,9 @@ A subscriber delivers each event to one target. Floci delivers to an **Amazon SQ
 **AWS Lambda function** in your account and Region. The `TargetArn` of a function may carry a qualifier.
 Any other target type is refused with `InvalidInputException`, as is a parameter block that does not
 belong to the target: `SqsParameters` for a queue and `LambdaParameters` for a function.
+
+A subscriber name is unique on its bus. Creating one that exists fails with
+`ResourceAlreadyExistsException` and `Resource already exists`.
 
 `FilterConfiguration.Filters` holds at most one EventBridge pattern for each scope, and an event must
 match every filter. A subscriber without a `FilterConfiguration` receives every event on the bus.
