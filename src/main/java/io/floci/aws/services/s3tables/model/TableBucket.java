@@ -10,6 +10,7 @@ import java.util.Map;
 public class TableBucket {
     private String name;
     private String arn;
+    private String tableBucketId;
     private String createdAt;
     private String ownerAccountId;
     private Object encryptionConfiguration;
@@ -40,6 +41,8 @@ public class TableBucket {
     public void setName(String name) { this.name = name; }
     public String getArn() { return arn; }
     public void setArn(String arn) { this.arn = arn; }
+    public String getTableBucketId() { return tableBucketId; }
+    public void setTableBucketId(String tableBucketId) { this.tableBucketId = tableBucketId; }
     public String getCreatedAt() { return createdAt; }
     public void setCreatedAt(String createdAt) { this.createdAt = createdAt; }
     public String getOwnerAccountId() { return ownerAccountId; }
