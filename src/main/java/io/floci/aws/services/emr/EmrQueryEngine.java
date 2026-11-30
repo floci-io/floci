@@ -9,7 +9,7 @@ import java.util.stream.Collectors;
 
 /**
  * A SQL query engine of the Presto line that Floci runs on a {@code docker} cluster whose {@code Applications} name it,
- * with its setting on: Trino ({@link EmrTrino}). No AWS image carries one, so its coordinator runs on the primary node
+ * with its setting on: Trino ({@link EmrTrino}), and PrestoDB, its predecessor ({@link EmrPresto}). No AWS image carries one, so its coordinator runs on the primary node
  * from its project's image of the version the release's page in the Release Guide gives, in a container of its own that
  * shares the primary node's network, beside the cluster's Hive metastore, and a worker the same way on each of the core
  * and task nodes Floci runs, up to its setting. Its steps run its CLI, and clients outside the cluster reach it through
@@ -125,6 +125,14 @@ interface EmrQueryEngine {
                                               String endpoint, String region);
 
     /**
+     * Why the engine does not run with {@code config}, the cluster's {@code <engine>-config} properties, as it would
+     * not keep what they ask for; null where it runs, as Trino always does.
+     */
+    default String refusal(Map<String, String> config) {
+        return null;
+    }
+
+    /**
      * The files a cluster's {@code <engine>-password-authenticator} properties name, each once, in their order: those
      * whose path is absolute, as the engine's container has no folder of the cluster's own a relative one would be in.
      */
@@ -161,7 +169,7 @@ interface EmrQueryEngine {
 
     /** Every engine Floci runs. */
     static List<EmrQueryEngine> all() {
-        return List.of(EmrTrino.ENGINE);
+        return List.of(EmrTrino.ENGINE, EmrPresto.ENGINE);
     }
 
     /**

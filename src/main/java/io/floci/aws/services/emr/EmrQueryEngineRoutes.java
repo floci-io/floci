@@ -33,6 +33,7 @@ final class EmrQueryEngineRoutes implements AppUiRoutes {
     static final String CLUSTER_ENDED = "EMR cluster %s is no longer running, and its %s is there only while it is"
             + " RUNNING or WAITING.";
     static final String NOT_READY = "The %2$s of EMR cluster %1$s is starting. Try again in a moment.";
+    static final String NOT_RUN = "The %2$s of EMR cluster %1$s does not run: %3$s.";
     // How long a port found for a cluster's engine is used before it is asked for again, as for the application UIs.
     private static final Duration ENDPOINT_RECHECK = Duration.ofSeconds(10);
     // A cluster's id, as a host name holds it, without case.
@@ -82,6 +83,10 @@ final class EmrQueryEngineRoutes implements AppUiRoutes {
         String name = engine.application();
         if (cluster == null) {
             return AppUiRoute.refused(404, String.format(NO_SUCH_CLUSTER, clusterId, name));
+        }
+        if (cluster.refusal() != null) {
+            // Failing closed: an engine that would not keep out who the cluster means it to is reached by no one.
+            return AppUiRoute.refused(403, String.format(NOT_RUN, cluster.clusterId(), name, cluster.refusal()));
         }
         String key = cluster.accountId() + "/" + cluster.clusterId();
         if (!EmrClusterLifecycle.RUNNING.equals(cluster.state())
