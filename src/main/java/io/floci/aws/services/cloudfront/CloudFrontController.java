@@ -1797,6 +1797,10 @@ public class CloudFrontController {
     public Response updateRealtimeLogConfig(String body) {
         try {
             RealtimeLogConfig cfg = parseRealtimeLogConfig(body);
+            if (XmlParser.extractFirst(body, "SamplingRate", null) == null) {
+                // SamplingRate is optional on update; an omitted value keeps the saved one.
+                cfg.setSamplingRate(service.getRealtimeLogConfig(cfg.getName()).getSamplingRate());
+            }
             cfg = service.updateRealtimeLogConfig(cfg);
             String xml = new XmlBuilder()
                     .start("UpdateRealtimeLogConfigResult", NS)

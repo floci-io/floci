@@ -3161,6 +3161,10 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
     // ── Realtime Log Configs ──────────────────────────────────────────────────
 
     public synchronized RealtimeLogConfig createRealtimeLogConfig(RealtimeLogConfig cfg) {
+        if (realtimeLogConfigStore.get(cfg.getName()).isPresent()) {
+            throw new AwsException("RealtimeLogConfigAlreadyExists",
+                    "A real-time log configuration with this name already exists.", 409);
+        }
         String arn = arn("realtime-log-config/" + cfg.getName());
         cfg.setArn(arn);
         realtimeLogConfigStore.put(cfg.getName(), cfg);
@@ -3168,15 +3172,18 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
     }
 
     public RealtimeLogConfig getRealtimeLogConfig(String nameOrArn) {
+        if (nameOrArn == null) {
+            throw new AwsException("InvalidArgument", "The parameter Name/ARN must be provided.", 400);
+        }
         if (AwsArnUtils.looksLikeArn(nameOrArn)) {
             String name = nameOrArn.substring(nameOrArn.lastIndexOf('/') + 1);
             return realtimeLogConfigStore.get(name).orElseThrow(() ->
                     new AwsException("NoSuchRealtimeLogConfig",
-                            "The specified realtime log configuration does not exist.", 404));
+                            "The specified real-time log configuration does not exist.", 404));
         }
         return realtimeLogConfigStore.get(nameOrArn).orElseThrow(() ->
                 new AwsException("NoSuchRealtimeLogConfig",
-                        "The specified realtime log configuration does not exist.", 404));
+                        "The specified real-time log configuration does not exist.", 404));
     }
 
     public synchronized RealtimeLogConfig updateRealtimeLogConfig(RealtimeLogConfig updated) {

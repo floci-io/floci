@@ -197,6 +197,76 @@ class CloudFrontManagementProtocolTest {
                     equalTo("arn:aws:kinesis:us-east-1:000000000000:stream/s")));
     }
 
+    private static String rtlcCreate(String name) {
+        return """
+            <CreateRealtimeLogConfigRequest xmlns="%s">
+              <Name>%s</Name><SamplingRate>50</SamplingRate>
+              <Fields><Field>timestamp</Field></Fields>
+              <EndPoints><member><StreamType>Kinesis</StreamType><KinesisStreamConfig>
+                <RoleARN>arn:aws:iam::000000000000:role/r</RoleARN>
+                <StreamARN>arn:aws:kinesis:us-east-1:000000000000:stream/s</StreamARN>
+              </KinesisStreamConfig></member></EndPoints>
+            </CreateRealtimeLogConfigRequest>""".formatted(AwsNamespaces.CLOUDFRONT, name);
+    }
+
+    private static String rtlcGet(String name) {
+        return "<GetRealtimeLogConfigRequest xmlns=\"" + AwsNamespaces.CLOUDFRONT + "\"><Name>"
+                + name + "</Name></GetRealtimeLogConfigRequest>";
+    }
+
+    @Test
+    void realtimeLogConfigDuplicateNameIsRejectedAndOriginalKept() {
+        String name = "rtlc-" + UUID.randomUUID();
+        given().contentType("application/xml").body(rtlcCreate(name))
+            .when().post(API + "realtime-log-config").then().statusCode(201);
+        given().contentType("application/xml").body(rtlcCreate(name).replace(">50<", ">100<"))
+            .when().post(API + "realtime-log-config").then()
+            .statusCode(409)
+            .body(hasXPath("//*[local-name()='Code']/text()", equalTo("RealtimeLogConfigAlreadyExists")))
+            .body(hasXPath("//*[local-name()='Message']/text()",
+                    equalTo("A real-time log configuration with this name already exists.")));
+        given().contentType("application/xml").body(rtlcGet(name))
+            .when().post(API + "get-realtime-log-config").then()
+            .body(hasXPath("//*[local-name()='SamplingRate']/text()", equalTo("50")));
+    }
+
+    @Test
+    void realtimeLogConfigUpdateWithoutSamplingRateKeepsSavedRate() {
+        String name = "rtlc-" + UUID.randomUUID();
+        given().contentType("application/xml").body(rtlcCreate(name))
+            .when().post(API + "realtime-log-config").then().statusCode(201);
+        given().contentType("application/xml")
+            .body("<UpdateRealtimeLogConfigRequest xmlns=\"" + AwsNamespaces.CLOUDFRONT + "\"><Name>"
+                    + name + "</Name></UpdateRealtimeLogConfigRequest>")
+            .when().put(API + "realtime-log-config").then().statusCode(200);
+        given().contentType("application/xml").body(rtlcGet(name))
+            .when().post(API + "get-realtime-log-config").then()
+            .body(hasXPath("//*[local-name()='SamplingRate']/text()", equalTo("50")));
+    }
+
+    @Test
+    void realtimeLogConfigMissingIdentifierAndMissingConfigMessages() {
+        String ns = " xmlns=\"" + AwsNamespaces.CLOUDFRONT + "\"";
+        String[][] calls = {
+            {"post", "get-realtime-log-config", "<GetRealtimeLogConfigRequest" + ns + "/>"},
+            {"post", "delete-realtime-log-config", "<DeleteRealtimeLogConfigRequest" + ns + "/>"},
+            {"put", "realtime-log-config", "<UpdateRealtimeLogConfigRequest" + ns + "/>"},
+        };
+        for (String[] c : calls) {
+            var req = given().contentType("application/xml").body(c[2]).when();
+            (c[0].equals("put") ? req.put(API + c[1]) : req.post(API + c[1])).then()
+                .statusCode(400)
+                .body(hasXPath("//*[local-name()='Code']/text()", equalTo("InvalidArgument")))
+                .body(hasXPath("//*[local-name()='Message']/text()",
+                        equalTo("The parameter Name/ARN must be provided.")));
+        }
+        given().contentType("application/xml").body(rtlcGet("nope-" + UUID.randomUUID()))
+            .when().post(API + "get-realtime-log-config").then()
+            .statusCode(404)
+            .body(hasXPath("//*[local-name()='Message']/text()",
+                    equalTo("The specified real-time log configuration does not exist.")));
+    }
+
     @Test
     void responseHeadersPolicyListRejectsNonModeledTypeCasing() {
         given()
