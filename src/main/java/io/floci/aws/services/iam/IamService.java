@@ -909,7 +909,9 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         }
         seedConfiguredAccountAlias();
         validateConfiguredOutboundFederationIssuer();
-        reportIgnoredOutboundFederationIssuer();
+        reportIgnoredOutboundFederationIssuer(outboundFederation.get(OUTBOUND_FEDERATION_KEY)
+                .map(OutboundWebIdentityFederation::getIssuerIdentifier)
+                .orElse(null));
     }
 
     private Map<String, IamPolicy> awsManagedPolicies(String partition) {
@@ -994,24 +996,19 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     }
 
     /**
-     * Reports a configured issuer the stored one overrides, at the start rather than on an enable
-     * that would have logged it. An issuer is minted once and outlives a disable, so on a volume
-     * whose default account already has the feature on the setting cannot take hold: there the
-     * enable answers {@code FeatureEnabled} before it reaches the report, and the getter only
-     * returns the stored issuer, so nothing says the configured one went unused. Outside a request
-     * the store reads the default account, which is the one the setting names.
+     * Reports {@code storedIssuer} overriding the configured one. An issuer is minted once and
+     * outlives a disable, so once the default account has one the setting cannot take hold, and
+     * both places that find an issuer already stored reach this: the start, where nothing else says
+     * the configured one went unused, and the enable re-enabling a disabled feature. Outside a
+     * request the store reads the default account, which is the one the setting names.
      */
-    private void reportIgnoredOutboundFederationIssuer() {
-        if (!configuredIssuerApplies()) {
+    private void reportIgnoredOutboundFederationIssuer(String storedIssuer) {
+        if (!configuredIssuerApplies() || storedIssuer == null
+                || storedIssuer.startsWith("https://" + outboundFederationIssuerId + ".")) {
             return;
         }
-        String stored = outboundFederation.get(OUTBOUND_FEDERATION_KEY)
-                .map(OutboundWebIdentityFederation::getIssuerIdentifier)
-                .orElse(null);
-        if (stored != null && !stored.startsWith("https://" + outboundFederationIssuerId + ".")) {
-            LOG.debugv("Configured outbound web identity issuer {0} ignored; {1} is already stored",
-                    outboundFederationIssuerId, stored);
-        }
+        LOG.debugv("Configured outbound web identity issuer {0} ignored; {1} is already stored",
+                outboundFederationIssuerId, storedIssuer);
     }
 
     private void seedDefaultDeployerPrincipal() {
@@ -3943,14 +3940,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             if (state == null) {
                 state = new OutboundWebIdentityFederation();
                 state.setIssuerIdentifier(mintIssuerIdentifier());
-            } else if (configuredIssuerApplies() && state.getIssuerIdentifier() != null
-                    && !state.getIssuerIdentifier()
-                            .startsWith("https://" + outboundFederationIssuerId + ".")) {
-                // An issuer is minted once and outlives a disable, so a setting made after the
-                // default account first enabled the feature cannot take hold. Say so rather than
-                // leave it to be puzzled out by a relying party configured with the new issuer.
-                LOG.debugv("Configured outbound web identity issuer {0} ignored; {1} is already stored",
-                        outboundFederationIssuerId, state.getIssuerIdentifier());
+            } else {
+                reportIgnoredOutboundFederationIssuer(state.getIssuerIdentifier());
             }
             state.setEnabled(true);
             outboundFederation.put(OUTBOUND_FEDERATION_KEY, state);
