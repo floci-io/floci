@@ -48,6 +48,23 @@ class DockerHostResolverTest {
         assertEquals("172.24.0.2", resolver.resolveOn("other-net"));
     }
 
+    /** Floci's address on a network it is on, which a configured override doesn't replace; none on another. */
+    @Test
+    void attachedAddressOn_isFlocisAddressThereWhateverTheOverride() {
+        ContainerDetector inContainer = mock(ContainerDetector.class);
+        CurrentContainerNetworkResolver currentContainerNetworkResolver =
+                mock(CurrentContainerNetworkResolver.class);
+        when(inContainer.isRunningInContainer()).thenReturn(true);
+        when(currentContainerNetworkResolver.resolveContainerIpOn("vpc-net")).thenReturn(Optional.of("10.0.0.2"));
+        when(currentContainerNetworkResolver.resolveContainerIpOn("other-net")).thenReturn(Optional.empty());
+        DockerHostResolver resolver = new DockerHostResolver(config("floci.internal"), inContainer,
+                currentContainerNetworkResolver);
+
+        assertEquals(Optional.of("10.0.0.2"), resolver.attachedAddressOn("vpc-net"));
+        assertEquals(Optional.empty(), resolver.attachedAddressOn("other-net"));
+        assertEquals(Optional.empty(), resolver.attachedAddressOn(null));
+    }
+
     @Test
     void resolveOn_keepsAConfiguredOverrideAndTheHostAlias() {
         ContainerDetector inContainer = mock(ContainerDetector.class);

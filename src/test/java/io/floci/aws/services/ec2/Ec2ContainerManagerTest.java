@@ -744,6 +744,72 @@ class Ec2ContainerManagerTest {
 
     @Test
     void startRunsTheImdsProxyAgainOnceItsDependenciesInstall() throws Exception {
+        DockerHostResolver hostResolver = mock(DockerHostResolver.class);
+        when(hostResolver.resolve()).thenReturn("floci-imds-host");
+        when(hostResolver.attachedAddressOn(any())).thenReturn(Optional.empty());
+
+        List<String[]> execs = startWithImdsDependenciesInstalled(hostResolver, mock(VpcNetworkManager.class),
+                instanceToRestart(null), true);
+
+        String[] proxyStart = Ec2ContainerManager.metadataProxyStartCommand("floci-imds-host", 9169);
+        awaitUntil(() -> execs.stream().anyMatch(cmd -> Arrays.equals(cmd, proxyStart)), Duration.ofSeconds(5));
+    }
+
+    /**
+     * An instance in a VPC whose network Floci is on reaches IMDS at Floci's address there, not at the docker host
+     * override: the override (here a name the guest resolves to its host's loopback) is how other hosts reach Floci,
+     * and a request through it would come from the Docker host, which IMDS can't answer for.
+     */
+    @Test
+    void startPointsTheImdsProxyAtFlocisAddressOnTheInstancesVpcNetwork() throws Exception {
+        DockerHostResolver hostResolver = mock(DockerHostResolver.class);
+        when(hostResolver.resolve()).thenReturn("floci.example.lan");
+        when(hostResolver.attachedAddressOn("floci-vpc-4566-us-west-2-vpc-1")).thenReturn(Optional.of("10.0.0.2"));
+        VpcNetworkManager vpcNetworkManager = mock(VpcNetworkManager.class);
+        when(vpcNetworkManager.networkNameFor("000000000000", "us-west-2", "vpc-1"))
+                .thenReturn(Optional.of("floci-vpc-4566-us-west-2-vpc-1"));
+
+        List<String[]> execs = startWithImdsDependenciesInstalled(hostResolver, vpcNetworkManager,
+                instanceToRestart("vpc-1"), true);
+
+        String[] proxyStart = Ec2ContainerManager.metadataProxyStartCommand("10.0.0.2", 9169);
+        awaitUntil(() -> execs.stream().anyMatch(cmd -> Arrays.equals(cmd, proxyStart)), Duration.ofSeconds(5));
+    }
+
+    /** An instance whose launch left it on the bridge, outside its VPC's network, keeps dialling the docker host. */
+    @Test
+    void startKeepsTheImdsProxyOfAnInstanceOutsideItsVpcNetworkOnTheDockerHost() throws Exception {
+        DockerHostResolver hostResolver = mock(DockerHostResolver.class);
+        when(hostResolver.resolve()).thenReturn("floci-imds-host");
+        when(hostResolver.attachedAddressOn("floci-vpc-4566-us-west-2-vpc-1")).thenReturn(Optional.of("10.0.0.2"));
+        VpcNetworkManager vpcNetworkManager = mock(VpcNetworkManager.class);
+        when(vpcNetworkManager.networkNameFor("000000000000", "us-west-2", "vpc-1"))
+                .thenReturn(Optional.of("floci-vpc-4566-us-west-2-vpc-1"));
+
+        List<String[]> execs = startWithImdsDependenciesInstalled(hostResolver, vpcNetworkManager,
+                instanceToRestart("vpc-1"), false);
+
+        String[] proxyStart = Ec2ContainerManager.metadataProxyStartCommand("floci-imds-host", 9169);
+        awaitUntil(() -> execs.stream().anyMatch(cmd -> Arrays.equals(cmd, proxyStart)), Duration.ofSeconds(5));
+    }
+
+    private static Instance instanceToRestart(String vpcId) {
+        Instance instance = new Instance();
+        instance.setInstanceId("i-imds-proxy-restart");
+        instance.setDockerContainerId(TEST_CONTAINER_ID);
+        instance.setContainerBridgeIp("10.0.1.10");
+        instance.setOwnerId("000000000000");
+        instance.setRegion("us-west-2");
+        instance.setVpcId(vpcId);
+        return instance;
+    }
+
+    /**
+     * Starts {@code instance} again with every exec succeeding, so its IMDS proxy is set up, its container on its VPC
+     * network or, without {@code onVpcNetwork}, on the bridge only; returns the execs.
+     */
+    private static List<String[]> startWithImdsDependenciesInstalled(DockerHostResolver hostResolver,
+            VpcNetworkManager vpcNetworkManager, Instance instance, boolean onVpcNetwork) throws Exception {
         ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
         when(lifecycleManager.isContainerRunning(TEST_CONTAINER_ID)).thenReturn(true);
         DockerClient dockerClient = mock(DockerClient.class);
@@ -770,28 +836,20 @@ class Ec2ContainerManagerTest {
                 .thenReturn(mock(StartContainerCmd.class, RETURNS_SELF));
         InspectContainerCmd inspect = mock(InspectContainerCmd.class);
         when(dockerClient.inspectContainerCmd(TEST_CONTAINER_ID)).thenReturn(inspect);
-        InspectContainerResponse response = vpcAttachedInspectResponse("10.0.1.10", "172.17.0.9");
+        InspectContainerResponse response = onVpcNetwork ? vpcAttachedInspectResponse("10.0.1.10", "172.17.0.9")
+                : inspectResponse("172.17.0.9");
         when(inspect.exec()).thenReturn(response);
-        DockerHostResolver hostResolver = mock(DockerHostResolver.class);
-        when(hostResolver.resolve()).thenReturn("floci-imds-host");
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().ec2().imdsPort()).thenReturn(9169);
         Ec2ContainerManager manager = new Ec2ContainerManager(
                 mock(ContainerBuilder.class), lifecycleManager, mock(ContainerLogStreamer.class),
                 mock(ContainerDetector.class), hostResolver, dockerClient, mock(PortAllocator.class), config,
                 mock(Ec2MetadataServer.class), mock(Ec2PortForwardManager.class), mock(RegionResolver.class),
-                mock(ContainerNetworkReachability.class), mock(VpcNetworkManager.class),
+                mock(ContainerNetworkReachability.class), vpcNetworkManager,
                 mock(ContainerReachableEndpoint.class));
 
-        Instance instance = new Instance();
-        instance.setInstanceId("i-imds-proxy-restart");
-        instance.setDockerContainerId(TEST_CONTAINER_ID);
-        instance.setContainerBridgeIp("10.0.1.10");
-
         manager.start(instance);
-
-        String[] proxyStart = Ec2ContainerManager.metadataProxyStartCommand("floci-imds-host", 9169);
-        awaitUntil(() -> execs.stream().anyMatch(cmd -> Arrays.equals(cmd, proxyStart)), Duration.ofSeconds(5));
+        return execs;
     }
 
     /** Records every command exec'd in the test container; each exec then fails, which start tolerates. */
@@ -1696,6 +1754,30 @@ class Ec2ContainerManagerTest {
         verify(harness.vpcNetworkManager, timeout(2000)).detach(null, "us-west-2", "vpc-lease", null);
         verify(harness.vpcNetworkManager, timeout(2000))
                 .releasePrivateIp(null, "us-west-2", "subnet-lease", "10.0.1.10");
+    }
+
+    /**
+     * The instance's IMDS proxy dials Floci's address on the VPC network the launch joined it to, not the docker host
+     * override: nodeadm reads its NodeConfig through it on first boot.
+     */
+    @Test
+    void launchPointsTheImdsProxyAtFlocisAddressOnTheVpcNetworkItJoined() throws Exception {
+        LaunchHarness harness = launchHarness();
+        harness.stubSuccessfulExecs(new CountDownLatch(0), new CountDownLatch(0));
+        InspectContainerCmd inspect = mock(InspectContainerCmd.class);
+        InspectContainerResponse response = vpcAttachedInspectResponse("10.0.1.10", "172.17.0.9");
+        when(harness.dockerClient.inspectContainerCmd(TEST_CONTAINER_ID)).thenReturn(inspect);
+        when(inspect.exec()).thenReturn(response);
+        when(harness.vpcNetworkManager.attach(any(), eq("us-west-2"), eq("vpc-lease"), eq("subnet-lease"),
+                eq(TEST_CONTAINER_ID), eq("10.0.1.10"))).thenReturn(Optional.of("floci-vpc-4566-us-west-2-vpc-1"));
+        when(harness.dockerHostResolver.attachedAddressOn("floci-vpc-4566-us-west-2-vpc-1"))
+                .thenReturn(Optional.of("10.0.1.2"));
+
+        harness.manager.launch(leasedInstance("i-imds-vpc"), "ubuntu:24.04", null, "us-west-2");
+
+        String[] proxyStart = Ec2ContainerManager.metadataProxyStartCommand("10.0.1.2", 9169);
+        awaitUntil(() -> harness.executedCommands.stream().anyMatch(cmd -> Arrays.equals(cmd, proxyStart)),
+                Duration.ofSeconds(5));
     }
 
     private static Instance leasedInstance(String instanceId) {
@@ -2989,7 +3071,7 @@ class Ec2ContainerManagerTest {
                         userDataTimeout);
         return new LaunchHarness(manager, lifecycleManager, dockerClient, streamingDockerClient, metadataServer,
                 logStreamer, containerBuilder, builder, portAllocator, portForwardManager, config, vpcNetworkManager,
-                new CopyOnWriteArrayList<>());
+                dockerHostResolver, new CopyOnWriteArrayList<>());
     }
 
     // ── startup reconciliation of EC2 containers orphaned by a previous run ──────
@@ -3554,6 +3636,7 @@ class Ec2ContainerManagerTest {
                                  Ec2PortForwardManager portForwardManager,
                                  EmulatorConfig config,
                                  VpcNetworkManager vpcNetworkManager,
+                                 DockerHostResolver dockerHostResolver,
                                  List<String[]> executedCommands) {
         void stubSuccessfulExecs(CountDownLatch userDataStarted, CountDownLatch finishUserData) throws Exception {
             AtomicReference<String[]> currentCommand = new AtomicReference<>();

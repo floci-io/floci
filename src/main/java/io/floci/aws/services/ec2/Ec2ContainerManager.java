@@ -636,7 +636,8 @@ public class Ec2ContainerManager {
                 // IMDS proxy setup is best effort and has its own bounded commands. The instance
                 // is already running once Docker has assigned its reachable network address.
                 configureLinkLocalMetadataEndpoint(started.namespace() == null
-                        ? containerId : started.namespace().helperId(), instanceId, flociHost, imdsPort);
+                        ? containerId : started.namespace().helperId(), instanceId,
+                        metadataHost(started.vpcNetwork(), flociHost), imdsPort);
 
                 installInstanceConnectTrustAnchor(containerId, instanceId);
 
@@ -747,12 +748,13 @@ public class Ec2ContainerManager {
                 // container starts, so the guest comes up already holding its private IP. The
                 // default bridge attachment stays: it is what carries the published SSH host
                 // port, which a network mode set at creation time would suppress.
-                String vpcAddress = namespace == null
+                String vpcNetwork = namespace == null
                         ? vpcNetworkManager.attach(instance.getOwnerId(), region, instance.getVpcId(), instance.getSubnetId(),
-                                containerId, leasedPrivateIp).map(network -> leasedPrivateIp).orElse(null)
+                                containerId, leasedPrivateIp).orElse(null)
                         : null;
+                String vpcAddress = vpcNetwork != null ? leasedPrivateIp : null;
                 lifecycleManager.startCreated(containerId, spec);
-                return new StartedContainer(containerId, sshHostPort, vpcAddress, namespace, eniId);
+                return new StartedContainer(containerId, sshHostPort, vpcAddress, namespace, eniId, vpcNetwork);
             } catch (Exception e) {
                 boolean ownsCleanup = !recorded || clearRecordedContainer(instance, containerId, sshHostPort);
                 if (!ownsCleanup) {
@@ -1121,7 +1123,46 @@ public class Ec2ContainerManager {
     }
 
     private record StartedContainer(String containerId, int sshHostPort, String vpcAddress,
-                                    SecurityGroupFirewallManager.Namespace namespace, String eniId) {
+                                    SecurityGroupFirewallManager.Namespace namespace, String eniId, String vpcNetwork) {
+    }
+
+    /**
+     * Where the instance's link-local IMDS proxy sends requests: Floci's address on the instance's VPC network when
+     * Floci is on it, so IMDS sees the instance's own address there and answers for it, even with a docker host
+     * override (a name or address other hosts reach Floci by, through which the request would come from the Docker
+     * host, or which the guest resolves to something else). Otherwise {@code flociHost}.
+     */
+    private String metadataHost(String vpcNetwork, String flociHost) {
+        return dockerHostResolver.attachedAddressOn(vpcNetwork).orElse(flociHost);
+    }
+
+    /**
+     * As above, for an instance started again: its VPC's network when its container is on it, as it is when the
+     * launch joined it. One the launch left on the bridge keeps {@code resolve()}, which it reaches.
+     */
+    private String metadataHost(Instance instance, String containerId) {
+        String vpcNetwork = instance.getVpcId() == null ? null : vpcNetworkManager.networkNameFor(
+                        instance.getOwnerId(), instance.getRegion(), instance.getVpcId())
+                .filter(network -> isOnNetwork(containerId, network)).orElse(null);
+        return metadataHost(vpcNetwork, dockerHostResolver.resolve());
+    }
+
+    /** Whether the container is attached to {@code network}; false when it can't be inspected. */
+    private boolean isOnNetwork(String containerId, String network) {
+        try {
+            return attachments(containerId).containsKey(network);
+        } catch (RuntimeException e) {
+            LOG.warnv("Could not read the networks of EC2 container {0}; its IMDS proxy dials the docker host: {1}",
+                    containerId, e.getMessage());
+            return false;
+        }
+    }
+
+    /** The container's network attachments by network name, as Docker reports them; empty when it gives none. */
+    private Map<String, ContainerNetwork> attachments(String containerId) {
+        InspectContainerResponse inspect = dockerClient.inspectContainerCmd(containerId).exec();
+        return inspect.getNetworkSettings() == null || inspect.getNetworkSettings().getNetworks() == null
+                ? Map.of() : inspect.getNetworkSettings().getNetworks();
     }
 
     /**
@@ -1387,7 +1428,7 @@ public class Ec2ContainerManager {
         try {
             Thread.ofVirtual().name("ec2-imds-setup-" + instanceId).start(() -> {
                 try {
-                    configureLinkLocalMetadataEndpoint(containerId, instanceId, dockerHostResolver.resolve(),
+                    configureLinkLocalMetadataEndpoint(containerId, instanceId, metadataHost(instance, containerId),
                             config.services().ec2().imdsPort(), stillRunning);
                 } catch (RuntimeException e) {
                     LOG.warnv("Could not configure link-local IMDS endpoint for EC2 instance {0}: {1}",
@@ -1478,12 +1519,8 @@ public class Ec2ContainerManager {
 
     private void refreshMetadataAddresses(Instance instance, String containerId) {
         try {
-            InspectContainerResponse inspect = dockerClient.inspectContainerCmd(containerId).exec();
-            if (inspect.getNetworkSettings() == null || inspect.getNetworkSettings().getNetworks() == null) {
-                return;
-            }
             Set<String> addresses = new HashSet<>();
-            for (ContainerNetwork network : inspect.getNetworkSettings().getNetworks().values()) {
+            for (ContainerNetwork network : attachments(containerId).values()) {
                 if (network != null && network.getIpAddress() != null && !network.getIpAddress().isBlank()) {
                     addresses.add(network.getIpAddress());
                 }
