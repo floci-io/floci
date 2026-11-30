@@ -6,6 +6,7 @@ import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import jakarta.inject.Inject;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -43,6 +44,18 @@ class SqsQueueMetricsIntegrationTest {
     @BeforeAll
     static void configure() {
         RestAssuredJsonUtils.configureAwsContentTypes();
+    }
+
+    /** Quarkus test classes share one emulator, so the queue and the alarm go even when the test fails. */
+    @AfterEach
+    void deleteTheQueueAndTheAlarm() {
+        given().contentType(JSON).header("X-Amz-Target", "GraniteServiceVersion20100801.DeleteAlarms")
+                .body("{\"AlarmNames\":[\"" + ALARM + "\"]}").when().post("/");
+        String queueUrl = given().contentType(JSON).header("X-Amz-Target", "AmazonSQS.GetQueueUrl")
+                .body("{\"QueueName\":\"" + QUEUE + "\"}").when().post("/").jsonPath().getString("QueueUrl");
+        if (queueUrl != null) {
+            call("AmazonSQS.DeleteQueue", "{\"QueueUrl\":\"" + queueUrl + "\"}");
+        }
     }
 
     @Test
