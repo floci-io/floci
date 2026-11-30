@@ -140,7 +140,8 @@ public class EksController {
      * across restarts and must not be included on the wire. Clearing it on a copy
      * causes Jackson to omit the property due to @JsonInclude(NON_DEFAULT).
      */
-    private Cluster toClusterResponse(Cluster cluster) {
+    private Cluster toClusterResponse(Cluster stored) {
+        Cluster cluster = stored == null ? null : EksService.withReportedDefaults(stored);
         if (cluster == null || (!cluster.isExplicitVersion() && cluster.getNodeInstanceType() == null
                 && cluster.getNodePrivateIp() == null && cluster.getNodePodPrefixes() == null
                 && cluster.getClusterArgs() == null && cluster.getDefaultStorageClass() == null

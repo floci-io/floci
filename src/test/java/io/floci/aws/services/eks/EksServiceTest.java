@@ -340,6 +340,20 @@ class EksServiceTest {
     }
 
     @Test
+    void reportingAClusterWithNoModeOrLoggingDefaultsTheResponseNotTheStoredRecord() {
+        Cluster stored = new Cluster();
+        stored.setName("old-cluster");
+        stored.setResourcesVpcConfig(new ResourcesVpcConfig());
+
+        Cluster shown = EksService.withReportedDefaults(stored);
+
+        assertEquals("AWS_MANAGED", shown.getResourcesVpcConfig().getControlPlaneEgressMode());
+        assertNotNull(shown.getLogging());
+        assertNull(stored.getResourcesVpcConfig().getControlPlaneEgressMode());
+        assertNull(stored.getLogging());
+    }
+
+    @Test
     void initBackfillsTheOidcIssuerInTheClustersOwnRegion() {
         StorageBackend<String, Cluster> clusterStore = new InMemoryStorage<>();
         StorageBackend<String, ClusterOidcKey> keyStore = new InMemoryStorage<>();
@@ -1554,15 +1568,19 @@ class EksServiceTest {
     }
 
     @Test
-    void describeClusterReportsAwsManagedForAStoredClusterWithoutAnEgressMode() {
+    void reportedClusterIsAwsManagedForAStoredClusterWithoutAnEgressMode() {
         CreateClusterRequest create = new CreateClusterRequest();
         create.setName("egress-legacy");
         create.setRoleArn("arn:aws:iam::000000000000:role/eks-role");
         eksService.createCluster(create);
         eksService.describeCluster("egress-legacy").getResourcesVpcConfig().setControlPlaneEgressMode(null);
 
+        Cluster stored = eksService.describeCluster("egress-legacy");
+
         assertEquals("AWS_MANAGED",
-                eksService.describeCluster("egress-legacy").getResourcesVpcConfig().getControlPlaneEgressMode());
+                EksService.withReportedDefaults(stored).getResourcesVpcConfig().getControlPlaneEgressMode());
+        // Reporting must not write the default onto the live record a concurrent update may be changing.
+        assertNull(eksService.describeCluster("egress-legacy").getResourcesVpcConfig().getControlPlaneEgressMode());
     }
 
     @Test
