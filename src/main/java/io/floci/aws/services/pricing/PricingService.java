@@ -26,6 +26,7 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -336,8 +337,8 @@ public class PricingService {
             boolean match = true;
             for (FilterSpec filter : filters) {
                 JsonNode attrValue = attrs.path(filter.field());
-                if (attrValue.isMissingNode() || attrValue.isNull()
-                        || !filter.value().equals(attrValue.asText())) {
+                String actual = attrValue.isMissingNode() || attrValue.isNull() ? null : attrValue.asText();
+                if (!filter.matches(actual)) {
                     match = false;
                     break;
                 }
@@ -457,6 +458,24 @@ public class PricingService {
 
     /** Single filter clause from {@code GetProducts} input. */
     public record FilterSpec(String type, String field, String value) {
+
+        /**
+         * Whether a product whose {@code field} holds {@code actual} (null when it has none) passes, by botocore's
+         * FilterType: TERM_MATCH and EQUALS match the value exactly, CONTAINS as a substring, and ANY_OF and NONE_OF
+         * read the value as a comma-separated list. A product without the field passes none of them.
+         */
+        boolean matches(String actual) {
+            return switch (type) {
+                case "CONTAINS" -> actual != null && actual.contains(value);
+                case "ANY_OF" -> actual != null && values().contains(actual);
+                case "NONE_OF" -> actual != null && !values().contains(actual);
+                default -> value.equals(actual);
+            };
+        }
+
+        private List<String> values() {
+            return Arrays.stream(value.split(",")).map(String::trim).toList();
+        }
     }
 
     private record Page<T>(List<T> items, String nextToken) {
