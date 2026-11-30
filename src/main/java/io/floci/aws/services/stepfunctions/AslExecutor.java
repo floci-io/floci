@@ -976,10 +976,8 @@ public class AslExecutor {
                                          JsonNode context, ObjectNode variables,
                                          long executionDeadlineNanos) throws Exception {
         String resource = stateDef.path("Resource").asText();
-        boolean isWaitForToken = resource.endsWith(".waitForTaskToken");
-        String effectiveResource = isWaitForToken
-                ? resource.substring(0, resource.length() - ".waitForTaskToken".length())
-                : resource;
+        boolean isWaitForToken = StatesIntegration.isCallback(resource);
+        String effectiveResource = StatesIntegration.withoutCallback(resource);
         boolean isActivity = isActivityArn(effectiveResource);
         MockedTaskInvocation mockedInvocation = findMockedInvocation(context, stateName);
         // A mocked task never calls the integrated service, so it neither registers a task token
