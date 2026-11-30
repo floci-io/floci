@@ -2,6 +2,7 @@ package io.floci.aws.services.ecs;
 
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.BuildImageResultCallback;
+import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.HealthCheck;
 import io.floci.aws.core.common.docker.DockerBuildContext;
 import io.floci.aws.services.ecs.model.EcsTask;
@@ -81,10 +82,24 @@ class EcsHealthCheckDockerNightlyIntegrationTest {
     }
 
     @AfterEach
-    void cleanUp() {
-        if (taskArn != null) {
-            ecsService.stopTask(name, taskArn, "test teardown", REGION);
+    void cleanUp() throws InterruptedException {
+        try {
+            if (taskArn != null) {
+                ecsService.stopTask(name, taskArn, "test teardown", REGION);
+            }
+        } finally {
+            removeImage();
+        }
+    }
+
+    private void removeImage() throws InterruptedException {
+        if (!DockerAvailability.isAvailable()) {
+            return;
+        }
+        try {
             dockerClient.removeImageCmd(image).withForce(true).exec();
+        } catch (NotFoundException ignored) {
+            // The build failed, so there is no image to remove.
         }
     }
 

@@ -1,6 +1,6 @@
 package io.floci.aws.services.ecs.container;
 
-import io.floci.aws.services.ecs.model.HealthCheck;
+import com.github.dockerjava.api.model.HealthCheck;
 
 import java.util.List;
 import java.util.concurrent.TimeUnit;
@@ -25,8 +25,9 @@ final class EcsHealthCheck {
      * {@code startPeriod} is off by default, which Docker can only express as zero, so an image that
      * declares a start period keeps it unless the definition sets its own.
      */
-    static com.github.dockerjava.api.model.HealthCheck toDocker(HealthCheck healthCheck) {
-        com.github.dockerjava.api.model.HealthCheck docker = new com.github.dockerjava.api.model.HealthCheck();
+    // Qualified: the ECS model's HealthCheck clashes with the Docker type imported here.
+    static HealthCheck toDocker(io.floci.aws.services.ecs.model.HealthCheck healthCheck) {
+        HealthCheck docker = new HealthCheck();
         if (healthCheck == null || healthCheck.command() == null || healthCheck.command().isEmpty()) {
             return docker.withTest(List.of("NONE"));
         }

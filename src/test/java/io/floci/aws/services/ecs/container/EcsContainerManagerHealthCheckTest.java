@@ -1,5 +1,6 @@
 package io.floci.aws.services.ecs.container;
 
+import com.github.dockerjava.api.model.HealthCheck;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerBuilder;
@@ -11,7 +12,6 @@ import io.floci.aws.core.common.docker.LaunchedContainerAwsEnv;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.ecs.model.ContainerDefinition;
 import io.floci.aws.services.ecs.model.EcsTask;
-import io.floci.aws.services.ecs.model.HealthCheck;
 import io.floci.aws.services.ecs.model.TaskDefinition;
 import io.floci.aws.services.lambda.launcher.ImageCacheService.LaunchImage;
 import io.floci.aws.services.s3.S3Service;
@@ -75,7 +75,8 @@ class EcsContainerManagerHealthCheckTest {
         ContainerDefinition app = new ContainerDefinition();
         app.setName("app");
         app.setImage("app:latest");
-        app.setHealthCheck(new HealthCheck(List.of("CMD", "check"), 10, null, null, null));
+        // Qualified: the ECS model's HealthCheck clashes with the Docker type imported here.
+        app.setHealthCheck(new io.floci.aws.services.ecs.model.HealthCheck(List.of("CMD", "check"), 10, null, null, null));
         ContainerDefinition sidecar = new ContainerDefinition();
         sidecar.setName("sidecar");
         sidecar.setImage("sidecar:latest");
@@ -87,8 +88,8 @@ class EcsContainerManagerHealthCheckTest {
 
         manager.startTask(task, taskDef, List.of(), "us-east-1");
 
-        ArgumentCaptor<com.github.dockerjava.api.model.HealthCheck> checks =
-                ArgumentCaptor.forClass(com.github.dockerjava.api.model.HealthCheck.class);
+        ArgumentCaptor<HealthCheck> checks =
+                ArgumentCaptor.forClass(HealthCheck.class);
         Mockito.verify(builder, Mockito.times(2)).withHealthCheck(checks.capture());
         assertEquals(List.of("CMD", "check"), checks.getAllValues().get(0).getTest());
         assertEquals(List.of("NONE"), checks.getAllValues().get(1).getTest());

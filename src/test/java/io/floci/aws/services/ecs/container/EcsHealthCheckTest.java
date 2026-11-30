@@ -8,6 +8,7 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
+// Docker's HealthCheck is qualified throughout: it clashes with the ECS model's, imported here.
 class EcsHealthCheckTest {
 
     private static final long SECOND = 1_000_000_000L;
