@@ -1381,99 +1381,49 @@ class DynamoDbServiceTest {
                 "target should receive source's value when source exists");
     }
 
-    private void putDottedAliasItem(String region, boolean withTopLevelDotted) {
+    private String copyAfterUpdate(boolean withTopLevelDotted, String expression, String... namePairs) {
+        String region = "eu-west-1";
         createUsersTable(region);
-        ObjectNode existing = mapper.createObjectNode();
-        ObjectNode userIdVal = mapper.createObjectNode(); userIdVal.put("S", "u-dot");
-        existing.set("userId", userIdVal);
+        ObjectNode seeded = item("userId", "u-dot");
+        seeded.set("a", mapAttributeValue("b", "nested"));
         if (withTopLevelDotted) {
-            ObjectNode top = mapper.createObjectNode(); top.put("S", "top");
-            existing.set("a.b", top);
+            seeded.set("a.b", attributeValue("S", "top"));
         }
-        ObjectNode nestedLeaf = mapper.createObjectNode(); nestedLeaf.put("S", "nested");
-        ObjectNode nestedMap = mapper.createObjectNode();
-        nestedMap.set("b", nestedLeaf);
-        ObjectNode aVal = mapper.createObjectNode();
-        aVal.set("M", nestedMap);
-        existing.set("a", aVal);
-        service.putItem("Users", existing, region);
+        service.putItem("Users", seeded, region);
+
+        ObjectNode names = mapper.createObjectNode();
+        names.put("#t", "copy");
+        for (int i = 0; i < namePairs.length; i += 2) {
+            names.put(namePairs[i], namePairs[i + 1]);
+        }
+        ObjectNode values = null;
+        if (expression.contains(":d")) {
+            values = mapper.createObjectNode();
+            values.set(":d", attributeValue("S", "default"));
+        }
+        service.updateItem("Users", userIdKey("u-dot"), null, expression, names, values, null, region);
+
+        return service.getItem("Users", userIdKey("u-dot"), region).get("copy").get("S").asText();
     }
 
     @Test
     void updateItemSetCopiesAttributeWhoseAliasedNameHoldsADot() {
-        String region = "eu-west-1";
-        putDottedAliasItem(region, true);
-        ObjectNode key = item("userId", "u-dot");
-
-        ObjectNode exprNames = mapper.createObjectNode();
-        exprNames.put("#t", "copy");
-        exprNames.put("#s", "a.b");
-
-        service.updateItem("Users", key, null, "SET #t = #s", exprNames, null, null, region);
-
-        JsonNode stored = service.getItem("Users", key, region);
-        assertNotNull(stored);
-        assertEquals("top", stored.get("copy").get("S").asText());
+        assertEquals("top", copyAfterUpdate(true, "SET #t = #s", "#s", "a.b"));
     }
 
     @Test
     void updateItemIfNotExistsChecksAttributeWhoseAliasedNameHoldsADot() {
-        String region = "eu-west-1";
-        putDottedAliasItem(region, true);
-        ObjectNode key = item("userId", "u-dot");
-
-        ObjectNode exprNames = mapper.createObjectNode();
-        exprNames.put("#t", "copy");
-        exprNames.put("#s", "a.b");
-        ObjectNode exprValues = mapper.createObjectNode();
-        ObjectNode defaultVal = mapper.createObjectNode(); defaultVal.put("S", "default");
-        exprValues.set(":d", defaultVal);
-
-        service.updateItem("Users", key, null, "SET #t = if_not_exists(#s, :d)",
-                exprNames, exprValues, null, region);
-
-        JsonNode stored = service.getItem("Users", key, region);
-        assertNotNull(stored);
-        assertEquals("top", stored.get("copy").get("S").asText());
+        assertEquals("top", copyAfterUpdate(true, "SET #t = if_not_exists(#s, :d)", "#s", "a.b"));
     }
 
     @Test
     void updateItemIfNotExistsUsesFallbackWhenDottedAliasedAttributeIsAbsent() {
-        String region = "eu-west-1";
-        putDottedAliasItem(region, false);
-        ObjectNode key = item("userId", "u-dot");
-
-        ObjectNode exprNames = mapper.createObjectNode();
-        exprNames.put("#t", "copy");
-        exprNames.put("#s", "a.b");
-        ObjectNode exprValues = mapper.createObjectNode();
-        ObjectNode defaultVal = mapper.createObjectNode(); defaultVal.put("S", "default");
-        exprValues.set(":d", defaultVal);
-
-        service.updateItem("Users", key, null, "SET #t = if_not_exists(#s, :d)",
-                exprNames, exprValues, null, region);
-
-        JsonNode stored = service.getItem("Users", key, region);
-        assertNotNull(stored);
-        assertEquals("default", stored.get("copy").get("S").asText());
+        assertEquals("default", copyAfterUpdate(false, "SET #t = if_not_exists(#s, :d)", "#s", "a.b"));
     }
 
     @Test
     void updateItemSetCopiesNestedPathBuiltFromAliasedSegments() {
-        String region = "eu-west-1";
-        putDottedAliasItem(region, true);
-        ObjectNode key = item("userId", "u-dot");
-
-        ObjectNode exprNames = mapper.createObjectNode();
-        exprNames.put("#t", "copy");
-        exprNames.put("#m", "a");
-        exprNames.put("#k", "b");
-
-        service.updateItem("Users", key, null, "SET #t = #m.#k", exprNames, null, null, region);
-
-        JsonNode stored = service.getItem("Users", key, region);
-        assertNotNull(stored);
-        assertEquals("nested", stored.get("copy").get("S").asText());
+        assertEquals("nested", copyAfterUpdate(true, "SET #t = #m.#k", "#m", "a", "#k", "b"));
     }
 
     @Test
