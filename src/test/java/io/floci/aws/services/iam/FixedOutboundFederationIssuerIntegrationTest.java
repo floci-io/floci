@@ -2,15 +2,14 @@ package io.floci.aws.services.iam;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.testing.ScopedServiceSettingsProfile;
 import io.quarkus.test.junit.QuarkusTest;
-import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 
 import java.net.URI;
 import java.util.Base64;
-import java.util.Map;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
@@ -30,12 +29,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * key set, and this proves the configured UUID is the one that leads there.
  */
 @QuarkusTest
-@TestProfile(FixedOutboundFederationIssuerIntegrationTest.FixedIssuer.class)
+@TestProfile(ScopedServiceSettingsProfile.class)
 class FixedOutboundFederationIssuerIntegrationTest {
 
     private static final String DEFAULT_ACCOUNT = "000000000000";
-    /** The UUID the profile configures, in the lowercase form {@code UUID.randomUUID()} prints. */
-    private static final String ISSUER_ID = "a1d2b0fd-1177-4468-9351-2f7a90bc1723";
+    /** The UUID the shared profile configures, in the lowercase form {@code UUID.randomUUID()} prints. */
+    private static final String ISSUER_ID = ScopedServiceSettingsProfile.OUTBOUND_FEDERATION_ISSUER_ID;
     private static final String ISSUER = "https://" + ISSUER_ID + ".tokens.sts.global.api.aws";
 
     private static final String INFO_RESPONSE = "GetOutboundWebIdentityFederationInfoResponse"
@@ -140,13 +139,5 @@ class FixedOutboundFederationIssuerIntegrationTest {
             }
         }
         return false;
-    }
-
-    /** The issuer UUID fixed for the default account, which is the only setting the class needs. */
-    public static class FixedIssuer implements QuarkusTestProfile {
-        @Override
-        public Map<String, String> getConfigOverrides() {
-            return Map.of("floci.services.iam.outbound-federation-issuer-id", ISSUER_ID);
-        }
     }
 }

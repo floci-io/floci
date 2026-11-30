@@ -275,6 +275,28 @@ class AccountPropertiesStateTest {
         }
     }
 
+    /**
+     * A volume whose default account already enabled the feature keeps the issuer it minted, since
+     * an issuer is minted once and outlives a disable: a setting made afterwards cannot take hold,
+     * and startup has to report it rather than let an operator read it out of a discovery document
+     * that never changed. Neither the enable, which answers {@code FeatureEnabled}, nor the getter
+     * reaches the report the enable logs.
+     */
+    @Test
+    void aSettingMadeAfterTheIssuerWasMintedIsIgnoredAndReportedAtStartup() {
+        InMemoryStorage<String, OutboundWebIdentityFederation> federation = new InMemoryStorage<>();
+        String minted = newService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                federation, ACCOUNT_A).enableOutboundWebIdentityFederation();
+
+        IamService restarted = newService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                federation, ACCOUNT_A, FIXED_ISSUER_ID);
+        restarted.seedDefaults();
+
+        assertNotEquals("https://" + FIXED_ISSUER_ID + ".tokens.sts.global.api.aws", minted);
+        assertEquals(minted, restarted.getOutboundWebIdentityFederationInfo().getIssuerIdentifier(),
+                "the issuer stored before the setting stays the one the account answers with");
+    }
+
     private static IamService inRegion(String region) {
         return new IamService(
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),

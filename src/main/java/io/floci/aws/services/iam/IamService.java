@@ -909,6 +909,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         }
         seedConfiguredAccountAlias();
         validateConfiguredOutboundFederationIssuer();
+        reportIgnoredOutboundFederationIssuer();
     }
 
     private Map<String, IamPolicy> awsManagedPolicies(String partition) {
@@ -989,6 +990,27 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
                 && !ISSUER_ID.matcher(outboundFederationIssuerId).matches()) {
             throw new IllegalArgumentException("floci.services.iam.outbound-federation-issuer-id must be "
                     + "a lowercase UUID, the form IAM mints for an issuer: " + outboundFederationIssuerId);
+        }
+    }
+
+    /**
+     * Reports a configured issuer the stored one overrides, at the start rather than on an enable
+     * that would have logged it. An issuer is minted once and outlives a disable, so on a volume
+     * whose default account already has the feature on the setting cannot take hold: there the
+     * enable answers {@code FeatureEnabled} before it reaches the report, and the getter only
+     * returns the stored issuer, so nothing says the configured one went unused. Outside a request
+     * the store reads the default account, which is the one the setting names.
+     */
+    private void reportIgnoredOutboundFederationIssuer() {
+        if (!configuredIssuerApplies()) {
+            return;
+        }
+        String stored = outboundFederation.get(OUTBOUND_FEDERATION_KEY)
+                .map(OutboundWebIdentityFederation::getIssuerIdentifier)
+                .orElse(null);
+        if (stored != null && !stored.startsWith("https://" + outboundFederationIssuerId + ".")) {
+            LOG.debugv("Configured outbound web identity issuer {0} ignored; {1} is already stored",
+                    outboundFederationIssuerId, stored);
         }
     }
 
