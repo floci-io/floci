@@ -307,31 +307,46 @@ def test_a_legacy_route_of_the_operations_own_method_says_nothing_but_its_path()
         {"requestUri": "/v2/email/contact-lists", "located": {}}]
 
 
-def test_a_legacy_route_that_names_no_absolute_path_or_an_unknown_method_is_refused():
-    def held(method, uri):
-        return {"release": "1.43.104", "routes": {"ListEmailIdentities": [{"method": method, "requestUri": uri}]}}
-    sesv2 = model("rest-json", "2019-09-27", ListEmailIdentities=("POST", "/v2/email/list-identities"))
-    with pytest.raises(SystemExit, match="does not name an absolute path"):
-        r.build({"sesv2": sesv2}, "test", legacy={"sesv2": held("GET", "v2/email/identities")})
-    with pytest.raises(SystemExit, match="no REST request carries"):
-        r.build({"sesv2": sesv2}, "test", legacy={"sesv2": held("FETCH", "/v2/email/identities")})
+def vendored_legacy(routes, release="1.43.104"):
+    """The vendored file holding `routes` as the legacy routes of sesv2, read from `release`."""
+    block = {"release": release, "routes": routes, "retrieved": "2026-11-30"}
+    return json.dumps({"models": {"sesv2": {"credentialScope": "ses", "apiVersion": "2019-09-27",
+                                            "legacyRoutes": block, "operations": {}}}})
 
 
-def test_legacy_routes_naming_no_operation_of_the_model_are_refused():
-    # An operation the model stopped serving leaves its legacy route stale: the generation says so.
-    held = {"release": "1.43.104", "routes": {"ListIdentities": [{"method": "GET",
-                                                                  "requestUri": "/v2/email/identities"}]}}
+def test_a_vendored_legacy_route_that_names_no_absolute_path_or_an_unknown_method_is_refused():
+    # The vendored block is where a legacy route is checked: build_legacy reads routes from a botocore model, which
+    # gives no other, so no second copy of these checks is kept where it hands them to the generator.
+    sesv2 = {"sesv2": model("rest-json", "2019-09-27", ListEmailIdentities=("POST", "/v2/email/list-identities"))}
+    refused = [[{"method": "GET", "requestUri": "v2/email/identities"}],
+               [{"method": "FETCH", "requestUri": "/v2/email/identities"}], []]
+    for routes in refused:
+        with pytest.raises(SystemExit, match="no method a REST request carries or no absolute path"):
+            r.carried_legacy(vendored_legacy({"ListEmailIdentities": routes}), sesv2)
+
+
+def test_a_vendored_legacy_route_naming_no_operation_of_the_model_is_refused():
+    # An operation the model stopped serving leaves its legacy route stale: the regeneration says so.
+    sesv2 = {"sesv2": model("rest-json", "2019-09-27", ListEmailIdentities=("POST", "/v2/email/list-identities"))}
     with pytest.raises(SystemExit, match="sesv2 holds no operation the legacy routes name"):
-        r.build({"sesv2": model("rest-json", "2019-09-27",
-                                ListEmailIdentities=("POST", "/v2/email/list-identities"))},
-                "test", legacy={"sesv2": held})
+        r.carried_legacy(vendored_legacy({"ListIdentities": [{"method": "GET",
+                                                              "requestUri": "/v2/email/identities"}]}), sesv2)
+    with pytest.raises(SystemExit, match="no operation-to-routes object"):
+        r.carried_legacy(vendored_legacy([]), sesv2)
 
 
 def sesv2_at(release, operations):
-    """A fetch giving botocore `release`'s sesv2 model with `operations`, each its method and request URI."""
+    """A fetch giving botocore `release`'s sesv2 model with `operations`, each its method and request URI, reading
+    the model from that release's own tag and recording the URL it was asked for."""
     modelled = {name: {"http": {"method": method, "requestUri": uri}} for name, (method, uri) in operations.items()}
     body = json.dumps({"metadata": {"protocol": "rest-json", "apiVersion": "2019-09-27"}, "operations": modelled})
-    return lambda url: body.encode("utf-8")
+
+    def fetch(url):
+        fetch.asked.append(url)
+        return body.encode("utf-8")
+
+    fetch.asked = []
+    return fetch
 
 
 def test_legacy_routes_are_read_from_the_release_and_only_an_operation_that_moved_is_one():
@@ -340,17 +355,19 @@ def test_legacy_routes_are_read_from_the_release_and_only_an_operation_that_move
     current = model("rest-json", "2019-09-27", ListEmailIdentities=("POST", "/v2/email/list-identities"),
                     ListConfigurationSets=("POST", "/v2/email/list-configuration-sets"),
                     CreateEmailIdentity=("POST", "/v2/email/identities"), GetEmailIdentity=("GET", "/x"))
-    older = r.build_legacy("sesv2", "1.43.104", current, sesv2_at("1.43.104", {
+    older_model = sesv2_at("1.43.104", {
         "ListEmailIdentities": ("GET", "/v2/email/identities"),
         "ListConfigurationSets": ("GET", "/v2/email/configuration-sets"),
         "CreateEmailIdentity": ("POST", "/v2/email/identities"),
         "GetEmailIdentity": ("GET", "/x"),
-        "DeleteEmailIdentity": ("DELETE", "/v2/email/identities/{EmailIdentity}")}))
+        "DeleteEmailIdentity": ("DELETE", "/v2/email/identities/{EmailIdentity}")})
+    older = r.build_legacy("sesv2", "1.43.104", current, older_model)
     assert older["release"] == "1.43.104"
     assert older["routes"] == {
         "ListEmailIdentities": [{"method": "GET", "requestUri": "/v2/email/identities"}],
         "ListConfigurationSets": [{"method": "GET", "requestUri": "/v2/email/configuration-sets"}]}
-    assert older == {**older, "retrieved": older["retrieved"]}
+    assert older_model.asked == ["https://raw.githubusercontent.com/boto/botocore/1.43.104/botocore/data/sesv2/"
+                                 "2019-09-27/service-2.json"]
 
 
 def test_a_gzipped_model_of_the_release_is_read_all_the_same():
@@ -377,27 +394,16 @@ def raising(error):
 
 
 def test_carried_legacy_keeps_the_vendored_routes_of_the_named_release():
-    models = {"sesv2": model("rest-json", "2019-09-27",
-                             ListEmailIdentities=("POST", "/v2/email/list-identities"))}
-    held = {"release": "1.43.104", "retrieved": "2026-11-30",
-            "routes": {"ListEmailIdentities": [{"method": "GET", "requestUri": "/v2/email/identities"}]}}
-    current = json.dumps({"models": {"sesv2": {"credentialScope": "ses", "apiVersion": "2019-09-27",
-                                               "legacyRoutes": held, "operations": {}}}})
-    assert r.carried_legacy(current, models) == {"sesv2": held}
-    moved = json.loads(json.dumps(held))
-    moved["release"] = "1.43.103"
-    stale = json.dumps({"models": {"sesv2": {"credentialScope": "ses", "apiVersion": "2019-09-27",
-                                             "legacyRoutes": moved, "operations": {}}}})
+    sesv2 = {"sesv2": model("rest-json", "2019-09-27", ListEmailIdentities=("POST", "/v2/email/list-identities"))}
+    routes = {"ListEmailIdentities": [{"method": "GET", "requestUri": "/v2/email/identities"}]}
+    assert r.carried_legacy(vendored_legacy(routes), sesv2) == {
+        "sesv2": {"release": "1.43.104", "routes": routes, "retrieved": "2026-11-30"}}
     with pytest.raises(SystemExit, match="read from botocore 1.43.103, not 1.43.104"):
-        r.carried_legacy(stale, models)
-    gone = json.dumps({"models": {"sesv2": {"credentialScope": "ses", "apiVersion": "2019-09-27",
-                                            "operations": {}}}})
+        r.carried_legacy(vendored_legacy(routes, "1.43.103"), sesv2)
+    without = json.dumps({"models": {"sesv2": {"credentialScope": "ses", "apiVersion": "2019-09-27",
+                                               "operations": {}}}})
     with pytest.raises(SystemExit, match="no legacy routes of sesv2"):
-        r.carried_legacy(gone, models)
-    absent = {**held, "routes": {"Nope": []}}
-    with pytest.raises(SystemExit, match="malformed or name operations"):
-        r.carried_legacy(json.dumps({"models": {"sesv2": {"credentialScope": "ses", "apiVersion": "2019-09-27",
-                                                          "legacyRoutes": absent, "operations": {}}}}), models)
+        r.carried_legacy(without, sesv2)
 
 
 def test_verify_legacy_compares_the_vendored_routes_with_the_release():

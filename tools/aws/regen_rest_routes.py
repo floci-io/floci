@@ -274,16 +274,14 @@ def documented_route(page_route: str, defined_path: str) -> tuple[str, str, list
     return page_method, route, prefix, differs
 
 
-def fetch_url(url: str) -> str:
-    request = urllib.request.Request(url, headers={"User-Agent": "floci-aws-data-generator"})
-    with urllib.request.urlopen(request, timeout=60) as response:
-        return response.read().decode("utf-8")
-
-
 def fetch_bytes(url: str) -> bytes:
     request = urllib.request.Request(url, headers={"User-Agent": "floci-aws-data-generator"})
     with urllib.request.urlopen(request, timeout=60) as response:
         return response.read()
+
+
+def fetch_url(url: str) -> str:
+    return fetch_bytes(url).decode("utf-8")
 
 
 def build_documented(spec: dict[str, str], fetch=fetch_url) -> dict:
@@ -394,7 +392,8 @@ def build_legacy(name: str, release: str, model: dict, fetch=fetch_bytes) -> dic
 
 def carried_legacy(current: str, models: dict[str, dict]) -> dict[str, dict]:
     """The legacy routes the vendored file holds, each read from the release `LEGACY` names, so a regeneration
-    needs no network."""
+    needs no network. The only place a legacy route is checked: `build_legacy` reads routes from a botocore model,
+    which gives no other, while the vendored block is what anyone can edit."""
     vendored = json.loads(current).get("models", {}) if current.strip() else {}
     carried = {}
     for name, release in LEGACY.items():
@@ -406,15 +405,19 @@ def carried_legacy(current: str, models: dict[str, dict]) -> dict[str, dict]:
                              f"not {release}: run with --fetch-legacy")
         operations = models.get(name, {}).get("operations", {})
         routes = block.get("routes")
-        malformed = not isinstance(routes, dict) or any(
-            operation not in operations or not isinstance(each, list) or not each or not all(
-                isinstance(route, dict) and route.get("method") in METHODS
-                and str(route.get("requestUri", "")).startswith("/") for route in each)
-            for operation, each in routes.items())
-        if malformed:
-            raise SystemExit(f"error: the legacy routes of {name} are malformed or name operations its model does "
-                             f"not hold: run with --fetch-legacy")
-        carried[name] = {"release": release, "routes": routes, "retrieved": block.get("retrieved", "")}
+        if not isinstance(routes, dict):
+            raise SystemExit(f"error: the legacy routes of {name} are no operation-to-routes object: run with "
+                             f"--fetch-legacy")
+        for operation, each in routes.items():
+            if operation not in operations:
+                raise SystemExit(f"error: {name} holds no operation the legacy routes name: {operation}")
+            if not isinstance(each, list) or not each or not all(
+                    isinstance(route, dict) and route.get("method") in METHODS
+                    and str(route.get("requestUri", "")).startswith("/") for route in each):
+                raise SystemExit(f"error: a legacy route of {name}.{operation} names no method a REST request "
+                                 f"carries or no absolute path: run with --fetch-legacy")
+        carried[name] = {"release": release, "routes": dict(sorted(routes.items())),
+                         "retrieved": block.get("retrieved", "")}
     return carried
 
 
@@ -448,9 +451,6 @@ def build(models: dict[str, dict], provenance: str, documented: dict[str, dict] 
             if operation in shared:
                 route.setdefault("alternatives", []).append(bare_tags_route(http["method"]))
             operations[operation] = route
-        unknown = set(held["routes"]) - set(operations) if held else set()
-        if unknown:
-            raise SystemExit(f"error: {name} holds no operation the legacy routes name: {', '.join(sorted(unknown))}")
         routes[name] = {
             "credentialScope": MODELS[name],
             "apiVersion": model["metadata"]["apiVersion"],
@@ -568,12 +568,7 @@ def load_rulesets(data: Path) -> tuple[dict[str, dict], dict | None]:
 
 def legacy_alternative(legacy: dict[str, str], modelled_method: str) -> dict:
     """The alternative a legacy route is checked as: the members its path holds none of, its own method where that
-    is not the operation's."""
-    if not legacy["requestUri"].startswith("/"):
-        raise SystemExit(f"error: the legacy route {legacy['requestUri']} does not name an absolute path")
-    if legacy["method"] not in METHODS:
-        raise SystemExit(f"error: the legacy route {legacy['requestUri']} names the method {legacy['method']} "
-                         f"no REST request carries")
+    is not the operation's. `carried_legacy` is where a vendored legacy route is checked."""
     alternative = {"requestUri": legacy["requestUri"], "located": {}}
     return alternative if legacy["method"] == modelled_method else {"method": legacy["method"], **alternative}
 
