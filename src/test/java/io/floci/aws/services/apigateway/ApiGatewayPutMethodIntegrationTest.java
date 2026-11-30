@@ -11,7 +11,7 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
 
 @QuarkusTest
-class ApiGatewayPutMethodTest {
+class ApiGatewayPutMethodIntegrationTest {
 
     @Inject
     ApiGatewayService service;

@@ -621,7 +621,7 @@ class ApiGatewayRestApiCfnProvisionerTest {
                 """), ctx());
 
         ArgumentCaptor<Map<String, Object>> request = ArgumentCaptor.forClass(Map.class);
-        verify(api).putMethod(eq("us-east-1"), eq("api-1"), eq("res-1"), eq("PUT"), request.capture());
+        verify(api).putMethodReplacing(eq("us-east-1"), eq("api-1"), eq("res-1"), eq("PUT"), request.capture());
         assertEquals("val-1", request.getValue().get("requestValidatorId"));
         assertEquals(Map.of("application/json", "Item"), request.getValue().get("requestModels"));
     }
