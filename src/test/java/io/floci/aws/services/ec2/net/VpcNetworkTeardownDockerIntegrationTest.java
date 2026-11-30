@@ -127,6 +127,10 @@ class VpcNetworkTeardownDockerIntegrationTest {
 
     @Test
     void joiningAVpcNetworkLeavesFlociDefaultRouteAlone() {
+        // GwPriority is Engine API 1.48; an older engine ignores it, so the route can still move.
+        String[] api = docker.versionCmd().exec().getApiVersion().split("\\.");
+        assumeTrue(Integer.parseInt(api[0]) > 1 || Integer.parseInt(api[1]) >= 48,
+                "Docker Engine API 1.48+ is needed for GwPriority");
         // Docker picks the default gateway from a container's networks by GwPriority, and at
         // equal priority Floci's own network can lose it to the VPC network: here it is named to
         // sort after "floci-aws-", as a compose project's "<project>_default" often does.
