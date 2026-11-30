@@ -137,13 +137,13 @@ public class AppConfigController {
         @SuppressWarnings("unchecked")
         Map<String, Object> request = objectMapper.readValue(body, Map.class);
         ConfigurationProfile profile = service.createConfigurationProfile(appId, request);
-        return Response.status(201).entity(profile).build();
+        return Response.status(201).entity(withoutTags(profile)).build();
     }
 
     @GET
     @Path("/applications/{appId}/configurationprofiles/{profileId}")
     public Response getConfigurationProfile(@PathParam("appId") String appId, @PathParam("profileId") String profileId) {
-        return Response.ok(service.getConfigurationProfile(appId, profileId)).build();
+        return Response.ok(withoutTags(service.getConfigurationProfile(appId, profileId))).build();
     }
 
     @GET
@@ -154,7 +154,7 @@ public class AppConfigController {
                                               @Context UriInfo uriInfo) {
         PaginatedResult<ConfigurationProfile> page = service.listConfigurationProfilesPage(appId,
                 parseListMaxResults(maxResults, uriInfo), rawNextToken(nextToken, uriInfo));
-        return listResponse(page.items(), page.nextToken());
+        return listResponse(page.items().stream().map(this::withoutTags).toList(), page.nextToken());
     }
 
     @DELETE
@@ -227,13 +227,13 @@ public class AppConfigController {
         @SuppressWarnings("unchecked")
         Map<String, Object> request = objectMapper.readValue(body, Map.class);
         DeploymentStrategy strategy = service.createDeploymentStrategy(request);
-        return Response.status(201).entity(strategy).build();
+        return Response.status(201).entity(withoutTags(strategy)).build();
     }
 
     @GET
     @Path("/deploymentstrategies/{id}")
     public Response getDeploymentStrategy(@PathParam("id") String id) {
-        return Response.ok(service.getDeploymentStrategy(id)).build();
+        return Response.ok(withoutTags(service.getDeploymentStrategy(id))).build();
     }
 
     @GET
@@ -243,7 +243,7 @@ public class AppConfigController {
                                              @Context UriInfo uriInfo) {
         PaginatedResult<DeploymentStrategy> page = service.listDeploymentStrategiesPage(
                 parseListMaxResults(maxResults, uriInfo), rawNextToken(nextToken, uriInfo));
-        return listResponse(page.items(), page.nextToken());
+        return listResponse(page.items().stream().map(this::withoutTags).toList(), page.nextToken());
     }
 
     // AWS's own API model spells this path "deployementstrategies" (extra "e") - every other

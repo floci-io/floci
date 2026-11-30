@@ -31,6 +31,7 @@ import io.floci.aws.services.iam.model.InstanceProfile;
 import io.floci.aws.services.iam.model.ServerCertificate;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.KmsStoredResourceArns;
+import io.floci.aws.services.lambda.LambdaLayerFixtures;
 import io.floci.aws.services.lambda.LambdaStoredResourceArns;
 import io.floci.aws.services.lambdamicrovms.LambdaMicrovmsService;
 import io.floci.aws.services.s3.S3RequestPathLabels;
@@ -1782,20 +1783,31 @@ class ResourceArnBuilderTest {
     }
 
     /**
-     * StartMessageMoveTask is checked for its own action on each queue ARN it carries, a named destination included,
-     * and on the dead-letter queue alone when it names none.
+     * StartMessageMoveTask is checked as the SQS developer guide's table gives a redrive's actions: its own
+     * action, sqs:ReceiveMessage, sqs:DeleteMessage and sqs:GetQueueAttributes on the dead-letter queue its
+     * SourceArn names, and sqs:SendMessage on the destination queue its DestinationArn names, which a request
+     * naming none is not checked for.
      */
     @Test
-    void sqsChecksAMoveTaskOnTheQueueArnsItCarries() {
+    void sqsChecksAMoveTaskAsTheActionsOfEachQueueItCarries() {
         ResourceArnBuilder builder = sqsHolding(ACCOUNT, "orders-dlq", "orders");
         String dlq = "arn:aws:sqs:us-east-1:000000000000:orders-dlq";
         String destination = "arn:aws:sqs:us-east-1:000000000000:orders";
+        List<String> onTheDeadLetterQueue = List.of("sqs:StartMessageMoveTask", "sqs:ReceiveMessage",
+                "sqs:DeleteMessage", "sqs:GetQueueAttributes");
         setJsonBody("{\"SourceArn\":\"" + dlq + "\",\"DestinationArn\":\"" + destination + "\"}");
-        assertEquals(List.of(destination, dlq),
-                builder.buildResources("sqs", "sqs:StartMessageMoveTask", ctx, "us-east-1", ACCOUNT, "aws"));
+        List<RequestResources.Target> targets = builder.targets("sqs", "sqs:StartMessageMoveTask", ctx, "us-east-1",
+                ACCOUNT, "aws");
+        assertEquals(List.of("sqs:StartMessageMoveTask", "sqs:ReceiveMessage", "sqs:DeleteMessage",
+                        "sqs:GetQueueAttributes", "sqs:SendMessage"),
+                targets.stream().map(RequestResources.Target::action).toList());
+        assertEquals(List.of(List.of(dlq), List.of(dlq), List.of(dlq), List.of(dlq), List.of(destination)),
+                targets.stream().map(RequestResources.Target::resources).toList());
         setJsonBody("{\"SourceArn\":\"" + dlq + "\"}");
-        assertEquals(List.of(dlq),
-                builder.buildResources("sqs", "sqs:StartMessageMoveTask", ctx, "us-east-1", ACCOUNT, "aws"));
+        targets = builder.targets("sqs", "sqs:StartMessageMoveTask", ctx, "us-east-1", ACCOUNT, "aws");
+        assertEquals(onTheDeadLetterQueue, targets.stream().map(RequestResources.Target::action).toList());
+        assertEquals(List.of(List.of(dlq), List.of(dlq), List.of(dlq), List.of(dlq)),
+                targets.stream().map(RequestResources.Target::resources).toList());
     }
 
     /**
@@ -2359,16 +2371,47 @@ class ResourceArnBuilderTest {
                 "GetProvisionedConcurrencyConfig")));
     }
 
-    /** CreateFunction is checked on the function its body names. */
+    /**
+     * CreateFunction is checked on the function its body names, and as {@code lambda:GetLayerVersion} on each layer
+     * version its Layers give ("Make sure that you have permission to call the GetLayerVersion API on the layer
+     * version"); a request giving no layers is not checked as that action.
+     */
     @Test
-    void createFunctionIsCheckedOnTheFunctionItsBodyNames() {
+    void createFunctionIsCheckedOnTheFunctionItsBodyNamesAndAsGetLayerVersionOnEachLayer() {
         setJsonBody("{\"FunctionName\":\"my-function\",\"Runtime\":\"nodejs20.x\"}");
-        assertEquals(List.of(FUNCTION), lambda("POST", "/2015-03-31/functions", "CreateFunction"));
+        assertEquals(List.of(new RequestResources.Target("lambda:CreateFunction", List.of(FUNCTION), null)),
+                lambdaTargets("CreateFunction"));
         setJsonBody("{\"FunctionName\":\"" + OTHER_FUNCTION + "\"}");
-        assertEquals(Set.of(OTHER_FUNCTION, FUNCTION), Set.copyOf(lambda("POST", "/2015-03-31/functions",
-                "CreateFunction")));
+        List<RequestResources.Target> other = lambdaTargets("CreateFunction");
+        assertEquals(List.of("lambda:CreateFunction"), other.stream().map(RequestResources.Target::action).toList());
+        assertEquals(Set.of(OTHER_FUNCTION, FUNCTION), Set.copyOf(other.getFirst().resources()));
+        // Naming no function, it is checked on every resource as its own action alone, which IAM's filter does with
+        // what the table checks on the same rows as it: GetLayerVersion's are its own.
         setJsonBody("{\"Runtime\":\"nodejs20.x\"}");
-        assertEquals(List.of("*"), lambda("POST", "/2015-03-31/functions", "CreateFunction"));
+        assertEquals(List.of(), lambdaTargets("CreateFunction"));
+        assertEquals(List.of("lambda:CreateFunction"),
+                RequestResources.checkedWith("lambda:CreateFunction", "lambda:CreateFunction"));
+
+        String shared = "arn:aws:lambda:us-east-1:111122223333:layer:shared:3";
+        String own = "arn:aws:lambda:us-east-1:" + ACCOUNT + ":layer:own:1";
+        // Another account's layer version is read in that account alone, never as the caller's layer of that name.
+        ResourceArnBuilder backed = reading(new LambdaStoredResourceArns(
+                LambdaLayerFixtures.accountScopedService(ACCOUNT, "us-east-1", Map.of()), null, null, null));
+        setJsonBody("{\"FunctionName\":\"my-function\",\"Layers\":[\"" + own + "\",\"" + shared + "\"]}");
+        when(ctx.getMethod()).thenReturn("POST");
+        request("/2015-03-31/functions");
+        List<RequestResources.Target> layered = backed.targets("lambda", "lambda:CreateFunction", ctx, "us-east-1",
+                ACCOUNT, "aws");
+        assertEquals(List.of("lambda:CreateFunction", "lambda:GetLayerVersion"),
+                layered.stream().map(RequestResources.Target::action).toList());
+        assertEquals(List.of(List.of(FUNCTION), List.of(own, shared)),
+                layered.stream().map(RequestResources.Target::resources).toList());
+    }
+
+    private List<RequestResources.Target> lambdaTargets(String operation) {
+        when(ctx.getMethod()).thenReturn("POST");
+        request("/2015-03-31/functions");
+        return builder.targets("lambda", "lambda:" + operation, ctx, "us-east-1", ACCOUNT, "aws");
     }
 
     @Test

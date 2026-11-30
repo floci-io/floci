@@ -429,9 +429,10 @@ neither is accepted, as AWS accepts it for Auto Mode without its built-in node p
 `UpdateClusterConfig` turns Auto Mode on or off for an existing cluster and changes its node pools, taking
 `computeConfig`, `storageConfig` and `kubernetesNetworkConfig.elasticLoadBalancing` together as one update, which
 it records as an `AutoModeUpdate`. A member the request leaves out keeps its stored value, and while compute stays
-on, a `computeConfig` without `nodeRoleArn` keeps the cluster's role, which can't change while it is on. A request
-that changes nothing is refused with `InvalidRequestException` ("No changes needed for EKS Auto Mode
-configuration provided").
+on, a `computeConfig` without `nodeRoleArn` keeps the cluster's role, which can't change while it is on. The
+`kubernetesNetworkConfig` may also carry the cluster's current `ipFamily` and `serviceIpv4Cidr`, as the Terraform
+AWS provider sends them; another value for either is refused, as Floci doesn't change them. A request that changes
+nothing is refused with `InvalidRequestException` ("No changes needed for EKS Auto Mode configuration provided").
 
 In CloudFormation, `AWS::EKS::Cluster` creates its cluster with `ComputeConfig`, `StorageConfig` and
 `KubernetesNetworkConfig.ElasticLoadBalancing`, and an update changes them in place through `UpdateClusterConfig`:
@@ -486,22 +487,32 @@ launches nodes on AWS. Floci checks every 10 seconds.
   100m CPU. It is launched in a subnet of the pool's NodeClass, in the zone the pods ask for if they do, with its
   security groups, the instance
   profile `eks-<region>-<cluster>-<number>` (path `/eks/<region>/<cluster>/`) holding the NodeClass's role, and the
-  tags Auto Mode sets: `eks:eks-cluster-name`, `eks:kubernetes-node-pool-name`, `eks:kubernetes-node-class-name`,
-  `kubernetes.io/cluster/<cluster>: owned` and `aws:ec2:managed-launch: eks-auto`.
+  tags Auto Mode sets (measured): `eks:eks-cluster-name` and `aws:eks:cluster-name`, `eks:kubernetes-node-pool-name`,
+  `eks:kubernetes-node-class-name`, `kubernetes.io/cluster/<cluster>: owned` and `aws:ec2:managed-launch: eks-auto`.
+  AWS's instance also carries its EC2 Fleet's and launch template's IDs, which Floci doesn't have.
 - **Image.** The EKS optimized Amazon Linux 2023 image of the cluster's Kubernetes version and the node's
   architecture, the one a managed node group of that version runs. AWS runs its own EKS Auto Mode image, which Floci
   doesn't have. When the [image catalog](ec2.md) maps that image to one whose `kubeletRegistersNode` is on, pods
-  really run on the node. Otherwise the instance joins with the Ready node Floci registers for every joined
-  instance, and pods are scheduled to it but don't start.
+  really run on the node, and their logs, exec and port-forward work: the API server dials the kubelet directly,
+  the node's `certificateAuthority` carries both the cluster's CA and the client CA k3s signs the API server's
+  kubelet certificate with (EKS's one CA signs both), and Floci approves the kubelet's
+  `kubernetes.io/kubelet-serving` CertificateSigningRequest when it names only that node and its instance's ID,
+  private DNS name or private address, as EKS approves it. Otherwise the instance joins with the Ready node Floci registers and keeps Ready for
+  every joined instance (see [Node metadata](#node-metadata-and-aws-outcome-alignment)), and pods are scheduled to
+  it but don't start.
 - **Node.** The instance joins the cluster through its EKS bootstrap user data (a nodeadm `NodeConfig`), as any
-  instance does. Its kubelet flags (`--node-labels`, `--register-with-taints`) register the node with its pool's
-  labels and taints, so no pod the taints keep off lands there first; Floci's own Ready node for a joined instance
-  honours those flags too. The labels are: `karpenter.sh/nodepool`,
+  instance does. Its `apiServerEndpoint` is the API server's address in the cluster's VPC (the cluster node's
+  address in its subnet, port 6443), as an EKS private endpoint answers inside the VPC: the endpoint
+  `DescribeCluster` returns is the one Floci publishes for clients outside it, which the instance can't reach. Its
+  kubelet flags (`--node-labels`, `--register-with-taints`) register the node with its pool's labels and taints,
+  so no pod the taints keep off lands there first; Floci's own Ready node for a joined instance honours those flags
+  too. The labels are: `karpenter.sh/nodepool`,
   `eks.amazonaws.com/compute-type: auto`, `node.kubernetes.io/instance-type`, `karpenter.sh/capacity-type`, and the
   `eks.amazonaws.com/instance-*` category, generation, family, size, CPU and memory labels. The node is named by its
   instance ID (`i-0123456789abcdef0`), as are its `kubernetes.io/hostname` label, as AWS names Auto Mode's nodes; its
   `InternalDNS` and `Hostname` addresses keep the private DNS name (`ip-10-0-1-10.ec2.internal`). An image whose own
-  kubelet registers the node keeps the name that kubelet gives it.
+  kubelet registers the node is told so too: the `NodeConfig` turns on nodeadm's `InstanceIdNodeName` feature gate,
+  and the node authenticates as `system:node:<instance-id>`.
 - **Empty nodes.** A node that runs no workload (DaemonSet and static pods aside) and that no pending pod is counting
   on is removed once it has been empty for its pool's `disruption.consolidateAfter`, as Auto Mode's consolidation
   removes it: it is tainted `karpenter.sh/disrupted:NoSchedule`, as Karpenter marks a node it removes, and unless
@@ -523,8 +534,9 @@ launches nodes on AWS. Floci checks every 10 seconds.
   terminated, say), by its provider ID, is deleted by the next pass, while EC2 keeps the instance, an hour as on AWS, with compute on or
   off.
 - **NodeClaim.** Each node has a `NodeClaim` (`karpenter.sh/v1`), as on AWS: named after its pool with five
-  characters (`general-purpose-kw46r`) no other instance's claim has, kept in its instance's `karpenter.sh/nodeclaim`
-  tag as Karpenter tags its instances, owned by its NodePool and held by the `karpenter.sh/termination` finalizer,
+  characters (`general-purpose-kw46r`) no other instance's claim has, and found again by its `status.providerID`
+  (`aws:///<zone>/<instance-id>`), as Karpenter matches a claim to its instance (an instance launched before by an
+  older Floci keeps the `karpenter.sh/nodeclaim` tag that named its claim, which still does), owned by its NodePool and held by the `karpenter.sh/termination` finalizer,
   labelled as its node, with the pool's requirements (plus the chosen instance type, the pool and the NodeClass), its
   pods' requests, and the pool's `expireAfter` and `terminationGracePeriod` (336h and 24h0m0s when the pool doesn't
   say, as on AWS). Its status says `Launched` once the instance is up, then, once the node joins, `Registered`,
@@ -534,7 +546,12 @@ launches nodes on AWS. Floci checks every 10 seconds.
   counted from its creation, it is deleted, whatever the pool's disruption budgets, as AWS expired a `5m` pool's
   claims five minutes in, a `nodes: "0"` budget aside; its node then goes as a deleted claim's does, and its pods get
   another. No claim lives more than 21 days, Auto Mode's documented maximum node lifetime, which `expireAfter` can
-  only shorten: a pool's `Never`, or an `expireAfter` longer than that, still has its claims go at 21 days. A claim that couldn't be made is made
+  only shorten: a claim whose `expireAfter` is `Never`, or longer than that, still goes at 21 days. The NodePool kind
+  refuses such a pool with the rules and messages AWS's NodePool kind has: an `expireAfter` of `Never` ("expireAfter
+  may not be set to Never"), or an `expireAfter` and `terminationGracePeriod` that come to more than 21 days ("the sum
+  of expireAfter and terminationGracePeriod may not exceed 21 days", with "(defaulted to 24h)" when the pool names no
+  grace period), so the largest `expireAfter` with the default grace period is `480h`. A pool without an
+  `expireAfter` is stored with `336h`, and one that isn't a duration or `Never` is refused by its pattern. A claim that couldn't be made is made
   on a later pass. Floci touches only the claims labelled `app.kubernetes.io/managed-by: eks`. `kubectl get
   nodeclaims` shows the type, capacity type, zone, node and readiness, as Karpenter's columns do.
 - **Pool status.** Each pool's `status.resources` (`cpu`, `memory`, `pods`, `nodes`) and `status.nodes` say what its
@@ -546,7 +563,6 @@ launches nodes on AWS. Floci checks every 10 seconds.
 
 Each node is a managed instance, as on AWS: its `Operator` names `eks.amazonaws.com`, and a plain
 `DescribeInstances` or `DescribeInstanceStatus` leaves it out (see [EC2](ec2.md#managed-instances)).
-An image whose own kubelet registers its node keeps the name that kubelet gives it, not the instance ID.
 Floci doesn't replace underutilized nodes with smaller ones, and a NodeClaim's requirements name only the instance
 type chosen, where AWS lists every type that would do.
 
@@ -806,6 +822,16 @@ services:
 !!! note "No port mapping needed for k3s ports"
     k3s containers bind their API server port (6500-6599) directly on the host via Docker: no `ports:` entry is required in `docker-compose.yml`. See [Ports Reference](../configuration/ports.md#ports-65006599-eks-real-mode) for the full explanation.
 
+#### A node that stops by itself comes back
+
+On EKS the control plane comes back by itself. While Floci runs, a cluster's k3s container that exits without
+Floci stopping it, k3s crashing say, is adopted again as a Floci restart adopts it, and the devices of the EBS
+volumes attached to its node are made again, as a stopped container loses them. Once its API server answers, what
+Floci sets up in the node is made again too, as after a Floci restart: the link-local metadata and Pod Identity
+addresses, the VPC routes and the audit log follower, and the node is finalized (its joined instances' nodes and
+its Auto Mode label). A container started again outside Floci meanwhile (`docker start`) gets the same. A node that
+exits more than 3 times within 10 minutes is left stopped, with an error in Floci's log.
+
 #### Clusters survive a restart
 
 With a persistent [storage mode](../configuration/storage.md) (the default), clusters recorded in
@@ -966,6 +992,12 @@ For simulated workers, Floci registers a Kubernetes `Node` matching AWS conventi
 - **Node name**: Uses the instance's private DNS name (`privateDnsName`), matching AWS EKS conventions.
 - **Provider ID**: Set to `spec.providerID: aws:///<availability-zone>/<instance-id>`.
 - **Labels & Status**: Includes topology and instance-type labels, ready status, internal IP, and catalog capacity.
+- **Heartbeat**: Every 10 seconds, as a kubelet does, Floci renews the node's Lease in `kube-node-lease` (owned by
+  the node, 40 seconds long) while its instance is running, and posts Ready again if the node lifecycle controller
+  marked it not Ready (as while Floci was down). Without it, the controller would mark the node `Unknown` once its
+  `node-monitor-grace-period` had passed since it was registered (40 seconds up to Kubernetes 1.31, 50 from 1.32),
+  taint it `node.kubernetes.io/unreachable` and evict its pods 5 minutes later. A node whose
+  instance is stopped isn't renewed, so it goes not Ready, as a stopped instance's node does on EKS.
 - **EC2 persistence**: The instance remains an authentic EC2 instance reported by `DescribeInstances`.
 
 ### Guest kubelet registration

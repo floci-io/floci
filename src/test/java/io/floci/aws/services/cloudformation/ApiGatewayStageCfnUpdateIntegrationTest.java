@@ -9,7 +9,7 @@ import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.http.apache5.Apache5HttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.apigateway.ApiGatewayClient;
-import software.amazon.awssdk.services.apigateway.model.GetStageResponse;
+import software.amazon.awssdk.services.apigateway.model.AccessLogSettings;
 import software.amazon.awssdk.services.apigateway.model.Op;
 import software.amazon.awssdk.services.apigateway.model.PatchOperation;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
@@ -22,7 +22,6 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
 /** An AWS::ApiGateway::Stage updated through a stack: in place, rolled back, moved by a new name or API, deleted. */
@@ -128,46 +127,48 @@ class ApiGatewayStageCfnUpdateIntegrationTest {
     }
 
     @Test
-    void accessLogsRoundTripAndDroppingFormatKeepsAnExternalDestination() {
-        String stack = "cfn-stage-access";
-        String arn = "arn:aws:logs:us-east-1:000000000000:log-group:stage-access";
-        String initial = "\"AccessLogSetting\":{\"DestinationArn\":\"" + arn + "\",\"Format\":\"$context.requestId\"}";
+    void stackAccessLogsUpdateDropAndRollBackThroughTheSdk() {
+        String stack = "stage-logs";
+        String arn = "arn:aws:logs:us-east-1:000000000000:log-group:stage-logs";
+        String format = "$context.requestId";
+        String updated = format + " $context.status";
+        String logs = "\"AccessLogSetting\":{\"DestinationArn\":\"" + arn + "\",\"Format\":\"" + format + "\"}";
         try (CloudFormationClient cf = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1);
              ApiGatewayClient api = AwsTestClients.create(ApiGatewayClient.builder(), "test", Region.US_EAST_1,
                      Apache5HttpClient.builder())) {
-            CfnStackWaits.createStack(cf, stack, inStack("D1", initial, ""), "CREATE_COMPLETE");
+            CfnStackWaits.createStack(cf, stack, inStack("D1", logs, ""), "CREATE_COMPLETE");
             try {
                 String apiId = physicalId(cf, stack, "Api");
-                GetStageResponse created = getStage(api, apiId);
-                assertEquals(arn, created.accessLogSettings().destinationArn());
-                assertEquals("$context.requestId", created.accessLogSettings().format());
-                String stagePath = "/restapis/" + apiId + "/stages";
-                assertFalse(given().get(stagePath + "/prod").then().statusCode(200).extract().asString()
-                        .contains("\"incarnation\""));
-                assertFalse(given().get(stagePath).then().statusCode(200).extract().asString()
-                        .contains("\"incarnation\""));
-                CfnStackWaits.updateStack(cf, stack, inStack("D1", "", ""), "UPDATE_COMPLETE");
-                assertNull(getStage(api, apiId).accessLogSettings());
+                assertEquals(AccessLogSettings.builder().destinationArn(arn).format(format).build(), logs(api, apiId));
+                String formatOnly = """
+                        "AccessLogSetting":{"Format":"%s","DestinationArn":{"Fn::If":["Never","%s",
+                        {"Ref":"AWS::NoValue"}]}}
+                        """.formatted(updated, arn);
+                String conditional = inStack("D1", formatOnly, "").replace("\"Resources\":",
+                        "\"Conditions\":{\"Never\":{\"Fn::Equals\":[\"yes\",\"no\"]}},\"Resources\":");
+                CfnStackWaits.updateStack(cf, stack, conditional, "UPDATE_COMPLETE");
+                assertEquals(AccessLogSettings.builder().format(updated).build(), logs(api, apiId));
                 api.updateStage(r -> r.restApiId(apiId).stageName("prod").patchOperations(PatchOperation.builder()
                         .op(Op.REPLACE).path("/accessLogSettings/destinationArn").value(arn).build()));
-                String changed = "\"AccessLogSetting\":{\"Format\":\"$context.requestId $context.status\"}";
-                CfnStackWaits.updateStack(cf, stack, inStack("D1", changed, ""), "UPDATE_COMPLETE");
-                assertEquals("$context.requestId $context.status", getStage(api, apiId).accessLogSettings().format());
                 CfnStackWaits.updateStack(cf, stack, inStack("D1", "", CfnStackWaits.failingResourceAfter("Stage")),
                         "UPDATE_ROLLBACK_COMPLETE");
-                assertEquals("$context.requestId $context.status", getStage(api, apiId).accessLogSettings().format());
+                assertEquals(AccessLogSettings.builder().destinationArn(arn).format(updated).build(), logs(api, apiId));
                 CfnStackWaits.updateStack(cf, stack, inStack("D1", "", ""), "UPDATE_COMPLETE");
-                GetStageResponse dropped = getStage(api, apiId);
-                assertEquals(arn, dropped.accessLogSettings().destinationArn());
-                assertNull(dropped.accessLogSettings().format());
+                assertEquals(AccessLogSettings.builder().destinationArn(arn).build(), logs(api, apiId));
+                CfnStackWaits.updateStack(cf, stack, inStack("D1", logs, CfnStackWaits.failingResourceAfter("Stage")),
+                        "UPDATE_ROLLBACK_COMPLETE");
+                assertEquals(AccessLogSettings.builder().destinationArn(arn).build(), logs(api, apiId));
+                CfnStackWaits.updateStack(cf, stack, inStack("D1", logs, ""), "UPDATE_COMPLETE");
+                CfnStackWaits.updateStack(cf, stack, inStack("D1", "", ""), "UPDATE_COMPLETE");
+                assertNull(logs(api, apiId));
             } finally {
                 CfnStackWaits.deleteStack(cf, stack);
             }
         }
     }
 
-    private static GetStageResponse getStage(ApiGatewayClient api, String apiId) {
-        return api.getStage(r -> r.restApiId(apiId).stageName("prod"));
+    private static AccessLogSettings logs(ApiGatewayClient api, String apiId) {
+        return api.getStage(r -> r.restApiId(apiId).stageName("prod")).accessLogSettings();
     }
 
     /** An API made outside any stack with a method and a deployment: its id and the deployment id. */

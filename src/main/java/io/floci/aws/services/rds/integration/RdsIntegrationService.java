@@ -24,6 +24,7 @@ import org.jboss.logging.Logger;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -47,7 +48,7 @@ import java.util.regex.Pattern;
  * Deviations are documented in {@code docs/services/rds.md}.
  */
 @ApplicationScoped
-public class RdsIntegrationService implements Resettable {
+public class RdsIntegrationService implements Resettable, RdsService.TagResourceResolver {
 
     private static final Logger LOG = Logger.getLogger(RdsIntegrationService.class);
 
@@ -141,6 +142,49 @@ public class RdsIntegrationService implements Resettable {
         LOG.infov("Created RDS integration {0} from {1} to {2}", integration.getIntegrationArn(),
                 integration.getSourceArn(), integration.getTargetArn());
         return withStatus(integration, Integration.STATUS_CREATING);
+    }
+
+    @Override
+    public String resourceType() {
+        return "integration";
+    }
+
+    @Override
+    public Map<String, String> readTags(String resourceArn, boolean storedOnly) {
+        synchronized (lock) {
+            Optional<Integration> integration = findTagIntegration(resourceArn);
+            if (integration.isEmpty()) {
+                if (storedOnly) {
+                    return null;
+                }
+                throw integrationNotFound(resourceArn);
+            }
+            return new LinkedHashMap<>(integration.get().getTags());
+        }
+    }
+
+    @Override
+    public void saveTags(String resourceArn, Map<String, String> tags) {
+        synchronized (lock) {
+            Integration integration = findTagIntegration(resourceArn)
+                    .orElseThrow(() -> integrationNotFound(resourceArn));
+            integration.setTags(tags);
+            integrations.put(key(integration.getRegion(), integration.integrationId()), integration);
+        }
+    }
+
+    /** A tagging target only by its exact stored ARN; integration names are not ARN identifiers. */
+    private Optional<Integration> findTagIntegration(String resourceArn) {
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(resourceArn);
+        String resource = arn.resource();
+        String resourceId = resource.substring(resource.indexOf(':') + 1);
+        return AccountAwareStorageBackend.readInAccount(
+                integrations, arn.accountId(), key(arn.region(), resourceId))
+                .filter(integration -> resourceArn.equals(integration.getIntegrationArn()));
+    }
+
+    private static AwsException integrationNotFound(String identifier) {
+        return new AwsException("IntegrationNotFoundFault", "Integration " + identifier + " not found.", 404);
     }
 
     /** The Region's integrations, oldest first, narrowed by an identifier and the filters. */
@@ -252,8 +296,8 @@ public class RdsIntegrationService implements Resettable {
      */
     public Integration startDestinationSync(Integration integration, String sourceDatabase, String loadId) {
         synchronized (lock) {
-            Integration current = findCurrent(integration).orElseThrow(() -> new AwsException(
-                    "IntegrationNotFoundFault", "Integration " + integration.integrationId() + " not found.", 404));
+            Integration current = findCurrent(integration)
+                    .orElseThrow(() -> integrationNotFound(integration.integrationId()));
             Integration.Destination destination = current.destinationFor(sourceDatabase)
                     .filter(candidate -> Objects.equals(loadId, candidate.getLoadId()))
                     .orElseThrow(() -> new AwsException("InvalidIntegrationStateFault",
@@ -270,8 +314,8 @@ public class RdsIntegrationService implements Resettable {
                                             String initialState, boolean previousDatabaseGone,
                                             String droppedDatabaseName, String droppedLoadId) {
         synchronized (lock) {
-            Integration current = findCurrent(integration).orElseThrow(() -> new AwsException(
-                    "IntegrationNotFoundFault", "Integration " + integration.integrationId() + " not found.", 404));
+            Integration current = findCurrent(integration)
+                    .orElseThrow(() -> integrationNotFound(integration.integrationId()));
             if (!Set.of(Integration.STATUS_ACTIVE, Integration.STATUS_SYNCING, Integration.STATUS_FAILED)
                     .contains(current.getStatus())) {
                 throw new AwsException("InvalidIntegrationStateFault", "Integration " + current.integrationId()
@@ -612,8 +656,7 @@ public class RdsIntegrationService implements Resettable {
                 .or(() -> all.stream().filter(integration -> identifier.equals(integration.integrationId())).findFirst())
                 .or(() -> all.stream()
                         .filter(integration -> identifier.equals(integration.getIntegrationName())).findFirst())
-                .orElseThrow(() -> new AwsException("IntegrationNotFoundFault",
-                        "Integration " + identifier + " not found.", 404));
+                .orElseThrow(() -> integrationNotFound(identifier));
     }
 
     private Optional<Integration> findByName(String region, String integrationName) {

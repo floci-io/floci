@@ -206,6 +206,15 @@ public final class CfnRollback {
      */
     public static final String APIGW_STAGE_UPDATE_SNAPSHOT_ATTR = "__FlociApiGatewayStageUpdateSnapshot";
 
+    /**
+     * The description and schema an API Gateway model carried, or the two validation flags a request
+     * validator carried, before an in-place update, so a failed stack update can put them back.
+     * Written and spent by {@code ApiGatewayRestApiCfnProvisioner}.
+     */
+    public static final String APIGW_MODEL_UPDATE_SNAPSHOT_ATTR = "__FlociApiGatewayModelUpdateSnapshot";
+
+    public static final String APIGW_VALIDATOR_UPDATE_SNAPSHOT_ATTR = "__FlociApiGatewayValidatorUpdateSnapshot";
+
     public static final String STACK_SET_UPDATE_SNAPSHOT_ATTR = "__FlociStackSetUpdateSnapshot";
 
     /**

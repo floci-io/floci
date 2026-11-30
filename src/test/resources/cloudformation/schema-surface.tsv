@@ -6,6 +6,8 @@ AWS::ApiGateway::Deployment	DeploymentId	DeploymentCanarySettings,Description,Re
 AWS::ApiGateway::DomainName	DistributionDomainName,DistributionHostedZoneId,DomainNameArn,RegionalDomainName,RegionalHostedZoneId	CertificateArn,DomainName,EndpointAccessMode,EndpointConfiguration,MutualTlsAuthentication,OwnershipVerificationCertificateArn,RegionalCertificateArn,RoutingMode,SecurityPolicy,Tags
 AWS::ApiGateway::GatewayResponse	Id	ResponseParameters,ResponseTemplates,ResponseType,RestApiId,StatusCode
 AWS::ApiGateway::Method		ApiKeyRequired,AuthorizationScopes,AuthorizationType,AuthorizerId,HttpMethod,Integration,MethodResponses,OperationName,RequestModels,RequestParameters,RequestValidatorId,ResourceId,RestApiId
+AWS::ApiGateway::Model		ContentType,Description,Name,RestApiId,Schema
+AWS::ApiGateway::RequestValidator	RequestValidatorId	Name,RestApiId,ValidateRequestBody,ValidateRequestParameters
 AWS::ApiGateway::Resource	ResourceId	ParentId,PathPart,RestApiId
 AWS::ApiGateway::RestApi	RestApiId,RootResourceId	ApiKeySourceType,BinaryMediaTypes,Body,BodyS3Location,CloneFrom,Description,DisableExecuteApiEndpoint,EndpointAccessMode,EndpointConfiguration,FailOnWarnings,MinimumCompressionSize,Mode,Name,Parameters,Policy,SecurityPolicy,Tags,Version
 AWS::ApiGateway::Stage		AccessLogSetting,CacheClusterEnabled,CacheClusterSize,CanarySetting,ClientCertificateId,DeploymentId,Description,DocumentationVersion,MethodSettings,RestApiId,StageName,Tags,TracingEnabled,Variables

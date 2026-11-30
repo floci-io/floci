@@ -2527,10 +2527,13 @@ public class IamQueryHandler {
      * "the deduplicated set of missing context values across all requested resources".
      *
      * <p>AWS returns a decision per policy type in {@code EvalDecisionDetails} for cross-account
-     * simulations. Floci leaves it empty for now. For same-account simulations, AWS returns the
-     * empty member when the request includes a resource ARN and omits it when the request specifies
-     * all resources ({@code *}). Floci includes the empty member when the call names resources
-     * and omits it when the call names none.
+     * simulations. Floci reports those decisions for each named resource that passes the SCP walk
+     * and the most restrictive decision per policy type at the top level. For same-account
+     * simulations, AWS returns the empty member when the request includes a resource ARN and
+     * omits it when the request specifies all resources ({@code *}). Floci includes the empty
+     * member at the top level when the call names resources, none report details, and at least one
+     * was not denied by an SCP. It omits the member when the call names none or when an SCP denies
+     * every named resource.
      */
     private void evaluationResult(XmlBuilder xml, CallerContext caller, SimulatedResourcePolicy resourcePolicy,
                                   String actionName, List<String> resourceArns, Map<String, List<String>> context) {
@@ -2550,7 +2553,9 @@ public class IamQueryHandler {
         decisionDetail(xml, "PermissionsBoundaryDecisionDetail", "AllowedByPermissionsBoundary",
                 aggregateFlag(reports, IamPolicyEvaluator.SimulationReport::allowedByPermissionsBoundary));
         if (!List.of("*").equals(resourceArns)) {
-            xml.start("EvalDecisionDetails").end("EvalDecisionDetails");
+            if (reports.stream().anyMatch(report -> !Boolean.FALSE.equals(report.allowedByOrganizations()))) {
+                evalDecisionDetails(xml, reportedDecisionDetails(reports));
+            }
             xml.start("ResourceSpecificResults");
             for (int resource = 0; resource < resourceArns.size(); resource++) {
                 IamPolicyEvaluator.SimulationReport report = reports.get(resource);
@@ -2561,11 +2566,33 @@ public class IamQueryHandler {
                 missingContextValues(xml, report.missingContextValues());
                 decisionDetail(xml, "PermissionsBoundaryDecisionDetail", "AllowedByPermissionsBoundary",
                         report.allowedByPermissionsBoundary());
+                if (report.decisionDetails() != null) {
+                    evalDecisionDetails(xml, report.decisionDetails());
+                }
                 xml.end("member");
             }
             xml.end("ResourceSpecificResults");
         }
         xml.end("member");
+    }
+
+    private static Map<String, IamPolicyEvaluator.SimulationDecision> reportedDecisionDetails(
+            List<IamPolicyEvaluator.SimulationReport> reports) {
+        Map<String, IamPolicyEvaluator.SimulationDecision> reported = new LinkedHashMap<>();
+        for (IamPolicyEvaluator.SimulationReport report : reports) {
+            if (report.decisionDetails() != null) {
+                report.decisionDetails().forEach((type, decision) -> reported.merge(type, decision,
+                        (previous, current) -> mostRestrictive(List.of(previous, current))));
+            }
+        }
+        return reported;
+    }
+
+    private static void evalDecisionDetails(XmlBuilder xml, Map<String, IamPolicyEvaluator.SimulationDecision> details) {
+        xml.start("EvalDecisionDetails");
+        details.forEach((type, decision) ->
+                xml.start("entry").elem("key", type).elem("value", decision.awsValue()).end("entry"));
+        xml.end("EvalDecisionDetails");
     }
 
     /**
@@ -2577,6 +2604,9 @@ public class IamQueryHandler {
      */
     private static List<IamPolicyEvaluator.MatchedStatement> reportedStatements(
             List<IamPolicyEvaluator.SimulationReport> reports, IamPolicyEvaluator.SimulationDecision decision) {
+        if (decision == IamPolicyEvaluator.SimulationDecision.IMPLICIT_DENY) {
+            return List.of();
+        }
         List<IamPolicyEvaluator.MatchedStatement> reported = new ArrayList<>();
         for (IamPolicyEvaluator.SimulationReport report : reports) {
             if (report.decision() != decision) {

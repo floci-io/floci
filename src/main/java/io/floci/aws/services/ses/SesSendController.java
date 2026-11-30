@@ -90,6 +90,9 @@ public class SesSendController {
             JsonNode request = readOptionBody(objectMapper, body);
             SesV2RequestShapes.check("SendEmail", request);
             validateTrackingOverrides(request);
+            if (!request.path("Content").has("Raw") && !request.path("Content").has("Simple")) {
+                requireSupportedHeaderNames(request.path("Content").path("Template").path("Headers"));
+            }
 
             // FromEmailAddress is optional per the AWS v2 contract. Each content type below
             // enforces the sender requirement the way AWS does: Raw can take its From from the
@@ -233,6 +236,10 @@ public class SesSendController {
             JsonNode bulkEntries = request.path("BulkEmailEntries");
             if (bulkEntries.isMissingNode() || bulkEntries.isNull()) {
                 throw SmithyValidationErrors.badRequest(SmithyValidationErrors.notNullWithoutValue("bulkEmailEntries"));
+            }
+            requireSupportedHeaderNames(request.path("DefaultContent").path("Template").path("Headers"));
+            for (JsonNode entry : bulkEntries) {
+                requireSupportedHeaderNames(entry.path("ReplacementHeaders"));
             }
             requireInlineTemplateFields(request.path("DefaultContent").path("Template"));
             String fromEmailAddress = request.path("FromEmailAddress").asText(null);
@@ -519,10 +526,26 @@ public class SesSendController {
     private static void requireSupportedHeaders(List<MessageHeader> headers) {
         for (MessageHeader header : headers) {
             if (!MessageHeader.isSupportedName(header.name())) {
-                throw new AwsException("BadRequestException",
-                        "Header <" + header.name() + "> is not supported", 400);
+                throw unsupportedHeader(header.name());
             }
         }
+    }
+
+    // A templated or bulk send that names a header SES sets itself is refused ahead of every check
+    // after the request shape: a missing sender, incomplete inline content, missing template data,
+    // the destination count and an all-empty bulk (probe-confirmed). The shape of each header is
+    // still checked where the headers are parsed.
+    private static void requireSupportedHeaderNames(JsonNode headersNode) {
+        for (JsonNode header : headersNode) {
+            JsonNode name = header.path("Name");
+            if (name.isTextual() && !MessageHeader.isSupportedName(name.textValue())) {
+                throw unsupportedHeader(name.textValue());
+            }
+        }
+    }
+
+    private static AwsException unsupportedHeader(String name) {
+        return new AwsException("BadRequestException", "Header <" + name + "> is not supported", 400);
     }
 
     /**

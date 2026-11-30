@@ -1,11 +1,19 @@
 package io.floci.aws.services.eks;
 
+import io.floci.aws.testing.AwsTestClients;
+import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.eks.EksClient;
+import software.amazon.awssdk.services.eks.model.Cluster;
+import software.amazon.awssdk.services.eks.model.IpFamily;
+import software.amazon.awssdk.services.eks.model.UpdateType;
 
+import java.net.URI;
 import java.util.UUID;
 
 import static io.floci.aws.testing.EksRequests.eks;
@@ -13,6 +21,7 @@ import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 @QuarkusTest
 class EksAutoModeIntegrationTest {
@@ -20,6 +29,9 @@ class EksAutoModeIntegrationTest {
     private static final String ACCOUNT = "864208642086";
     private static final String REGION = "us-east-1";
     private static final String NODE_ROLE = "arn:aws:iam::" + ACCOUNT + ":role/eks-auto-node";
+
+    @TestHTTPResource("/")
+    URI endpoint;
 
     @Test
     void anAutoModeClusterCreatesAndDescribesItsConfiguration() {
@@ -172,6 +184,76 @@ class EksAutoModeIntegrationTest {
                     .body("cluster.computeConfig.nodeRoleArn", equalTo(NODE_ROLE));
         } finally {
             eks(ACCOUNT, REGION).delete("/clusters/" + name).then().statusCode(200);
+        }
+    }
+
+    /**
+     * Auto Mode turned on as the Terraform AWS provider turns it on: its kubernetesNetworkConfig carries the
+     * cluster's current ipFamily and serviceIpv4Cidr with elasticLoadBalancing, as EKS accepts. Another
+     * serviceIpv4Cidr is still refused, as Floci doesn't apply it.
+     */
+    @Test
+    void autoModeTurnsOnWithTheClustersUnchangedIpFamilyAndServiceCidr() {
+        String name = "auto-tf-" + UUID.randomUUID().toString().substring(0, 8);
+        eks(ACCOUNT, REGION).body(cluster(name, false, false, false)).post("/clusters").then().statusCode(200);
+        try {
+            String cidr = eks(ACCOUNT, REGION).get("/clusters/" + name).then().statusCode(200)
+                    .extract().path("cluster.kubernetesNetworkConfig.serviceIpv4Cidr");
+            String update = """
+                    {"computeConfig":{"enabled":true,"nodePools":["general-purpose","system"],"nodeRoleArn":"%s"},
+                     "kubernetesNetworkConfig":{"elasticLoadBalancing":{"enabled":true},"ipFamily":"ipv4",
+                       "serviceIpv4Cidr":"%s"},
+                     "storageConfig":{"blockStorage":{"enabled":true}}}""";
+
+            eks(ACCOUNT, REGION).body(update.formatted(NODE_ROLE, "10.99.0.0/16"))
+                    .post("/clusters/" + name + "/update-config").then().statusCode(400)
+                    .body("message", equalTo("Floci does not support updating "
+                            + "kubernetesNetworkConfig.serviceIpv4Cidr through UpdateClusterConfig yet"));
+
+            eks(ACCOUNT, REGION).body(update.formatted(NODE_ROLE, cidr))
+                    .post("/clusters/" + name + "/update-config").then().statusCode(200)
+                    .body("update.type", equalTo("AutoModeUpdate"));
+            eks(ACCOUNT, REGION).get("/clusters/" + name).then().statusCode(200)
+                    .body("cluster.computeConfig.enabled", equalTo(true))
+                    .body("cluster.kubernetesNetworkConfig.elasticLoadBalancing.enabled", equalTo(true))
+                    .body("cluster.kubernetesNetworkConfig.ipFamily", equalTo("ipv4"))
+                    .body("cluster.kubernetesNetworkConfig.serviceIpv4Cidr", equalTo(cidr));
+        } finally {
+            eks(ACCOUNT, REGION).delete("/clusters/" + name).then().statusCode(200);
+        }
+    }
+
+    /**
+     * The same update through the AWS SDK, as a client sends it: its {@code KubernetesNetworkConfigRequest} carries the
+     * cluster's own {@code ipFamily} and {@code serviceIpv4Cidr} beside {@code elasticLoadBalancing}.
+     */
+    @Test
+    void autoModeTurnsOnThroughTheSdkWithTheClustersUnchangedNetworkConfig() {
+        String name = "auto-sdk-" + UUID.randomUUID().toString().substring(0, 8);
+        try (EksClient eks = AwsTestClients.create(EksClient.builder(), ACCOUNT, Region.US_EAST_1, endpoint)) {
+            eks.createCluster(r -> r.name(name).roleArn("arn:aws:iam::" + ACCOUNT + ":role/eks-auto-cluster"));
+            try {
+                Cluster before = eks.describeCluster(r -> r.name(name)).cluster();
+
+                UpdateType type = eks.updateClusterConfig(r -> r.name(name)
+                        .computeConfig(c -> c.enabled(true).nodePools("general-purpose", "system").nodeRoleArn(NODE_ROLE))
+                        .storageConfig(c -> c.blockStorage(b -> b.enabled(true)))
+                        .kubernetesNetworkConfig(n -> n.elasticLoadBalancing(e -> e.enabled(true))
+                                .ipFamily(before.kubernetesNetworkConfig().ipFamily())
+                                .serviceIpv4Cidr(before.kubernetesNetworkConfig().serviceIpv4Cidr())))
+                        .update().type();
+
+                assertEquals(UpdateType.AUTO_MODE_UPDATE, type);
+                Cluster after = eks.describeCluster(r -> r.name(name)).cluster();
+                assertEquals(true, after.computeConfig().enabled());
+                assertEquals(true, after.storageConfig().blockStorage().enabled());
+                assertEquals(true, after.kubernetesNetworkConfig().elasticLoadBalancing().enabled());
+                assertEquals(IpFamily.IPV4, after.kubernetesNetworkConfig().ipFamily());
+                assertEquals(before.kubernetesNetworkConfig().serviceIpv4Cidr(),
+                        after.kubernetesNetworkConfig().serviceIpv4Cidr());
+            } finally {
+                eks.deleteCluster(r -> r.name(name));
+            }
         }
     }
 

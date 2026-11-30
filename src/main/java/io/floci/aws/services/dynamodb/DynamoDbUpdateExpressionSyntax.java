@@ -54,14 +54,16 @@ final class DynamoDbUpdateExpressionSyntax {
         this.values = values;
     }
 
-    static void check(String expression) {
-        new DynamoDbUpdateExpressionSyntax(expression, null, null).readSections();
-    }
-
     static void check(String expression, JsonNode names, JsonNode values) {
         DynamoDbUpdateExpressionSyntax syntax = new DynamoDbUpdateExpressionSyntax(expression, names, values);
         syntax.readSections();
         syntax.checkActions();
+    }
+
+    static void checkPaths(String expression, JsonNode names) {
+        DynamoDbUpdateExpressionSyntax syntax = new DynamoDbUpdateExpressionSyntax(expression, names, null);
+        syntax.readSections();
+        syntax.checkDisjointPaths();
     }
 
     private void readSections() {
@@ -178,6 +180,10 @@ final class DynamoDbUpdateExpressionSyntax {
                 default -> { }
             }
         }
+        checkDisjointPaths();
+    }
+
+    private void checkDisjointPaths() {
         if (repeatedSection) {
             return;
         }

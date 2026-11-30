@@ -70,7 +70,7 @@ quarkus:
       # runtime (lambdaweb/index.mjs) into each environment, EMR writes its S3DistCp program
       # (emr/s3-dist-cp.py) into a step's container, DSQL renders its bootstrap
       # (dsql/bootstrap.sql) for each cluster, EC2 security group enforcement builds
-      # its helper image from docker/*.Dockerfile, and API Gateway's Velocity
+      # its helper image from Dockerfiles and declared inputs under docker/, and API Gateway's Velocity
       # engine reads its default properties at runtime via
       # ClassLoader#getResourceAsStream. Quarkus's static resource analysis
       # cannot detect these dynamically-built paths, so they are registered
@@ -87,7 +87,7 @@ quarkus:
         - lambdaweb/*.mjs
         - emr/*.py
         - ec2/*.yaml
-        - docker/*.Dockerfile
+        - docker/**
         - sagemaker/*.yaml
         - kms/*.yaml
         - bedrock/*.yaml
@@ -740,7 +740,9 @@ floci:
       trino:
         enabled: false                      # true = run Trino on a docker cluster that installs Trino
         # image: trinodb/trino:%s           # %s = the release's Trino version
-        # memory-mb: 2048                   # its container's memory, 80% of which is Trino's heap
+        # memory-mb: 2048                   # its coordinator's container's memory, 80% of which is Trino's heap
+        # max-workers: 4                    # the most workers a cluster runs, one per core or task node; 0 = none
+        # worker-memory-mb: 2048            # each worker's container's memory, 80% of which is Trino's heap
       # Remove the step drivers a previous run of this deployment left on the daemon, and the images
       # bootstrap actions left for clusters that are gone or have ended, when the EMR service starts.
       # Scoped to this deployment's own containers and images.
@@ -939,7 +941,7 @@ floci:
       lifecycle-sweep-interval-seconds: 60   # FLOCI_SERVICES_ECR_LIFECYCLE_SWEEP_INTERVAL_SECONDS
     ui:
       enabled: true
-      image: "floci/floci-ui:0.7.0"
+      image: "floci/floci-ui:0.9.0"
       container-name: floci-ui
       port: 4500
       # bind-address: unset by default, so Docker publishes the console on every interface.
@@ -1196,6 +1198,8 @@ floci:
       enabled: true
       local-principal-id: ${FLOCI_SERVICES_SSOOIDC_LOCAL_PRINCIPAL_ID:}
     macie2:
+      enabled: true
+    kinesisvideo:
       enabled: true
     account:
       enabled: true

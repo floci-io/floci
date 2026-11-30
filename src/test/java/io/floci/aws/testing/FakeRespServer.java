@@ -3,6 +3,7 @@ package io.floci.aws.testing;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
@@ -23,7 +24,7 @@ public final class FakeRespServer implements AutoCloseable {
     private final List<Socket> accepted = new CopyOnWriteArrayList<>();
 
     public FakeRespServer(Function<List<String>, String> replies) throws IOException {
-        this.server = new ServerSocket(0);
+        this.server = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
         this.replies = replies;
         Thread acceptor = new Thread(this::acceptConnections, "fake-resp-server");
         acceptor.setDaemon(true);

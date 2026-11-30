@@ -778,6 +778,111 @@ def test_a_malformed_companion_is_rejected(companion):
     assert any("companions sts:AssumeRole" in problem for problem in r.validate(document, []))
 
 
+REQUIRED = {"required": [
+    {"operation": "BatchGetSecretValue", "permissions": [
+        {"action": "secretsmanager:BatchGetSecretValue"},
+        {"action": "secretsmanager:GetSecretValue", "each": "secret"},
+        {"action": "secretsmanager:ListSecrets", "when": "filters"}]},
+    {"operation": "CreateSecret", "permissions": [
+        {"action": "secretsmanager:CreateSecret"},
+        {"action": "secretsmanager:TagResource", "when": "tags"},
+        {"action": "secretsmanager:ReplicateSecretToRegions", "when": "add replica Regions"},
+        {"action": "secretsmanager:PutResourcePolicy", "when": "create a cross-account replica secret"}]}]}
+SECRETS = service("secretsmanager", {
+    "BatchGetSecretValue": ["secretsmanager:BatchGetSecretValue", "secretsmanager:GetSecretValue",
+                            "secretsmanager:ListSecrets"],
+    "CreateSecret": ["secretsmanager:CreateSecret", "secretsmanager:PutResourcePolicy",
+                     "secretsmanager:ReplicateSecretToRegions", "secretsmanager:TagResource"]},
+    ["BatchGetSecretValue", "CreateSecret", "GetSecretValue", "ListSecrets", "PutResourcePolicy",
+     "ReplicateSecretToRegions"])
+SECRETS["Actions"].append({"Name": "TagResource", "Annotations": {"Properties": {"IsTaggingOnly": True}}})
+SECRET_REQUESTS = {"secretsmanager": {"BatchGetSecretValue": {"Filters", "SecretIdList"},
+                                      "CreateSecret": {"AddReplicaRegions", "CrossAccountPrimaryARN", "Name", "Tags"}}}
+
+
+def test_a_required_permission_needed_when_the_request_does_something_is_a_companion_of_the_member_named():
+    # The words name the member as the generators' names go: filters is Filters, add replica Regions
+    # AddReplicaRegions. Tagging is the tag-on-create table's, and words naming no member give none.
+    assert r.companions([SECRETS], None, SECRET_REQUESTS, required=REQUIRED) == {"secretsmanager": {
+        "BatchGetSecretValue": [{"action": "secretsmanager:ListSecrets", "member": "Filters",
+                                 "callerPolicyWhenChained": False}],
+        "CreateSecret": [{"action": "secretsmanager:ReplicateSecretToRegions", "member": "AddReplicaRegions",
+                          "callerPolicyWhenChained": False}]}}
+    document = r.build([SECRETS, *ANCHOR_SERVICES], "a test", [], requests=SECRET_REQUESTS)
+    document["companions"] = r.companions([SECRETS], None, SECRET_REQUESTS, required=REQUIRED)
+    assert r.validate(document, []) == []
+
+
+def secrets_typed() -> dict:
+    """SECRETS with GetSecretValue acting on the `Secret` type, as the Service Reference gives it."""
+    typed = json.loads(json.dumps(SECRETS))
+    for action in typed["Actions"]:
+        if action["Name"] == "GetSecretValue":
+            action["Resources"] = [{"Name": "Secret"}]
+    return typed
+
+
+def test_a_required_permission_needed_for_each_thing_is_an_action_on_each_entry_of_the_type_its_words_name():
+    # "you must have secretsmanager:GetSecretValue for each secret": the secret is the action's `Secret` type.
+    assert r.per_entry_actions([secrets_typed()], REQUIRED) == {"secretsmanager": {
+        "BatchGetSecretValue": [{"action": "secretsmanager:GetSecretValue", "type": "Secret"}]}}
+    document = r.build([SECRETS, *ANCHOR_SERVICES], "a test", [], requests=SECRET_REQUESTS)
+    document["perEntry"] = r.per_entry_actions([secrets_typed()], REQUIRED)
+    assert r.validate(document, []) == []
+    document["perEntry"] = {"secretsmanager": {"BatchGetSecretValue": [{"action": "kms:Decrypt", "type": "Key"}]}}
+    assert any("perEntry secretsmanager:BatchGetSecretValue" in problem for problem in r.validate(document, []))
+
+
+def test_an_each_clause_naming_no_type_of_its_action_or_an_action_not_authorizing_the_operation_gives_none():
+    # Without the type, the words name nothing; without the reference listing it, the action is not the operation's.
+    assert r.per_entry_actions([SECRETS], REQUIRED) == {}
+    unlisted = json.loads(json.dumps(secrets_typed()))
+    for operation in unlisted["Operations"]:
+        if operation["Name"] == "BatchGetSecretValue":
+            operation["AuthorizedActions"] = [{"Service": "secretsmanager", "Name": "BatchGetSecretValue"}]
+    assert r.per_entry_actions([unlisted], REQUIRED) == {}
+
+
+RETURNED = {"returnedOnlyIf": [{"operation": "GetFunction", "element": "Tags", "action": "lambda:ListTags",
+                                "sentence": "Lambda returns tag data only if you have explicit allow permissions for "
+                                            "lambda:ListTags."}]}
+LAMBDA = service("lambda", {"GetFunction": ["lambda:GetFunction", "lambda:ListTags"]}, ["GetFunction", "ListTags"])
+LAMBDA_RESPONSES = {"lambda": {"GetFunction": {"Code", "Concurrency", "Configuration", "Tags", "TagsError"}}}
+
+
+def test_a_response_element_returned_only_with_a_permission_gates_the_member_of_its_name():
+    assert r.returned_only_if([LAMBDA], RETURNED, LAMBDA_RESPONSES) == {"lambda": {
+        "GetFunction": [{"member": "Tags", "action": "lambda:ListTags"}]}}
+    document = r.build([SECRETS, *ANCHOR_SERVICES], "a test", [], requests=SECRET_REQUESTS)
+    document["returnedOnlyIf"] = r.returned_only_if([LAMBDA], RETURNED, LAMBDA_RESPONSES)
+    assert r.validate(document, []) == []
+    document["returnedOnlyIf"] = {"lambda": {"GetFunction": [{"member": "Tags", "action": "s3:ListTags"}]}}
+    assert any("returnedOnlyIf lambda:GetFunction" in problem for problem in r.validate(document, []))
+
+
+def test_an_element_botocore_does_not_return_or_an_action_not_authorizing_the_operation_gates_nothing():
+    assert r.returned_only_if([LAMBDA], RETURNED, {"lambda": {"GetFunction": {"Configuration"}}}) == {}
+    unlisted = service("lambda", {"GetFunction": ["lambda:GetFunction"]}, ["GetFunction", "ListTags"])
+    assert r.returned_only_if([unlisted], RETURNED, LAMBDA_RESPONSES) == {}
+
+
+def test_an_action_the_reference_does_not_list_the_operation_as_authorized_by_is_no_companion():
+    unlisted = service("secretsmanager", {"BatchGetSecretValue": ["secretsmanager:BatchGetSecretValue"]},
+                       ["BatchGetSecretValue", "ListSecrets"])
+    assert r.companions([unlisted], None, SECRET_REQUESTS, required=REQUIRED) == {}
+
+
+def test_a_member_companion_carrying_no_key_is_valid_and_a_provider_one_is_not():
+    document = anchored()
+    document["companions"] = {"secretsmanager": {"BatchGetSecretValue": [
+        {"action": "secretsmanager:ListSecrets", "member": "Filters", "callerPolicyWhenChained": False}]}}
+    assert not any("companions" in problem for problem in r.validate(document, []))
+    document["companions"] = {"sts": {"AssumeRoleWithSAML": [
+        {"action": "sts:SetSourceIdentity", "attribute": "https://aws.amazon.com/SAML/Attributes/SourceIdentity",
+         "key": "sts:SourceIdentity", "callerPolicyWhenChained": False}]}}
+    assert any("companions sts:AssumeRoleWithSAML" in problem for problem in r.validate(document, []))
+
+
 FEDERATED_PAGE = {**SOURCE_IDENTITY,
                   "federated": [{"operation": "AssumeRoleWithSAML", "key": "sts:SourceIdentity",
                                  "attribute": "https://aws.amazon.com/SAML/Attributes/SourceIdentity"},

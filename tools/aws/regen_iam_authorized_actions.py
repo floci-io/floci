@@ -153,6 +153,12 @@ S3_REQUIRED = REPO_ROOT / "tools/aws/sources/s3-required-actions.json"
 SOURCE_IDENTITY = REPO_ROOT / "tools/aws/sources/sts-source-identity.json"
 # The IAM user guide's page on session tags, as tools/aws/fetch_sts_session_tags.py copies it.
 SESSION_TAGS = REPO_ROOT / "tools/aws/sources/sts-session-tags.json"
+# The AWS Secrets Manager API reference's required permissions of each operation the Service Reference lists as
+# authorized by another of its actions, as tools/aws/fetch_secretsmanager_required_permissions.py copies them.
+REQUIRED_PERMISSIONS = REPO_ROOT / "tools/aws/sources/secretsmanager-required-permissions.json"
+# The response elements the AWS Lambda API reference says an operation returns only with a permission, as
+# tools/aws/fetch_lambda_response_permissions.py copies them.
+RESPONSE_PERMISSIONS = REPO_ROOT / "tools/aws/sources/lambda-response-permissions.json"
 CARRIED_KEY_RE = re.compile(r"^aws:[A-Za-z]+(?:/\$\{TagKey\})?$")
 LEVEL_RE = re.compile(r"^([A-Z][A-Za-z0-9]+)(?: \((Bucket|Account)-level\))?$")
 SPECIFYING_RE = re.compile(r"\bspecifying (\w+) in the request")
@@ -585,6 +591,56 @@ def load_session_tags(source: Path = SESSION_TAGS) -> dict | None:
     return json.loads(source.read_text(encoding="utf-8")) if source.exists() else None
 
 
+def load_required_permissions(source: Path = REQUIRED_PERMISSIONS) -> dict | None:
+    """The vendored API reference's required permissions, none when the file is missing."""
+    return json.loads(source.read_text(encoding="utf-8")) if source.exists() else None
+
+
+def load_response_permissions(source: Path = RESPONSE_PERMISSIONS) -> dict | None:
+    """The vendored API reference's response elements returned only with a permission, none when the file is
+    missing."""
+    return json.loads(source.read_text(encoding="utf-8")) if source.exists() else None
+
+
+def response_members(namespace: str) -> dict[str, set[str]]:
+    """The members of each operation's response in botocore's model of the namespace."""
+    data, _ = resolve_botocore_data(None)
+    model = load_model(latest_model_dir(data, namespace))
+    return {name: set(model["shapes"][operation["output"]["shape"]].get("members", {}))
+            for name, operation in model["operations"].items() if "output" in operation}
+
+
+def returned_only_if(documents: list[dict], source: dict | None,
+                     responses: dict[str, dict[str, set[str]]] | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The members an operation's response carries only when its caller is allowed an action beside its own, from an
+    API reference's response elements (`source`, `load_response_permissions`): "Lambda returns tag data only if you
+    have explicit allow permissions for lambda:ListTags" (GetFunction's Tags). Each is the element, where botocore's
+    response of the operation has a member of that name (`responses` by namespace, `response_members` unless given),
+    and the action, where the Service Reference lists it among the operation's actions; the operation's handler
+    leaves the member out of a response to a caller not allowed the action on what the operation reads."""
+    if not source:
+        return {}
+    found: dict[str, dict[str, list[dict]]] = {}
+    for document in documents:
+        namespace = document.get("Name")
+        operations = {operation.get("Name"): operation for operation in document.get("Operations") or []}
+        entries = [entry for entry in source["returnedOnlyIf"] if entry["action"].split(":", 1)[0] == namespace]
+        if not entries:
+            continue
+        members = (responses or {}).get(namespace)
+        if members is None:
+            members = response_members(namespace)
+        for entry in entries:
+            operation = operations.get(entry["operation"])
+            authorized = set() if operation is None else {
+                f"{service}:{name}" for service, name in _authorized_actions(namespace, operation)}
+            if entry["action"] not in authorized or entry["element"] not in members.get(entry["operation"], set()):
+                continue
+            found.setdefault(namespace, {}).setdefault(entry["operation"], []).append(
+                {"member": entry["element"], "action": entry["action"]})
+    return {namespace: dict(sorted(operations.items())) for namespace, operations in sorted(found.items())}
+
+
 def request_members(namespace: str) -> dict[str, set[str]]:
     """The members of each operation's request in botocore's model of the namespace."""
     data, _ = resolve_botocore_data(None)
@@ -595,7 +651,7 @@ def request_members(namespace: str) -> dict[str, set[str]]:
 
 def companions(documents: list[dict], page: dict | None,
                requests: dict[str, dict[str, set[str]]] | None = None,
-               session_tags: dict | None = None) -> dict[str, dict[str, list[dict]]]:
+               session_tags: dict | None = None, required: dict | None = None) -> dict[str, dict[str, list[dict]]]:
     """The actions an operation needs beside its own only when it sets a value, from the IAM user guide's page on source
     identity (`page`, `load_source_identity`): for each operation the page names the request member passing the value
     in, the action the page says setting one needs, where the reference lists it among the operation's actions, with
@@ -606,8 +662,13 @@ def companions(documents: list[dict], page: dict | None,
     value is present in the request as. And from the page on session tags (`session_tags`, `load_session_tags`), for
     each operation it names the attribute or claim an identity provider passes tags in, the action it says a role the
     provider is connected to needs of its trust policy, with the reference's spelling of the key the tags are present
-    in the request as and the key the session's requests carry them as."""
+    in the request as and the key the session's requests carry them as. And from an API reference's required
+    permissions (`required`, `load_required_permissions`), the actions its clauses say a request needs when it does
+    something (`_required_permission_companions`)."""
     found = _session_tag_companions(documents, session_tags)
+    for namespace, operations in _required_permission_companions(documents, required, requests).items():
+        for operation, needed in operations.items():
+            found.setdefault(namespace, {}).setdefault(operation, []).extend(needed)
     if not page:
         return {namespace: dict(sorted(operations.items())) for namespace, operations in sorted(found.items())}
     action = page["permission"]["action"]
@@ -644,6 +705,82 @@ def companions(documents: list[dict], page: dict | None,
             found.setdefault(namespace, {}).setdefault(entry["operation"], []).insert(0,
                 {"action": action, **source, "key": entry["key"], "carried": page["sessionKey"]["key"],
                  "callerPolicyWhenChained": False})
+    return {namespace: dict(sorted(operations.items())) for namespace, operations in sorted(found.items())}
+
+
+def _required_permission_companions(documents: list[dict], source: dict | None,
+                                    requests: dict[str, dict[str, set[str]]] | None = None
+                                    ) -> dict[str, dict[str, list[dict]]]:
+    """The companions an API reference's required permissions give (`source`): for each clause saying an action is
+    needed when the request does something ("If you use filters, you must also have secretsmanager:ListSecrets", "To
+    add replica Regions, you must also have secretsmanager:ReplicateSecretToRegions"), the action, where the reference
+    lists it among the operation's actions and does not mark it as tagging, which the tag-on-create table checks, with
+    the member of the operation's request in botocore (`requests` by namespace, `request_members` unless given) the
+    clause's words name as the generators' names go (`stem`: filters is `Filters`, add replica Regions
+    `AddReplicaRegions`). Words naming no member, or more than one, give none ("To create a cross-account replica
+    secret")."""
+    if not source:
+        return {}
+    from regen_iam_request_resources import stem
+    found: dict[str, dict[str, list[dict]]] = {}
+    for document in documents:
+        namespace = document.get("Name")
+        operations = {operation.get("Name"): operation for operation in document.get("Operations") or []}
+        actions = {reference.get("Name"): reference for reference in document.get("Actions") or []}
+        for entry in source["required"]:
+            operation = operations.get(entry["operation"])
+            clauses = [permission for permission in entry["permissions"]
+                       if "when" in permission and permission["action"].split(":", 1)[0] == namespace]
+            if operation is None or not clauses:
+                continue
+            authorized = {f"{service}:{name}" for service, name in _authorized_actions(namespace, operation)}
+            members = (requests or {}).get(namespace)
+            if members is None:
+                members = request_members(namespace)
+            for permission in clauses:
+                name = permission["action"].split(":", 1)[1]
+                tagging = ((actions.get(name) or {}).get("Annotations") or {}).get("Properties", {}).get(
+                    "IsTaggingOnly") is True
+                named = [member for member in sorted(members.get(entry["operation"], set()))
+                         if stem(member) == stem(permission["when"])]
+                if permission["action"] not in authorized or tagging or len(named) != 1:
+                    continue
+                found.setdefault(namespace, {}).setdefault(entry["operation"], []).append(
+                    {"action": permission["action"], "member": named[0], "callerPolicyWhenChained": False})
+    return found
+
+
+def per_entry_actions(documents: list[dict], required: dict | None) -> dict[str, dict[str, list[dict]]]:
+    """The actions an operation needs on each entry it reads, from an API reference's required permissions
+    (`required`, `load_required_permissions`): for each clause saying an action is needed for each thing ("you must
+    have secretsmanager:GetSecretValue for each secret"), the action, where the reference lists it among the
+    operation's actions, with the one of its resource types the clause's words name as the generators' names go
+    (`stem`: secret is `Secret`). The operation's handler checks it on each entry, as BatchGetSecretValue does on each
+    secret it reads, and answers a denial in that entry's error. Words naming no type of the action, or more than
+    one, give none."""
+    if not required:
+        return {}
+    from regen_iam_request_resources import stem
+    found: dict[str, dict[str, list[dict]]] = {}
+    for document in documents:
+        namespace = document.get("Name")
+        operations = {operation.get("Name"): operation for operation in document.get("Operations") or []}
+        actions = {reference.get("Name"): reference for reference in document.get("Actions") or []}
+        for entry in required["required"]:
+            operation = operations.get(entry["operation"])
+            clauses = [permission for permission in entry["permissions"]
+                       if "each" in permission and permission["action"].split(":", 1)[0] == namespace]
+            if operation is None or not clauses:
+                continue
+            authorized = {f"{service}:{name}" for service, name in _authorized_actions(namespace, operation)}
+            for permission in clauses:
+                reference = actions.get(permission["action"].split(":", 1)[1]) or {}
+                kinds = [resource.get("Name") for resource in reference.get("Resources") or []
+                         if stem(resource.get("Name", "")) == stem(permission["each"])]
+                if permission["action"] not in authorized or len(kinds) != 1:
+                    continue
+                found.setdefault(namespace, {}).setdefault(entry["operation"], []).append(
+                    {"action": permission["action"], "type": kinds[0]})
     return {namespace: dict(sorted(operations.items())) for namespace, operations in sorted(found.items())}
 
 
@@ -714,7 +851,9 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         "actionsWithoutResourceTypes": actions_without_resource_types(documents, routed),
         "authorizedByMethod": authorized_by_method(documents, methods or {}, renamed),
         **vendored_sections(documents, page, models, query, renamed),
-        "companions": companions(documents, source_identity, requests, session_tags),
+        "companions": companions(documents, source_identity, requests, session_tags, load_required_permissions()),
+        "perEntry": per_entry_actions(documents, load_required_permissions()),
+        "returnedOnlyIf": returned_only_if(documents, load_response_permissions()),
     }
 
 
@@ -784,12 +923,29 @@ def _section_problems(document: dict) -> list[str]:
     for namespace, operations in (document.get("companions") or {}).items():
         for operation, needed in (operations.items() if isinstance(operations, dict) else []):
             for companion in (needed if isinstance(needed, list) else [None]):
+                # A companion a request member sets may carry no key into the session; one an identity provider
+                # sets always does.
+                carries = isinstance(companion, dict) and ("carried" in companion or "member" not in companion)
                 if not isinstance(companion, dict) or not _companion_source_holds(namespace, companion) \
                         or not action_of(namespace, companion.get("action")) \
-                        or not CARRIED_KEY_RE.match(str(companion.get("carried"))) \
+                        or (carries and not CARRIED_KEY_RE.match(str(companion.get("carried")))) \
                         or not isinstance(companion.get("callerPolicyWhenChained"), bool):
                     problems.append(f"companions {namespace}:{operation} is not an action of {namespace}, a request "
                                     f"member, a global key and whether a chained caller's policy must allow it")
+    for namespace, operations in (document.get("perEntry") or {}).items():
+        for operation, needed in (operations.items() if isinstance(operations, dict) else []):
+            for each in (needed if isinstance(needed, list) else [None]):
+                if not isinstance(each, dict) or set(each) != {"action", "type"} \
+                        or not action_of(namespace, each.get("action")) or not NAME_RE.match(str(each.get("type"))):
+                    problems.append(f"perEntry {namespace}:{operation} is not an action of {namespace} and a "
+                                    f"resource type")
+    for namespace, operations in (document.get("returnedOnlyIf") or {}).items():
+        for operation, gated in (operations.items() if isinstance(operations, dict) else []):
+            for gate in (gated if isinstance(gated, list) else [None]):
+                if not isinstance(gate, dict) or set(gate) != {"member", "action"} \
+                        or not action_of(namespace, gate.get("action")) or not NAME_RE.match(str(gate.get("member"))):
+                    problems.append(f"returnedOnlyIf {namespace}:{operation} is not a response member and an "
+                                    f"action of {namespace}")
     return problems
 
 
@@ -992,6 +1148,14 @@ def main(argv: list[str] | None = None) -> int:
                           f"{fetch_sts_session_tags.PAGE} does (run tools/aws/fetch_sts_session_tags.py)",
                           file=sys.stderr)
                     return 1
+            response_permissions = load_response_permissions()
+            if args.source_dir is None and response_permissions is not None:
+                import fetch_lambda_response_permissions
+                if fetch_lambda_response_permissions.stale(response_permissions,
+                                                           *fetch_lambda_response_permissions.fetch_all()):
+                    print(f"error: {RESPONSE_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what the AWS Lambda "
+                          f"API reference does (run tools/aws/fetch_lambda_response_permissions.py)", file=sys.stderr)
+                    return 1
             if args.source_dir is None and source_identity is not None:
                 import fetch_sts_source_identity
                 if fetch_sts_source_identity.stale(source_identity, fetch_sts_source_identity.fetch_url(
@@ -1014,7 +1178,10 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         untrue, added = verify_against(vendored, upstream)
         sections = {**vendored_sections(documents, page, models, query, upstream),
-                    "companions": companions(documents, source_identity, None, session_tags)}
+                    "companions": companions(documents, source_identity, None, session_tags,
+                                             load_required_permissions()),
+                    "perEntry": per_entry_actions(documents, load_required_permissions()),
+                    "returnedOnlyIf": returned_only_if(documents, load_response_permissions())}
         for section, value in sections.items():
             if vendored_document.get(section, {}) != value:
                 untrue.append(f"{section} differs from what AWS gives: expected {json.dumps(value)}")

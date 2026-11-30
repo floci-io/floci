@@ -224,6 +224,23 @@ describes. Within one account either the policy or the caller's identity policie
 and an explicit `Deny` in either refuses it. A `QueueUrl` whose path names another account is a
 cross-account call: the queue's policy and the caller's identity policies both have to allow it.
 
+A dead-letter queue redrive is checked as each action the Service Reference lists it as authorized by, on the queue
+the [developer guide's](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-configure-dead-letter-queue-redrive.html)
+redrive permission steps group that action under ("Permissions for the DLQ (source queue)", "Permissions for
+destination queue"):
+
+- `StartMessageMoveTask` as `sqs:StartMessageMoveTask`, `sqs:ReceiveMessage`, `sqs:DeleteMessage` and
+  `sqs:GetQueueAttributes` on the dead-letter queue its `SourceArn` names, and as `sqs:SendMessage` alone on the
+  destination queue its `DestinationArn` names. AWS refuses a caller granted only `sqs:StartMessageMoveTask` on the
+  dead-letter queue, naming `sqs:ReceiveMessage`, and so does Floci.
+- `ListMessageMoveTasks` as `sqs:ListMessageMoveTasks` and `sqs:GetQueueAttributes` on the queue its `SourceArn`
+  names.
+
+`CancelMessageMoveTask` names its task by `TaskHandle` alone, so the dead-letter queue its actions are checked on is
+not read yet, and it stays checked as `sqs:CancelMessageMoveTask` as before. A `StartMessageMoveTask` with no
+`DestinationArn`, which moves the messages back to their original source queues, is not checked for
+`sqs:SendMessage` on them, and the KMS permissions the guide gives for an encrypted queue are not checked either.
+
 ## Storage write failures
 
 When the message backend reports a failed write, the queue retains its previously acknowledged

@@ -71,6 +71,11 @@ if starts Ec2GuestShutdownDockerNightlyIntegrationTest; then
     ecr public.ecr.aws/docker/library/alpine:latest
     pull alpine:3.21
 fi
+# EksNodeRestartDockerNightlyIntegrationTest attaches a volume to a k3s node through the same volume helper; the k3s
+# image is pulled for the /eks/ package below.
+if starts EksNodeRestartDockerNightlyIntegrationTest; then
+    pull alpine:3.21
+fi
 test_image() {
     image="$(grep -oE "$1 *= *\"[^\"]+\"" "${TEST_IMAGES:-/dev/null}" | grep -oE '"[^"]+"' | tr -d '"')"
     [ -n "$image" ] || echo "$(date -u +%H:%M:%S) prefetch skipped: TestImages.$1 not readable" >> "$PREFETCH_LOG"
@@ -151,7 +156,8 @@ starts EcsContainerManagerFirelensDockerNightlyIntegrationTest && [ -n "$FLUENT_
 # nodejs:20 is the runtime the API Gateway, ELBv2 and Lambda integration tests resolve and every
 # shard reaches it; the two Python runtimes each have one Docker-backed class; nodejs:18 was
 # pulled by every shard and started by none. A class missed here pulls inline, as before.
-grep -qE '/apigateway/|/apigatewayv2/|/lambda/' "$SHARD_FILE" && ecr public.ecr.aws/lambda/nodejs:20
+{ grep -qE '/apigateway/|/apigatewayv2/|/lambda/' "$SHARD_FILE" \
+    || starts EventBridgeV2LambdaDeliveryDockerNightlyIntegrationTest; } && ecr public.ecr.aws/lambda/nodejs:20
 grep -qE '/lambdaweb/' "$SHARD_FILE" && ecr public.ecr.aws/lambda/nodejs:24
 starts SwfLambdaIntegrationTest && ecr public.ecr.aws/lambda/python:3.12
 starts ElbV2LambdaTargetDataPlaneIntegrationTest && ecr public.ecr.aws/lambda/python:3.14

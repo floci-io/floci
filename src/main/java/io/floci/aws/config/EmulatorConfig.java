@@ -913,6 +913,7 @@ public interface EmulatorConfig {
         SsoAdminServiceConfig ssoadmin();
         SsoOidcServiceConfig ssooidc();
         Macie2ServiceConfig macie2();
+        KinesisVideoServiceConfig kinesisvideo();
         AccountServiceConfig account();
         AccessAnalyzerServiceConfig accessanalyzer();
         IdentityStoreServiceConfig identitystore();
@@ -1062,6 +1063,11 @@ public interface EmulatorConfig {
     }
 
     interface Macie2ServiceConfig {
+        @WithDefault("true")
+        boolean enabled();
+    }
+
+    interface KinesisVideoServiceConfig {
         @WithDefault("true")
         boolean enabled();
     }
@@ -2543,12 +2549,30 @@ public interface EmulatorConfig {
         String image();
 
         /**
-         * The memory, in MiB, of the container Trino runs in, 80% of which its image gives Trino's heap.
+         * The memory, in MiB, of the container Trino's coordinator runs in, 80% of which its image gives Trino's heap.
          *
          * Env var: FLOCI_SERVICES_EMR_TRINO_MEMORY_MB
          */
         @WithDefault("2048")
         int memoryMb();
+
+        /**
+         * The most Trino workers a cluster runs: one on each of its core and task nodes, as EMR's do, of those Floci
+         * runs ({@code yarn-max-worker-nodes}), up to this many, core nodes first; 0 runs none, the coordinator then
+         * running the queries itself.
+         *
+         * Env var: FLOCI_SERVICES_EMR_TRINO_MAX_WORKERS
+         */
+        @WithDefault("4")
+        int maxWorkers();
+
+        /**
+         * The memory, in MiB, of the container each Trino worker runs in, 80% of which its image gives Trino's heap.
+         *
+         * Env var: FLOCI_SERVICES_EMR_TRINO_WORKER_MEMORY_MB
+         */
+        @WithDefault("2048")
+        int workerMemoryMb();
     }
 
     interface WafV2ServiceConfig {
@@ -3421,7 +3445,7 @@ public interface EmulatorConfig {
         @WithDefault("true")
         boolean enabled();
 
-        @WithDefault("floci/floci-ui:0.7.0")
+        @WithDefault("floci/floci-ui:0.9.0")
         String image();
 
         @WithDefault("floci-ui")

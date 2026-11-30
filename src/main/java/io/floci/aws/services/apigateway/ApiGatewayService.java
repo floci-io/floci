@@ -947,14 +947,14 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
      * <p>The API does not document collision behavior. Repointing preserves existing stage
      * settings and supports repeated deployments.
      */
-    private void deployStage(String region, String apiId, String stageName, String deploymentId,
-                             Map<String, Object> request) {
+    private synchronized void deployStage(String region, String apiId, String stageName, String deploymentId,
+                                          Map<String, Object> request) {
+        getRestApi(region, apiId);
         String key = stageKey(region, apiId, stageName);
         long now = System.currentTimeMillis() / 1000L;
         Stage stage = stageStore.get(key).orElse(null);
         if (stage == null) {
             stage = new Stage();
-            stage.setIncarnation(UUID.randomUUID().toString());
             stage.setStageName(stageName);
             stage.setCreatedDate(now);
             stage.setDescription((String) request.get("stageDescription"));
@@ -1085,7 +1085,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
 
     // ──────────────────────────── Stages ────────────────────────────
 
-    public Stage createStage(String region, String apiId, Map<String, Object> request) {
+    public synchronized Stage createStage(String region, String apiId, Map<String, Object> request) {
         getRestApi(region, apiId);
         String stageName = (String) request.get("stageName");
         String deploymentId = (String) request.get("deploymentId");
@@ -1098,7 +1098,6 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         }
 
         Stage stage = new Stage();
-        stage.setIncarnation(UUID.randomUUID().toString());
         stage.setStageName(stageName);
         stage.setDeploymentId(deploymentId);
         stage.setDescription((String) request.get("description"));
@@ -1143,7 +1142,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         return stageStore.scan(k -> k.startsWith(prefix));
     }
 
-    public Stage updateStage(String region, String apiId, String stageName,
+    public synchronized Stage updateStage(String region, String apiId, String stageName,
                              List<Map<String, String>> patchOperations) {
         Stage stage = getStage(region, apiId, stageName);
         LOG.infov("Updating stage {0} with {1} operations", stageName, patchOperations != null ? patchOperations.size() : 0);
@@ -1160,19 +1159,12 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                 }
                 if (!"replace" .equals(opType) && !"add" .equals(opType)) continue;
 
-                if ("/description" .equals(path)) {
-                    // UpdateStage has no remove for the description, so an empty value clears it.
-                    stage.setDescription(value == null || value.isEmpty() ? null : value);
-                } else if ("/deploymentId" .equals(path)) {
-                    stage.setDeploymentId(value);
-                } else if ("/tracingEnabled" .equals(path)) {
+                if ("/description".equals(path) || "/deploymentId".equals(path)
+                        || "/accessLogSettings/destinationArn".equals(path) || "/accessLogSettings/format".equals(path)) {
+                    // The direct patch API reads an empty description as cleared.
+                    setStagePatchField(stage, path, "/description".equals(path) && "".equals(value) ? null : value);
+                } else if ("/tracingEnabled".equals(path)) {
                     stage.setTracingEnabled(Boolean.parseBoolean(value));
-                } else if ("/accessLogSettings/destinationArn" .equals(path)) {
-                    Stage.AccessLogSettings logs = stage.getAccessLogSettings();
-                    stage.setAccessLogSettings(new Stage.AccessLogSettings(value, logs != null ? logs.format() : null));
-                } else if ("/accessLogSettings/format" .equals(path)) {
-                    Stage.AccessLogSettings logs = stage.getAccessLogSettings();
-                    stage.setAccessLogSettings(new Stage.AccessLogSettings(logs != null ? logs.destinationArn() : null, value));
                 } else if (path.startsWith("/variables/")) {
                     String varKey = path.substring("/variables/" .length());
                     LOG.infov("Setting stage variable {0} = {1}", varKey, value);
@@ -1187,25 +1179,77 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         return stage;
     }
 
-    /** Applies only the access-log members named by a stack update or its undo. Null clears a member. */
-    public boolean writeStackStage(String region, String apiId, Stage desired, Map<String, String> accessLogChanges,
-                                    String expectedIncarnation) {
-        Stage stage = getStage(region, apiId, desired.getStageName()).copy();
-        stage.setDeploymentId(desired.getDeploymentId());
-        stage.setDescription(desired.getDescription());
-        boolean applyLogs = !accessLogChanges.isEmpty() && desired.incarnation() != null
-                && Objects.equals(expectedIncarnation, stage.incarnation());
-        if (applyLogs) {
-            stage.setIncarnation(desired.incarnation());
+    /** Stack patch: capture only changed fields under the same monitor as direct stage edits. */
+    public synchronized Map<String, String> updateStageForStack(String region, String apiId, String stageName,
+                                                               Map<String, String> changes) {
+        return applyStackStagePatch(region, apiId, stageName, changes);
+    }
+
+    /** Restores the changed fields at the same API and stage name. Missing keys keep their live values. */
+    public synchronized void restoreStage(String region, String apiId, String stageName, Map<String, String> changes) {
+        applyStackStagePatch(region, apiId, stageName, changes);
+    }
+
+    private Map<String, String> applyStackStagePatch(String region, String apiId, String stageName,
+                                                      Map<String, String> changes) {
+        Stage stage = getStage(region, apiId, stageName);
+        Map<String, String> prior = new HashMap<>();
+        changes.forEach((path, value) -> {
             Stage.AccessLogSettings logs = stage.getAccessLogSettings();
-            String destination = accessLogChanges.getOrDefault("destinationArn", logs == null ? null : logs.destinationArn());
-            String format = accessLogChanges.getOrDefault("format", logs == null ? null : logs.format());
-            stage.setAccessLogSettings(destination == null && format == null ? null
-                    : new Stage.AccessLogSettings(destination, format));
+            String old = switch (path) {
+                case "/deploymentId" -> stage.getDeploymentId();
+                case "/description" -> stage.getDescription();
+                case "/accessLogSettings/destinationArn" -> logs == null ? null : logs.destinationArn();
+                case "/accessLogSettings/format" -> logs == null ? null : logs.format();
+                default -> throw new IllegalArgumentException("Unsupported stack stage patch path: " + path);
+            };
+            if (!Objects.equals(old, value)) {
+                prior.put(path, old);
+            }
+        });
+        Stage.AccessLogSettings oldLogs = stage.getAccessLogSettings();
+        boolean writesLogs = changes.containsKey("/accessLogSettings/destinationArn")
+                || changes.containsKey("/accessLogSettings/format");
+        if (prior.isEmpty() && !(writesLogs && emptyStageLogs(oldLogs))) {
+            return prior;
         }
-        stage.setLastUpdatedDate(System.currentTimeMillis() / 1000L);
-        stageStore.put(stageKey(region, apiId, stage.getStageName()), stage);
-        return applyLogs;
+        long updated = stage.getLastUpdatedDate();
+        try {
+            prior.keySet().forEach(path -> setStagePatchField(stage, path, changes.get(path)));
+            if (writesLogs && emptyStageLogs(stage.getAccessLogSettings())) {
+                stage.setAccessLogSettings(null);
+            }
+            stage.setLastUpdatedDate(System.currentTimeMillis() / 1000L);
+            stageStore.put(stageKey(region, apiId, stageName), stage);
+        } catch (RuntimeException failure) {
+            // In-memory reads can return the stored object. Do not leave it changed when put throws.
+            prior.forEach((path, value) -> setStagePatchField(stage, path, value));
+            stage.setAccessLogSettings(oldLogs);
+            stage.setLastUpdatedDate(updated);
+            throw failure;
+        }
+        return prior;
+    }
+
+    private static boolean emptyStageLogs(Stage.AccessLogSettings logs) {
+        return logs != null && logs.destinationArn() == null && logs.format() == null;
+    }
+
+    private static void setStagePatchField(Stage stage, String path, String value) {
+        if ("/description".equals(path)) {
+            stage.setDescription(value);
+        } else if ("/deploymentId".equals(path)) {
+            stage.setDeploymentId(value);
+        } else {
+            setStageLogField(stage, path, value);
+        }
+    }
+
+    private static void setStageLogField(Stage stage, String path, String value) {
+        Stage.AccessLogSettings logs = stage.getAccessLogSettings();
+        stage.setAccessLogSettings("/accessLogSettings/destinationArn".equals(path)
+                ? new Stage.AccessLogSettings(value, logs == null ? null : logs.format())
+                : new Stage.AccessLogSettings(logs == null ? null : logs.destinationArn(), value));
     }
 
     private static final List<String> METHOD_SETTING_KEYS = List.of(
@@ -1273,7 +1317,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         }
     }
 
-    public void deleteStage(String region, String apiId, String stageName) {
+    public synchronized void deleteStage(String region, String apiId, String stageName) {
         getStage(region, apiId, stageName);
         stageStore.delete(stageKey(region, apiId, stageName));
     }
@@ -1625,6 +1669,20 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
     public List<ApiKey> getApiKeys(String region) {
         String prefix = region + "::";
         return apiKeyStore.scan(k -> k.startsWith(prefix));
+    }
+
+    /**
+     * One {@code GetApiKeys} page. {@code name} keeps the keys whose name starts with it and
+     * {@code customerId} the keys of that customer; the filtered keys are then paged.
+     */
+    public PaginatedResult<ApiKey> getApiKeyPage(String region, String name, String customerId, Integer limit,
+                                                 String position) {
+        List<ApiKey> keys = getApiKeys(region).stream()
+                .filter(key -> name == null || name.isEmpty()
+                        || (key.getName() != null && key.getName().startsWith(name)))
+                .filter(key -> customerId == null || customerId.isEmpty() || customerId.equals(key.getCustomerId()))
+                .toList();
+        return pageById(keys, ApiKey::getId, limit, position);
     }
 
     /**
@@ -2508,8 +2566,29 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
 
     // ──────────────────────────── Models ────────────────────────────
 
-    public Model createModel(String region, String apiId, Map<String, Object> request) {
+    /** A model name is alphanumeric, which the API and a stack's Model both require. */
+    public static void requireModelName(String name) {
+        if (name == null || !name.matches("[A-Za-z0-9]+")) {
+            throw new AwsException("BadRequestException",
+                    "Invalid model name specified: " + name + " (it must be alphanumeric)", 400);
+        }
+    }
+
+    public synchronized Model createModel(String region, String apiId, Map<String, Object> request) {
         getRestApi(region, apiId);
+        String name = (String) request.get("name");
+        requireModelName(name);
+        if (modelStore.get(modelKey(region, apiId, name)).isPresent()) {
+            throw new AwsException("ConflictException", "Model name already exists for this REST API", 409);
+        }
+        return storeModel(region, apiId, request);
+    }
+
+    /**
+     * Writes the model the request describes, replacing one of the same name. An OpenAPI import takes
+     * its model names from the schema names, which need not be alphanumeric.
+     */
+    private Model storeModel(String region, String apiId, Map<String, Object> request) {
         Model model = new Model();
         model.setId(shortId(6));
         model.setName((String) request.get("name"));
@@ -2568,6 +2647,17 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         model.setContentType(newContentType);
         modelStore.put(modelKey(region, apiId, modelName), model);
         return model;
+    }
+
+    /**
+     * Puts the description and schema a model had back, a null one included, which a patch cannot
+     * express. For the stack rollback only.
+     */
+    public void restoreModel(String region, String apiId, String modelName, String description, String schema) {
+        Model model = getModel(region, apiId, modelName);
+        model.setDescription(description);
+        model.setSchema(schema);
+        modelStore.put(modelKey(region, apiId, modelName), model);
     }
 
     public String getModelTemplate(String region, String apiId, String modelName) {
@@ -4177,13 +4267,13 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         return getStage(region, apiId, stageName).getTags();
     }
 
-    public void tagStage(String region, String apiId, String stageName, Map<String, String> tags) {
+    public synchronized void tagStage(String region, String apiId, String stageName, Map<String, String> tags) {
         Stage stage = getStage(region, apiId, stageName);
         stage.getTags().putAll(tags);
         stageStore.put(stageKey(region, apiId, stageName), stage);
     }
 
-    public void untagStage(String region, String apiId, String stageName, List<String> tagKeys) {
+    public synchronized void untagStage(String region, String apiId, String stageName, List<String> tagKeys) {
         Stage stage = getStage(region, apiId, stageName);
         tagKeys.forEach(stage.getTags()::remove);
         stageStore.put(stageKey(region, apiId, stageName), stage);
@@ -4728,7 +4818,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                 } catch (JsonProcessingException e) {
                     modelReq.put("schema", "{}");
                 }
-                createModel(region, apiId, modelReq);
+                storeModel(region, apiId, modelReq);
             }
         }
 
@@ -4754,6 +4844,10 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
             Object keySource = topExtensions.get("x-amazon-apigateway-api-key-source");
             if (keySource != null) {
                 api.setApiKeySource(apiKeySource(keySource));
+            }
+            Object compression = topExtensions.get("x-amazon-apigateway-minimum-compression-size");
+            if (compression != null) {
+                api.setMinimumCompressionSize(minimumCompressionSize(compression));
             }
             apiStore.put(apiKey(region, apiId), api);
             Map<String, Object> validators = (Map<String, Object>) topExtensions

@@ -970,10 +970,11 @@ def test_redshift_serverless_account_inference_preserves_the_generated_resources
                                                document["arnFormats"]["redshift-serverless"], models, None,
                                                document["forwardedActions"]), operation, models)
         assert derived == entry, operation
-        if r.account_members(models, operation.split(":", 1)[1]) == ["ownerAccount"]:
+        if any(resource.get("account") == "ownerAccount" for resource in entry["resources"]):
             account_operations.add(operation.split(":", 1)[1])
-    assert account_operations == {"GetSnapshot", "ListEndpointAccess", "ListSnapshots", "ListWorkgroups",
-                                  "RestoreFromSnapshot"}
+    # The snapshot a request names is its ownerAccount's: botocore 1.44.14 types the member `.*(\d{12}).*`, no
+    # account id pattern, so it is the Snapshot structure's own ownerAccount that says so (structure_account_members).
+    assert account_operations == {"GetSnapshot", "RestoreFromSnapshot"}
 
 
 def test_a_format_whose_account_is_an_account_id_variable_takes_the_account_every_other_format_does():
@@ -4094,6 +4095,159 @@ def test_the_callers_permissions_check_each_action_on_the_repository_their_words
     missing = [{**rows[0], "permissions": [{"action": "svc:CopyPackageVersions", "resource": "target repository"}]}]
     with pytest.raises(ValueError, match="no member targetRepository"):
         r.caller_permission_resources("svc:CopyPackageVersions", read, missing, known, REPOSITORIES, {"svc": copy})
+
+
+REDRIVE = {"groups": [
+    {"resource": "source queue", "actions": ["svc:StartMessageMoveTask", "svc:CancelMessageMoveTask",
+                                             "svc:ListMessageMoveTasks", "svc:ReceiveMessage",
+                                             "svc:GetQueueAttributes"]},
+    {"resource": "destination queue", "actions": ["svc:SendMessage"]},
+    {"resource": "KMS keys", "actions": ["kms:Decrypt"]},
+    {"resource": "source queue", "actions": ["svc:StartMessageMoveTask", "svc:ReceiveMessage"]}]}
+QUEUE_ACTIONS = {f"svc:{name}": ["queue"] for name in ("StartMessageMoveTask", "CancelMessageMoveTask",
+                                                         "ListMessageMoveTasks", "ReceiveMessage", "SendMessage",
+                                                         "GetQueueAttributes")}
+START = {"svc:StartMessageMoveTask", "svc:ReceiveMessage", "svc:SendMessage"}
+
+
+def test_each_authorized_action_is_checked_on_the_member_its_groups_words_name():
+    read = [{"types": ["queue"], "arn": "DestinationArn"}, {"types": ["queue"], "arn": "SourceArn"}]
+    # The operation's own action first, the others in the groups' order.
+    assert r.group_permission_resources("svc:StartMessageMoveTask", "svc:StartMessageMoveTask", read, REDRIVE,
+                                        QUEUE_ACTIONS, START) == (
+        [{"types": ["queue"], "arn": "SourceArn", "action": "svc:StartMessageMoveTask"},
+         {"types": ["queue"], "arn": "SourceArn", "action": "svc:ReceiveMessage"},
+         {"types": ["queue"], "arn": "DestinationArn", "action": "svc:SendMessage"}],
+        {"svc:StartMessageMoveTask": ["queue"], "svc:ReceiveMessage": ["queue"], "svc:SendMessage": ["queue"]})
+    listed = [{"types": ["queue"], "arn": "SourceArn"}]
+    assert r.group_permission_resources("svc:ListMessageMoveTasks", "svc:ListMessageMoveTasks", listed, REDRIVE,
+                                        QUEUE_ACTIONS, {"svc:ListMessageMoveTasks", "svc:GetQueueAttributes"})[0] == [
+        {"types": ["queue"], "arn": "SourceArn", "action": "svc:ListMessageMoveTasks"},
+        {"types": ["queue"], "arn": "SourceArn", "action": "svc:GetQueueAttributes"}]
+
+
+def test_an_operation_its_own_action_authorizes_alone_or_a_group_does_not_cover_keeps_its_reading():
+    read = [{"type": "queue", "fill": {}, "find": ["QueueUrl"]}]
+    assert r.group_permission_resources("svc:ReceiveMessage", "svc:ReceiveMessage", read, REDRIVE, QUEUE_ACTIONS,
+                                        {"svc:ReceiveMessage"}) == (read, None)
+    assert r.group_permission_resources("svc:PurgeQueue", "svc:PurgeQueue", read, REDRIVE, QUEUE_ACTIONS,
+                                        {"svc:PurgeQueue", "svc:ReceiveMessage"}) == (read, None)
+    # A request with no member the words name, as a task handle, keeps the rules' reading.
+    assert r.group_permission_resources("svc:CancelMessageMoveTask", "svc:CancelMessageMoveTask", [], REDRIVE,
+                                        QUEUE_ACTIONS, {"svc:CancelMessageMoveTask", "svc:ReceiveMessage"}) == (
+        [], None)
+
+
+def test_groups_the_reference_does_not_bear_out_are_refused():
+    read = [{"types": ["queue"], "arn": "DestinationArn"}, {"types": ["queue"], "arn": "SourceArn"}]
+    split = {"groups": REDRIVE["groups"] + [{"resource": "destination queue", "actions": ["svc:ReceiveMessage"]}]}
+    with pytest.raises(ValueError, match="group svc:ReceiveMessage under the source queue and the destination queue"):
+        r.group_permission_resources("svc:StartMessageMoveTask", "svc:StartMessageMoveTask", read, split,
+                                     QUEUE_ACTIONS, START)
+    known = {action: kinds for action, kinds in QUEUE_ACTIONS.items() if action != "svc:ReceiveMessage"}
+    with pytest.raises(ValueError, match="check svc:ReceiveMessage, which the Service Reference does not have"):
+        r.group_permission_resources("svc:StartMessageMoveTask", "svc:StartMessageMoveTask", read, REDRIVE, known,
+                                     START)
+    untyped = {**QUEUE_ACTIONS, "svc:SendMessage": ["topic"]}
+    with pytest.raises(ValueError, match="no type the Service Reference gives that action"):
+        r.group_permission_resources("svc:StartMessageMoveTask", "svc:StartMessageMoveTask", read, REDRIVE,
+                                     untyped, START)
+
+
+VALIDATE = {"required": [
+    {"operation": "ValidateResourcePolicy", "permissions": [{"action": "svc:ValidateResourcePolicy"},
+                                                            {"action": "svc:PutResourcePolicy"}]},
+    {"operation": "BatchGetSecretValue", "permissions": [{"action": "svc:BatchGetSecretValue"},
+                                                         {"action": "svc:GetSecretValue", "each": "secret"},
+                                                         {"action": "svc:ListSecrets", "when": "filters"}]}]}
+SECRET_ACTIONS = {"svc:ValidateResourcePolicy": ["Secret"], "svc:PutResourcePolicy": ["Secret"],
+                  "svc:BatchGetSecretValue": [], "svc:GetSecretValue": ["Secret"], "svc:ListSecrets": []}
+
+
+def test_the_actions_an_operation_always_needs_are_each_checked_on_what_the_rules_read():
+    read = [{"type": "Secret", "fill": {"SecretId": "SecretId"}}]
+    assert r.required_permission_resources("svc:ValidateResourcePolicy", "svc:ValidateResourcePolicy", read,
+                                           VALIDATE, SECRET_ACTIONS,
+                                           {"svc:ValidateResourcePolicy", "svc:PutResourcePolicy"}) == (
+        [{"type": "Secret", "fill": {"SecretId": "SecretId"}, "action": "svc:ValidateResourcePolicy"},
+         {"type": "Secret", "fill": {"SecretId": "SecretId"}, "action": "svc:PutResourcePolicy"}],
+        {"svc:ValidateResourcePolicy": ["Secret"], "svc:PutResourcePolicy": ["Secret"]})
+    # What is needed for each thing named, or when the request does something, is not always needed.
+    assert r.required_permission_resources("svc:BatchGetSecretValue", "svc:BatchGetSecretValue", [], VALIDATE,
+                                           SECRET_ACTIONS, set(SECRET_ACTIONS)) == ([], None)
+
+
+def test_an_always_needed_action_the_reference_does_not_list_is_refused():
+    read = [{"type": "Secret", "fill": {"SecretId": "SecretId"}}]
+    with pytest.raises(ValueError, match="does not list the operation as authorized by"):
+        r.required_permission_resources("svc:ValidateResourcePolicy", "svc:ValidateResourcePolicy", read, VALIDATE,
+                                        SECRET_ACTIONS, {"svc:ValidateResourcePolicy"})
+
+
+LAYERS = {"apiPermissions": [{"sentence": "Make sure that you have permission to call the GetLayerVersion API on the "
+                                            "layer version.", "action": "svc:GetLayerVersion", "on": "layer version"}]}
+LAYER_ACTIONS = {"svc:CreateFunction": ["function"], "svc:GetLayerVersion": ["layerVersion"],
+                 "svc:GetFunction": ["function"]}
+LAYER_MODELS = {"svc": {"operations": {
+    "CreateFunction": {"input": {"shape": "CreateFunctionRequest"}},
+    "GetFunction": {"input": {"shape": "GetFunctionRequest"}}}, "shapes": {
+    "CreateFunctionRequest": {"type": "structure", "members": {"FunctionName": {"shape": "FunctionName"},
+                                                               "Layers": {"shape": "LayerList"}}},
+    "GetFunctionRequest": {"type": "structure", "members": {"FunctionName": {"shape": "FunctionName"}}},
+    "FunctionName": {"type": "string"},
+    "LayerList": {"type": "list", "member": {"shape": "LayerVersionArn"}},
+    "LayerVersionArn": {"type": "string", "pattern": "arn:aws:svc:[a-z0-9-]+:\\d{12}:layer:[a-z]+:[0-9]+"}}}}
+
+
+def test_an_api_the_guide_asks_permission_for_is_checked_on_each_value_of_the_member_holding_its_types_arn():
+    read = [{"type": "function", "fill": {"FunctionName": "FunctionName"}}]
+    assert r.api_permission_resources("svc:CreateFunction", "svc:CreateFunction", read, LAYERS, LAYER_ACTIONS,
+                                      {"svc:CreateFunction", "svc:GetLayerVersion", "iam:PassRole"},
+                                      LAYER_MODELS) == (
+        [{"type": "function", "fill": {"FunctionName": "FunctionName"}, "action": "svc:CreateFunction"},
+         {"types": ["layerVersion"], "arn": "Layers[]", "action": "svc:GetLayerVersion"}],
+        {"svc:CreateFunction": ["function"], "svc:GetLayerVersion": ["layerVersion"]})
+    assert r._arn_shape_paths(LAYER_MODELS, "CreateFunction", "layerVersion") == ["Layers[]"]
+    # An operation the rules read nothing of is still checked as the action on what the member gives.
+    assert r.api_permission_resources("svc:CreateFunction", "svc:CreateFunction", [], LAYERS, LAYER_ACTIONS,
+                                      {"svc:CreateFunction", "svc:GetLayerVersion"}, LAYER_MODELS)[0] == [
+        {"types": ["layerVersion"], "arn": "Layers[]", "action": "svc:GetLayerVersion"}]
+
+
+def test_an_operation_not_authorized_by_the_api_or_holding_no_such_member_keeps_its_reading():
+    read = [{"type": "function", "fill": {"FunctionName": "FunctionName"}}]
+    assert r.api_permission_resources("svc:CreateFunction", "svc:CreateFunction", read, LAYERS, LAYER_ACTIONS,
+                                      {"svc:CreateFunction", "iam:PassRole"}, LAYER_MODELS) == (read, None)
+    assert r.api_permission_resources("svc:GetFunction", "svc:GetFunction", read, LAYERS, LAYER_ACTIONS,
+                                      {"svc:GetFunction", "svc:GetLayerVersion"}, LAYER_MODELS) == (read, None)
+    # The API's own operation is checked as that action already.
+    assert r.api_permission_resources("svc:GetLayerVersion", "svc:GetLayerVersion", read, LAYERS, LAYER_ACTIONS,
+                                      {"svc:GetLayerVersion"}, LAYER_MODELS) == (read, None)
+
+
+def test_an_api_asked_for_on_no_type_the_reference_gives_its_action_is_refused():
+    read = [{"type": "function", "fill": {"FunctionName": "FunctionName"}}]
+    with pytest.raises(ValueError, match="check svc:GetLayerVersion on the layer version, no type the Service "
+                                         "Reference gives that action"):
+        r.api_permission_resources("svc:CreateFunction", "svc:CreateFunction", read, LAYERS,
+                                   {**LAYER_ACTIONS, "svc:GetLayerVersion": ["layer"]},
+                                   {"svc:CreateFunction", "svc:GetLayerVersion"}, LAYER_MODELS)
+
+
+def test_an_api_check_the_reference_no_longer_lists_as_authorizing_the_operation_is_drift(monkeypatch):
+    monkeypatch.setattr(r, "load_permission_source", lambda namespace: LAYERS if namespace == "svc" else None)
+    vendored = {"operations": {"svc:CreateFunction": {"action": "svc:CreateFunction", "types": ["function"],
+                                                      "actions": {"svc:CreateFunction": ["function"],
+                                                                  "svc:GetLayerVersion": ["layerVersion"]}}}}
+
+    def documents(*actions: str) -> list[dict]:
+        return [{"Name": "svc", "Operations": [{"Name": "CreateFunction", "AuthorizedActions": [
+            {"Service": "svc", "Name": action} for action in actions]}]}]
+
+    assert r.verify_api_actions(vendored, documents("CreateFunction", "GetLayerVersion")) == []
+    assert r.verify_api_actions(vendored, documents("CreateFunction")) == [
+        "AWS no longer lists svc:GetLayerVersion among the actions svc:CreateFunction is authorized by, as the file "
+        "checks it"]
 
 
 def test_an_example_arn_with_a_variable_empty_names_it_empty_for_a_request_leaving_its_member_out():

@@ -203,10 +203,12 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     // Whether a cluster whose Applications name Pig gets Apache Pig in its image (floci.services.emr.pig.enabled).
     private final boolean pigEnabled;
     // Whether a cluster whose Applications name Trino runs it (floci.services.emr.trino.enabled), from which image, the
-    // release's Trino version for %s, and with how much memory.
+    // release's Trino version for %s, with how much memory for its coordinator, and how many workers with how much.
     private final boolean trinoEnabled;
     private final String trinoImageTemplate;
     private final int trinoMemoryMb;
+    private final int trinoMaxWorkers;
+    private final int trinoWorkerMemoryMb;
     // What the NodeManager of a cluster that runs YARN offers its containers.
     private final ClusterStorage.Yarn nodeManager;
     private final int maxWorkerNodes;
@@ -392,6 +394,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         this.trinoEnabled = config.services().emr().trino().enabled();
         this.trinoImageTemplate = trinoEnabled ? config.services().emr().trino().image() : null;
         this.trinoMemoryMb = trinoEnabled ? config.services().emr().trino().memoryMb() : 0;
+        this.trinoMaxWorkers = trinoEnabled ? config.services().emr().trino().maxWorkers() : 0;
+        this.trinoWorkerMemoryMb = trinoEnabled ? config.services().emr().trino().workerMemoryMb() : 0;
         this.nodeManager = new ClusterStorage.Yarn(config.services().emr().yarnNodeMemoryMb(),
                 config.services().emr().yarnNodeVcores());
         this.maxWorkerNodes = config.services().emr().yarnMaxWorkerNodes();
@@ -3121,11 +3125,14 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
 
     /**
      * Where a container runs on the cluster, {@link OnCluster}, with the cluster's storage made where {@code storage}
-     * says one needs it and Floci keeps clusters' storage. Every EMR cluster runs HDFS on its primary node, which the
+     * says one needs it and Floci keeps clusters' storage. An EMR cluster runs HDFS on its primary node, which the
      * container's thread starts when it is not running: a NameNode and a DataNode, on a cluster with Hive or HCatalog
      * its metastore service, and on one that runs YARN a ResourceManager and a NodeManager, in a container of the
      * image its steps run in, as an EMR cluster's nodes hold every application it installs, or else of the release's
-     * Hive image, the one with HDFS's daemons.
+     * Hive image, the one with HDFS's daemons. A cluster with Trino alone from emr-7.14.0 runs none of HDFS and YARN
+     * ({@link EmrSparkSteps#trinoAlone}): its primary node runs the metastore that EMR installs with Trino, and Trino,
+     * where Floci runs its Trino, and nothing otherwise, its steps getting the cluster's volumes alone, and its
+     * network, where its instance metadata relay answers them.
      */
     private OnCluster onCluster(EmrCluster cluster, String accountId, String region, boolean storage) {
         SparkJobRunner.Storage volumes = null;
@@ -3148,12 +3155,19 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 EmrSparkSteps.trinoNode(cluster.getConfigurations(), SNAPSHOT_MAPPER),
                 EmrSparkSteps.trinoLog(cluster.getConfigurations(), SNAPSHOT_MAPPER),
                 EmrSparkSteps.trinoEnvironment(cluster.getConfigurations(), SNAPSHOT_MAPPER),
-                EmrSparkSteps.trinoExchangeManager(cluster.getConfigurations(), SNAPSHOT_MAPPER));
+                EmrSparkSteps.trinoExchangeManager(cluster.getConfigurations(), SNAPSHOT_MAPPER),
+                EmrSparkSteps.trinoPasswordAuthenticator(cluster.getConfigurations(), SNAPSHOT_MAPPER),
+                cluster.getBootstrapImage(), trinoMaxWorkers, trinoWorkerMemoryMb);
+        boolean withHdfs = !EmrSparkSteps.trinoAlone(cluster.getReleaseLabel(), cluster.getApplications(),
+                SNAPSHOT_MAPPER);
         ClusterStorage.HiveMetastore hiveMetastore = withHiveImage(cluster)
                 ? new ClusterStorage.HiveMetastore(instanceProfileRole(cluster, accountId),
-                        EmrSparkSteps.hiveMetastoreSettings(cluster.getConfigurations(), SNAPSHOT_MAPPER), trino)
+                        EmrSparkSteps.hiveMetastoreSettings(cluster.getConfigurations(), SNAPSHOT_MAPPER), trino,
+                        withHdfs)
                 : null;
+        SparkJobRunner.Storage onlyVolumes = volumes;
         BiFunction<String, BooleanSupplier, SparkJobRunner.Storage> hdfs = volumes == null ? null
+                : !withHdfs && hiveMetastore == null ? (stepImage, stopped) -> onlyVolumes
                 : (stepImage, stopped) -> clusterStorage.hdfs(clusterId, accountId, region, hdfsHost,
                         nodeYarn != null ? stepImage : hdfsImage, dockerNetwork, hiveMetastore, nodeYarn, stopped);
         return new OnCluster(volumes, image, releaseImage, hdfs, nodeInstance(cluster, accountId, 0, 1));
@@ -3296,7 +3310,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 // A node a resize added since the cluster's bootstrap runs its actions before it starts.
                 bootstrapAddedNodes(clusterId, accountId, region);
                 SparkJobRunner.Storage storage = hdfs.apply(running.imageTemplate(), cancelled);
-                running = running.onStorage(address != null ? storage.withMetadataAddress(address) : storage);
+                // On the network the address is on, which a cluster that runs no HDFS gives its storage alone.
+                running = running.onStorage(place != null ? storage.withMetadata(place.network(), address) : storage);
             }
             return running;
         }
@@ -3636,12 +3651,15 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     /**
      * Whether a cluster's primary node runs YARN, which its steps' Spark runs on: "the primary node runs the YARN
      * ResourceManager service", and a core node "YARN NodeManager daemons, Hadoop MapReduce tasks, and Spark executors".
-     * It does on a network of the cluster's own, as its metastore does. A cluster bootstrapped by an earlier Floci runs
-     * from an image that may hold no YARN, so it keeps to local mode, its HDFS in the release's Hive image, as it did.
+     * It does on a network of the cluster's own, as its metastore does, unless the cluster has Trino alone from
+     * emr-7.14.0, which runs no YARN ({@link EmrSparkSteps#trinoAlone}). A cluster bootstrapped by an earlier Floci
+     * runs from an image that may hold no YARN, so it keeps to local mode, its HDFS in the release's Hive image, as it
+     * did.
      */
     private boolean runsYarn(EmrCluster cluster) {
         return releaseImages != null && clusterStorage != null && clusterStorage.ownNetwork(dockerNetwork)
-                && (cluster.getBootstrapImage() == null || cluster.isBootstrapImageRunsYarn());
+                && (cluster.getBootstrapImage() == null || cluster.isBootstrapImageRunsYarn())
+                && !EmrSparkSteps.trinoAlone(cluster.getReleaseLabel(), cluster.getApplications(), SNAPSHOT_MAPPER);
     }
 
     /**

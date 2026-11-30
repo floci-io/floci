@@ -158,7 +158,7 @@ final class CopyEtlLoader {
                 : S3CopySimulator.prepareCopy(spec, s3, iam, account, roles);
         try {
             try {
-                String keyAccount = S3CopySimulator.keyAccount(spec, s3, iam);
+                String keyAccount = S3CopySimulator.keyAccount(spec.iamRoleArn(), spec.accessKeys(), s3, iam);
                 String effectiveAccount = keyAccount != null ? keyAccount : account;
                 return RequestScopes.callAsChecked(keyAccount, () -> {
                     if (spec.parquet()) {

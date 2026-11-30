@@ -9,10 +9,14 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
 import java.util.List;
+import java.util.stream.Stream;
 
 import static io.floci.aws.testing.IamSimulationRequests.answer;
 import static io.floci.aws.testing.IamSimulationRequests.level;
 import static io.floci.aws.testing.IamSimulationRequests.strings;
+import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.containsInAnyOrder;
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
@@ -45,6 +49,7 @@ class IamSimulateResultDetailIntegrationTest {
     private static final String CUSTOM_RESOURCES = CUSTOM + ".ResourceSpecificResults.member";
     private static final String PRINCIPAL = "SimulatePrincipalPolicyResponse"
             + ".SimulatePrincipalPolicyResult.EvaluationResults.member";
+    private static final String PRINCIPAL_RESOURCES = PRINCIPAL + ".ResourceSpecificResults.member";
 
     private static final String BUCKET = "arn:aws:s3:::my-test-bucket";
     private static final String OTHER_BUCKET = "arn:aws:s3:::my-other-bucket";
@@ -128,6 +133,24 @@ class IamSimulateResultDetailIntegrationTest {
 
         assertEquals(List.of("explicitDeny"), strings(answer, CUSTOM + ".EvalDecision"));
         assertEquals(List.of(), strings(answer, CUSTOM + ".MatchedStatements.member.StartPosition.Line"));
+
+        String queue = "arn:aws:sqs:us-east-1:" + ACCOUNT + ":q";
+        String policy = deny("sqs:*");
+        String userName = userWithInlinePolicy("detail-scp-deny", policy);
+        XmlPath bothDenied = answer(simulateUser(userName, "sqs:SendMessage", queue).formParam(level(1), policy));
+
+        assertEquals(List.of("explicitDeny"), strings(bothDenied, PRINCIPAL + ".EvalDecision"));
+        assertEquals(List.of("explicitDeny"), strings(bothDenied, PRINCIPAL_RESOURCES + ".EvalResourceDecision"));
+        assertEquals(List.of("false"), strings(bothDenied,
+                PRINCIPAL + ".OrganizationsDecisionDetail.AllowedByOrganizations"));
+        assertAll(Stream.of(PRINCIPAL, PRINCIPAL_RESOURCES).map(result -> () -> {
+            String statement = result + ".MatchedStatements.member";
+            assertEquals(List.of("allow-it"), strings(bothDenied, statement + ".SourcePolicyId"), statement);
+            assertEquals(List.of("1"), strings(bothDenied, statement + ".StartPosition.Line"), statement);
+            assertEquals(List.of("39"), strings(bothDenied, statement + ".StartPosition.Column"), statement);
+            assertEquals(List.of("1"), strings(bothDenied, statement + ".EndPosition.Line"), statement);
+            assertEquals(List.of("87"), strings(bothDenied, statement + ".EndPosition.Column"), statement);
+        }));
     }
 
     @Test
@@ -141,6 +164,132 @@ class IamSimulateResultDetailIntegrationTest {
                 strings(answer, PRINCIPAL + ".MatchedStatements.member.SourcePolicyId"));
         assertEquals(List.of("user"),
                 strings(answer, PRINCIPAL + ".MatchedStatements.member.SourcePolicyType"));
+    }
+
+    @Test
+    void aResourcePolicyDenyIsTheOnlyStatementReported() {
+        String action = "s3:GetObject";
+        String resource = BUCKET + "/key";
+        String userName = userWithInlinePolicy("detail-resource-deny", allow(action));
+        String userArn = "arn:aws:iam::" + ACCOUNT + ":user/" + userName;
+        String resourcePolicy = """
+                {
+                  "Version": "2012-10-17",
+                  "Statement": [
+                    {
+                      "Effect": "Allow",
+                      "Principal": {"AWS": "%s"},
+                      "Action": "%s",
+                      "Resource": "%s"
+                    },
+                    {
+                      "Effect": "Deny",
+                      "Principal": {"AWS": "%s"},
+                      "Action": "%s",
+                      "Resource": "%s"
+                    }
+                  ]
+                }
+                """.formatted(userArn, action, resource, userArn, action, resource);
+
+        XmlPath answer = answer(simulateUser(userName, action, resource).formParam("ResourcePolicy", resourcePolicy));
+
+        assertEquals(List.of("explicitDeny"), strings(answer, PRINCIPAL + ".EvalDecision"));
+        assertEquals(List.of("explicitDeny"), strings(answer, PRINCIPAL_RESOURCES + ".EvalResourceDecision"));
+        assertAll(Stream.of(PRINCIPAL, PRINCIPAL_RESOURCES).map(result -> () -> {
+            String statement = result + ".MatchedStatements.member";
+            assertEquals(List.of("ResourcePolicy"), strings(answer, statement + ".SourcePolicyId"), statement);
+            assertEquals(List.of("Resource Policy"), strings(answer, statement + ".SourcePolicyType"), statement);
+            // The deny's braces sit in column 5 of lines 10 and 15. Each position is one column past its brace.
+            assertEquals(List.of("10"), strings(answer, statement + ".StartPosition.Line"), statement);
+            assertEquals(List.of("6"), strings(answer, statement + ".StartPosition.Column"), statement);
+            assertEquals(List.of("15"), strings(answer, statement + ".EndPosition.Line"), statement);
+            assertEquals(List.of("6"), strings(answer, statement + ".EndPosition.Column"), statement);
+        }));
+    }
+
+    @Test
+    void aCrossAccountAllowReportsBothContributingStatements() {
+        String action = "sqs:SendMessage";
+        String queue = "arn:aws:sqs:us-east-1:222222222222:q";
+        String userName = userWithInlinePolicy("detail-resource-allow", allow(action));
+        String userArn = "arn:aws:iam::" + ACCOUNT + ":user/" + userName;
+        String resourcePolicy = """
+                {
+                  "Version": "2012-10-17",
+                  "Statement": [{
+                    "Effect": "Allow",
+                    "Principal": {"AWS": "%s"},
+                    "Action": "%s",
+                    "Resource": "%s"
+                  }]
+                }
+                """.formatted(userArn, action, queue);
+
+        XmlPath answer = answer(simulateUser(userName, action, queue).formParam("ResourcePolicy", resourcePolicy));
+
+        String arnavAccount = "444455556666";
+        String arnav = createUser(arnavAccount, "arnav");
+        String arnavArn = "arn:aws:iam::" + arnavAccount + ":user/" + arnav;
+        String object = "arn:aws:s3:::mary/Test";
+        String bucketPolicy = "{\"Version\":\"2012-10-17\",\"Statement\":{\"Effect\":\"Allow\","
+                + "\"Principal\":{\"AWS\":\"" + arnavArn + "\"},\"Action\":[\"s3:List*\",\"s3:Put*\"],"
+                + "\"Resource\":[\"arn:aws:s3:::mary/*\"]}}";
+        XmlPath denied = answer(IamSimulationRequests.iam(arnavAccount, "SimulatePrincipalPolicy")
+                .formParam("PolicySourceArn", arnavArn)
+                .formParam("ActionNames.member.1", "s3:PutObject")
+                .formParam("ResourceArns.member.1", object)
+                .formParam("ResourceOwner", "arn:aws:iam::123456789012:root")
+                .formParam("PermissionsBoundaryPolicyInputList.member.1", allow("iam:*"))
+                .formParam("ResourcePolicy", bucketPolicy));
+
+        String deniedStatement = PRINCIPAL_RESOURCES + ".MatchedStatements.member";
+        // The end position is one column after the statement's closing brace, at the final document brace.
+        String endColumn = Integer.toString(bucketPolicy.length());
+
+        String sameAccountUser = createUser("detail-account-root");
+        String sameAccountQueue = "arn:aws:sqs:us-east-1:" + ACCOUNT + ":q";
+        String accountRootPolicy = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::%s:root"},
+                 "Action":"%s","Resource":"*"}]}""".formatted(ACCOUNT, action);
+        XmlPath sameAccountDenied = answer(simulateUser(sameAccountUser, action, sameAccountQueue)
+                .formParam("ResourcePolicy", accountRootPolicy));
+
+        assertAll(
+                () -> assertAll("Cross-account allow",
+                        () -> assertEquals(List.of("allowed"), strings(answer, PRINCIPAL + ".EvalDecision")),
+                        () -> assertEquals(List.of("allowed"),
+                                strings(answer, PRINCIPAL_RESOURCES + ".EvalResourceDecision")),
+                        () -> assertAll(Stream.of(PRINCIPAL, PRINCIPAL_RESOURCES).map(result -> () -> {
+                            String statement = result + ".MatchedStatements.member";
+                            assertThat(statement, strings(answer, statement + ".SourcePolicyId"),
+                                    containsInAnyOrder("allow-it", "ResourcePolicy"));
+                            String resourceStatement = statement + ".findAll { it.SourcePolicyId == 'ResourcePolicy' }";
+                            assertEquals(List.of("Resource Policy"),
+                                    strings(answer, resourceStatement + ".SourcePolicyType"), resourceStatement);
+                        }))),
+                () -> assertAll("AWS cross-account implicit deny",
+                        () -> assertEquals(List.of("implicitDeny"), strings(denied, PRINCIPAL + ".EvalDecision")),
+                        () -> assertEquals(List.of(), strings(denied, PRINCIPAL + ".MatchedStatements.member")),
+                        () -> assertEquals(List.of(object), strings(denied, PRINCIPAL_RESOURCES + ".EvalResourceName")),
+                        () -> assertEquals(List.of("implicitDeny"),
+                                strings(denied, PRINCIPAL_RESOURCES + ".EvalResourceDecision")),
+                        () -> assertEquals(1, denied.getList(deniedStatement).size(), deniedStatement),
+                        () -> assertEquals(List.of("ResourcePolicy"),
+                                strings(denied, deniedStatement + ".SourcePolicyId")),
+                        () -> assertEquals(List.of("Resource Policy"),
+                                strings(denied, deniedStatement + ".SourcePolicyType")),
+                        () -> assertEquals(List.of("1"), strings(denied, deniedStatement + ".StartPosition.Line")),
+                        () -> assertEquals(List.of("38"), strings(denied, deniedStatement + ".StartPosition.Column")),
+                        () -> assertEquals(List.of("1"), strings(denied, deniedStatement + ".EndPosition.Line")),
+                        () -> assertEquals(List.of(endColumn), strings(denied, deniedStatement + ".EndPosition.Column"))),
+                () -> assertAll("Same-account root grant without identity permission",
+                        () -> assertEquals(List.of("implicitDeny"), strings(sameAccountDenied, PRINCIPAL + ".EvalDecision")),
+                        () -> assertEquals(List.of("implicitDeny"),
+                                strings(sameAccountDenied, PRINCIPAL_RESOURCES + ".EvalResourceDecision")),
+                        () -> assertEquals(List.of(), strings(sameAccountDenied, PRINCIPAL + ".MatchedStatements.member")),
+                        () -> assertEquals(List.of(),
+                                strings(sameAccountDenied, PRINCIPAL_RESOURCES + ".MatchedStatements.member"))));
     }
 
     @Test
@@ -367,9 +516,14 @@ class IamSimulateResultDetailIntegrationTest {
     }
 
     private String createUser(String prefix) {
+        return createUser(CREDENTIAL, prefix);
+    }
+
+    private String createUser(String credential, String prefix) {
         String userName = prefix + "-" + System.nanoTime();
-        iam("CreateUser").formParam("UserName", userName).when().post("/").then().statusCode(200);
-        cleanup.register(() -> iam("DeleteUser").formParam("UserName", userName)
+        IamSimulationRequests.iam(credential, "CreateUser").formParam("UserName", userName)
+            .when().post("/").then().statusCode(200);
+        cleanup.register(() -> IamSimulationRequests.iam(credential, "DeleteUser").formParam("UserName", userName)
             .when().post("/").then().statusCode(200));
         return userName;
     }

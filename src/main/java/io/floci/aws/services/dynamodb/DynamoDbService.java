@@ -1480,6 +1480,10 @@ public class DynamoDbService {
 
         String itemKey = buildItemKey(table, key, true);
 
+        if (updateExpression != null && !updateExpression.isEmpty()) {
+            DynamoDbUpdateExpressionSyntax.checkPaths(updateExpression, expressionAttrNames);
+        }
+
         // AWS refuses an over-limit statement before it evaluates the condition.
         if (sizeRule == UpdateSizeRule.UPDATE_ITEM && updateExpression != null) {
             DynamoDbItemSize.updateStatementSize(updateExpression, path -> parsePath(path, expressionAttrNames),
@@ -1537,10 +1541,14 @@ public class DynamoDbService {
                                     for (String setType : new String[]{"SS", "NS", "BS"}) {
                                         if (curAttr.has(setType) && value.has(setType)) {
                                             Set<String> removeSet = new HashSet<>();
-                                            for (JsonNode v : value.get(setType)) removeSet.add(v.asText());
+                                            for (JsonNode v : value.get(setType)) {
+                                                removeSet.add(setMemberKey(setType, v));
+                                            }
                                             ArrayNode newArr = objectMapper.createArrayNode();
                                             for (JsonNode v : curAttr.get(setType)) {
-                                                if (!removeSet.contains(v.asText())) newArr.add(v);
+                                                if (!removeSet.contains(setMemberKey(setType, v))) {
+                                                    newArr.add(v);
+                                                }
                                             }
                                             if (newArr.isEmpty()) {
                                                 item.remove(attrName);
@@ -1573,8 +1581,12 @@ public class DynamoDbService {
                                                 item.set(attrName, value);
                                             } else {
                                                 Set<String> existingSet = new LinkedHashSet<>();
-                                                for (JsonNode v : curAttr.get(setType)) existingSet.add(v.asText());
-                                                for (JsonNode v : value.get(setType)) existingSet.add(v.asText());
+                                                for (JsonNode v : curAttr.get(setType)) {
+                                                    existingSet.add(setMemberKey(setType, v));
+                                                }
+                                                for (JsonNode v : value.get(setType)) {
+                                                    existingSet.add(setMemberKey(setType, v));
+                                                }
                                                 ArrayNode newArr = objectMapper.createArrayNode();
                                                 for (String s : existingSet) newArr.add(s);
                                                 ((ObjectNode) curAttr).set(setType, newArr);
@@ -2037,7 +2049,7 @@ public class DynamoDbService {
                     if (key == null) {
                         throw new AwsException("ValidationException", "Key is required for DeleteRequest", 400);
                     }
-                    itemKey = buildItemKey(table, key, KeySurface.BATCH_WRITE);
+                    itemKey = buildItemKey(table, key, KeySurface.BATCH_DELETE);
                 } else {
                     continue;
                 }
@@ -2622,6 +2634,9 @@ public class DynamoDbService {
             JsonNode exprAttrNames = upd.has("ExpressionAttributeNames") ? upd.get("ExpressionAttributeNames") : null;
             JsonNode exprAttrValues = upd.has("ExpressionAttributeValues") ? upd.get("ExpressionAttributeValues") : null;
             if (updateExpression != null) {
+                if (!updateExpression.isEmpty()) {
+                    DynamoDbUpdateExpressionSyntax.checkPaths(updateExpression, exprAttrNames);
+                }
                 applyUpdateExpression(item, updateExpression, exprAttrNames, exprAttrValues);
             }
             validateKeyNotModified(table, key, item);
@@ -3797,7 +3812,6 @@ public class DynamoDbService {
             throw new AwsException("ValidationException",
                     "Invalid UpdateExpression: The expression can not be empty;", 400);
         }
-        DynamoDbUpdateExpressionSyntax.check(expression);
         // AWS tokenizes UpdateExpression whitespace-insensitively, so collapse runs of
         // whitespace (newlines, tabs, multiple spaces) so clause-keyword dispatch and the
         // comma-separated action parsing below work regardless of formatting. Normalize
@@ -3984,7 +3998,7 @@ public class DynamoDbService {
         if (startsWithFunctionCall(expr.toLowerCase(), "if_not_exists")) {
             String[] args = extractFunctionArgs(expr);
             if (args.length == 2) {
-                String checkAttr = resolveAttributeName(stripOuterParens(args[0]), exprAttrNames);
+                String checkAttr = stripOuterParens(args[0]);
                 if (hasValueAtPath(item, checkAttr, exprAttrNames)) {
                     return getValueAtPath(item, checkAttr, exprAttrNames);
                 }
@@ -3994,7 +4008,7 @@ public class DynamoDbService {
         } else if (expr.startsWith(":") && exprAttrValues != null) {
             return exprAttrValues.get(expr);
         }
-        JsonNode value = getValueAtPath(item, resolveAttributeName(expr, exprAttrNames), exprAttrNames);
+        JsonNode value = getValueAtPath(item, expr, exprAttrNames);
         if (value == null) {
             throw UpdateOperandException.absentAttribute();
         }
@@ -4160,8 +4174,8 @@ public class DynamoDbService {
                 return addValue;
             }
             Set<String> combined = new LinkedHashSet<>();
-            existingValue.get("NS").forEach(n -> combined.add(n.asText()));
-            addValue.get("NS").forEach(n -> combined.add(n.asText()));
+            existingValue.get("NS").forEach(n -> combined.add(setMemberKey("NS", n)));
+            addValue.get("NS").forEach(n -> combined.add(setMemberKey("NS", n)));
             ArrayNode arrayNode = result.putArray("NS");
             combined.forEach(arrayNode::add);
             return result;
@@ -4264,10 +4278,13 @@ public class DynamoDbService {
 
         if (deleteValue.has("NS") && existingValue.has("NS")) {
             Set<String> toRemove = new LinkedHashSet<>();
-            deleteValue.get("NS").forEach(n -> toRemove.add(n.asText()));
+            deleteValue.get("NS").forEach(n -> toRemove.add(setMemberKey("NS", n)));
             List<String> remaining = new ArrayList<>();
             existingValue.get("NS").forEach(n -> {
-                if (!toRemove.contains(n.asText())) remaining.add(n.asText());
+                String member = setMemberKey("NS", n);
+                if (!toRemove.contains(member)) {
+                    remaining.add(member);
+                }
             });
             if (remaining.isEmpty()) return null;
             ArrayNode arrayNode = result.putArray("NS");
@@ -4290,6 +4307,11 @@ public class DynamoDbService {
 
         // DELETE on non-set types or mismatched set types is a no-op per DynamoDB spec
         return existingValue;
+    }
+
+    /** Set members compare as text, except number-set members, which compare by numeric value. */
+    private static String setMemberKey(String setType, JsonNode member) {
+        return "NS".equals(setType) ? DynamoDbNumberUtils.validateAndNormalize(member.asText()) : member.asText();
     }
 
     String resolveAttributeName(String nameOrPlaceholder, JsonNode exprAttrNames) {
@@ -4868,7 +4890,8 @@ public class DynamoDbService {
     // AWS words a key rejection by the surface the key arrived on. A PutItem item body
     // names the mismatched types, a Key argument and a BatchWriteItem entry report a
     // schema mismatch instead. An empty key value is worded the same on every surface.
-    enum KeySurface { ITEM_BODY, KEY_ARGUMENT, BATCH_WRITE }
+    // A Key argument and a BatchWriteItem DeleteRequest key may hold only the key attributes.
+    enum KeySurface { ITEM_BODY, KEY_ARGUMENT, BATCH_WRITE, BATCH_DELETE }
 
     String buildItemKey(TableDefinition table, JsonNode item) {
         return buildItemKey(table, item, KeySurface.ITEM_BODY);
@@ -4879,6 +4902,24 @@ public class DynamoDbService {
     }
 
     String buildItemKey(TableDefinition table, JsonNode item, KeySurface surface) {
+        String itemKey = buildItemKeyValues(table, item, surface);
+        if (surface == KeySurface.KEY_ARGUMENT || surface == KeySurface.BATCH_DELETE) {
+            requireKeyElementsOnly(table, item);
+        }
+        return itemKey;
+    }
+
+    void requireKeyElementsOnly(TableDefinition table, JsonNode key) {
+        String pkName = table.getPartitionKeyName();
+        String skName = table.getSortKeyName();
+        for (String name : (Iterable<String>) key::fieldNames) {
+            if (!name.equals(pkName) && !name.equals(skName)) {
+                throw new KeySchemaMismatchException("The provided key element does not match the schema");
+            }
+        }
+    }
+
+    private String buildItemKeyValues(TableDefinition table, JsonNode item, KeySurface surface) {
         String pkName = table.getPartitionKeyName();
         JsonNode pkAttr = item.get(pkName);
         if (pkAttr == null) {
@@ -5212,34 +5253,10 @@ public class DynamoDbService {
             case "NULL" -> attrValue == null;
             case "NOT_NULL" -> attrValue != null;
             case "BEGINS_WITH" -> actual != null && compareValue != null && actual.startsWith(compareValue);
-            case "CONTAINS" -> {
-                if (attrValue == null || compareAttr == null) yield false;
-                if (attrValue.has("S") && compareAttr.has("S")) {
-                    yield attrValue.get("S").asText().contains(compareAttr.get("S").asText());
-                }
-                if (attrValue.has("SS") && compareAttr.has("S")) {
-                    String target = compareAttr.get("S").asText();
-                    for (JsonNode elem : attrValue.get("SS")) { if (target.equals(elem.asText())) yield true; }
-                    yield false;
-                }
-                if (attrValue.has("NS") && compareAttr.has("N")) {
-                    String target = compareAttr.get("N").asText();
-                    for (JsonNode elem : attrValue.get("NS")) { if (target.equals(elem.asText())) yield true; }
-                    yield false;
-                }
-                yield false;
-            }
-            case "NOT_CONTAINS" -> {
-                if (attrValue == null || compareAttr == null) yield true;
-                if (attrValue.has("S") && compareAttr.has("S"))
-                    yield !attrValue.get("S").asText().contains(compareAttr.get("S").asText());
-                if (attrValue.has("SS") && compareAttr.has("S")) {
-                    String target = compareAttr.get("S").asText();
-                    for (JsonNode elem : attrValue.get("SS")) { if (target.equals(elem.asText())) yield false; }
-                    yield true;
-                }
-                yield true;
-            }
+            case "CONTAINS" -> attrValue != null && compareAttr != null
+                    && ExpressionEvaluator.contains(attrValue, compareAttr);
+            case "NOT_CONTAINS" -> attrValue == null || compareAttr == null
+                    || !ExpressionEvaluator.contains(attrValue, compareAttr);
             case "IN" -> {
                 if (actual == null || avl == null) yield false;
                 for (JsonNode v : avl) { if (actual.equals(extractScalarValue(v))) yield true; }

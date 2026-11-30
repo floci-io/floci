@@ -260,7 +260,9 @@ class EksIrsaDockerNightlyIntegrationTest {
 
         // 5. Container recreation: recreate the cluster container and verify that k3s
         // reuses the same node name on the existing data volume without duplicate or stale nodes
+        // Floci lets go of it first, as at a shutdown, so its node isn't started again while it is replaced.
         String containerId = node.containerId();
+        eksClusterManager.detachCluster(cluster);
         dockerClient.stopContainerCmd(containerId).exec();
         dockerClient.removeContainerCmd(containerId).exec();
 

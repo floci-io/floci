@@ -165,7 +165,7 @@ def reference_from_document(document):
         action = actions.setdefault(name, {"Name": name, "ActionConditionKeys": [], "Resources": []})
         action["Resources"].append({"Name": entry["type"], "ConditionKeys": [entry["key"]]})
         formats[entry["type"]] = entry["arn"]
-    for entry in document["read"] + document["fromTarget"] + document["notRead"]:
+    for entry in document["read"] + document["fromTarget"] + document["fromMapKeys"] + document["notRead"]:
         name = entry["action"].removeprefix("iam:")
         action = actions.setdefault(name, {"Name": name, "ActionConditionKeys": [], "Resources": []})
         if entry.get("resources"):
@@ -211,6 +211,9 @@ def test_verify_fails_when_resource_type_changes_but_condition_keys_do_not(tmp_p
     "src/main/resources/aws/iam-condition-keys.json",
     "tools/aws/regen_iam_condition_keys.py",
     "tools/aws/test_regen_iam_condition_keys.py",
+    "tools/aws/fetch_iam_account_property_namespaces.py",
+    "tools/aws/sources/iam-account-property-namespaces.json",
+    "tools/aws/test_fetch_iam_account_property_namespaces.py",
     "tools/aws/regen_partitions.py",
     "tools/aws/regen_query_services.py",
     "",
@@ -380,3 +383,54 @@ def test_a_measured_entry_is_refused_without_a_link_or_a_member_botocore_holds(m
                         ("Permissions", "https://docs.aws.amazon.com/IAM/latest/UserGuide/"))
     with pytest.raises(ValueError, match="not a string member"):
         regen_iam_condition_keys.require_measured_admitted(MODEL, measured)
+
+
+ACCOUNT_PROPERTIES = {"operations": {
+    "PutAccountProperties": {"input": {"shape": "PutPropertiesInput"}},
+    "GetAccountProperties": {"input": {"shape": "GetPropertiesInput"}},
+}, "shapes": {
+    "PutPropertiesInput": {"type": "structure", "members": {"Properties": {"shape": "PropertiesMap"}}},
+    "GetPropertiesInput": {"type": "structure", "members": {}},
+    "PropertiesMap": {"type": "map", "key": {"shape": "Key"}, "value": {"shape": "Key"}},
+    "Key": {"type": "string"},
+}}
+VENDORED = {"keys": [{"operation": "PutAccountProperties", "member": "Properties", "key": "iam:AccountPropertyNamespaces",
+                      "format": "Namespace/PropertyName", "separator": "/", "part": "Namespace",
+                      "row": "Each key uses the format Namespace/PropertyName."}]}
+NAMESPACES = {"iam:AccountPropertyNamespaces": ["ArrayOfString"]}
+PAIRS = [("iam:GetAccountProperties", "iam:AccountPropertyNamespaces"),
+         ("iam:PutAccountProperties", "iam:AccountPropertyNamespaces")]
+
+
+def test_a_key_the_vendored_pages_place_in_a_map_keys_part_is_read_from_that_part():
+    map_keys = regen_iam_condition_keys.map_key_parts(PAIRS, NAMESPACES, ACCOUNT_PROPERTIES, VENDORED)
+    assert map_keys == [{"action": "iam:PutAccountProperties", "key": "iam:AccountPropertyNamespaces",
+                         "member": "Properties", "keyMember": "key", "format": "Namespace/PropertyName",
+                         "separator": "/", "part": "Namespace"}]
+    # The operation whose request names no properties keeps the key unread.
+    rest = regen_iam_condition_keys.unclaimed(PAIRS, map_keys)
+    assert rest == [("iam:GetAccountProperties", "iam:AccountPropertyNamespaces")]
+    assert classify(rest, NAMESPACES, ACCOUNT_PROPERTIES)[3][0]["action"] == "iam:GetAccountProperties"
+
+
+def test_a_pair_the_reference_does_not_list_is_refused():
+    with pytest.raises(ValueError, match="which the reference does not list"):
+        regen_iam_condition_keys.map_key_parts(PAIRS[:1], NAMESPACES, ACCOUNT_PROPERTIES, VENDORED)
+
+
+@pytest.mark.parametrize("shape, types, message", [
+    ({"type": "list", "member": {"shape": "Key"}}, NAMESPACES, "not a map of string keys"),
+    ({"type": "map", "key": {"shape": "Key"}, "value": {"shape": "Key"}},
+     {"iam:AccountPropertyNamespaces": ["ArrayOfARN"]}, "does not fit"),
+])
+def test_a_member_or_key_a_map_key_part_does_not_fit_is_refused(shape, types, message):
+    model = json.loads(json.dumps(ACCOUNT_PROPERTIES))
+    model["shapes"]["PropertiesMap"] = shape
+    with pytest.raises(ValueError, match=message):
+        regen_iam_condition_keys.map_key_parts(PAIRS, types, model, VENDORED)
+
+
+def test_a_member_botocore_does_not_model_is_refused():
+    vendored = {"keys": [{**VENDORED["keys"][0], "member": "Settings"}]}
+    with pytest.raises(ValueError, match="Settings is not in botocore"):
+        regen_iam_condition_keys.map_key_parts(PAIRS, NAMESPACES, ACCOUNT_PROPERTIES, vendored)

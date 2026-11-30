@@ -251,6 +251,34 @@ class AccountAwareStorageBackendTest {
                 raw.get("111111111111/us-west-2::resource").orElseThrow());
     }
 
+    /**
+     * The in-place lookup finds what the migrating one would, under every older key shape and only for its owner, and
+     * leaves each value where it was.
+     */
+    @Test
+    void legacyKeyLookupInPlaceFindsWhatTheMigratingOneWouldAndMovesNothing() {
+        InMemoryStorage<String, String> raw = new InMemoryStorage<>();
+        raw.put("111111111111/account-scoped", "owned");
+        raw.put("unprefixed", "owned");
+        raw.put("us-west-2::unprefixed-scoped", "owned");
+        raw.put("111111111111/us-west-2::current", "owned");
+        raw.put("111111111111/us-west-2::foreign", "other");
+        raw.put("111111111111/foreign", "owned");
+        AccountAwareStorageBackend<String> storage =
+                new AccountAwareStorageBackend<>(raw, null, "111111111111");
+        Set<String> before = Set.copyOf(raw.keys());
+
+        for (String name : List.of("account-scoped", "unprefixed", "unprefixed-scoped", "current")) {
+            assertEquals("owned", storage.getForAccountWithLegacyKeys("111111111111", "us-west-2::" + name,
+                    List.of(name), "owned"::equals).orElseThrow(), name);
+        }
+        assertTrue(storage.getForAccountWithLegacyKeys("111111111111", "us-west-2::foreign", List.of("foreign"),
+                "owned"::equals).isEmpty());
+        assertTrue(storage.getForAccountWithLegacyKeys("111111111111", "us-west-2::missing", List.of("missing"),
+                "owned"::equals).isEmpty());
+        assertEquals(before, Set.copyOf(raw.keys()));
+    }
+
     @Test
     void guardedLegacyKeyLookupDoesNotClaimWrongScope() {
         InMemoryStorage<String, String> raw = new InMemoryStorage<>();
@@ -803,5 +831,33 @@ class AccountAwareStorageBackendTest {
         } finally {
             pool.shutdownNow();
         }
+    }
+
+    @Test
+    void entriesInEveryAccountReadsEachAccountOfAnAccountAwareStore() {
+        AccountAwareStorageBackend<String> storage = AccountAwareStorageBackend.inMemory("111111111111");
+        storage.putForAccount("111111111111", "keep:a", "first");
+        storage.putForAccount("222222222222", "keep:b", "second");
+        storage.putForAccount("222222222222", "skip:c", "third");
+
+        List<AccountAwareStorageBackend.AccountEntry<String>> entries =
+                AccountAwareStorageBackend.entriesInEveryAccount(storage, "999999999999", key -> key.startsWith("keep:"));
+
+        assertEquals(Set.of(new AccountAwareStorageBackend.AccountEntry<>("111111111111", "keep:a", "first"),
+                new AccountAwareStorageBackend.AccountEntry<>("222222222222", "keep:b", "second")), Set.copyOf(entries));
+        assertEquals(Set.of("first", "second"), Set.copyOf(
+                AccountAwareStorageBackend.valuesInEveryAccount(storage, key -> key.startsWith("keep:"))));
+    }
+
+    @Test
+    void entriesInEveryAccountReportsAPlainStoreAsTheDefaultAccounts() {
+        InMemoryStorage<String, String> storage = new InMemoryStorage<>();
+        storage.put("keep:a", "first");
+        storage.put("skip:b", "second");
+
+        assertEquals(List.of(new AccountAwareStorageBackend.AccountEntry<>("111111111111", "keep:a", "first")),
+                AccountAwareStorageBackend.entriesInEveryAccount(storage, "111111111111", key -> key.startsWith("keep:")));
+        assertEquals(List.of("first"),
+                AccountAwareStorageBackend.valuesInEveryAccount(storage, key -> key.startsWith("keep:")));
     }
 }

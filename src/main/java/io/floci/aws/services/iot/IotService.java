@@ -700,14 +700,8 @@ public class IotService {
     }
 
     private List<AccountAwareStorageBackend.AccountEntry<IotCertificate>> registeredCertificates(Predicate<String> keyFilter) {
-        if (certificateStore instanceof AccountAwareStorageBackend<IotCertificate> aware) {
-            return aware.scanAllAccountEntries(keyFilter);
-        }
-        return certificateStore.keys().stream()
-                .filter(keyFilter)
-                .flatMap(key -> certificateStore.get(key).stream()
-                        .map(value -> new AccountAwareStorageBackend.AccountEntry<>(regionResolver.getDefaultAccountId(), key, value)))
-                .toList();
+        return AccountAwareStorageBackend.entriesInEveryAccount(
+                certificateStore, regionResolver.getDefaultAccountId(), keyFilter);
     }
 
     private static <V> Set<String> keysForAccount(StorageBackend<String, V> store, String accountId) {

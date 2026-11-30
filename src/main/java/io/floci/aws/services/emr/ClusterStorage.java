@@ -111,29 +111,49 @@ public interface ClusterStorage {
      * Hive's metastore service on a cluster's primary node, which reaches S3 as the cluster's EC2 instance profile's
      * {@code role} does, or as its account when that is null, with the cluster's {@code settings}, its
      * {@code core-site} and {@code hive-site} properties, after its own, and {@code trino} beside it unless that is
-     * null, as EMR installs {@code hcatalog-server} with Trino.
+     * null, as EMR installs {@code hcatalog-server} with Trino; with the cluster's HDFS unless {@code hdfs} is false,
+     * as on a cluster with Trino alone from emr-7.14.0 ({@link EmrSparkSteps#trinoAlone}), whose primary node runs
+     * the metastore without it.
      */
-    record HiveMetastore(String role, Map<String, String> settings, Trino trino) {
+    record HiveMetastore(String role, Map<String, String> settings, Trino trino, boolean hdfs) {
 
-        /** The metastore alone. */
+        /** The metastore alone, beside the cluster's HDFS. */
         HiveMetastore(String role, Map<String, String> settings) {
-            this(role, settings, null);
+            this(role, settings, null, true);
+        }
+
+        /** The metastore and {@code trino}, beside the cluster's HDFS. */
+        HiveMetastore(String role, Map<String, String> settings, Trino trino) {
+            this(role, settings, trino, true);
         }
     }
 
     /**
-     * Trino's coordinator on a cluster's primary node: the {@code image} it runs from, the memory its container gets,
+     * Trino on a cluster: its coordinator on the primary node, and its workers on the core and task nodes, no more than
+     * {@code maxWorkers} of them, each container getting {@code workerMemoryMb}. The {@code image} they run from, the
+     * memory the coordinator's container gets,
      * the cluster's {@code trino-connector-<catalog>} properties by catalog, which its catalogs get after Floci's (see
      * {@link EmrTrino#catalogs}), its {@code trino-config} properties, which its {@code config.properties} gets after
      * Floci's (see {@link EmrTrino#config}), its {@code trino-node} and {@code trino-log} properties, which its
      * {@code node.properties} and {@code log.properties} get after its image's own (see {@link EmrTrino#ENTRYPOINT}),
-     * the variables its {@code trino-env} exports, which its environment gets after Floci's own, and its
+     * the variables its {@code trino-env} exports, which its environment gets after Floci's own, its
      * {@code trino-exchange-manager} properties, null where it has none, which make its exchange manager (see
-     * {@link EmrTrino#exchangeManager}). It reaches S3 and Glue as the metastore does.
+     * {@link EmrTrino#exchangeManager}), its {@code trino-password-authenticator} properties, which make its password
+     * authenticator, and the image its bootstrap actions left, null where it has none, from which the files those
+     * properties name are copied into the coordinator's container ({@link EmrTrino#authenticatorFiles}), as EMR's
+     * Trino finds what they wrote on the primary node it runs on, and into a worker's from its node's own, else that
+     * one. Every node reaches S3 and Glue as the metastore does.
      */
     record Trino(String image, int memoryMb, Map<String, Map<String, String>> connectors, Map<String, String> config,
                  Map<String, String> node, Map<String, String> log, Map<String, String> environment,
-                 Map<String, String> exchangeManager) {
+                 Map<String, String> exchangeManager, Map<String, String> passwordAuthenticator,
+                 String bootstrapImage, int maxWorkers, int workerMemoryMb) {
+
+        /** These nodes' first {@code maxWorkers}, the core nodes first, as they come, each of which runs a worker. */
+        List<Node> workers(Yarn yarn) {
+            List<Node> nodes = yarn != null ? yarn.nodes() : List.of();
+            return List.copyOf(nodes.subList(0, Math.max(0, Math.min(maxWorkers, nodes.size()))));
+        }
     }
 
     /**

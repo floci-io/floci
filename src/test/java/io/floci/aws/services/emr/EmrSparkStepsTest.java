@@ -250,6 +250,25 @@ class EmrSparkStepsTest {
     }
 
     @Test
+    void aClusterWithTrinoAloneFromEmr714RunsNoHdfsOrYarn() {
+        // "When you select Trino as the only application at launch, Amazon EMR no longer starts YARN and HDFS."
+        assertTrue(EmrSparkSteps.trinoAlone("emr-7.14.0", "[{\"Name\": \"Trino\"}]", objectMapper));
+        assertTrue(EmrSparkSteps.trinoAlone("emr-7.15.0", "[{\"Name\": \"trino\"}]", objectMapper));
+        // "To add Hadoop and HDFS to a Trino cluster, these applications will need to be explicitly added".
+        assertFalse(EmrSparkSteps.trinoAlone("emr-7.14.0", "[{\"Name\": \"Trino\"}, {\"Name\": \"Hadoop\"}]",
+                objectMapper));
+        assertFalse(EmrSparkSteps.trinoAlone("emr-7.14.0", "[{\"Name\": \"Trino\"}, {\"Name\": \"Spark\"}]",
+                objectMapper));
+        // Before emr-7.14.0, a cluster with Trino alone runs both, as one with no Trino does.
+        assertFalse(EmrSparkSteps.trinoAlone("emr-7.13.0", "[{\"Name\": \"Trino\"}]", objectMapper));
+        assertFalse(EmrSparkSteps.trinoAlone("emr-7.14.0", "[{\"Name\": \"Spark\"}]", objectMapper));
+        assertFalse(EmrSparkSteps.trinoAlone("emr-7.14.0", "[]", objectMapper));
+        assertFalse(EmrSparkSteps.trinoAlone(null, "[{\"Name\": \"Trino\"}]", objectMapper));
+        // The AWS runtime for Apache Spark installs no Trino.
+        assertFalse(EmrSparkSteps.trinoAlone("emr-spark-8.1.0", "[{\"Name\": \"Trino\"}]", objectMapper));
+    }
+
+    @Test
     void trinosNodeLogAndEnvironmentAreTheClustersTrinoNodeLogAndEnvExports() {
         String configurations = """
                 [{"Classification": "trino-node", "Properties": {"node.environment": "production"}},
@@ -269,6 +288,24 @@ class EmrSparkStepsTest {
         assertNull(EmrSparkSteps.trinoExchangeManager(configurations, objectMapper));
         assertEquals(Map.of(), EmrSparkSteps.trinoExchangeManager("[{\"Classification\": \"trino-exchange-manager\"}]",
                 objectMapper));
+    }
+
+    @Test
+    void trinosPasswordAuthenticatorIsTheClustersTrinoPasswordAuthenticator() {
+        // The Release Guide's LDAP example, its trino-config apart.
+        String configurations = """
+                [{"Classification": "trino-config", "Properties": {"http-server.authentication.type": "PASSWORD"}},
+                 {"Classification": "trino-password-authenticator",
+                  "Properties": {"password-authenticator.name": "ldap",
+                  "ldap.url": "ldaps://ip-xxx-xxx-xxx-xxx.ec2.internal:636",
+                  "ldap.user-bind-pattern": "uid=${USER},ou=admins,dc=ec2,dc=internal"}}]
+                """;
+
+        assertEquals(Map.of("password-authenticator.name", "ldap", "ldap.url",
+                "ldaps://ip-xxx-xxx-xxx-xxx.ec2.internal:636", "ldap.user-bind-pattern",
+                "uid=${USER},ou=admins,dc=ec2,dc=internal"),
+                EmrSparkSteps.trinoPasswordAuthenticator(configurations, objectMapper));
+        assertEquals(Map.of(), EmrSparkSteps.trinoPasswordAuthenticator("[]", objectMapper));
     }
 
     @Test

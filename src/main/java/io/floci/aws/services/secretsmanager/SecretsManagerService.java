@@ -2037,6 +2037,15 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
     }
 
     public BatchGetSecretValueResult batchGetSecretValue(List<String> secretIdList, String region) {
+        return batchGetSecretValue(secretIdList, region, secret -> { });
+    }
+
+    /**
+     * The secrets {@code secretIdList} names, each authorized by {@code authorizeEntry} once it resolves: a secret it
+     * refuses goes to the result's errors under the id it was requested as, as any other secret that cannot be read.
+     */
+    public BatchGetSecretValueResult batchGetSecretValue(List<String> secretIdList, String region,
+                                                         Consumer<Secret> authorizeEntry) {
         List<BatchSecretValue> secretValues = new ArrayList<>();
         List<BatchGetSecretValueError> errors = new ArrayList<>();
 
@@ -2047,6 +2056,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
         for (String secretId : secretIdList) {
             try {
                 Secret secret = resolveSecret(secretId, region);
+                authorizeEntry.accept(secret);
                 if (secret.getDeletedDate() != null) {
                     errors.add(new BatchGetSecretValueError(secretId, "InvalidRequestException",
                             SCHEDULED_DELETION_ERROR_MESSAGE));

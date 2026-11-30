@@ -52,7 +52,11 @@ class LambdaInvokeLogTailDockerNightlyIntegrationTest {
                             exports.handler = async (event) => {
                               console.log('hello from log tail probe ' + event.marker);
                               console.error('stderr ' + event.marker);
-                              if (event.large) process.stdout.write('é'.repeat(9000) + ' END ' + event.marker + '\\n');
+                              if (event.large) {
+                                await new Promise((resolve, reject) => process.stdout.write(
+                                  'é'.repeat(9000) + ' END ' + event.marker + '\\n',
+                                  (error) => error ? reject(error) : resolve()));
+                              }
                               if (event.fail) throw new Error('failure ' + event.marker);
                               return {ok: true};
                             };

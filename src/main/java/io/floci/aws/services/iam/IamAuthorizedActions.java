@@ -77,12 +77,31 @@ public final class IamAuthorizedActions {
      * no resource type, as {@code <namespace>:<Action>} in lower case, the operations authorized by method, as
      * {@code <namespace>:<Operation>}, the action of an operation for a request of one model's route, keyed by
      * {@code <namespace>:<Operation>@<model>}, the operations whose action a request parameter chooses, and the
-     * reference's spelling of an action named as its operation in another case, and the actions each operation needs
-     * beside its own when it sets a value, keyed by {@code <namespace>:<Operation>}.
+     * reference's spelling of an action named as its operation in another case, the actions each operation needs
+     * beside its own when it sets a value, and those it needs on each entry it reads, keyed by
+     * {@code <namespace>:<Operation>}.
      */
     record Table(Map<String, String> actions, Set<String> withoutResourceTypes, Set<String> byMethod,
                  Map<String, String> byModel, Map<String, Versioned> versioned, Map<String, String> spellings,
-                 Map<String, List<Companion>> companions) {
+                 Map<String, List<Companion>> companions, Map<String, List<PerEntry>> perEntry,
+                 Map<String, List<ReturnedOnlyIf>> returnedOnlyIf) {
+    }
+
+    /**
+     * A member an operation's response carries only when its caller is allowed {@code action} on what the operation
+     * reads, which its handler leaves out otherwise: "Lambda returns tag data only if you have explicit allow
+     * permissions for lambda:ListTags" (GetFunction's {@code Tags}).
+     */
+    public record ReturnedOnlyIf(String member, String action) {
+    }
+
+    /**
+     * An action an operation needs on each entry of a {@code type} it reads, which its handler checks entry by entry
+     * and answers a denial of in that entry's error: a Secrets Manager batch read needs
+     * {@code secretsmanager:GetSecretValue} on each secret, as the API reference's required permissions say ("you
+     * must have secretsmanager:GetSecretValue for each secret").
+     */
+    public record PerEntry(String action, String type) {
     }
 
     /**
@@ -98,7 +117,10 @@ public final class IamAuthorizedActions {
      * {@code claim} carrying it instead of a member, and the {@code key} the value is present in the request as:
      * an AssumeRoleWithSAML whose assertion carries {@code https://aws.amazon.com/SAML/Attributes/SourceIdentity}
      * needs {@code sts:SetSourceIdentity} of the role's trust policy, read with it as {@code sts:SourceIdentity}.
-     * Each of {@code member}, {@code attribute}, {@code claim} and {@code key} is null where the file names none.
+     * Each of {@code member}, {@code attribute}, {@code claim} and {@code key} is null where the file names none, and
+     * {@code carried} where the value goes into no key of the session: a Secrets Manager batch read using
+     * {@code Filters} needs {@code secretsmanager:ListSecrets}, as the API reference's required permissions say ("If
+     * you use filters, you must also have secretsmanager:ListSecrets").
      */
     public record Companion(String action, String member, String attribute, String claim, String key,
                             String carried, boolean callerPolicyWhenChained) {
@@ -199,6 +221,22 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * The actions {@code operation}, as {@code <namespace>:<Operation>}, needs on each entry it reads; none for an
+     * operation the file gives none.
+     */
+    public static List<PerEntry> perEntry(String operation) {
+        return Holder.TABLE.perEntry().getOrDefault(operation, List.of());
+    }
+
+    /**
+     * The members {@code operation}, as {@code <namespace>:<Operation>}, returns only to a caller allowed an action
+     * beside its own; none for an operation the file gives none.
+     */
+    public static List<ReturnedOnlyIf> returnedOnlyIf(String operation) {
+        return Holder.TABLE.returnedOnlyIf().getOrDefault(operation, List.of());
+    }
+
+    /**
      * The companion of {@code operation} reading the session tags an identity provider passes: the SAML attribute or
      * token claim carrying them and the action a trust policy has to allow for them. Empty for an operation the file
      * gives none.
@@ -236,7 +274,45 @@ public final class IamAuthorizedActions {
         return new Table(Map.copyOf(actions), withoutResourceTypes(document.path("actionsWithoutResourceTypes")),
                 byMethod(document.path("authorizedByMethod")), byModel(document.path("authorizedByModel")),
                 versioned(document.path("versioned")), spellings(document.path("spellings")),
-                companions(document.path("companions")));
+                companions(document.path("companions")), perEntry(document.path("perEntry")),
+                returnedOnlyIf(document.path("returnedOnlyIf")));
+    }
+
+    /** Each namespace's operations' members returned only with an action, keyed {@code <namespace>:<Operation>}. */
+    private static Map<String, List<ReturnedOnlyIf>> returnedOnlyIf(JsonNode namespaces) {
+        Map<String, List<ReturnedOnlyIf>> found = new LinkedHashMap<>();
+        namespaces.properties().forEach(namespace -> namespace.getValue().properties().forEach(operation -> {
+            List<ReturnedOnlyIf> gated = new ArrayList<>();
+            for (JsonNode gate : operation.getValue()) {
+                String member = gate.path("member").asText("");
+                if (member.isEmpty()) {
+                    throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
+                            + operation.getKey() + " a response member returned only with an action naming none");
+                }
+                gated.add(new ReturnedOnlyIf(member, actionOf(namespace.getKey(), operation.getKey(),
+                        gate.path("action"))));
+            }
+            found.put(namespace.getKey() + ":" + operation.getKey(), List.copyOf(gated));
+        }));
+        return Map.copyOf(found);
+    }
+
+    /** Each namespace's operations' actions on each entry they read, keyed {@code <namespace>:<Operation>}. */
+    private static Map<String, List<PerEntry>> perEntry(JsonNode namespaces) {
+        Map<String, List<PerEntry>> found = new LinkedHashMap<>();
+        namespaces.properties().forEach(namespace -> namespace.getValue().properties().forEach(operation -> {
+            List<PerEntry> needed = new ArrayList<>();
+            for (JsonNode each : operation.getValue()) {
+                String type = each.path("type").asText("");
+                if (type.isEmpty()) {
+                    throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
+                            + operation.getKey() + " an action on each entry naming no resource type");
+                }
+                needed.add(new PerEntry(actionOf(namespace.getKey(), operation.getKey(), each.path("action")), type));
+            }
+            found.put(namespace.getKey() + ":" + operation.getKey(), List.copyOf(needed));
+        }));
+        return Map.copyOf(found);
     }
 
     /** Each namespace's operations' companion actions, keyed {@code <namespace>:<Operation>}. */
@@ -249,10 +325,13 @@ public final class IamAuthorizedActions {
                 String attribute = companion.path("attribute").asText(null);
                 String claim = companion.path("claim").asText(null);
                 String key = companion.path("key").asText(null);
-                String carried = companion.path("carried").asText("");
+                String carried = companion.path("carried").asText(null);
                 boolean fromMember = member != null && attribute == null && claim == null;
                 boolean fromProvider = member == null && key != null && (attribute == null) != (claim == null);
-                if (!(fromMember || fromProvider) || !carried.startsWith("aws:")) {
+                // A value an identity provider sets is always carried into the session; one a request member sets
+                // may not be (Secrets Manager's ListSecrets for a batch read using filters).
+                boolean carries = carried != null && carried.startsWith("aws:");
+                if (!(fromMember || fromProvider) || (fromProvider || carried != null) && !carries) {
                     throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
                             + operation.getKey() + " a companion naming no source of its value or no global key");
                 }

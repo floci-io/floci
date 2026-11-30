@@ -32,6 +32,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.net.InetAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -98,7 +99,7 @@ class SsmMessageGatewayServiceTest {
         SsmMessageGatewayRoutes routes = new SsmMessageGatewayRoutes(gateway, auth, mapper, true);
         new DataChannelRouter(List.of(routes)).init(router);
         routes.init(router);
-        port = result(vertx.createHttpServer().requestHandler(router).listen(0)).actualPort();
+        port = result(vertx.createHttpServer().requestHandler(router).listen(0, InetAddress.getLoopbackAddress().getHostAddress())).actualPort();
     }
 
     @AfterEach

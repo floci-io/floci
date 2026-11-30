@@ -1,11 +1,14 @@
 package io.floci.aws.services.route53resolver;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StoredResourceArns;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -16,10 +19,12 @@ import java.util.Optional;
 public class Route53ResolverStoredResourceArns implements StoredResourceArns {
 
     private final Route53ResolverService resolver;
+    private final RegionResolver regionResolver;
 
     @Inject
-    public Route53ResolverStoredResourceArns(Route53ResolverService resolver) {
+    public Route53ResolverStoredResourceArns(Route53ResolverService resolver, RegionResolver regionResolver) {
         this.resolver = resolver;
+        this.regionResolver = regionResolver;
     }
 
     @Override
@@ -42,5 +47,19 @@ public class Route53ResolverStoredResourceArns implements StoredResourceArns {
             // Not a managed list: a custom one, or none, which the rendered ARN in the caller's account names.
             return Optional.empty();
         }
+    }
+
+    /**
+     * {@inheritDoc}
+     *
+     * <p>The tags of the caller's resolver endpoint, resolver rule or firewall domain list the ARN names, as Route 53
+     * Resolver stores them; none for an ARN of another account, whose resources it keeps none of for the caller.
+     */
+    @Override
+    public Map<String, String> storedTags(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, "route53resolver")) {
+            return Map.of();
+        }
+        return StoredResourceArns.withEmptyValues(resolver.storedTags(arn, regionResolver.getAccountId()));
     }
 }

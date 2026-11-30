@@ -1,6 +1,7 @@
 package io.floci.aws.services.emr;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.PullImageResultCallback;
@@ -66,7 +67,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * {@code trino-node}, {@code trino-log} and {@code trino-env} reach Trino's node, log and environment, and its
  * {@code trino-exchange-manager} spools a fault-tolerant query in the cluster's HDFS. A
  * cluster with no step starts its Trino as it becomes ready, and a client outside the cluster queries it through Floci
- * on the cluster's own host.
+ * on the cluster's own host. With {@code trino-password-authenticator}, Trino checks passwords against a file a
+ * bootstrap action wrote, over HTTPS alone. A core node runs a Trino worker, which runs the cluster's queries.
  *
  * <p>A nightly check: it pulls the Trino image of {@code emr-7.5.0}'s Trino, 446, about 1 GB, and the release's Spark
  * and Hive images.
@@ -81,6 +83,9 @@ class EmrTrinoNightlyIntegrationTest {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final String TRINO_IMAGE = "trinodb/trino:446";
     private static final String SALES = "1,apple,3\n2,pear,5\n3,apple,7\n";
+    // A password file for Trino's file authenticator: alice, with the bcrypt of secret1, as htpasswd -B -C 10 makes it.
+    private static final String PASSWORDS = "alice:$2y$10$jagJOlWnBjOHXbOPrR0n1u3LRDLX366Y4C23mRGPOjsRHokxYgchi";
+    private static final String PASSWORD_FILE = "/home/hadoop/trino/password.db";
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
@@ -237,8 +242,64 @@ class EmrTrinoNightlyIntegrationTest {
                 .statusCode(200).extract().jsonPath().getString("Cluster.Status.State"));
     }
 
+    // Trino taking passwords, as the Release Guide's LDAP page has it with trino-config and
+    // trino-password-authenticator, here from a password file a bootstrap action wrote, which Trino's container gets
+    // from the image the actions left. Trino takes a password only over HTTPS, which Floci's TLS passes on as
+    // X-Forwarded-Proto: a step asks it as Floci does, the right password let in, a wrong one refused; over plain HTTP
+    // Trino refuses either, through Floci's host for the cluster too. That it answers at all means it started with the
+    // shared secret Floci gives it, and was found ready without credentials.
+    @Test
+    @Timeout(value = 7, unit = TimeUnit.MINUTES)
+    void trinoPasswordAuthenticatorChecksAPasswordFileABootstrapActionWroteOverHttpsAlone() {
+        s3.putObject(request -> request.bucket(bucket).key("bootstrap/passwords.sh"), RequestBody.fromString(
+                "#!/bin/bash\nmkdir -p /home/hadoop/trino\necho '" + PASSWORDS + "' > " + PASSWORD_FILE + "\n"));
+        startCluster("""
+                [{"Classification": "trino-config", "Properties": {"http-server.authentication.type": "PASSWORD"}},
+                 {"Classification": "trino-password-authenticator",
+                  "Properties": {"password-authenticator.name": "file", "file.password-file": "%s"}}]"""
+                .formatted(PASSWORD_FILE), "[{\"Name\": \"passwords\", \"ScriptBootstrapAction\": {\"Path\": \""
+                + s3Uri("bootstrap/passwords.sh") + "\"}}]");
+
+        String step = EmrRequests.addStep(clusterId, "passwords", "command-runner.jar", "bash", "-c", """
+                statement="$FLOCI_TRINO_SERVER/v1/statement"
+                ask() { curl -s -o /dev/null -w '%{http_code}' -X POST -d 'SELECT 1' "$@" "$statement"; }
+                echo "right $(ask -H 'X-Forwarded-Proto: https' -u alice:secret1)"
+                echo "wrong $(ask -H 'X-Forwarded-Proto: https' -u alice:secret2)"
+                echo "plain $(ask -u alice:secret1)"
+                """);
+
+        assertEquals("COMPLETED", state(step), () -> logs(step));
+        String logs = logs(step);
+        assertTrue(logs.contains("right 200\nwrong 401\nplain 403"), logs);
+        String host = clusterId.toLowerCase(Locale.ROOT) + "." + EmrTrino.HOST_LABEL + ".localhost:" + RestAssured.port;
+        given().header("Host", host).auth().preemptive().basic("alice", "secret1").body("SELECT 1")
+                .post("/v1/statement").then().statusCode(403);
+    }
+
     // A schema in the bucket's warehouse folder, an external table over the CSV, a table of each item's sum, then the
     // sums.
+    // A core node runs a Trino worker, in EMR's "coordinator-worker model", and the coordinator, which then runs none
+    // of the work, leaves the queries to it: a table it makes in Floci's S3, through the metastore on the primary node,
+    // and the nodes Trino knows, the coordinator and the worker.
+    @Test
+    @Timeout(value = 7, unit = TimeUnit.MINUTES)
+    void aCoreNodeRunsATrinoWorkerThatRunsTheClustersQueries() {
+        String schema = bucket.replace('-', '_');
+        startCluster("[{\"Classification\": \"trino-connector-tpch\", \"Properties\": {}}]", null, 1);
+
+        String query = trinoStep("CREATE SCHEMA hive." + schema + " WITH (location = '" + s3Uri("warehouse/")
+                + "'); CREATE TABLE hive." + schema + ".nation AS SELECT nationkey, name FROM tpch.tiny.nation; "
+                + "SELECT count(*) FROM hive." + schema + ".nation; "
+                + "SELECT coordinator, count(*) FROM system.runtime.nodes GROUP BY coordinator ORDER BY coordinator");
+
+        assertEquals("COMPLETED", state(query), () -> logs(query));
+        String logs = logs(query);
+        assertTrue(logs.contains("\"25\"\n"), logs);
+        assertTrue(logs.contains("\"false\",\"1\"\n\"true\",\"1\""), logs);
+        assertFalse(s3.listObjectsV2(request -> request.bucket(bucket).prefix("warehouse/nation/")).contents()
+                .isEmpty());
+    }
+
     private String tables(String schema) {
         return "CREATE SCHEMA hive." + schema + " WITH (location = '" + s3Uri("warehouse/") + "'); "
                 + "CREATE TABLE hive." + schema + ".sales (id integer, item varchar, qty integer) WITH (format = "
@@ -249,17 +310,36 @@ class EmrTrinoNightlyIntegrationTest {
     }
 
     private void startCluster(String configurations) {
+        startCluster(configurations, null);
+    }
+
+    // A cluster with Trino and configurations, and bootstrapActions unless that is null.
+
+    private void startCluster(String configurations, String bootstrapActions) {
+        startCluster(configurations, bootstrapActions, 0);
+    }
+
+    // The same with coreNodes core nodes.
+    private void startCluster(String configurations, String bootstrapActions, int coreNodes) {
         ObjectNode request = JSON.createObjectNode().put("Name", "trino").put("ReleaseLabel", "emr-7.5.0")
                 .put("LogUri", s3Uri("logs/"));
         try {
             request.set("Applications", JSON.readTree("[{\"Name\":\"Trino\"}]"));
             request.set("Configurations", JSON.readTree(configurations));
+            if (bootstrapActions != null) {
+                request.set("BootstrapActions", JSON.readTree(bootstrapActions));
+            }
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
-        request.putObject("Instances").put("KeepJobFlowAliveWhenNoSteps", true).putArray("InstanceGroups")
-                .addObject().put("Name", "primary").put("InstanceRole", "MASTER").put("InstanceType", "m5.xlarge")
+        ArrayNode groups = request.putObject("Instances").put("KeepJobFlowAliveWhenNoSteps", true)
+                .putArray("InstanceGroups");
+        groups.addObject().put("Name", "primary").put("InstanceRole", "MASTER").put("InstanceType", "m5.xlarge")
                 .put("InstanceCount", 1);
+        if (coreNodes > 0) {
+            groups.addObject().put("Name", "core").put("InstanceRole", "CORE").put("InstanceType", "m5.xlarge")
+                    .put("InstanceCount", coreNodes);
+        }
         clusterId = emr("RunJobFlow", request.toString()).then().statusCode(200).extract().jsonPath()
                 .getString("JobFlowId");
         cleanup.register(() -> terminateClusterAndAwaitCleanup(clusterId, emrService));

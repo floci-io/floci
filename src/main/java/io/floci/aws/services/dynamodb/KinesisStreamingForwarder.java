@@ -5,7 +5,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.DelayedTaskScheduler;
-import io.floci.aws.services.dynamodb.model.KeySchemaElement;
 import io.floci.aws.services.dynamodb.model.KinesisStreamingDestination;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.aws.services.kinesis.KinesisService;
@@ -158,7 +157,7 @@ public class KinesisStreamingForwarder {
 
         Instant now = Instant.now();
         JsonNode sourceItem = newItem != null ? newItem : oldItem;
-        ObjectNode keys = buildKeys(sourceItem, table);
+        ObjectNode keys = DynamoDbKeyAttributes.of(sourceItem, table);
 
         // One serialized payload per precision in use: every destination sees the same event (same eventID),
         // stamped at the resolution its ApproximateCreationDateTimePrecision asks for.
@@ -480,20 +479,6 @@ public class KinesisStreamingForwarder {
                     timestamp.getNano() / 1_000L);
         }
         return timestamp.toEpochMilli();
-    }
-
-    private ObjectNode buildKeys(JsonNode item, TableDefinition table) {
-        ObjectNode keys = objectMapper.createObjectNode();
-        if (item == null) {
-            return keys;
-        }
-        for (KeySchemaElement ks : table.getKeySchema()) {
-            String attrName = ks.getAttributeName();
-            if (item.has(attrName)) {
-                keys.set(attrName, item.get(attrName));
-            }
-        }
-        return keys;
     }
 
     private String extractPartitionKey(JsonNode keys, TableDefinition table) {

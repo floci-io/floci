@@ -285,7 +285,35 @@ public final class CopyStatementParser {
             boolean encrypted,
             String sseKmsKeyId,
             boolean defaultIamRoleRequested,
-            boolean parquet) implements S3Statement {
+            boolean parquet,
+            AccessKeys accessKeys) implements S3Statement {
+
+        public S3Unload(
+                String selectQuery,
+                String bucket,
+                String prefix,
+                String delimiter,
+                boolean header,
+                boolean gzip,
+                boolean csv,
+                boolean addQuotes,
+                String nullAs,
+                boolean manifest,
+                boolean allowOverwrite,
+                boolean parallel,
+                long maxFileSizeBytes,
+                String iamRoleArn,
+                String extension,
+                boolean escape,
+                boolean cleanPath,
+                boolean encrypted,
+                String sseKmsKeyId,
+                boolean defaultIamRoleRequested,
+                boolean parquet) {
+            this(selectQuery, bucket, prefix, delimiter, header, gzip, csv, addQuotes, nullAs, manifest,
+                    allowOverwrite, parallel, maxFileSizeBytes, iamRoleArn, extension,
+                    escape, cleanPath, encrypted, sseKmsKeyId, defaultIamRoleRequested, parquet, null);
+        }
 
         public S3Unload(
                 String selectQuery,
@@ -728,7 +756,7 @@ public final class CopyStatementParser {
         }
         return new S3Unload(select, bucket, prefix, delimiter, header, gzip, csv,
                 addQuotes, nullAs, manifest, allowOverwrite, parallel, maxFileSizeBytes, iamRoleArn, extension,
-                escape, cleanPath, encrypted, kmsKeyId, auth.defaultIamRoleRequested, parquet);
+                escape, cleanPath, encrypted, kmsKeyId, auth.defaultIamRoleRequested, parquet, auth.accessKeys());
     }
 
     private static S3CopyFrom parseCopy(String cleaned, String defaultIamRoleArn) {

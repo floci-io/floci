@@ -9,6 +9,7 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
@@ -30,7 +31,7 @@ class PostgresBackendSessionTest {
 
     @Test
     void extendedFailureDoesNotWaitForIgnoredCleanupBeforeClientSync() throws Exception {
-        try (ServerSocket listener = new ServerSocket(0);
+        try (ServerSocket listener = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
              Socket backend = new Socket("localhost", listener.getLocalPort())) {
             ExecutorService executor = Executors.newSingleThreadExecutor();
             Future<String> names = executor.submit(() -> {
@@ -72,7 +73,7 @@ class PostgresBackendSessionTest {
 
     @Test
     void extendedPreparationClosesOnlyItsNamedObjectsWithoutSyncOrSimpleQuery() throws Exception {
-        try (ServerSocket listener = new ServerSocket(0);
+        try (ServerSocket listener = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
              Socket backend = new Socket("localhost", listener.getLocalPort())) {
             ExecutorService executor = Executors.newSingleThreadExecutor();
             Future<String> messages = executor.submit(() -> {
@@ -102,7 +103,7 @@ class PostgresBackendSessionTest {
 
     @Test
     void copyReadFailureDrainsCopyFailResponseWithoutReplacingOriginalCause() throws Exception {
-        try (ServerSocket listener = new ServerSocket(0);
+        try (ServerSocket listener = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
              Socket backend = new Socket("localhost", listener.getLocalPort())) {
             ExecutorService executor = Executors.newSingleThreadExecutor();
             Future<Character> copyFailMessage = executor.submit(() -> serveCopyFailure(listener));
@@ -126,7 +127,7 @@ class PostgresBackendSessionTest {
 
     @Test
     void executeSurfacesBackendErrorWithItsSqlState() throws Exception {
-        try (ServerSocket listener = new ServerSocket(0);
+        try (ServerSocket listener = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
              Socket backend = new Socket("localhost", listener.getLocalPort())) {
             ExecutorService executor = Executors.newSingleThreadExecutor();
             Future<Character> queryMessage = executor.submit(() -> {
@@ -150,7 +151,7 @@ class PostgresBackendSessionTest {
 
     @Test
     void copyInStreamsDataAndReturnsTheRowCountFromTheCommandTag() throws Exception {
-        try (ServerSocket listener = new ServerSocket(0);
+        try (ServerSocket listener = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
              Socket backend = new Socket("localhost", listener.getLocalPort())) {
             ExecutorService executor = Executors.newSingleThreadExecutor();
             Future<String> received = executor.submit(() -> {
@@ -182,7 +183,7 @@ class PostgresBackendSessionTest {
 
     @Test
     void copyInContinuesAfterAZeroByteRead() throws Exception {
-        try (ServerSocket listener = new ServerSocket(0);
+        try (ServerSocket listener = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
              Socket backend = new Socket("localhost", listener.getLocalPort())) {
             ExecutorService executor = Executors.newSingleThreadExecutor();
             Future<String> received = executor.submit(() -> {
@@ -281,7 +282,7 @@ class PostgresBackendSessionTest {
 
     @Test
     void queryStringReadsFirstColumnOfFirstRowAndHandlesNullAndEmpty() throws Exception {
-        try (ServerSocket listener = new ServerSocket(0);
+        try (ServerSocket listener = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
              Socket backend = new Socket("localhost", listener.getLocalPort())) {
             ExecutorService executor = Executors.newSingleThreadExecutor();
             Future<Void> server = executor.submit(() -> {
@@ -316,7 +317,7 @@ class PostgresBackendSessionTest {
 
     @Test
     void extendedQueryStringReadsFirstColumnWithoutSync() throws Exception {
-        try (ServerSocket listener = new ServerSocket(0);
+        try (ServerSocket listener = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
              Socket backend = new Socket("localhost", listener.getLocalPort())) {
             ExecutorService executor = Executors.newSingleThreadExecutor();
             Future<String> messages = executor.submit(() -> {
@@ -346,7 +347,7 @@ class PostgresBackendSessionTest {
 
     @Test
     void aSimpleLookupThatTimesOutClosesTheBackendSoLateRepliesCannotReachTheClient() throws Exception {
-        try (ServerSocket listener = new ServerSocket(0);
+        try (ServerSocket listener = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
              Socket backend = new Socket("localhost", listener.getLocalPort())) {
             backend.setSoTimeout(200);
             ExecutorService executor = Executors.newSingleThreadExecutor();
@@ -371,7 +372,7 @@ class PostgresBackendSessionTest {
 
     @Test
     void anExtendedLookupThatTimesOutClosesTheBackendSoLateRepliesCannotReachTheClient() throws Exception {
-        try (ServerSocket listener = new ServerSocket(0);
+        try (ServerSocket listener = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
              Socket backend = new Socket("localhost", listener.getLocalPort())) {
             backend.setSoTimeout(200);
             ExecutorService executor = Executors.newSingleThreadExecutor();
@@ -400,7 +401,7 @@ class PostgresBackendSessionTest {
 
     @Test
     void extendedResolveParameterTypeOidsUsesDescribeWhenOidsMissing() throws Exception {
-        try (ServerSocket listener = new ServerSocket(0);
+        try (ServerSocket listener = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
              Socket backend = new Socket("localhost", listener.getLocalPort())) {
             ExecutorService executor = Executors.newSingleThreadExecutor();
             Future<String> messages = executor.submit(() -> {
@@ -435,7 +436,7 @@ class PostgresBackendSessionTest {
     @Test
     void extendedQueryStringWithRawParametersForwardsBinaryBindSectionVerbatim() throws Exception {
         byte[] binaryBindSection = new byte[]{0, 1, 0, 1, 0, 1, 0, 0, 0, 4, 0, 0, 0, 42};
-        try (ServerSocket listener = new ServerSocket(0);
+        try (ServerSocket listener = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
              Socket backend = new Socket("localhost", listener.getLocalPort())) {
             ExecutorService executor = Executors.newSingleThreadExecutor();
             Future<byte[]> capturedBind = executor.submit(() -> {

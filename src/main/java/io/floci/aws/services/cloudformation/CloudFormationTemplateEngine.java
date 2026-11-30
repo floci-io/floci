@@ -362,6 +362,23 @@ public class CloudFormationTemplateEngine {
         return node;
     }
 
+    /** Resolves selectors that supply an object, leaving the selected members unevaluated. */
+    public JsonNode resolvePropertyShape(JsonNode node) {
+        JsonNode shape = omitNoValue(node);
+        if (shape != null && shape.isObject()) {
+            if (shape.has("Fn::FindInMap")) {
+                return resolvePropertyShape(findMappedValue(shape.get("Fn::FindInMap")));
+            }
+            if (shape.has("Fn::Select")) {
+                return resolvePropertyShape(selectedElement(shape.get("Fn::Select")));
+            }
+            if (shape.has("Fn::GetAtt")) {
+                return omitNoValue(resolveGetAttNode(shape.get("Fn::GetAtt")));
+            }
+        }
+        return shape;
+    }
+
     /** Resolves optional structured properties, omitting only selected AWS::NoValue expressions. */
     public JsonNode resolveNodeOmittingNoValue(JsonNode node) {
         return resolveNode(omitNoValue(node));

@@ -752,6 +752,43 @@ class RamServiceTest {
     }
 
     @Test
+    void consumingASharedResourceRequiresAnAcceptedInvitation() {
+        ResourceShare share = service.createResourceShare(
+                "direct-share", List.of(ACCEPTER), List.of(TGW_ARN), false, "us-east-1", OWNER);
+        String shareArn = share.getResourceShareArn();
+
+        // ListResources keeps a pending resource discoverable, but it is not consumable yet.
+        assertEquals(TGW_ARN, service.listResources(ACCEPTER, "OTHER-ACCOUNTS", List.of(shareArn), "us-east-1")
+                .getFirst().arn());
+        assertFalse(service.isResourceSharedWithAccount(TGW_ARN, ACCEPTER, "us-east-1"));
+
+        String invitationArn = service.getResourceShareInvitations(ACCEPTER, List.of(), List.of(), "us-east-1")
+                .getFirst().resourceShareInvitationArn();
+        service.acceptResourceShareInvitation(invitationArn, ACCEPTER, "us-east-1");
+
+        assertTrue(service.isResourceSharedWithAccount(TGW_ARN, ACCEPTER, "us-east-1"));
+        assertFalse(service.isResourceSharedWithAccount(TGW_ARN, "333333333333", "us-east-1"));
+        assertFalse(service.isResourceSharedWithAccount(TGW_ARN, ACCEPTER, "eu-west-1"));
+        assertFalse(service.isResourceSharedWithAccount(TGW_ARN, OWNER, "us-east-1"));
+    }
+
+    @Test
+    void aShareCannotGrantAnArnItsOwnerDoesNotOwn() {
+        String attacker = "333333333333";
+        service.createResourceShare("forged", List.of(ACCEPTER), List.of(TGW_ARN), false, "us-east-1", attacker);
+        String invitationArn = service.getResourceShareInvitations(ACCEPTER, List.of(), List.of(), "us-east-1")
+                .getFirst().resourceShareInvitationArn();
+        service.acceptResourceShareInvitation(invitationArn, ACCEPTER, "us-east-1");
+
+        assertFalse(service.isResourceSharedWithAccount(TGW_ARN, ACCEPTER, "us-east-1"));
+
+        // Organization sharing auto-accepts without an invitation, but it cannot turn a forged
+        // ARN into a resource the attacker owns either.
+        service.enableSharingWithAwsOrganization(attacker);
+        assertFalse(service.isResourceSharedWithAccount(TGW_ARN, ACCEPTER, "us-east-1"));
+    }
+
+    @Test
     void rejectResourceShareInvitationTransitionsToRejectedAndIsThenTerminal() {
         service.createResourceShare(
                 "direct-share", List.of(ACCEPTER), List.of(TGW_ARN), false, "us-east-1", OWNER);

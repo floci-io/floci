@@ -17,6 +17,7 @@ import io.floci.aws.services.eks.model.CreateFargateProfileRequest;
 import io.floci.aws.services.eks.model.CreateNodeGroupRequest;
 import io.floci.aws.services.eks.model.CreatePodIdentityAssociationRequest;
 import io.floci.aws.services.eks.model.FargateProfile;
+import io.floci.aws.services.eks.model.KubernetesNetworkConfig;
 import io.floci.aws.services.eks.model.Nodegroup;
 import io.floci.aws.services.eks.model.PodIdentityAssociation;
 import io.floci.aws.services.eks.model.Update;
@@ -377,7 +378,10 @@ public class EksController {
             }
             JsonNode network = body.path("kubernetesNetworkConfig");
             for (String member : (Iterable<String>) network::fieldNames) {
-                if (!"elasticLoadBalancing".equals(member)) {
+                // The Terraform AWS provider sends the cluster's current ipFamily and serviceIpv4Cidr with
+                // elasticLoadBalancing, as EKS accepts them unchanged; only a change is one Floci doesn't apply.
+                if (!"elasticLoadBalancing".equals(member)
+                        && !unchangedNetworkMember(name, member, network.get(member))) {
                     throw new AwsException("InvalidParameterException",
                             "Floci does not support updating kubernetesNetworkConfig." + member
                                     + " through UpdateClusterConfig yet", 400);
@@ -402,6 +406,25 @@ public class EksController {
             }
         }
         return Response.ok(Map.of("update", eksService.updateClusterConfig(name, request).get(0))).build();
+    }
+
+    /**
+     * Whether an UpdateClusterConfig {@code kubernetesNetworkConfig} member other than {@code elasticLoadBalancing}
+     * names the cluster's current value: {@code ipFamily} (case aside) or {@code serviceIpv4Cidr}.
+     */
+    private boolean unchangedNetworkMember(String name, String member, JsonNode value) {
+        if (!value.isTextual()) {
+            return false;
+        }
+        KubernetesNetworkConfig current = eksService.requireClusterInRequestRegion(name).getKubernetesNetworkConfig();
+        if (current == null) {
+            return false;
+        }
+        return switch (member) {
+            case "ipFamily" -> value.asText().equalsIgnoreCase(current.getIpFamily());
+            case "serviceIpv4Cidr" -> value.asText().equals(current.getServiceIpv4Cidr());
+            default -> false;
+        };
     }
 
     @GET

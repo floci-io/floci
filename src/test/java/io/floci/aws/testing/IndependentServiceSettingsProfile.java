@@ -51,7 +51,8 @@ import java.util.Map;
  *   {@code floci.services.iot.mqtt.port=}{@value #IOT_MQTT_PORT} pin to an address it knows.</li>
  *   <li>{@code floci.services.ec2.mock=false} runs instances as real containers, and
  *   {@code floci.services.ec2.volume-block-devices=true} attaches EBS volumes to them as block
- *   devices. {@code Ec2VolumeBlockDeviceDockerNightlyIntegrationTest} relies on both.</li>
+ *   devices. {@code Ec2VolumeBlockDeviceDockerNightlyIntegrationTest} relies on both, and so does
+ *   {@code EksNodeRestartDockerNightlyIntegrationTest}, which attaches a volume to an EKS cluster's node.</li>
  *   <li>{@code floci.services.sagemaker.gpu.enabled=true} gives a training job on a GPU instance
  *   type a GPU, and fails a job whose GPU request Floci cannot honour rather than training it on
  *   CPU. {@code SageMakerGpuIntegrationTest} relies on it.</li>

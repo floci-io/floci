@@ -18,6 +18,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 
 import java.io.IOException;
+import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
@@ -87,7 +88,7 @@ class MemoryDbContainerManagerTest {
         CountDownLatch entered = new CountDownLatch(1);
         CountDownLatch finish = new CountDownLatch(1);
         CountDownLatch shutdownStarted = new CountDownLatch(1);
-        try (ServerSocket backend = new ServerSocket(0)) {
+        try (ServerSocket backend = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
             CompletableFuture<Void> responder = startPongResponder(backend, 1);
             ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
             when(lifecycle.createAndStartEphemeral(any())).thenAnswer(inv -> {
@@ -168,7 +169,7 @@ class MemoryDbContainerManagerTest {
     void tryStartReturnsTheHandleOnceADaemonIsReachable() throws Exception {
         // Real loopback socket standing in for the backend container's Redis port, so the
         // manager's PING/PONG readiness probe succeeds without a real container.
-        try (ServerSocket serverSocket = new ServerSocket(0)) {
+        try (ServerSocket serverSocket = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
             CompletableFuture<Void> responder = startPongResponder(serverSocket, 1);
             ContainerLifecycleManager lifecycleManager = lifecycleAnswering(serverSocket);
             MemoryDbContainerManager manager = newManager(lifecycleManager);
@@ -189,7 +190,7 @@ class MemoryDbContainerManagerTest {
 
     @Test
     void startLabelsContainerWithResourceIdentity() throws Exception {
-        try (ServerSocket serverSocket = new ServerSocket(0)) {
+        try (ServerSocket serverSocket = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
             CompletableFuture<Void> responder = startPongResponder(serverSocket, 1);
             ContainerBuilder.Builder builder = builder();
             MemoryDbContainerManager manager = newManager(containers(builder), lifecycleAnswering(serverSocket),
@@ -216,7 +217,7 @@ class MemoryDbContainerManagerTest {
     void hostPathModeCreatesTheBindSourceOnlyOnTheDockerHost(boolean inContainer, @TempDir Path directory)
             throws Exception {
         Path bindSource = directory.resolve("floci-data").resolve("memorydb").resolve("vol-1");
-        try (ServerSocket serverSocket = new ServerSocket(0)) {
+        try (ServerSocket serverSocket = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
             CompletableFuture<Void> responder = startPongResponder(serverSocket, 1);
             ContainerBuilder.Builder builder = builder();
             ContainerDetector containerDetector = mock(ContainerDetector.class);
@@ -242,7 +243,7 @@ class MemoryDbContainerManagerTest {
         String defaultIdentity = "000000000000-us-east-1-cache";
         String collisionIdentity = "000000000000-us-east-1-111111111111-eu-west-1-same";
         String foreignIdentity = "111111111111-eu-west-1-same";
-        try (ServerSocket backend = new ServerSocket(0)) {
+        try (ServerSocket backend = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
             CompletableFuture<Void> responder = startPongResponder(backend, 3);
             when(lifecycle.createAndStartEphemeral(any())).thenReturn(
                     new ContainerLifecycleManager.ContainerInfo("default-cid", Map.of(6379,

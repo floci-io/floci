@@ -7,9 +7,10 @@ import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.FirehoseRequests;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.quarkus.arc.ClientProxy;
 import io.quarkus.test.common.http.TestHTTPResource;
+import io.quarkus.test.junit.QuarkusMock;
 import io.quarkus.test.junit.QuarkusTest;
-import io.quarkus.test.junit.mockito.InjectSpy;
 import io.restassured.response.ValidatableResponse;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
@@ -27,6 +28,7 @@ import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.spy;
 
 /**
  * A flush outside any request, as the scheduled one runs, delivers as its stream's account and in its
@@ -39,7 +41,7 @@ class FirehoseFlushRegionTest {
     private static final AtomicLong ACCOUNTS = new AtomicLong(731200000000L);
     private static final String REGION = "eu-west-1";
 
-    @InjectSpy
+    @Inject
     S3Service s3Service;
 
     @Inject
@@ -65,11 +67,16 @@ class FirehoseFlushRegionTest {
         String stream = "flush-region-" + account;
         String bucket = "flush-region-" + account;
         AtomicReference<String> scope = new AtomicReference<>();
+        S3Service realService = ClientProxy.unwrap(s3Service);
+        S3Service deliverySpy = spy(realService);
         doAnswer(invocation -> {
             scope.set(regionResolver.getAccountId() + " " + regionResolver.getRegion());
             return invocation.callRealMethod();
-        }).when(s3Service).putObject(eq(bucket), anyString(), any(byte[].class), anyString(), anyMap(),
+        }).when(deliverySpy).putObject(eq(bucket), anyString(), any(byte[].class), anyString(), anyMap(),
                 any(PutObjectOptions.class));
+        // Background consumers must not see the spy until its answer is fully configured.
+        cleanup.register(() -> QuarkusMock.installMockForType(realService, S3Service.class));
+        QuarkusMock.installMockForType(deliverySpy, S3Service.class);
         firehose(account, "CreateDeliveryStream", """
                 {"DeliveryStreamName": "%s", "DeliveryStreamType": "DirectPut",
                  "ExtendedS3DestinationConfiguration": {

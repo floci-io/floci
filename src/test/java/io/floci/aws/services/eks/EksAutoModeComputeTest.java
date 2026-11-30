@@ -22,9 +22,11 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -80,7 +82,7 @@ class EksAutoModeComputeTest {
             iam, instanceTypes, mock(EmulatorConfig.class), clock);
     private final Map<String, String> lists = new HashMap<>(Map.of("pods", PENDING_POD,
             "nodepools", POOLS, "nodeclasses", NODE_CLASSES, "nodes", "{\"items\": []}", "daemonsets",
-            "{\"items\": []}", "nodeclaims", "{\"items\": []}"));
+            "{\"items\": []}", "nodeclaims", "{\"items\": []}", "csr", "{\"items\": []}"));
 
     @BeforeEach
     void cluster() {
@@ -111,9 +113,90 @@ class EksAutoModeComputeTest {
         launched.setInstanceId("i-1");
         Reservation reservation = new Reservation();
         reservation.setInstances(List.of(launched));
-        when(ec2.runInstances(anyString(), anyString(), anyString(), anyInt(), anyInt(), any(), anyList(), anyString(),
-                anyString(), anyList(), anyString(), anyString(), any(), any(), anyInt(), any(), any(), any(),
-                anyString(), anyBoolean(), any(), any(), any(), anyBoolean(), any(), any())).thenReturn(reservation);
+        when(runInstancesWithAnyArguments(ec2, null)).thenReturn(reservation);
+    }
+
+    /**
+     * The instance joins the API server at its address in the cluster's VPC, where the endpoint published on the
+     * host isn't reachable, as an EKS private endpoint answers inside the VPC.
+     */
+    @Test
+    void anInstanceJoinsTheApiServerAtItsVpcAddress() {
+        Cluster cluster = cluster("prod");
+        when(clusterManager.vpcApiServerEndpoint(cluster)).thenReturn(Optional.of("https://10.0.1.10:6443"));
+
+        compute.reconcile(cluster, REGION);
+
+        assertEquals(List.of("    apiServerEndpoint: https://10.0.1.10:6443"), verifyInstanceLaunched().lines()
+                .filter(line -> line.contains("apiServerEndpoint")).toList());
+    }
+
+    /**
+     * The instance's kubelet trusts the API server's client certificate for logs, exec and port-forward: k3s signs it
+     * with a client CA of its own, where EKS's one CA signs everything, so the node gets both.
+     */
+    @Test
+    void anInstanceTrustsTheClusterCaAndTheApiServersClientCa() {
+        Cluster cluster = cluster("prod");
+        when(clusterManager.kubeletClientCertificateAuthority(cluster)).thenReturn(Optional.of("CLIENT CA\n"));
+
+        compute.reconcile(cluster, REGION);
+
+        assertEquals(List.of("    certificateAuthority: " + Base64.getEncoder().encodeToString(
+                "CA\nCLIENT CA\n".getBytes(StandardCharsets.UTF_8))), verifyInstanceLaunched().lines()
+                .filter(line -> line.contains("certificateAuthority")).toList());
+    }
+
+    /**
+     * A node's request for its kubelet serving certificate is approved when it names only its own instance, as EKS
+     * approves it; one naming another address stays pending.
+     */
+    @Test
+    void aNodesServingCertificateRequestForItsOwnInstanceIsApproved() {
+        Cluster cluster = cluster("prod");
+        joinedNode("i-1", "i-1").setPrivateIpAddress("10.0.1.21");
+        lists.put("pods", "{\"items\": []}");
+        String subject = "CN=system:node:i-1, O=system:nodes";
+        lists.put("csr", EksAutoModeServingCertificatesTest.list(
+                EksAutoModeServingCertificatesTest.request("csr-own", "system:node:i-1",
+                        EksAutoModeServingCertificates.SIGNER, List.of("digital signature", "server auth"), subject,
+                        EksAutoModeServingCertificatesTest.dns("i-1"), EksAutoModeServingCertificatesTest.ip("10.0.1.21")),
+                EksAutoModeServingCertificatesTest.request("csr-foreign", "system:node:i-1",
+                        EksAutoModeServingCertificates.SIGNER, List.of("digital signature", "server auth"), subject,
+                        EksAutoModeServingCertificatesTest.dns("i-1"), EksAutoModeServingCertificatesTest.ip("10.0.1.99")))
+                .toString());
+
+        compute.reconcile(cluster, REGION);
+
+        verify(clusterManager).execInContainerForResult(eq("k3s-1"),
+                eq(new String[]{"kubectl", "certificate", "approve", "csr-own"}), anyInt());
+        verify(clusterManager, never()).execInContainerForResult(eq("k3s-1"),
+                argThat(cmd -> List.of(cmd).contains("csr-foreign")), anyInt());
+    }
+
+    /** A request that fails to be approved is left for the next pass, and the others are still approved. */
+    @Test
+    void aFailedApprovalLeavesTheOtherRequestsApproved() {
+        Cluster cluster = cluster("prod");
+        joinedNode("i-1", "i-1").setPrivateIpAddress("10.0.1.21");
+        lists.put("pods", "{\"items\": []}");
+        String subject = "CN=system:node:i-1, O=system:nodes";
+        lists.put("csr", EksAutoModeServingCertificatesTest.list(
+                EksAutoModeServingCertificatesTest.request("csr-gone", "system:node:i-1",
+                        EksAutoModeServingCertificates.SIGNER, List.of("digital signature", "server auth"), subject,
+                        EksAutoModeServingCertificatesTest.dns("i-1")),
+                EksAutoModeServingCertificatesTest.request("csr-own", "system:node:i-1",
+                        EksAutoModeServingCertificates.SIGNER, List.of("digital signature", "server auth"), subject,
+                        EksAutoModeServingCertificatesTest.dns("i-1")))
+                .toString());
+        when(clusterManager.execInContainerForResult(eq("k3s-1"),
+                eq(new String[]{"kubectl", "certificate", "approve", "csr-gone"}), anyInt()))
+                .thenReturn(new ContainerExec.Result(1, "NotFound", "", false));
+
+        compute.reconcile(cluster, REGION);
+
+        verify(clusterManager).execInContainerForResult(eq("k3s-1"),
+                eq(new String[]{"kubectl", "certificate", "approve", "csr-own"}), anyInt());
     }
 
     @Test
@@ -135,7 +218,8 @@ class EksAutoModeComputeTest {
         // A managed instance, hidden from list and filter calls by default, as Auto Mode's are.
         verify(ec2).setInstanceOperator(eq(REGION), eq("i-1"), argThat(operator -> operator.isManaged()
                 && "eks.amazonaws.com".equals(operator.getPrincipal()) && operator.isHiddenByDefault()));
-        assertEquals(List.of("eks:eks-cluster-name=prod", "eks:kubernetes-node-pool-name=general-purpose",
+        assertEquals(List.of("eks:eks-cluster-name=prod", "aws:eks:cluster-name=prod",
+                        "eks:kubernetes-node-pool-name=general-purpose",
                         "eks:kubernetes-node-class-name=default", "kubernetes.io/cluster/prod=owned",
                         "aws:ec2:managed-launch=eks-auto"),
                 tags.getValue().stream().map(t -> t.getKey() + "=" + t.getValue()).toList());
@@ -147,6 +231,8 @@ class EksAutoModeComputeTest {
                     name: prod
                     apiServerEndpoint: https://prod.example
                     certificateAuthority: Q0E=
+                  featureGates:
+                    InstanceIdNodeName: true
                   kubelet:
                     flags:
                     - --node-labels=kubernetes.io/arch=amd64,kubernetes.io/os=linux,node.kubernetes.io/instance-type=c7a.large,karpenter.sh/capacity-type=on-demand,eks.amazonaws.com/instance-category=c,eks.amazonaws.com/instance-generation=7,eks.amazonaws.com/instance-family=c7a,eks.amazonaws.com/instance-size=large,eks.amazonaws.com/instance-cpu=2,eks.amazonaws.com/instance-memory=4096,karpenter.sh/nodepool=general-purpose,eks.amazonaws.com/compute-type=auto,topology.kubernetes.io/zone=us-east-1a
@@ -160,9 +246,9 @@ class EksAutoModeComputeTest {
         verify(iam).addRoleToInstanceProfile(profileName.getValue(), "auto-node");
         assertEquals("arn:aws:iam::000000000000:instance-profile/eks/us-east-1/prod/" + profileName.getValue(),
                 profile.getValue());
-        // Its NodeClaim, named in the instance's tag, then the claim's launched status.
+        // Its NodeClaim, then the claim's launched status; the instance isn't tagged with it, as on AWS.
         String claim = EksAutoModeNodeClaims.name("general-purpose", "i-1");
-        verifyTaggedWithClaim("i-1", claim);
+        verifyNotTaggedWithClaim();
         verify(clusterManager).execInContainerForResult(eq("k3s-1"), argThat(cmd -> cmd.length == 3
                 && "sh".equals(cmd[0]) && cmd[2].contains("\"kind\":\"NodeClaim\"")
                 && cmd[2].contains("\"name\":\"" + claim + "\"")), anyInt());
@@ -204,23 +290,107 @@ class EksAutoModeComputeTest {
     }
 
     /**
-     * A launched instance whose derived claim name another instance of its pool has already gets another, so two
-     * nodes never share one claim.
+     * A launched instance whose derived claim name another instance's claim (found by its provider ID) has already gets
+     * another, so two nodes never share one claim.
      */
     @Test
     void aLaunchedInstanceWhoseClaimNameIsTakenGetsAnother() {
         Instance other = new Instance();
         other.setInstanceId("i-other");
         String taken = EksAutoModeNodeClaims.name("general-purpose", "i-1");
-        other.setTags(List.of(new Tag(EksAutoModeCompute.POOL_TAG, "general-purpose"),
-                new Tag(EksAutoModeCompute.NODECLAIM_TAG, taken)));
+        other.setTags(List.of(new Tag(EksAutoModeCompute.POOL_TAG, "general-purpose")));
         instancesByState(List.of(), List.of(other), List.of());
+        lists.put("nodeclaims", "{\"items\": [" + claimOf(taken, "i-other") + "]}");
 
         compute.reconcile(cluster("prod"), REGION);
 
         String claim = EksAutoModeNodeClaims.name("general-purpose", "i-1", 1);
-        verifyTaggedWithClaim("i-1", claim);
         verifyClaimMarkedLaunched(claim);
+        verifyNotTaggedWithClaim();
+    }
+
+    /**
+     * A claim whose launched status was never written keeps the name its launch chose, another derivation as a claim
+     * Auto Mode doesn't manage had the first: the next pass finds it by that name, keeps it and makes no other.
+     */
+    @Test
+    void aClaimWhoseStatusWasNeverWrittenKeepsTheNameItsLaunchChose() {
+        joinedNode("i-node", "node-1");
+        aRunningPodOn("node-1", "");
+        aReadyNode("node-1");
+        String unmanaged = EksAutoModeNodeClaims.name("general-purpose", "i-node");
+        String chosen = EksAutoModeNodeClaims.name("general-purpose", "i-node", 1);
+        lists.put("nodeclaims", "{\"items\": [{\"metadata\": {\"name\": \"" + unmanaged + "\"}, \"status\": {}}, "
+                + managedClaim(chosen, "") + "]}");
+
+        compute.reconcile(cluster("prod"), REGION);
+
+        verify(clusterManager, never()).execInContainerForResult(eq("k3s-1"), argThat(cmd -> cmd.length > 3
+                && "nodeclaim".equals(cmd[2]) && chosen.equals(cmd[3]) && ("delete".equals(cmd[1])
+                || "patch".equals(cmd[1]) && !"--subresource=status".equals(cmd[4]))), anyInt());
+        verify(clusterManager, never()).execInContainerForResult(eq("k3s-1"), argThat(cmd -> cmd.length > 2
+                && "sh".equals(cmd[0]) && cmd[2].contains("kubectl apply -f -")), anyInt());
+        verify(clusterManager, never()).execInContainerForResult(eq("k3s-1"), argThat(cmd -> cmd.length > 3
+                && "nodeclaim".equals(cmd[2]) && unmanaged.equals(cmd[3])), anyInt());
+    }
+
+    /** Claims that can't be read leave no name known to be free: the pass launches nothing, and the next one does. */
+    @Test
+    void noNodeIsLaunchedWhileTheClaimsCantBeRead() {
+        lists.put("nodeclaims", "not json");
+
+        compute.reconcile(cluster("prod"), REGION);
+
+        verifyNoInstanceLaunched();
+
+        lists.put("nodeclaims", "{\"items\": []}");
+        compute.reconcile(cluster("prod"), REGION);
+
+        verifyClaimMarkedLaunched(EksAutoModeNodeClaims.name("general-purpose", "i-1"));
+    }
+
+    /**
+     * An instance's claim is the one whose provider ID names it, as Karpenter matches them, whatever its name: it is
+     * kept in step, not deleted, and no other claim is made for the instance.
+     */
+    @Test
+    void anInstancesClaimIsFoundByItsProviderId() {
+        joinedNode("i-node", "node-1");
+        aRunningPodOn("node-1", "");
+        aReadyNode("node-1");
+        lists.put("nodeclaims", "{\"items\": [" + claimOf("general-purpose-xyzzy", "i-node") + "]}");
+
+        compute.reconcile(cluster("prod"), REGION);
+
+        verify(clusterManager).execInContainerForResult(eq("k3s-1"), argThat(cmd -> cmd.length > 4
+                && "patch".equals(cmd[1]) && "general-purpose-xyzzy".equals(cmd[3])
+                && "--subresource=status".equals(cmd[4]) && cmd[cmd.length - 1].contains("\"nodeName\":\"node-1\"")),
+                anyInt());
+        verify(clusterManager, never()).execInContainerForResult("k3s-1", new String[]{"kubectl", "delete",
+                "nodeclaim", "general-purpose-xyzzy", "--ignore-not-found=true", "--wait=false"}, 15);
+        verify(clusterManager, never()).execInContainerForResult(eq("k3s-1"), argThat(cmd -> cmd.length > 2
+                && "sh".equals(cmd[0]) && cmd[2].contains("kubectl apply -f -")), anyInt());
+    }
+
+    /**
+     * An instance launched before Floci found claims by provider ID still has the karpenter.sh/nodeclaim tag, which
+     * still names its claim, one whose status was never written included.
+     */
+    @Test
+    void anInstanceLaunchedBeforeStillFindsItsClaimByItsOldTag() {
+        Instance node = joinedNode("i-node", "node-1");
+        node.setTags(List.of(new Tag(EksAutoModeCompute.POOL_TAG, "general-purpose"),
+                new Tag(EksAutoModeCompute.LEGACY_NODECLAIM_TAG, "general-purpose-legcy")));
+        aRunningPodOn("node-1", "");
+        aReadyNode("node-1");
+        lists.put("nodeclaims", "{\"items\": [" + managedClaim("general-purpose-legcy", "") + "]}");
+
+        compute.reconcile(cluster("prod"), REGION);
+
+        verify(clusterManager, never()).execInContainerForResult("k3s-1", new String[]{"kubectl", "delete",
+                "nodeclaim", "general-purpose-legcy", "--ignore-not-found=true", "--wait=false"}, 15);
+        verify(clusterManager, never()).execInContainerForResult(eq("k3s-1"), argThat(cmd -> cmd.length > 2
+                && "sh".equals(cmd[0]) && cmd[2].contains("kubectl apply -f -")), anyInt());
     }
 
     /** A running instance whose claim is missing, as when making it failed, gets it again without a new launch. */
@@ -239,9 +409,7 @@ class EksAutoModeComputeTest {
                 && cmd[2].contains("\"requests\":{\"cpu\":\"250m\",\"memory\":\"" + (64L << 20)
                 + "\",\"pods\":\"1\"}") && cmd[2].contains("kubectl apply -f -")), anyInt());
         verifyClaimMarkedLaunched(claim);
-        verify(ec2, never()).runInstances(anyString(), anyString(), anyString(), anyInt(), anyInt(), any(), anyList(),
-                anyString(), anyString(), anyList(), anyString(), anyString(), any(), any(), anyInt(), any(), any(),
-                any(), anyString(), anyBoolean(), any(), any(), any(), anyBoolean(), any(), any());
+        verifyNoInstanceLaunched();
     }
 
     /**
@@ -302,11 +470,16 @@ class EksAutoModeComputeTest {
                 + "\"status\": {\"conditions\": [{\"type\": \"Ready\", \"status\": \"True\"}]}}]}");
     }
 
-    /** That instance {@code instanceId} was tagged with its NodeClaim's name, {@code claim}. */
-    private void verifyTaggedWithClaim(String instanceId, String claim) {
-        verify(ec2).createTags(eq(REGION), eq(List.of(instanceId)), argThat(tags -> tags.size() == 1
-                && EksAutoModeCompute.NODECLAIM_TAG.equals(tags.getFirst().getKey())
-                && claim.equals(tags.getFirst().getValue())));
+    /** That no instance was tagged with its NodeClaim's name, as AWS's Auto Mode instances aren't. */
+    private void verifyNotTaggedWithClaim() {
+        verify(ec2, never()).createTags(anyString(), anyList(), argThat(tags -> tags.stream()
+                .anyMatch(t -> EksAutoModeCompute.LEGACY_NODECLAIM_TAG.equals(t.getKey()))));
+    }
+
+    /** A claim Auto Mode manages whose status names {@code instanceId} as its provider. */
+    private static String claimOf(String name, String instanceId) {
+        return managedClaim(name, "").replace("\"status\": {}",
+                "\"status\": {\"providerID\": \"aws:///us-east-1a/" + instanceId + "\"}");
     }
 
     /** That {@code claim}'s status was patched to say it was launched. */
@@ -357,9 +530,7 @@ class EksAutoModeComputeTest {
 
         compute.reconcile(cluster, REGION);
 
-        verify(ec2, never()).runInstances(anyString(), anyString(), anyString(), anyInt(), anyInt(), any(), anyList(),
-                anyString(), anyString(), anyList(), anyString(), anyString(), any(), any(), anyInt(), any(), any(),
-                any(), anyString(), anyBoolean(), any(), any(), any(), anyBoolean(), any(), any());
+        verifyNoInstanceLaunched();
         verify(clusterManager).execInContainerForResult("k3s-1", new String[]{"kubectl", "patch", "nodepool",
                 "general-purpose", "--subresource=status", "--type=merge", "-p",
                 "{\"status\":{\"resources\":{\"cpu\":\"2\",\"memory\":\"4194304Ki\",\"pods\":\"110\","
@@ -376,9 +547,7 @@ class EksAutoModeComputeTest {
         unsupported.setVersion("1.0");
         compute.reconcile(unsupported, REGION);
 
-        verify(ec2, never()).runInstances(anyString(), anyString(), anyString(), anyInt(), anyInt(), any(), anyList(),
-                anyString(), anyString(), anyList(), anyString(), anyString(), any(), any(), anyInt(), any(), any(),
-                any(), anyString(), anyBoolean(), any(), any(), any(), anyBoolean(), any(), any());
+        verifyNoInstanceLaunched();
     }
 
     @Test
@@ -412,9 +581,7 @@ class EksAutoModeComputeTest {
         compute.reconcile(cluster("prod"), REGION);
 
         verify(ec2).terminateInstances(REGION, List.of("i-stuck"));
-        verify(ec2).runInstances(anyString(), anyString(), anyString(), anyInt(), anyInt(), any(), anyList(),
-                anyString(), anyString(), anyList(), anyString(), anyString(), any(), any(), anyInt(), any(), any(),
-                any(), anyString(), anyBoolean(), any(), any(), any(), anyBoolean(), any(), any());
+        verifyInstanceLaunched();
     }
 
     /**
@@ -927,15 +1094,11 @@ class EksAutoModeComputeTest {
 
         lists.put("nodes", node.formatted("1900m"));
         compute.reconcile(cluster, REGION);
-        verify(ec2, never()).runInstances(anyString(), anyString(), anyString(), anyInt(), anyInt(), any(), anyList(),
-                anyString(), anyString(), anyList(), anyString(), anyString(), any(), any(), anyInt(), any(), any(),
-                any(), anyString(), anyBoolean(), any(), any(), any(), anyBoolean(), any(), any());
+        verifyNoInstanceLaunched();
 
         lists.put("nodes", node.formatted("50m"));
         compute.reconcile(cluster, REGION);
-        verify(ec2).runInstances(anyString(), anyString(), anyString(), anyInt(), anyInt(), any(), anyList(),
-                anyString(), anyString(), anyList(), anyString(), anyString(), any(), any(), anyInt(), any(), any(),
-                any(), anyString(), anyBoolean(), any(), any(), any(), anyBoolean(), any(), any());
+        verifyInstanceLaunched();
     }
 
     /**
@@ -967,16 +1130,12 @@ class EksAutoModeComputeTest {
 
         lists.put("nodes", node.formatted("node.kubernetes.io/not-ready"));
         compute.reconcile(cluster, REGION);
-        verify(ec2, never()).runInstances(anyString(), anyString(), anyString(), anyInt(), anyInt(), any(), anyList(),
-                anyString(), anyString(), anyList(), anyString(), anyString(), any(), any(), anyInt(), any(), any(),
-                any(), anyString(), anyBoolean(), any(), any(), any(), anyBoolean(), any(), any());
+        verifyNoInstanceLaunched();
 
         // Still not ready once the registration wait is over, it has no room.
         joined.setLaunchTime(clock.instant().minus(EksAutoModeCompute.REGISTRATION_WAIT).minusSeconds(1));
         compute.reconcile(cluster, REGION);
-        verify(ec2).runInstances(anyString(), anyString(), anyString(), anyInt(), anyInt(), any(), anyList(),
-                anyString(), anyString(), anyList(), anyString(), anyString(), any(), any(), anyInt(), any(), any(),
-                any(), anyString(), anyBoolean(), any(), any(), any(), anyBoolean(), any(), any());
+        verifyInstanceLaunched();
     }
 
     /**
@@ -1033,6 +1192,29 @@ class EksAutoModeComputeTest {
         subnet.setSubnetId(id);
         subnet.setAvailabilityZone(zone);
         return subnet;
+    }
+
+    /**
+     * The 26-argument {@code runInstances} overload Auto Mode launches with, every argument matched as any; the user
+     * data captured into {@code userData} when one is given.
+     */
+    private static Reservation runInstancesWithAnyArguments(Ec2Service target, ArgumentCaptor<String> userData) {
+        return target.runInstances(anyString(), anyString(), anyString(), anyInt(), anyInt(), any(), anyList(),
+                anyString(), anyString(), anyList(), userData != null ? userData.capture() : anyString(), anyString(),
+                any(), any(), anyInt(), any(), any(), any(), anyString(), anyBoolean(), any(), any(), any(),
+                anyBoolean(), any(), any());
+    }
+
+    /** Verifies that one instance was launched, and returns its user data. */
+    private String verifyInstanceLaunched() {
+        ArgumentCaptor<String> userData = ArgumentCaptor.forClass(String.class);
+        runInstancesWithAnyArguments(verify(ec2), userData);
+        return userData.getValue();
+    }
+
+    /** Verifies that no instance was launched. */
+    private void verifyNoInstanceLaunched() {
+        runInstancesWithAnyArguments(verify(ec2, never()), null);
     }
 
     private static Cluster cluster(String name) {

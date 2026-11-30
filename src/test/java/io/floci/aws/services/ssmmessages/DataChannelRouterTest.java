@@ -18,6 +18,7 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
+import java.net.InetAddress;
 import java.util.List;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -42,7 +43,7 @@ class DataChannelRouterTest {
                 new RejectingHandler("duplicate-session", 401),
                 new RejectingHandler("duplicate-session", 403))).init(router);
         router.route().handler(context -> context.response().setStatusCode(204).end());
-        port = await(vertx.createHttpServer().requestHandler(router).listen(0)).actualPort();
+        port = await(vertx.createHttpServer().requestHandler(router).listen(0, InetAddress.getLoopbackAddress().getHostAddress())).actualPort();
     }
 
     @AfterEach

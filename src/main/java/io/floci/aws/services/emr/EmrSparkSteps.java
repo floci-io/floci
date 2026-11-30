@@ -279,6 +279,25 @@ final class EmrSparkSteps {
     }
 
     /**
+     * Whether a cluster runs neither YARN nor HDFS: from emr-7.14.0, "When you select Trino as the only application at
+     * launch, Amazon EMR no longer starts YARN and HDFS. To add Hadoop and HDFS to a Trino cluster, these applications
+     * will need to be explicitly added to the list of applications at cluster launch". Its {@code Applications} name
+     * Trino and nothing else.
+     */
+    static boolean trinoAlone(String releaseLabel, String applications, ObjectMapper objectMapper) {
+        if (releaseLabel == null || !EmrService.releaseAtLeast(releaseLabel, 7, 14, 0)
+                || !installsTrino(releaseLabel, applications, objectMapper)) {
+            return false;
+        }
+        for (JsonNode application : stored(applications, objectMapper)) {
+            if (!EmrTrino.APPLICATION.equalsIgnoreCase(application.path("Name").asText())) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
      * The properties of a cluster's {@code trino-connector-<catalog>} classifications by catalog, in the order they
      * come, a later configuration's winning, each of which changes "Trino's {@code <catalog>.properties} file". One
      * whose catalog is not a name Trino takes ({@link EmrTrino#CATALOG_NAME}) names none.
@@ -319,6 +338,14 @@ final class EmrSparkSteps {
     static Map<String, String> trinoExchangeManager(String configurations, ObjectMapper objectMapper) {
         return classified(configurations, objectMapper, EmrTrino.EXCHANGE_CLASSIFICATION).isEmpty() ? null
                 : properties(configurations, objectMapper, EmrTrino.EXCHANGE_CLASSIFICATION);
+    }
+
+    /**
+     * The properties of a cluster's {@code trino-password-authenticator}, which make its Trino's
+     * {@code password-authenticator.properties}.
+     */
+    static Map<String, String> trinoPasswordAuthenticator(String configurations, ObjectMapper objectMapper) {
+        return properties(configurations, objectMapper, EmrTrino.PASSWORD_AUTHENTICATOR_CLASSIFICATION);
     }
 
     /** The properties of a cluster's {@code trino-log}, which make its Trino's {@code log.properties}. */

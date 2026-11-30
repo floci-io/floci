@@ -59,16 +59,21 @@ class EventBridgeV2ServiceTest {
 
     private EventBridgeV2Service service;
     private EventBridgeV2Delivery delivery;
+    private KmsService kms;
+    private KmsKeyStubs keys;
 
     @BeforeEach
     void setUp() {
         delivery = mock(EventBridgeV2Delivery.class);
+        kms = mock(KmsService.class);
+        keys = new KmsKeyStubs(kms);
+        keys.customerKey("alias/orders");
         RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
         Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
         EventBridgeV2EventSources eventSources = new EventBridgeV2EventSources(
                 AccountAwareStorageBackend.inMemory(ACCOUNT), mock(SecretsManagerService.class), regionResolver, clock,
                 "http://floci.test:4566", mock(TlsCertificateManager.class), mock(EventBridgeService.class),
-                mock(KmsService.class));
+                kms);
         service = new EventBridgeV2Service(AccountAwareStorageBackend.inMemory(ACCOUNT),
                 AccountAwareStorageBackend.inMemory(ACCOUNT), regionResolver, delivery, eventSources, clock, true);
     }
@@ -89,6 +94,108 @@ class EventBridgeV2ServiceTest {
         assertEquals(NOW, bus.getCreationTime());
         assertEquals(NOW, bus.getLastModifiedTime());
         assertEquals(Map.of("team", "orders"), bus.getTags());
+    }
+
+    @Test
+    void createEventBus_missingKey_accessDeniedKmsKeyNotFound() {
+        keys.missingKey("alias/missing");
+
+        assertKeyNotFound(assertThrows(AwsException.class, () -> service.createEventBus(
+                json(busWithKey("orders", "alias/missing")), REGION)));
+        assertTrue(service.listEventBuses(json("{}"), REGION).items().isEmpty());
+    }
+
+    @Test
+    void createEventBus_keyArnOfAnotherAccountInTheRegion_accessDeniedKmsAccessDenied() {
+        AwsException e = assertThrows(AwsException.class, () -> service.createEventBus(json(busWithKey("orders",
+                "arn:aws:kms:us-east-1:111111111111:alias/theirs")), REGION));
+
+        assertKeyAccessDenied(e);
+        verify(kms, never()).describeKey(any(), any());
+    }
+
+    @Test
+    void createEventBus_keyArnOfAnotherRegionInOwnAccount_accessDeniedKmsKeyNotFound() {
+        String arn = "arn:aws:kms:eu-west-1:000000000000:key/1234abcd-12ab-34cd-56ef-1234567890ab";
+        keys.missingKey(arn);
+
+        assertKeyNotFound(assertThrows(AwsException.class,
+                () -> service.createEventBus(json(busWithKey("orders", arn)), REGION)));
+    }
+
+    @Test
+    void createEventBus_awsManagedKey_accessDeniedKmsAccessDenied() {
+        keys.stubKey("alias/aws/secretsmanager", "arn:aws:kms:us-east-1:000000000000:key/managed", true);
+
+        assertKeyAccessDenied(assertThrows(AwsException.class, () -> service.createEventBus(
+                json(busWithKey("orders", "alias/aws/secretsmanager")), REGION)));
+    }
+
+    @Test
+    void createEventBus_emptyKey_acceptedWithoutLookup() {
+        EventBusV2 bus = service.createEventBus(json(busWithKey("orders", "")), REGION);
+
+        assertEquals("", bus.getKmsKeyIdentifier());
+        verify(kms, never()).describeKey(any(), any());
+    }
+
+    @Test
+    void createEventBus_existingNameAndMissingKey_keyNotFoundFirst() {
+        service.createEventBus(json("{\"Name\":\"orders\"}"), REGION);
+        keys.missingKey("alias/missing");
+
+        assertKeyNotFound(assertThrows(AwsException.class,
+                () -> service.createEventBus(json(busWithKey("orders", "alias/missing")), REGION)));
+    }
+
+    @Test
+    void createEventBus_changedRequestForAClientTokenAndMissingKey_keyNotFoundFirst() {
+        service.createEventBus(json("{\"Name\":\"orders\",\"ClientToken\":\"token-1\"}"), REGION);
+        keys.missingKey("alias/missing");
+
+        assertKeyNotFound(assertThrows(AwsException.class, () -> service.createEventBus(json(
+                "{\"Name\":\"orders\",\"ClientToken\":\"token-1\",\"EncryptionConfiguration\":"
+                        + "{\"KmsKeyIdentifier\":\"alias/missing\"}}"), REGION)));
+    }
+
+    @Test
+    void createEventBus_reservedTagKeyAndMissingKey_reservedTagFirst() {
+        keys.missingKey("alias/missing");
+
+        AwsException e = assertThrows(AwsException.class, () -> service.createEventBus(json(
+                "{\"Name\":\"orders\",\"Tags\":{\"aws:team\":\"x\"},\"EncryptionConfiguration\":"
+                        + "{\"KmsKeyIdentifier\":\"alias/missing\"}}"), REGION));
+
+        assertEquals("AccessDeniedException", e.getErrorCode());
+        assertEquals("Not authorized to set or remove tag keys with the reserved 'aws:' prefix", e.getMessage());
+        assertEquals(403, e.getHttpStatus());
+    }
+
+    @Test
+    void replaceEventBusSettings_missingKey_accessDeniedKmsKeyNotFound() {
+        String arn = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION).getArn();
+        keys.missingKey("alias/missing");
+
+        assertKeyNotFound(assertThrows(AwsException.class, () -> service.replaceEventBusSettings(arn,
+                json(busWithKey("orders", "alias/missing")), REGION)));
+        assertNull(service.findEventBus(arn, REGION).orElseThrow().getKmsKeyIdentifier());
+    }
+
+    private static String busWithKey(String name, String key) {
+        return "{\"Name\":\"" + name + "\",\"EncryptionConfiguration\":{\"KmsKeyIdentifier\":\"" + key + "\"}}";
+    }
+
+    private static void assertKeyNotFound(AwsException e) {
+        assertEquals("AccessDeniedException", e.getErrorCode());
+        assertEquals(KmsKeyStubs.KEY_NOT_FOUND, e.getMessage());
+        assertEquals(403, e.getHttpStatus());
+    }
+
+    private static void assertKeyAccessDenied(AwsException e) {
+        assertEquals("AccessDeniedException", e.getErrorCode());
+        assertEquals("KMS_ACCESS_DENIED: The caller is not authorized to use the event bus's KMS key.",
+                e.getMessage());
+        assertEquals(403, e.getHttpStatus());
     }
 
     @Test
@@ -297,7 +404,7 @@ class EventBridgeV2ServiceTest {
 
     @ParameterizedTest
     @ValueSource(strings = {
-            "{\"TargetArn\":\"arn:aws:lambda:us-east-1:000000000000:function:f\",\"RoleArn\":\"ROLE\"}",
+            "{\"TargetArn\":\"arn:aws:lambda:eu-west-1:000000000000:function:f\",\"RoleArn\":\"ROLE\"}",
             "{\"TargetArn\":\"arn:aws:sqs:us-east-1:111111111111:other\",\"RoleArn\":\"ROLE\"}",
             "{\"TargetArn\":\"QUEUE\",\"RoleArn\":\"ROLE\",\"LambdaParameters\":{}}",
             "{\"TargetArn\":\"QUEUE\",\"RoleArn\":\"not-a-role\"}",
@@ -628,10 +735,11 @@ class EventBridgeV2ServiceTest {
         assertEquals(List.of("1", "2", "3"), results.stream().map(EventBridgeV2Service.PutEventsResult::sequenceNumber)
                 .toList());
         ArgumentCaptor<SubscriberV2> delivered = ArgumentCaptor.forClass(SubscriberV2.class);
-        ArgumentCaptor<PublishedEvent> event = ArgumentCaptor.forClass(PublishedEvent.class);
-        verify(delivery, times(1)).deliver(delivered.capture(), event.capture());
+        ArgumentCaptor<List<PublishedEvent>> events = ArgumentCaptor.captor();
+        verify(delivery, times(1)).deliver(delivered.capture(), events.capture());
         assertEquals(large.getArn(), delivered.getValue().getArn());
-        JsonNode data = event.getValue().data();
+        assertEquals(1, events.getValue().size());
+        JsonNode data = events.getValue().getFirst().data();
         assertEquals("0", data.path("version").asText());
         assertEquals(results.getFirst().eventId(), data.path("id").asText());
         assertEquals("Order Placed", data.path("detail-type").asText());
@@ -640,8 +748,9 @@ class EventBridgeV2ServiceTest {
         assertEquals(REGION, data.path("region").asText());
         assertEquals("2026-10-28T12:00:00Z", data.path("time").asText());
         assertEquals(750, data.path("detail").path("total").asInt());
-        assertEquals("application/eventbridge+json", event.getValue().systemMetadata().path("ContentType").asText());
-        assertEquals("1", event.getValue().systemMetadata().path("aws:SequenceNumber").asText());
+        PublishedEvent published = events.getValue().getFirst();
+        assertEquals("application/eventbridge+json", published.systemMetadata().path("ContentType").asText());
+        assertEquals("1", published.systemMetadata().path("aws:SequenceNumber").asText());
     }
 
     @Test
@@ -680,8 +789,10 @@ class EventBridgeV2ServiceTest {
         service.createSubscriber(json(subscriberRequest("fifo", bus, ",\"Type\":\"FIFO\"")), REGION);
         List<Long> delivered = Collections.synchronizedList(new ArrayList<>());
         doAnswer(invocation -> {
-            PublishedEvent event = invocation.getArgument(1);
-            delivered.add(Long.parseLong(event.systemMetadata().path("aws:SequenceNumber").asText()));
+            List<PublishedEvent> events = invocation.getArgument(1);
+            for (PublishedEvent event : events) {
+                delivered.add(Long.parseLong(event.systemMetadata().path("aws:SequenceNumber").asText()));
+            }
             Thread.yield();
             return null;
         }).when(delivery).deliver(any(), any());

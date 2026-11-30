@@ -19,6 +19,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
@@ -56,12 +57,12 @@ class ExtendedS3ExchangeTest {
 
     @BeforeEach
     void setUp() throws IOException {
-        ServerSocket clientListener = new ServerSocket(0);
+        ServerSocket clientListener = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
         simClient = new Socket("localhost", clientListener.getLocalPort());
         testClient = clientListener.accept();
         clientListener.close();
 
-        ServerSocket backendListener = new ServerSocket(0);
+        ServerSocket backendListener = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
         simBackend = new Socket("localhost", backendListener.getLocalPort());
         testBackend = backendListener.accept();
         backendListener.close();
