@@ -47,7 +47,7 @@ public class CognitoConfirmUserController {
         try {
             String domainPoolId = (String) requestContext.getProperty(CognitoCustomDomainFilter.POOL_PROPERTY);
             if (domainPoolId != null) {
-                UserPoolClient client = cognitoService.findClientById(clientId);
+                UserPoolClient client = cognitoService.describeUserPoolClient(clientId);
                 if (!domainPoolId.equals(client.getUserPoolId())) {
                     return page(400, "Confirmation failed", "Client not found.");
                 }
