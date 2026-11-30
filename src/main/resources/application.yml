@@ -939,7 +939,7 @@ floci:
       lifecycle-sweep-interval-seconds: 60   # FLOCI_SERVICES_ECR_LIFECYCLE_SWEEP_INTERVAL_SECONDS
     ui:
       enabled: true
-      image: "floci/floci-ui:0.7.0"
+      image: "floci/floci-ui:0.9.0"
       container-name: floci-ui
       port: 4500
       # bind-address: unset by default, so Docker publishes the console on every interface.
