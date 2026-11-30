@@ -5,9 +5,11 @@ import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.command.InspectContainerCmd;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.model.Frame;
+import io.floci.aws.core.common.concurrent.DeadlineWaits;
 import io.floci.aws.core.common.concurrent.SocketDeadline;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.DockerHostResolver;
+import io.floci.aws.core.common.docker.UserDataPipeline.BoundedOutput;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.LaunchTemplate;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
@@ -96,6 +98,7 @@ class EksRegistryHostsDockerNightlyIntegrationTest {
     DockerHostResolver dockerHostResolver;
 
     String diagnosticClusterName;
+    DeadlineWaits diagnosticWaits = DeadlineWaits.SYSTEM;
 
     @BeforeEach
     void requireDocker() {
@@ -277,7 +280,7 @@ class EksRegistryHostsDockerNightlyIntegrationTest {
                 try (InspectContainerCmd inspect = dockerClient.inspectContainerCmd(containerId)) {
                     return inspect.exec().getState();
                 }
-            });
+            }, () -> {}, diagnosticWaits);
             LOG.warnv("Container {0}: status={1}, running={2}, exitCode={3}, oomKilled={4}, error={5}, "
                             + "startedAt={6}, finishedAt={7}", containerId, state.getStatus(), state.getRunning(),
                     state.getExitCodeLong(), state.getOOMKilled(), state.getError(), state.getStartedAt(), state.getFinishedAt());
@@ -318,13 +321,17 @@ class EksRegistryHostsDockerNightlyIntegrationTest {
     }
 
     String k3sLogTail(String containerId) {
-        LogTail tail = new LogTail();
+        BoundedOutput tail = new BoundedOutput(256 * 1024);
         String problem = "";
         try (ResultCallback.Adapter<Frame> callback = new ResultCallback.Adapter<>() {
             @Override
             public void onNext(Frame frame) {
-                if (frame != null && frame.getPayload() != null) {
-                    tail.append(frame.getPayload());
+                if (frame == null || frame.getPayload() == null) {
+                    return;
+                }
+                byte[] payload = frame.getPayload();
+                synchronized (tail) {
+                    tail.write(payload, 0, payload.length);
                 }
             }
         }) {
@@ -339,28 +346,9 @@ class EksRegistryHostsDockerNightlyIntegrationTest {
         } catch (Exception e) {
             problem = "(could not read logs: " + e.getMessage() + ")";
         }
-        return tail.content() + problem;
-    }
-
-    private static final class LogTail {
-        private final byte[] bytes = new byte[256 * 1024];
-        private int size;
-        private boolean truncated;
-
-        synchronized void append(byte[] payload) {
-            int incoming = Math.min(payload.length, bytes.length);
-            int retained = Math.min(size, bytes.length - incoming);
-            if (retained < size || incoming < payload.length) {
-                truncated = true;
-            }
-            System.arraycopy(bytes, size - retained, bytes, 0, retained);
-            System.arraycopy(payload, payload.length - incoming, bytes, retained, incoming);
-            size = retained + incoming;
-        }
-
-        synchronized String content() {
-            String note = truncated ? "(older log output truncated; showing newest 256 KiB)\n" : "";
-            return note + new String(bytes, 0, size, StandardCharsets.UTF_8);
+        synchronized (tail) {
+            String note = tail.truncated() ? "(older log output truncated; showing newest 256 KiB)\n" : "";
+            return note + tail.utf8Tail() + problem;
         }
     }
 

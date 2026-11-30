@@ -8,6 +8,8 @@ import com.github.dockerjava.api.command.LogContainerCmd;
 import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.StreamType;
 import io.floci.aws.services.eks.model.Cluster;
+import io.floci.aws.testing.TestTime;
+import io.floci.aws.testing.TimelineDeadlineWaits;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
 
@@ -16,6 +18,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -115,11 +118,16 @@ class EksRegistryHostsDiagnosticsTest {
     @Test
     void inspectionTimeoutStillReadsLogsAndSkipsExec() throws Exception {
         EksRegistryHostsDockerNightlyIntegrationTest fixture = logFixture("stalled", "latest failure\n");
+        TestTime time = TestTime.create();
+        TimelineDeadlineWaits waits = new TimelineDeadlineWaits(time);
+        fixture.diagnosticWaits = waits;
         InspectContainerCmd inspect = mock(InspectContainerCmd.class);
+        CountDownLatch started = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
         CountDownLatch interrupted = new CountDownLatch(1);
         when(fixture.dockerClient.inspectContainerCmd("stalled")).thenReturn(inspect);
         when(inspect.exec()).thenAnswer(invocation -> {
+            started.countDown();
             try {
                 release.await();
                 throw new AssertionError("inspection should have been interrupted");
@@ -128,13 +136,28 @@ class EksRegistryHostsDiagnosticsTest {
                 throw new IllegalStateException("inspection interrupted", expected);
             }
         });
+        FutureTask<Void> diagnostics = new FutureTask<>(() -> {
+            fixture.logPodDiagnostics("stalled");
+            return null;
+        });
+        Thread caller = Thread.ofVirtual().start(diagnostics);
         try {
-            assertTimeoutPreemptively(Duration.ofSeconds(5), () -> fixture.logPodDiagnostics("stalled"));
+            assertTrue(started.await(5, TimeUnit.SECONDS));
+            waits.awaitWaiting(1);
+            time.advance(Duration.ofSeconds(2).minusNanos(1));
+            assertFalse(diagnostics.isDone(), "inspection must keep waiting until its deadline");
+            assertEquals(1, interrupted.getCount());
+            verify(fixture.dockerClient, never()).logContainerCmd(anyString());
+
+            time.advance(Duration.ofNanos(1));
+            diagnostics.get(5, TimeUnit.SECONDS);
             assertTrue(interrupted.await(5, TimeUnit.SECONDS), "the expired inspection must be interrupted");
             verify(fixture.dockerClient).logContainerCmd("stalled");
             verify(fixture.dockerClient, never()).execCreateCmd(anyString());
         } finally {
             release.countDown();
+            caller.join(5000);
+            assertFalse(caller.isAlive());
         }
     }
 
@@ -163,6 +186,14 @@ class EksRegistryHostsDiagnosticsTest {
         EksRegistryHostsDockerNightlyIntegrationTest fixture = logFixture("owned", large, last);
         String expected = "b".repeat(256 * 1024 - last.length()) + last;
         assertEquals("(older log output truncated; showing newest 256 KiB)\n" + expected,
+                fixture.k3sLogTail("owned"));
+    }
+
+    @Test
+    void logTailDropsThePartialUtf8CharacterAtTheTruncatedStart() {
+        String retained = "a".repeat(256 * 1024 - 1);
+        EksRegistryHostsDockerNightlyIntegrationTest fixture = logFixture("owned", "\u20ac" + retained);
+        assertEquals("(older log output truncated; showing newest 256 KiB)\n" + retained,
                 fixture.k3sLogTail("owned"));
     }
 
