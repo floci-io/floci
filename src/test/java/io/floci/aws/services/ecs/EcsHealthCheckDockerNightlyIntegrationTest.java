@@ -127,9 +127,7 @@ class EcsHealthCheckDockerNightlyIntegrationTest {
         String containerId = task.getContainers().getFirst().getRuntimeId();
         assertEquals(List.of("NONE"), healthCheckOf(task).getTest());
         assertNull(dockerClient.inspectContainerCmd(containerId).exec().getState().getHealth());
-        await().during(Duration.ofSeconds(5)).atMost(Duration.ofSeconds(10))
-                .until(() -> !"UNHEALTHY".equals(describe().getHealthStatus())
-                        && !"HEALTHY".equals(describe().getHealthStatus()));
+        assertEquals("UNKNOWN", describe().getHealthStatus());
     }
 
     @Test
