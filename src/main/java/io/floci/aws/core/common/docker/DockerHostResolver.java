@@ -106,6 +106,19 @@ public class DockerHostResolver {
         return resolve();
     }
 
+    /**
+     * Floci's own address on {@code network} when Floci is on it, whatever the docker host override says: a container
+     * there reaches it directly, and Floci sees the container's own address, which a service answering by its caller
+     * (EC2's instance metadata) needs. The override names Floci as other hosts reach it, through which a request
+     * arrives from the Docker host instead. Empty when Floci isn't on the network.
+     */
+    public Optional<String> attachedAddressOn(String network) {
+        if (network == null || currentContainerNetworkResolver == null) {
+            return Optional.empty();
+        }
+        return currentContainerNetworkResolver.resolveContainerIpOn(network);
+    }
+
     /** True when the Floci JVM is running natively on a Linux host (not on Docker Desktop). */
     public boolean isLinuxHost() {
         String os = System.getProperty("os.name", "").toLowerCase();
