@@ -670,7 +670,8 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
             launch.started(containerId);
             // A cluster's HDFS is on a network of its own, which only its steps join; on YARN the executors there reach
             // the driver at the name its container has on it.
-            // With an address there, the cluster's instance metadata relay answers it as the cluster's primary node.
+            // With an address there, the cluster's instance metadata relay answers it as the cluster's primary node; a
+            // cluster that runs no HDFS still has that network, for its metadata.
             if (onYarn) {
                 lifecycleManager.ensureConnected(containerId, job.storage().hdfsNetwork(), driverHost(job),
                         job.storage().metadataAddress());

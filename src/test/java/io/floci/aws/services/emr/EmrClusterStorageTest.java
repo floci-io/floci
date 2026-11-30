@@ -1247,7 +1247,7 @@ class EmrClusterStorageTest {
         verify(spec).withEntrypoint(argThat(entrypoint -> entrypoint.get(2).contains(
                 "cid=$(sed -n \"s/^clusterID=//p\" /mnt/namenode/current/VERSION);"
                         + " hdfs namenode & n=1; if [ -z \"$FLOCI_NODE_WORKERS\" ] || [ -d /mnt/datanode/current ];"
-                        + " then hdfs datanode & n=2; fi; dirs=\"/tmp /user/hadoop\";")
+                        + " then hdfs datanode & n=2; fi; fi; dirs=\"/tmp /user/hadoop\";")
                 && entrypoint.get(2).contains(String.join(" ",
                 "until curl -sf -m 5 \"http://$(cat /tmp/floci-hdfs-bind):9870/jmx?qry=Hadoop:service=NameNode,name=NameNodeInfo\"",
                 "| grep -q \"\\\"ClusterId\\\" : \\\"$cid\\\"\"; do",
@@ -1386,7 +1386,8 @@ class EmrClusterStorageTest {
         // JobHistory server answers, and the node gone if any daemon exits while starting.
         verify(spec).withEntrypoint(argThat(entrypoint -> Pattern.compile("yarn nodemanager & n=\\$\\(\\(n \\+ 1\\)\\); fi; "
                         + "JDK_JAVA_OPTIONS=\"--add-opens=java\\.base/java\\.lang=ALL-UNNAMED[^\"]*\" mapred historyserver & "
-                        + "n=\\$\\(\\(n \\+ 1\\)\\); fi; until curl -sf -m 5 \"http://\\$\\(cat /tmp/floci-hdfs-bind\\):9870/jmx")
+                        + "n=\\$\\(\\(n \\+ 1\\)\\); fi; if \\[ -z \"\\$FLOCI_NO_HDFS\" \\]; then "
+                        + "until curl -sf -m 5 \"http://\\$\\(cat /tmp/floci-hdfs-bind\\):9870/jmx")
                         .matcher(entrypoint.get(2)).find()
                 && entrypoint.get(2).contains("if [ -n \"$FLOCI_YARN_MEMORY_MB\" ]; then "
                         + waitUntil("curl -sf -m 5 http://$(cat /tmp/floci-hdfs-bind):8088/ws/v1/cluster/metrics"
@@ -1963,10 +1964,10 @@ class EmrClusterStorageTest {
         verify(spec).withEntrypoint(argThat(entrypoint -> entrypoint.get(2).contains(
                 "if [ -n \"$FLOCI_HIVE_METASTORE\" ]; then dirs=\"$dirs /user/hive/warehouse /tmp/hadoop/.hiveJars\";")
                 && entrypoint.get(2).indexOf("hdfs dfs -mkdir -p $dirs || exit 1; ") < entrypoint.get(2).indexOf(
-                        "fi; if [ -n \"$FLOCI_HIVE_METASTORE\" ]; then "
+                        "fi; if [ -n \"$FLOCI_HIVE_METASTORE\" ]; then if [ -z \"$FLOCI_NO_HDFS\" ]; then "
                         + "jar=$(ls /usr/lib/hive/lib/hive-exec-[0-9]*.jar | head -1); hdfs dfs -put -f \"$jar\" "
                         + "/tmp/hadoop/.hiveJars/$(basename \"$jar\" .jar)"
-                        + "-$(sha256sum \"$jar\" | cut -d\" \" -f1).jar || exit 1; until (exec 3<>/dev/tcp")));
+                        + "-$(sha256sum \"$jar\" | cut -d\" \" -f1).jar || exit 1; fi; until (exec 3<>/dev/tcp")));
         // Started with the NameNode, as it needs no HDFS to start, and waited for once the HDFS is ready.
         verify(spec).withEntrypoint(argThat(entrypoint -> entrypoint.get(2).indexOf("hive --service metastore")
                 < entrypoint.get(2).indexOf("until curl -sf -m 5 \"http://$(cat /tmp/floci-hdfs-bind):9870/jmx")));
@@ -2435,6 +2436,56 @@ class EmrClusterStorageTest {
         storage.stopManagedContainers();
 
         verify(roleCredentials).unregister("123456789012", "ASIAONE");
+    }
+
+    @Test
+    void aPrimaryNodeWithoutHdfsRunsItsMetastoreAloneAndIsReadyWithoutANameNode() {
+        when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.NOT_RUNNING);
+        when(lifecycle.createAndStart(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo("c-6", Map.of()));
+        when(lifecycle.probeContainer("c-6")).thenReturn(ContainerLiveness.RUNNING);
+        when(lifecycle.resolveContainerNetworkIp("c-6", hdfsName)).thenReturn("172.18.0.7");
+        ContainerExecStubs.completeEveryExec(docker, "c-6", 0L, "", "");
+
+        // A cluster with Trino alone from emr-7.14.0, whose metastore EMR installs with Trino.
+        SparkJobRunner.Storage started = storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE,
+                "floci-network", new ClusterStorage.HiveMetastore("arn:aws:iam::123456789012:role/r", Map.of(), null,
+                        false), null, NOT_STOPPED);
+
+        verify(spec).withEnv("FLOCI_NO_HDFS", "1");
+        verify(spec).withEnv(eq("FLOCI_HIVE_METASTORE"), anyString());
+        assertEquals("thrift://" + HOST + ":9083", started.hiveMetastore());
+        // No NameNode or DataNode starts, and none is waited for, nor the folders and Hive's jar put in its HDFS.
+        verify(spec).withEntrypoint(argThat(entrypoint -> entrypoint.get(2).contains(
+                "n=0; if [ -z \"$FLOCI_NO_HDFS\" ]; then [ -d /mnt/namenode/current ]")
+                && entrypoint.get(2).contains("if [ -z \"$FLOCI_NO_HDFS\" ]; then until curl -sf -m 5 ")
+                && entrypoint.get(2).contains("hdfs dfs -mkdir -p $dirs || exit 1; fi; ")
+                && entrypoint.get(2).contains("if [ -z \"$FLOCI_NO_HDFS\" ]; then jar=$(ls /usr/lib/hive/lib/")));
+    }
+
+    @Test
+    void aPrimaryNodeWithHdfsIsToldNothingOfIt() {
+        when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.NOT_RUNNING);
+        when(lifecycle.createAndStart(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo("c-6", Map.of()));
+        when(lifecycle.probeContainer("c-6")).thenReturn(ContainerLiveness.RUNNING);
+        when(lifecycle.resolveContainerNetworkIp("c-6", hdfsName)).thenReturn("172.18.0.7");
+        ContainerExecStubs.completeEveryExec(docker, "c-6", 0L, "", "");
+
+        storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", METASTORE, null, NOT_STOPPED);
+
+        verify(spec, never()).withEnv(eq("FLOCI_NO_HDFS"), anyString());
+    }
+
+    @Test
+    void inANamespaceTheStepsShareAPrimaryNodeWithoutHdfsRunsNothing() {
+        when(containerBuilder.resolveDockerNetwork(Optional.of("host"))).thenReturn(Optional.of("host"));
+
+        // Its metastore does not run there, and it has no HDFS.
+        SparkJobRunner.Storage started = storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "host",
+                new ClusterStorage.HiveMetastore("arn:aws:iam::123456789012:role/r", Map.of(), null, false), null,
+                NOT_STOPPED);
+
+        assertEquals(storage.volumes("j-1"), started);
+        verify(lifecycle, never()).createAndStart(any());
     }
 
     @Test

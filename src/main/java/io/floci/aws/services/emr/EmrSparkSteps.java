@@ -279,6 +279,25 @@ final class EmrSparkSteps {
     }
 
     /**
+     * Whether a cluster runs neither YARN nor HDFS: from emr-7.14.0, "When you select Trino as the only application at
+     * launch, Amazon EMR no longer starts YARN and HDFS. To add Hadoop and HDFS to a Trino cluster, these applications
+     * will need to be explicitly added to the list of applications at cluster launch". Its {@code Applications} name
+     * Trino and nothing else.
+     */
+    static boolean trinoAlone(String releaseLabel, String applications, ObjectMapper objectMapper) {
+        if (releaseLabel == null || !EmrService.releaseAtLeast(releaseLabel, 7, 14, 0)
+                || !installsTrino(releaseLabel, applications, objectMapper)) {
+            return false;
+        }
+        for (JsonNode application : stored(applications, objectMapper)) {
+            if (!EmrTrino.APPLICATION.equalsIgnoreCase(application.path("Name").asText())) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
      * The properties of a cluster's {@code trino-connector-<catalog>} classifications by catalog, in the order they
      * come, a later configuration's winning, each of which changes "Trino's {@code <catalog>.properties} file". One
      * whose catalog is not a name Trino takes ({@link EmrTrino#CATALOG_NAME}) names none.

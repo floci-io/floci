@@ -111,13 +111,20 @@ public interface ClusterStorage {
      * Hive's metastore service on a cluster's primary node, which reaches S3 as the cluster's EC2 instance profile's
      * {@code role} does, or as its account when that is null, with the cluster's {@code settings}, its
      * {@code core-site} and {@code hive-site} properties, after its own, and {@code trino} beside it unless that is
-     * null, as EMR installs {@code hcatalog-server} with Trino.
+     * null, as EMR installs {@code hcatalog-server} with Trino; with the cluster's HDFS unless {@code hdfs} is false,
+     * as on a cluster with Trino alone from emr-7.14.0 ({@link EmrSparkSteps#trinoAlone}), whose primary node runs
+     * the metastore without it.
      */
-    record HiveMetastore(String role, Map<String, String> settings, Trino trino) {
+    record HiveMetastore(String role, Map<String, String> settings, Trino trino, boolean hdfs) {
 
-        /** The metastore alone. */
+        /** The metastore alone, beside the cluster's HDFS. */
         HiveMetastore(String role, Map<String, String> settings) {
-            this(role, settings, null);
+            this(role, settings, null, true);
+        }
+
+        /** The metastore and {@code trino}, beside the cluster's HDFS. */
+        HiveMetastore(String role, Map<String, String> settings, Trino trino) {
+            this(role, settings, trino, true);
         }
     }
 
