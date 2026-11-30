@@ -136,6 +136,13 @@ on teardown; a container that does not ask for one gets 5 seconds rather than AW
 `StopTask` here answers synchronously and most containers ignore SIGTERM as PID 1. A container
 still running when its grace period is up is killed, so its exit code is always reported.
 
+A container's `healthCheck` is its Docker health check, with ECS's defaults for the members it leaves
+out (`interval` 30, `timeout` 5, `retries` 3), and it is what `healthStatus` and a `HEALTHY`
+dependency go by. As on ECS, a `HEALTHCHECK` in the image is not used: a container with no
+`healthCheck` in its definition runs none and reports `UNKNOWN`, so a `HEALTHY` dependency on it is
+never met. A definition without a `startPeriod`, or with `0`, keeps the one an image's `HEALTHCHECK`
+declares, because Docker reads zero as unset.
+
 A container's `linuxParameters` reach Docker as ECS documents them. `initProcessEnabled` runs an
 init process as PID 1 (`docker run --init`) that forwards signals and reaps orphaned processes;
 `capabilities` are added and dropped (`--cap-add`, `--cap-drop`); each of `devices` is exposed
