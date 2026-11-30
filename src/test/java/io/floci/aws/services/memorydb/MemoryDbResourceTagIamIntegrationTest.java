@@ -68,7 +68,10 @@ class MemoryDbResourceTagIamIntegrationTest {
                 {"UserName":"%s","AccessString":"on ~* +@all",
                  "AuthenticationMode":{"Type":"password","Passwords":["a-long-enough-password-1"]},
                  "Tags":[{"Key":"team","Value":"%s"}]}""".formatted(name, team), authorization).statusCode(200);
-        cleanup.register(() -> memorydb("DeleteUser", "{\"UserName\":\"" + name + "\"}", authorization));
+        // A cleanup runs after the test method, once Quarkus has reset RestAssured's port, so it names the port.
+        cleanup.register(() -> given().port(endpoint.getPort()).contentType("application/x-amz-json-1.1")
+                .header("X-Amz-Target", "AmazonMemoryDB.DeleteUser").header("Authorization", authorization)
+                .body("{\"UserName\":\"" + name + "\"}").when().post("/"));
         return name;
     }
 

@@ -5,6 +5,7 @@ import io.floci.aws.services.configservice.model.ConfigurationRecorder;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -38,5 +39,22 @@ class ConfigStoredResourceArnsTest {
         assertEquals(Optional.empty(), stored.find("ConformancePack", List.of("pack"), REGION));
         assertEquals(Optional.empty(), stored.find("ConfigurationRecorder", List.of("default"), "eu-west-1"));
         assertEquals(Optional.empty(), stored.find("AggregationAuthorization", List.of("default"), REGION));
+    }
+
+    /**
+     * Tags reach an {@code aws:ResourceTag} condition only from a resource Config holds: a rule, a recorder or a
+     * conformance pack. Tags {@code TagResource} stored on an ARN of another kind, with nothing behind it, satisfy
+     * none, and neither does an ARN of a Region Config holds nothing in.
+     */
+    @Test
+    void onlyAResourceConfigHoldsAnswersItsTags() {
+        ConfigFixtures.Stored arns = ConfigFixtures.stored(config, REGION);
+        config.tagResource(REGION, arns.rule(), List.of(Map.of("Key", "team", "Value", "blue")));
+        String aggregator = "arn:aws:config:" + REGION + ":000000000000:config-aggregator/config-aggregator-x";
+        config.tagResource(REGION, aggregator, List.of(Map.of("Key", "team", "Value", "blue")));
+
+        assertEquals(Map.of("team", "blue"), stored.storedTags(arns.rule()));
+        assertEquals(Map.of(), stored.storedTags(aggregator));
+        assertEquals(Map.of(), stored.storedTags(arns.rule().replace(REGION, "zz-nowhere-9")));
     }
 }

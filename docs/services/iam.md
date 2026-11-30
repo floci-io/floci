@@ -4020,8 +4020,9 @@ floci populates:
   Fargate profiles, add-ons, Pod Identity associations and access entries, Resource Groups for its groups,
   CloudWatch Logs for its log groups, destinations, delivery sources, delivery destinations and deliveries,
   CloudWatch for its alarms, dashboards and metric streams, Pricing Calculator for its workload estimates, AWS
-  Config for its rules, aggregators, conformance packs and the other resources it tags, EFS for its file systems
-  and access points, Route 53 Resolver for its endpoints, rules and firewall domain lists, and Amazon Managed
+  Config for its rules, conformance packs, aggregation authorizations and configuration recorder (the kinds it
+  holds; tags it keeps on an ARN of another kind, with no resource behind it, satisfy no condition), EFS for its file
+  systems and access points, Route 53 Resolver for its endpoints, rules and firewall domain lists, and Amazon Managed
   Service for Prometheus for its workspaces and rule groups namespaces. Tag keys
   differing only in case are one condition key holding every value.
 - EC2 resource keys such as a network interface's `ec2:Vpc`, `ec2:Subnet`, `ec2:AvailabilityZone` and
