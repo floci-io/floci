@@ -1219,6 +1219,10 @@ class NetworkFirewallIntegrationTest {
             .statusCode(200).extract().path("FirewallPolicyResponse.FirewallPolicyArn");
         call("TagResource", "{\"ResourceArn\":\"" + arn + "\",\"Tags\":[{\"Key\":\"k\",\"Value\":\"a\\nb\"}]}")
             .statusCode(400).body("__type", equalTo("InvalidRequestException"));
+        call("TagResource", "{\"ResourceArn\":\"" + arn + "\",\"Tags\":[{\"Key\":\"k\",\"Value\":\"v\"}]}")
+            .statusCode(200);
+        call("ListTagsForResource", "{\"ResourceArn\":\"" + arn + "\"}")
+            .statusCode(200).body("Tags.Key", hasItem("k"));
         call("DeleteFirewallPolicy", "{\"FirewallPolicyName\":\"nulltags-fp\"}").statusCode(200);
     }
 

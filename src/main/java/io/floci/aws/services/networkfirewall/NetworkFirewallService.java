@@ -530,6 +530,8 @@ public class NetworkFirewallService {
     private static void checkCreateTags(JsonNode request) {
         if (request.hasNonNull("Tags")) {
             checkTags(request.get("Tags"));
+        } else if (request instanceof ObjectNode object) {
+            object.remove("Tags"); // a JSON null means no tags, so it must not be stored as a null member
         }
     }
 
