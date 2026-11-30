@@ -2050,7 +2050,7 @@ public class ApiGatewayExecuteController {
                         .entity(lambdaResponseBody)
                         .type(MediaType.APPLICATION_JSON).build();
             } else if (target.action() == null) {
-                MultivaluedMap<String, String> formParams = parseFormUrlEncoded(transformedBody);
+                MultivaluedMap<String, String> formParams = AwsServiceRouter.parseFormUrlEncoded(transformedBody);
 
                 if ("sqs".equals(target.service()) && target.path() != null) {
                     formParams.computeIfAbsent("QueueUrl", (_) -> {
@@ -4605,27 +4605,6 @@ public class ApiGatewayExecuteController {
         } else {
             node.put(field, value);
         }
-    }
-
-    /**
-     * Parses an {@code application/x-www-form-urlencoded} body into a {@link MultivaluedMap},
-     * matching the form parameters an AWS query-protocol handler expects. Both keys and values
-     * are URL-decoded. Parameters without a value (e.g. a bare {@code "Key"}) map to an empty string.
-     */
-    private MultivaluedMap<String, String> parseFormUrlEncoded(String body) {
-        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
-        if (body == null || body.isEmpty()) {
-            return params;
-        }
-        for (String pair : body.split("&")) {
-            if (pair.isEmpty()) continue;
-            int eq = pair.indexOf('=');
-            String key = eq >= 0 ? pair.substring(0, eq) : pair;
-            String value = eq >= 0 ? pair.substring(eq + 1) : "";
-            params.add(URLDecoder.decode(key, StandardCharsets.UTF_8),
-                    URLDecoder.decode(value, StandardCharsets.UTF_8));
-        }
-        return params;
     }
 
     // ──────────────────────────── Path matching ────────────────────────────

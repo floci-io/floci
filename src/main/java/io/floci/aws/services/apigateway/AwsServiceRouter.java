@@ -19,10 +19,13 @@ import io.floci.aws.services.ssm.SsmJsonHandler;
 import io.floci.aws.services.stepfunctions.StepFunctionsJsonHandler;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
 
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.regex.Matcher;
 
@@ -206,5 +209,28 @@ public class AwsServiceRouter {
             throw new AwsException("InternalError",
                     e.getMessage() != null ? e.getMessage() : "Service invocation failed", 500);
         }
+    }
+
+    /**
+     * Parses an {@code application/x-www-form-urlencoded} body into a {@link MultivaluedMap},
+     * matching the form parameters an AWS query-protocol handler expects. Both keys and values
+     * are URL-decoded. Parameters without a value (e.g. a bare {@code "Key"}) map to an empty string.
+     */
+    public static MultivaluedMap<String, String> parseFormUrlEncoded(String body) {
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        if (body == null || body.isEmpty()) {
+            return params;
+        }
+        for (String pair : body.split("&")) {
+            if (pair.isEmpty()) {
+                continue;
+            }
+            int eq = pair.indexOf('=');
+            String key = eq >= 0 ? pair.substring(0, eq) : pair;
+            String value = eq >= 0 ? pair.substring(eq + 1) : "";
+            params.add(URLDecoder.decode(key, StandardCharsets.UTF_8),
+                    URLDecoder.decode(value, StandardCharsets.UTF_8));
+        }
+        return params;
     }
 }

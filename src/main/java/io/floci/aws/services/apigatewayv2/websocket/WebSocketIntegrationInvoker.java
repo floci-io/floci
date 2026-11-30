@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.ContainerCaBundle;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.SsrfProtection;
 import io.floci.aws.services.apigateway.AwsServiceRouter;
 import io.floci.aws.services.apigateway.VtlTemplateEngine;
@@ -18,6 +19,8 @@ import io.floci.aws.services.lambda.model.InvokeResult;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import jakarta.ws.rs.core.MultivaluedMap;
+import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
 
 import javax.net.ssl.SSLContext;
@@ -39,7 +42,7 @@ import java.util.regex.Pattern;
 
 /**
  * Resolves and invokes integration targets for WebSocket routes.
- * Supports AWS_PROXY (Lambda), AWS (Lambda with VTL templates), HTTP_PROXY, HTTP (with VTL templates), and MOCK integration types.
+ * Supports AWS_PROXY (Lambda), AWS (Lambda or SQS with VTL templates), HTTP_PROXY, HTTP (with VTL templates), and MOCK integration types.
  */
 @ApplicationScoped
 public class WebSocketIntegrationInvoker {
@@ -217,7 +220,7 @@ public class WebSocketIntegrationInvoker {
     }
 
     /**
-     * Invoke a Lambda function via AWS integration with VTL template transformation.
+     * Invoke a Lambda function or an SQS queue via AWS integration with VTL template transformation.
      * Applies requestTemplates before invocation and responseTemplates after.
      * Uses templates from the method parameters first, falling back to the integration model's templates.
      */
@@ -228,12 +231,6 @@ public class WebSocketIntegrationInvoker {
         String uri = integration.getIntegrationUri();
         uri = substituteStageVariables(uri, stageVariables);
 
-        String functionName = extractFunctionName(uri);
-        if (functionName == null || functionName.isEmpty()) {
-            LOG.warnv("Could not extract function name from integration URI: {0}", uri);
-            return new IntegrationResult(500, null, "Invalid integration URI");
-        }
-
         // Use passed templates, falling back to integration model's templates
         Map<String, String> effectiveRequestTemplates = (requestTemplates != null && !requestTemplates.isEmpty())
                 ? requestTemplates
@@ -241,6 +238,18 @@ public class WebSocketIntegrationInvoker {
         Map<String, String> effectiveResponseTemplates = (responseTemplates != null && !responseTemplates.isEmpty())
                 ? responseTemplates
                 : integration.getResponseTemplates();
+
+        AwsServiceRouter.IntegrationTarget target = serviceRouter.parseIntegrationUri(uri);
+        if (target != null && !"lambda".equals(target.service())) {
+            return invokeSqs(target, integration, eventJson, stageVariables,
+                    effectiveRequestTemplates, effectiveResponseTemplates);
+        }
+
+        String functionName = extractFunctionName(uri);
+        if (functionName == null || functionName.isEmpty()) {
+            LOG.warnv("Could not extract function name from integration URI: {0}", uri);
+            return new IntegrationResult(500, null, "Invalid integration URI");
+        }
 
         // Apply request template transformation
         String transformedPayload = applyRequestTemplate(eventJson, effectiveRequestTemplates,
@@ -267,6 +276,36 @@ public class WebSocketIntegrationInvoker {
         }
 
         return new IntegrationResult(statusCode, body, functionError);
+    }
+
+    /**
+     * Sends the rendered request template to SQS as a query-protocol request. The URI's path names the
+     * queue's account and name, and its region the queue's region. A {@code QueueUrl} in the template wins.
+     */
+    private IntegrationResult invokeSqs(AwsServiceRouter.IntegrationTarget target, Integration integration,
+                                        String eventJson, Map<String, String> stageVariables,
+                                        Map<String, String> requestTemplates,
+                                        Map<String, String> responseTemplates) {
+        if (!"sqs".equals(target.service()) || target.path() == null) {
+            throw new AwsException("UnsupportedOperation",
+                    "Unsupported AWS service integration for a WebSocket API: " + integration.getIntegrationUri(), 400);
+        }
+
+        String form = applyRequestTemplate(eventJson, requestTemplates,
+                integration.getTemplateSelectionExpression(), stageVariables);
+        MultivaluedMap<String, String> params = AwsServiceRouter.parseFormUrlEncoded(form);
+        if (params.getFirst("QueueUrl") == null) {
+            params.putSingle("QueueUrl", target.path().contains("/") ? "sqs://queue/" + target.path() : target.path());
+        }
+
+        Response response = serviceRouter.invokeQuery(target.service(), params, target.region());
+        String body = response.getEntity() != null ? response.getEntity().toString() : "";
+        if (response.getStatus() >= 400) {
+            LOG.warnv("SQS refused the request of integration {0}: {1}", integration.getIntegrationId(), body);
+        }
+        body = applyResponseTemplate(eventJson, body, responseTemplates,
+                integration.getTemplateSelectionExpression(), stageVariables, response.getStatus());
+        return new IntegrationResult(response.getStatus(), body, null);
     }
 
     /**
