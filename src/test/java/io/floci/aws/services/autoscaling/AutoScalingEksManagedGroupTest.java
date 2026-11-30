@@ -174,9 +174,9 @@ class AutoScalingEksManagedGroupTest {
         List<AutoScalingService.TrafficSourceIdentifier> trafficSource = List.of(
                 new AutoScalingService.TrafficSourceIdentifier("tg-b", "elbv2"));
         assertThrows(AwsException.class, () -> service.detachTrafficSources(REGION, FIRST, trafficSource));
-        assertEquals(Map.of("tg-b", "elbv2"), service.describeTrafficSources(REGION, FIRST, null));
+        assertEquals(Map.of("tg-b", "elbv2"), service.describeTrafficSources(REGION, FIRST, null, null, null));
         service.detachTrafficSources(REGION, FIRST, trafficSource);
-        assertEquals(Map.of(), service.describeTrafficSources(REGION, FIRST, null));
+        assertEquals(Map.of(), service.describeTrafficSources(REGION, FIRST, null, null, null));
 
         verify(targets, times(2)).deregisterTargets(eq(REGION), eq("tg-a"), onlyTarget(NODE));
         verify(targets, times(2)).deregisterTargets(eq(REGION), eq("tg-b"), onlyTarget(NODE));
