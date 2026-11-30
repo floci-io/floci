@@ -20,6 +20,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
+import java.util.regex.Pattern;
 import java.util.stream.StreamSupport;
 
 @ApplicationScoped
@@ -28,7 +29,7 @@ public class NetworkFirewallService {
     private static final String NOT_FOUND_MESSAGE =
             "No object with the provided name or resource identifier was found";
     private static final int MAX_TAGS_PER_RESOURCE = 50;
-    private static final java.util.regex.Pattern TAGGABLE_ARN = java.util.regex.Pattern.compile(
+    private static final Pattern TAGGABLE_ARN = Pattern.compile(
             "arn:[^:]+:network-firewall:[^:]*:[^:]*:(firewall|firewall-policy|stateless-rulegroup|stateful-rulegroup)/.+");
     private static final int AVAILABILITY_ZONES_PER_REGION = 6;
     private static final Set<String> RULE_GROUP_TYPES =
