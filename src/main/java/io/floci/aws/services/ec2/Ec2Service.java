@@ -114,6 +114,7 @@ import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.InstanceProfile;
+import io.floci.aws.services.ram.RamService;
 import io.floci.aws.services.resourcegroups.ResourceGroupsService;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -299,6 +300,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private final jakarta.enterprise.inject.Instance<RequestContext> requestContextInstance;
     private final EmulatorConfig config;
     private final IamService iamService;
+    private final RamService ramService;
     private final Ec2ContainerManager containerManager;
     private final Ec2PortForwardManager portForwardManager;
     private final AmiImageResolver amiImageResolver;
@@ -730,9 +732,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                       jakarta.enterprise.inject.Instance<VpcDependencyProvider> vpcDependencyProviders,
                       jakarta.enterprise.inject.Instance<ResourceGroupsService> resourceGroupsServices,
                       jakarta.enterprise.inject.Instance<Ec2LaunchTemplateSelections> launchTemplateSelections,
-                      RegionResolver regionResolver) {
+                      RegionResolver regionResolver, RamService ramService) {
         this(config, containerManager, portForwardManager, amiImageResolver, imageCatalog,
-                instanceTypeCatalog, storageFactory, requestContextInstance, iamService, volumeBlockDeviceManager);
+                instanceTypeCatalog, storageFactory, requestContextInstance, iamService, volumeBlockDeviceManager,
+                ramService);
         this.vpcNetworkManager = vpcNetworkManager;
         this.clusterNodeInstanceProviders = clusterNodeInstanceProviders;
         this.routeTableListenersInstance = routeTableListenersInstance;
@@ -750,7 +753,17 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                       Ec2InstanceTypeCatalog instanceTypeCatalog, StorageFactory storageFactory,
                       jakarta.enterprise.inject.Instance<RequestContext> requestContextInstance) {
         this(config, containerManager, portForwardManager, amiImageResolver, imageCatalog,
-                instanceTypeCatalog, storageFactory, requestContextInstance, null);
+                instanceTypeCatalog, storageFactory, requestContextInstance, (IamService) null);
+    }
+
+    public Ec2Service(EmulatorConfig config, Ec2ContainerManager containerManager,
+                      Ec2PortForwardManager portForwardManager,
+                      AmiImageResolver amiImageResolver, Ec2ImageCatalog imageCatalog,
+                      Ec2InstanceTypeCatalog instanceTypeCatalog, StorageFactory storageFactory,
+                      jakarta.enterprise.inject.Instance<RequestContext> requestContextInstance,
+                      RamService ramService) {
+        this(config, containerManager, portForwardManager, amiImageResolver, imageCatalog,
+                instanceTypeCatalog, storageFactory, requestContextInstance, null, null, ramService);
     }
 
     public Ec2Service(EmulatorConfig config, Ec2ContainerManager containerManager,
@@ -770,6 +783,18 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                       jakarta.enterprise.inject.Instance<RequestContext> requestContextInstance,
                       IamService iamService,
                       Ec2VolumeBlockDeviceManager volumeBlockDeviceManager) {
+        this(config, containerManager, portForwardManager, amiImageResolver, imageCatalog, instanceTypeCatalog,
+                storageFactory, requestContextInstance, iamService, volumeBlockDeviceManager, null);
+    }
+
+    public Ec2Service(EmulatorConfig config, Ec2ContainerManager containerManager,
+                      Ec2PortForwardManager portForwardManager,
+                      AmiImageResolver amiImageResolver, Ec2ImageCatalog imageCatalog,
+                      Ec2InstanceTypeCatalog instanceTypeCatalog, StorageFactory storageFactory,
+                      jakarta.enterprise.inject.Instance<RequestContext> requestContextInstance,
+                      IamService iamService,
+                      Ec2VolumeBlockDeviceManager volumeBlockDeviceManager,
+                      RamService ramService) {
         this(config, containerManager, portForwardManager, amiImageResolver, imageCatalog, instanceTypeCatalog,
                 storageFactory.create("ec2", "ec2-vpcs.json", new TypeReference<Map<String, Vpc>>() {}),
                 storageFactory.create("ec2", "ec2-subnets.json", new TypeReference<Map<String, Subnet>>() {}),
@@ -816,7 +841,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 storageFactory.create("ec2", "ec2-dhcp-options.json",
                         new TypeReference<Map<String, DhcpOptions>>() {}),
                 storageFactory.create("ec2", "ec2-instance-connect-endpoints.json",
-                        new TypeReference<Map<String, InstanceConnectEndpoint>>() {}));
+                        new TypeReference<Map<String, InstanceConnectEndpoint>>() {}), ramService);
     }
 
     // Package-private for hermetic tests (pass in-memory or temp-dir-backed StorageBackends directly).
@@ -1153,7 +1178,60 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                StorageBackend<String, EgressOnlyInternetGateway> egressOnlyInternetGateways,
                StorageBackend<String, DhcpOptions> dhcpOptions,
                StorageBackend<String, InstanceConnectEndpoint> instanceConnectEndpoints) {
+        this(config, containerManager, portForwardManager, amiImageResolver, imageCatalog, instanceTypeCatalog,
+                vpcs, subnets, securityGroups, securityGroupRules, internetGateways, routeTables, keyPairs,
+                addresses, instances, volumes, registeredImages, snapshots, launchTemplates, vpcEndpoints,
+                natGateways, spotInstanceRequests, networkAcls, managedPrefixLists, tags, transitGateways,
+                transitGatewayRouteTables, transitGatewayVpcAttachments, transitGatewayPropagations,
+                transitGatewayRoutes, vpcPeeringConnections, networkInterfaces, capacityReservations,
+                volumeModifications, requestContextInstance, iamService, volumeBlockDeviceManager, hosts,
+                transitGatewayPeeringAttachments, egressOnlyInternetGateways, dhcpOptions,
+                instanceConnectEndpoints, null);
+    }
+
+    Ec2Service(EmulatorConfig config, Ec2ContainerManager containerManager,
+               Ec2PortForwardManager portForwardManager,
+               AmiImageResolver amiImageResolver, Ec2ImageCatalog imageCatalog,
+               Ec2InstanceTypeCatalog instanceTypeCatalog,
+               StorageBackend<String, Vpc> vpcs,
+               StorageBackend<String, Subnet> subnets,
+               StorageBackend<String, SecurityGroup> securityGroups,
+               StorageBackend<String, SecurityGroupRule> securityGroupRules,
+               StorageBackend<String, InternetGateway> internetGateways,
+               StorageBackend<String, RouteTable> routeTables,
+               StorageBackend<String, KeyPair> keyPairs,
+               StorageBackend<String, Address> addresses,
+               StorageBackend<String, Instance> instances,
+               StorageBackend<String, Volume> volumes,
+               StorageBackend<String, Image> registeredImages,
+               StorageBackend<String, Snapshot> snapshots,
+               StorageBackend<String, LaunchTemplate> launchTemplates,
+               StorageBackend<String, VpcEndpoint> vpcEndpoints,
+               StorageBackend<String, NatGateway> natGateways,
+               StorageBackend<String, SpotInstanceRequest> spotInstanceRequests,
+               StorageBackend<String, NetworkAcl> networkAcls,
+               StorageBackend<String, ManagedPrefixList> managedPrefixLists,
+               StorageBackend<String, List<Tag>> tags,
+               StorageBackend<String, TransitGateway> transitGateways,
+               StorageBackend<String, TransitGatewayRouteTable> transitGatewayRouteTables,
+               StorageBackend<String, TransitGatewayVpcAttachment> transitGatewayVpcAttachments,
+               StorageBackend<String, TransitGatewayRouteTablePropagation> transitGatewayPropagations,
+               StorageBackend<String, TransitGatewayRoute> transitGatewayRoutes,
+               StorageBackend<String, VpcPeeringConnection> vpcPeeringConnections,
+               StorageBackend<String, NetworkInterface> networkInterfaces,
+               StorageBackend<String, CapacityReservation> capacityReservations,
+               StorageBackend<String, VolumeModification> volumeModifications,
+               jakarta.enterprise.inject.Instance<RequestContext> requestContextInstance,
+               IamService iamService,
+               Ec2VolumeBlockDeviceManager volumeBlockDeviceManager,
+               StorageBackend<String, Host> hosts,
+               StorageBackend<String, TransitGatewayPeeringAttachment> transitGatewayPeeringAttachments,
+               StorageBackend<String, EgressOnlyInternetGateway> egressOnlyInternetGateways,
+               StorageBackend<String, DhcpOptions> dhcpOptions,
+               StorageBackend<String, InstanceConnectEndpoint> instanceConnectEndpoints,
+               RamService ramService) {
         this.instanceConnectEndpoints = instanceConnectEndpoints;
+        this.ramService = ramService;
         this.hosts = hosts;
         this.egressOnlyInternetGateways = egressOnlyInternetGateways;
         this.transitGatewayPeeringAttachments = transitGatewayPeeringAttachments;
@@ -2853,14 +2931,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     List<TransitGateway> describeTransitGateways(String region, List<String> transitGatewayIds,
                                                  List<Map.Entry<String, List<String>>> filters) {
         transitGatewayIds.forEach(Ec2Service::requireWellFormedTransitGatewayId);
-        List<TransitGateway> all = transitGateways.scan(k -> true).stream()
-                .filter(gateway -> region.equals(gateway.getRegion()))
-                .collect(Collectors.toList());
+        List<TransitGateway> all = visibleTransitGateways(region);
 
         for (String transitGatewayId : transitGatewayIds) {
             if (all.stream().noneMatch(gateway -> gateway.getTransitGatewayId().equals(transitGatewayId))) {
-                throw new AwsException("InvalidTransitGatewayID.NotFound",
-                        "Transit Gateway " + transitGatewayId + " was deleted or does not exist.", 400);
+                throw transitGatewayNotFound(transitGatewayId);
             }
         }
         return all.stream()
@@ -2868,6 +2943,68 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         || transitGatewayIds.contains(gateway.getTransitGatewayId()))
                 .filter(gateway -> matchesFilters(gateway, filters, region))
                 .collect(Collectors.toList());
+    }
+
+    /**
+     * Gateways the caller may read: its own, plus gateways another account has shared through an
+     * accepted RAM share. A pending invitation does not authorize a read, and an unrelated account's
+     * gateway stays invisible even though it lives in the same store.
+     */
+    private List<TransitGateway> visibleTransitGateways(String region) {
+        if (transitGateways instanceof AccountAwareStorageBackend<?> rawAccountAware) {
+            @SuppressWarnings("unchecked")
+            AccountAwareStorageBackend<TransitGateway> byAccount =
+                    (AccountAwareStorageBackend<TransitGateway>) rawAccountAware;
+            List<TransitGateway> result = new ArrayList<>();
+            for (AccountAwareStorageBackend.AccountEntry<TransitGateway> entry
+                    : byAccount.scanAllAccountEntries(k -> true)) {
+                TransitGateway gateway = entry.value();
+                if (!region.equals(gateway.getRegion())) {
+                    continue;
+                }
+                if (entry.accountId() != null && !entry.accountId().equals(callerAccountId())
+                        && !isSharedWithCaller(gateway, entry.accountId(), region)) {
+                    continue;
+                }
+                result.add(gateway);
+            }
+            return result;
+        }
+        return ownedTransitGateways(region);
+    }
+
+    private boolean isSharedWithCaller(TransitGateway gateway, String ownerAccountId, String region) {
+        if (ramService == null) {
+            return false;
+        }
+        String arn = gateway.getTransitGatewayArn() != null ? gateway.getTransitGatewayArn()
+                : AwsArnUtils.Arn.of("ec2", region, ownerAccountId,
+                        "transit-gateway/" + gateway.getTransitGatewayId()).toString();
+        return ramService.isResourceSharedWithAccount(arn, callerAccountId(), region);
+    }
+
+    /** Used for reads and for creating an attachment on a shared gateway, never to change the gateway. */
+    TransitGateway findTransitGatewayForRead(String region, String transitGatewayId) {
+        if (transitGatewayId == null || transitGatewayId.isBlank()) {
+            throw new AwsException("MissingParameter",
+                    "The request must contain the parameter TransitGatewayId.", 400);
+        }
+        requireWellFormedTransitGatewayId(transitGatewayId);
+        return visibleTransitGateways(region).stream()
+                .filter(gateway -> transitGatewayId.equals(gateway.getTransitGatewayId()))
+                .findFirst()
+                .orElseThrow(() -> transitGatewayNotFound(transitGatewayId));
+    }
+
+    private List<TransitGateway> ownedTransitGateways(String region) {
+        return transitGateways.scan(k -> true).stream()
+                .filter(gateway -> region.equals(gateway.getRegion()))
+                .collect(Collectors.toList());
+    }
+
+    private static AwsException transitGatewayNotFound(String transitGatewayId) {
+        return new AwsException("InvalidTransitGatewayID.NotFound",
+                "Transit Gateway " + transitGatewayId + " was deleted or does not exist.", 400);
     }
 
     public TransitGateway modifyTransitGateway(String region, String transitGatewayId, String description,
@@ -3086,7 +3223,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         synchronized (lockFor(key(region, transitGatewayId))) {
             TransitGateway gateway = getRequiredTransitGateway(region, transitGatewayId);
             // AWS refuses while anything is still attached, naming the attachments in the message.
-            List<String> attached = transitGatewayVpcAttachments.scan(k -> true).stream()
+            List<String> attached = allTransitGatewayVpcAttachments().stream()
                     .filter(attachment -> region.equals(attachment.getRegion()))
                     .filter(attachment -> transitGatewayId.equals(attachment.getTransitGatewayId()))
                     .map(TransitGatewayVpcAttachment::getTransitGatewayAttachmentId)
@@ -3141,15 +3278,28 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
     }
 
+    private List<TransitGatewayVpcAttachment> allTransitGatewayVpcAttachments() {
+        if (transitGatewayVpcAttachments instanceof AccountAwareStorageBackend<?> rawAccountAware) {
+            @SuppressWarnings("unchecked")
+            AccountAwareStorageBackend<TransitGatewayVpcAttachment> byAccount =
+                    (AccountAwareStorageBackend<TransitGatewayVpcAttachment>) rawAccountAware;
+            return byAccount.scanAllAccounts();
+        }
+        return transitGatewayVpcAttachments.scan(k -> true);
+    }
+
     private TransitGateway getRequiredTransitGateway(String region, String transitGatewayId) {
         if (transitGatewayId == null || transitGatewayId.isBlank()) {
             throw new AwsException("MissingParameter",
                     "The request must contain the parameter TransitGatewayId.", 400);
         }
-        return describeTransitGateways(region, List.of(transitGatewayId), Map.of()).stream()
+        requireWellFormedTransitGatewayId(transitGatewayId);
+        // Deliberately caller-scoped: modify, delete, route tables and tagging must keep treating a
+        // gateway owned by another account as absent, even when it is shared for reads.
+        return ownedTransitGateways(region).stream()
+                .filter(gateway -> transitGatewayId.equals(gateway.getTransitGatewayId()))
                 .findFirst()
-                .orElseThrow(() -> new AwsException("InvalidTransitGatewayID.NotFound",
-                        "Transit Gateway " + transitGatewayId + " was deleted or does not exist.", 400));
+                .orElseThrow(() -> transitGatewayNotFound(transitGatewayId));
     }
 
     private static void requireWellFormedTransitGatewayId(String transitGatewayId) {
@@ -3178,7 +3328,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         // them outside it lets a concurrent delete land in between, leaving an attachment that
         // names a gateway, VPC or subnet which no longer exists.
         synchronized (attachmentTopologyLock(region)) {
-            TransitGateway gateway = getRequiredTransitGateway(region, transitGatewayId);
+            // A consumer may attach its own VPC to a gateway shared through an accepted RAM share.
+            // The gateway itself stays owner-only; see getRequiredTransitGateway.
+            TransitGateway gateway = findTransitGatewayForRead(region, transitGatewayId);
             getRequiredVpc(region, vpcId);
             // SubnetIds is required on the request, and modify refuses to leave an attachment
             // without any, so creation must not be a way to produce what modify forbids.

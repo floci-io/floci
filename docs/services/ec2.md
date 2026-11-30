@@ -782,6 +782,13 @@ exist returns `InvalidPrefixListID.NotFound`, so a typo cannot leave a rule poin
 Transit gateway metadata only: nothing routes packets, and the value is in ids that later
 resources can reference and describes that round-trip so plans converge.
 
+DescribeTransitGateways also returns a gateway owned by another account once that account has shared
+the gateway ARN through AWS RAM and the caller has accepted the invitation. A pending invitation does
+not grant access, and a gateway belonging to an unrelated account stays invisible, with an explicit
+id reported as `InvalidTransitGatewayID.NotFound`. Mutations of the gateway itself remain owner-only:
+`ModifyTransitGateway`, `DeleteTransitGateway`, gateway route table operations and tagging still
+report a shared gateway as not found when the caller does not own it.
+
 Options left out of `CreateTransitGateway` take the same defaults AWS applies — `amazonSideAsn`
 64512, `dnsSupport`, `vpnEcmpSupport`, `defaultRouteTableAssociation` and
 `defaultRouteTablePropagation` enabled, and `autoAcceptSharedAttachments`,
@@ -821,6 +828,14 @@ The attachment is associated with the gateway's default route table only when th
 association. That association is reported by `DescribeTransitGatewayAttachments` alone — the
 VPC-specific describe does not carry it, and the resource-agnostic one carries neither the subnets
 nor the options in exchange.
+
+`CreateTransitGatewayVpcAttachment` also accepts a gateway shared through an accepted AWS RAM
+share: the consumer supplies its own VPC and subnets, and the attachment is stored in the consumer's
+account. A pending share still reports `InvalidTransitGatewayID.NotFound`. Attachment acceptance is
+unchanged: new attachments are `available`, `AutoAcceptSharedAttachments` is not acted on, and
+`AcceptTransitGatewayVpcAttachment` is not implemented. The owner likewise does not see a consumer's
+attachment through its own caller-scoped describes, but `DeleteTransitGateway` counts attachments
+from every account so it cannot delete a gateway that still has a consumer's attachment.
 
 Subnets must belong to the VPC being attached and no two may share an availability zone; one from
 another VPC is reported as `InvalidSubnetID.NotFound` rather than as a mismatch. A VPC can be
