@@ -1004,6 +1004,13 @@ public class AwsConfigService {
                 .collect(Collectors.toList()));
     }
 
+    /** The Regions this service keeps rule, pack or authorization state for, and the locks it keeps; tests read this to
+     *  see that a read of a resource it does not hold ({@link #heldTags}) leaves neither behind. */
+    String heldState() {
+        return configRules.keySet() + " " + conformancePacks.keySet() + " " + aggregationAuthorizations.keySet()
+                + " " + ruleLocks.size();
+    }
+
     /** Tags as stored, with no existence check. Callers that already hold the resource's lock
      *  (creation tags on Put) write through {@link #applyTags}; tests read through this to see
      *  whether a delete reached the tags, which the API itself can no longer observe. */
