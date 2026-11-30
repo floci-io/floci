@@ -4017,11 +4017,12 @@ floci populates:
   Load Balancing for its load balancers, target groups, listeners and rules and its Classic Load Balancers, SQS for its
   queues, SNS for its topics, Kinesis Data Streams for its streams and consumers, EventBridge Pipes for its pipes,
   Aurora DSQL for its clusters, MemoryDB for its clusters, users and ACLs, EKS for its clusters, node groups,
-  Fargate profiles, add-ons, Pod Identity associations and access entries, Resource Groups for its groups, CloudWatch Logs for its log groups,
-  destinations, delivery sources, delivery destinations and deliveries, Pricing Calculator for its workload
-  estimates, AWS Config for its rules, aggregators, conformance packs and the other resources it tags, EFS for its
-  file systems and access points, Route 53 Resolver for its endpoints, rules and firewall domain lists, and Amazon
-  Managed Service for Prometheus for its workspaces and rule groups namespaces. Tag keys
+  Fargate profiles, add-ons, Pod Identity associations and access entries, Resource Groups for its groups,
+  CloudWatch Logs for its log groups, destinations, delivery sources, delivery destinations and deliveries,
+  CloudWatch for its alarms, dashboards and metric streams, Pricing Calculator for its workload estimates, AWS
+  Config for its rules, aggregators, conformance packs and the other resources it tags, EFS for its file systems
+  and access points, Route 53 Resolver for its endpoints, rules and firewall domain lists, and Amazon Managed
+  Service for Prometheus for its workspaces and rule groups namespaces. Tag keys
   differing only in case are one condition key holding every value.
 - EC2 resource keys such as a network interface's `ec2:Vpc`, `ec2:Subnet`, `ec2:AvailabilityZone` and
   `ec2:NetworkInterfaceID`: for every action on a resource EC2 holds, the members of the resource the
