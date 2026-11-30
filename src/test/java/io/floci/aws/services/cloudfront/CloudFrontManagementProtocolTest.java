@@ -330,6 +330,13 @@ class CloudFrontManagementProtocolTest {
             {ep.formatted("<StreamType>Kinesis</StreamType>"),
                 "An argument is invalid: an EndPoint of StreamType Kinesis names the Kinesis data stream to "
                         + "send to, but the request submits one with no KinesisStreamConfig"},
+            {ep.formatted("<StreamType>Kinesis</StreamType><KinesisStreamConfig/>"),
+                "An argument is invalid: a KinesisStreamConfig needs both RoleARN and StreamARN, but the "
+                        + "request submits one with no RoleARN"},
+            {ep.formatted("<StreamType>Kinesis</StreamType><KinesisStreamConfig><RoleARN>r</RoleARN>"
+                    + "</KinesisStreamConfig>"),
+                "An argument is invalid: a KinesisStreamConfig needs both RoleARN and StreamARN, but the "
+                        + "request submits one with no StreamARN"},
         };
         for (String[] c : cases) {
             given().contentType("application/xml")

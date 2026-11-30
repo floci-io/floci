@@ -4456,8 +4456,14 @@ public class CloudFrontController {
                         + "no KinesisStreamConfig", 400);
             }
             Map<String, Object> kin = new LinkedHashMap<>();
-            kin.put("RoleARN", directChildText(k, "RoleARN"));
-            kin.put("StreamARN", directChildText(k, "StreamARN"));
+            for (String child : List.of("RoleARN", "StreamARN")) {
+                String v = directChildText(k, child);
+                if (v == null || v.isEmpty()) {
+                    throw new AwsException("InvalidArgument", "An argument is invalid: a KinesisStreamConfig "
+                            + "needs both RoleARN and StreamARN, but the request submits one with no " + child, 400);
+                }
+                kin.put(child, v);
+            }
             ep.put("KinesisStreamConfig", kin);
             endPoints.add(ep);
         }
