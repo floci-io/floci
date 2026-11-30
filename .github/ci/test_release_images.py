@@ -49,10 +49,11 @@ STUB_GH = textwrap.dedent('''\
     sys.exit(2)
     ''')
 
+D = {v: 'sha256:' + (c * 64) for v, c in (('native', 'a'), ('baseline', 'b'), ('compat', 'c'))}
 RELEASE = {
-    'floci/floci:2.6.0': 'sha256:native',
-    'floci/floci:2.6.0-baseline': 'sha256:baseline',
-    'floci/floci:2.6.0-compat': 'sha256:compat',
+    'floci/floci:2.6.0': D['native'],
+    'floci/floci:2.6.0-baseline': D['baseline'],
+    'floci/floci:2.6.0-compat': D['compat'],
 }
 
 
@@ -73,9 +74,12 @@ class ReleaseImagesTest(unittest.TestCase):
         self.env = dict(os.environ, PATH=f'{bin_dir}:{os.environ["PATH"]}', DOCKER_CALLS=str(self.calls),
                         GITHUB_OUTPUT=str(self.out), RETRY_DELAYS='0 0')
 
-    def mirror(self, images, copy_fails=0, version='2.6.0'):
-        env = dict(self.env, IMAGES=json.dumps(images), COPY_FAILS=str(copy_fails), VERSION=version)
-        return subprocess.run([str(MIRROR)], env=env, capture_output=True, text=True)
+    def run_mirror(self, mode, images, digests=None, copy_fails=0, version='2.6.0'):
+        digests = dict(D, **(digests or {}))
+        env = dict(self.env, IMAGES=json.dumps(images), COPY_FAILS=str(copy_fails), VERSION=version,
+                   NATIVE_DIGEST=digests['native'], BASELINE_DIGEST=digests['baseline'],
+                   COMPAT_DIGEST=digests['compat'])
+        return subprocess.run([str(MIRROR), mode], env=env, capture_output=True, text=True)
 
     def copies(self):
         return self.calls.read_text().splitlines()
@@ -83,49 +87,63 @@ class ReleaseImagesTest(unittest.TestCase):
     def outputs(self):
         return dict(line.split('=', 1) for line in self.out.read_text().splitlines())
 
-    def test_each_variant_is_copied_by_digest_to_its_version_tag(self):
-        result = self.mirror(RELEASE)
+    def test_verify_passes_when_docker_hub_serves_the_digests_the_release_run_built(self):
+        result = self.run_mirror('verify', RELEASE)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.outputs(), {'verified': 'true'})
+        self.assertEqual(self.copies(), [])
+
+    def test_verify_refuses_a_docker_hub_tag_moved_to_another_image(self):
+        images = dict(RELEASE, **{'floci/floci:2.6.0': 'sha256:' + 'f' * 64})
+        result = self.run_mirror('verify', images)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('refusing to copy or sign it', result.stderr)
+        self.assertNotIn('verified', self.outputs())
+
+    def test_verify_refuses_a_variant_missing_from_docker_hub(self):
+        images = {k: v for k, v in RELEASE.items() if not k.endswith('-compat')}
+        result = self.run_mirror('verify', images)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('2.6.0-compat is not on Docker Hub', result.stderr)
+
+    def test_a_malformed_or_missing_digest_is_refused_before_anything_is_read(self):
+        for bad in ('', 'sha256:short', 'latest'):
+            with self.subTest(digest=bad):
+                result = self.run_mirror('copy', RELEASE, digests={'compat': bad})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('is not a sha256 digest', result.stderr)
+                self.assertEqual(self.copies(), [])
+
+    def test_copy_points_each_version_tag_at_the_given_digest(self):
+        result = self.run_mirror('copy', RELEASE)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.copies(), [
-            '--tag public.ecr.aws/floci/floci:2.6.0 floci/floci@sha256:native',
-            '--tag public.ecr.aws/floci/floci:2.6.0-baseline floci/floci@sha256:baseline',
-            '--tag public.ecr.aws/floci/floci:2.6.0-compat floci/floci@sha256:compat',
+            f'--tag public.ecr.aws/floci/floci:2.6.0 floci/floci@{D["native"]}',
+            f'--tag public.ecr.aws/floci/floci:2.6.0-baseline floci/floci@{D["baseline"]}',
+            f'--tag public.ecr.aws/floci/floci:2.6.0-compat floci/floci@{D["compat"]}',
         ])
-        self.assertEqual(self.outputs(), {'native-digest': 'sha256:native', 'baseline-digest': 'sha256:baseline',
-                                          'compat-digest': 'sha256:compat'})
 
-    def test_latest_moves_only_where_docker_hub_latest_is_this_release(self):
-        images = dict(RELEASE, **{'floci/floci:latest': 'sha256:native',
-                                  'floci/floci:latest-compat': 'sha256:compat',
-                                  'floci/floci:latest-baseline': 'sha256:newer-release'})
-        result = self.mirror(images)
+    def test_latest_moves_only_where_docker_hub_latest_is_this_release_and_after_every_version_tag(self):
+        images = dict(RELEASE, **{'floci/floci:latest': D['native'], 'floci/floci:latest-compat': D['compat'],
+                                  'floci/floci:latest-baseline': 'sha256:' + 'e' * 64})
+        result = self.run_mirror('copy', images)
         self.assertEqual(result.returncode, 0, result.stderr)
-        tags = [line.split()[1] for line in self.copies()]
-        self.assertIn('public.ecr.aws/floci/floci:latest', tags)
-        self.assertIn('public.ecr.aws/floci/floci:latest-compat', tags)
-        self.assertNotIn('public.ecr.aws/floci/floci:latest-baseline', tags)
+        tags = [line.split()[1].rsplit(':', 1)[1] for line in self.copies()]
+        self.assertEqual(tags, ['2.6.0', '2.6.0-baseline', '2.6.0-compat', 'latest', 'latest-compat'])
 
     def test_a_dropped_upload_is_retried(self):
-        result = self.mirror(RELEASE, copy_fails=2)
+        result = self.run_mirror('copy', RELEASE, copy_fails=2)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(len(self.copies()), 5)
         self.assertIn('retrying', result.stderr)
 
-    def test_a_copy_that_keeps_failing_fails_the_run_but_still_reports_the_digests(self):
-        result = self.mirror(RELEASE, copy_fails=100)
+    def test_a_copy_that_keeps_failing_fails_the_run(self):
+        result = self.run_mirror('copy', RELEASE, copy_fails=100)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('after 3 attempts', result.stderr)
-        self.assertEqual(self.outputs()['compat-digest'], 'sha256:compat')
-
-    def test_a_variant_missing_from_docker_hub_copies_nothing(self):
-        images = {k: v for k, v in RELEASE.items() if not k.endswith('-compat')}
-        result = self.mirror(images)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn('2.6.0-compat is not on Docker Hub', result.stderr)
-        self.assertEqual(self.copies(), [])
 
     def test_a_version_that_is_not_a_release_is_refused(self):
-        result = self.mirror(RELEASE, version='nightly')
+        result = self.run_mirror('verify', RELEASE, version='nightly')
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(self.copies(), [])
 
