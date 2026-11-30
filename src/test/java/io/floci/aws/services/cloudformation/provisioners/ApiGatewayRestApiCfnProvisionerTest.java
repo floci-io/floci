@@ -9,6 +9,7 @@ import io.floci.aws.services.apigateway.model.Authorizer;
 import io.floci.aws.services.apigateway.model.Deployment;
 import io.floci.aws.services.apigateway.model.EndpointConfiguration;
 import io.floci.aws.services.apigateway.model.EndpointType;
+import io.floci.aws.services.apigateway.model.Model;
 import io.floci.aws.services.apigateway.model.RequestValidator;
 import io.floci.aws.services.apigateway.model.RestApi;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
@@ -650,8 +651,67 @@ class ApiGatewayRestApiCfnProvisionerTest {
         StackResource r = resource("AWS::ApiGateway::Model", "Item");
         provisioner.provision(r, props("{\"RestApiId\": \"api-1\"}"), ctx());
 
-        assertTrue(r.getPhysicalId().matches("Item[0-9a-f]{12}"), r.getPhysicalId());
+        assertTrue(r.getPhysicalId().matches("[A-Za-z0-9]+Item[0-9a-f]{12}"), r.getPhysicalId());
         verify(api).createModel(eq("us-east-1"), eq("api-1"), anyMap());
+    }
+
+    @Test
+    void modelWithANameThatIsNotAlphanumericIsRefused() throws Exception {
+        StackResource r = resource("AWS::ApiGateway::Model", "Item");
+
+        assertThrows(AwsException.class, () -> provisioner.provision(r,
+                props("{\"RestApiId\": \"api-1\", \"Name\": \"bad-name\"}"), ctx()));
+
+        verify(api, never()).createModel(anyString(), anyString(), anyMap());
+    }
+
+    @Test
+    void modelUpdateKeepsTheModelAndPatchesItsDescriptionAndSchema() throws Exception {
+        when(api.getModel("us-east-1", "api-1", "Item")).thenReturn(new Model());
+        StackResource r = resource("AWS::ApiGateway::Model", "Item");
+
+        provisioner.provision(r, props("""
+                {"RestApiId": "api-1", "Name": "Item", "ContentType": "application/json",
+                 "Description": "new", "Schema": {"type": "string"}}
+                """), ctx("Item", props("""
+                {"RestApiId": "api-1", "Name": "Item", "ContentType": "application/json",
+                 "Description": "old", "Schema": {"type": "object"}}
+                """)));
+
+        assertEquals("Item", r.getPhysicalId());
+        ArgumentCaptor<List<Map<String, String>>> ops = ArgumentCaptor.forClass(List.class);
+        verify(api).updateModel(eq("us-east-1"), eq("api-1"), eq("Item"), ops.capture());
+        assertEquals(List.of(
+                Map.of("op", "replace", "path", "/description", "value", "new"),
+                Map.of("op", "replace", "path", "/schema", "value", "{\"type\":\"string\"}")), ops.getValue());
+        verify(api, never()).createModel(anyString(), anyString(), anyMap());
+        assertFalse(provisioner.hasReplacementUpdate(r));
+    }
+
+    @Test
+    void modelReplacementUnderItsOwnNameIsRefused() throws Exception {
+        StackResource r = resource("AWS::ApiGateway::Model", "Item");
+
+        assertThrows(AwsException.class, () -> provisioner.provision(r, props("""
+                {"RestApiId": "api-1", "Name": "Item", "ContentType": "text/xml"}
+                """), ctx("Item", props("""
+                {"RestApiId": "api-1", "Name": "Item", "ContentType": "application/json"}
+                """))));
+
+        verify(api, never()).createModel(anyString(), anyString(), anyMap());
+    }
+
+    @Test
+    void modelMovedToAnotherApiIsCreatedThereAndTheOldOneDeletedOnCommit() throws Exception {
+        StackResource r = resource("AWS::ApiGateway::Model", "Item");
+        provisioner.provision(r, props("{\"RestApiId\": \"api-1\", \"Name\": \"First\"}"), ctx());
+
+        provisioner.provision(r, props("{\"RestApiId\": \"api-2\", \"Name\": \"Second\"}"),
+                ctx("First", props("{\"RestApiId\": \"api-1\", \"Name\": \"First\"}")));
+
+        assertEquals("Second", r.getPhysicalId());
+        verify(api).createModel(eq("us-east-1"), eq("api-2"), anyMap());
+        assertTrue(provisioner.hasReplacementUpdate(r));
     }
 
     @Test
@@ -676,6 +736,37 @@ class ApiGatewayRestApiCfnProvisionerTest {
         provisioner.delete(r, "us-east-1");
 
         verify(api).deleteRequestValidator("us-east-1", "api-1", "val-1");
+    }
+
+    @Test
+    void requestValidatorUpdateKeepsTheIdAndPatchesTheFlags() throws Exception {
+        when(api.getRequestValidator("us-east-1", "api-1", "val-1")).thenReturn(new RequestValidator());
+        StackResource r = resource("AWS::ApiGateway::RequestValidator", "Check");
+
+        provisioner.provision(r, props("""
+                {"RestApiId": "api-1", "Name": "body-only", "ValidateRequestParameters": true}
+                """), ctx("val-1", props("""
+                {"RestApiId": "api-1", "Name": "body-only", "ValidateRequestBody": true}
+                """)));
+
+        assertEquals("val-1", r.getPhysicalId());
+        assertEquals("val-1", r.getAttributes().get("RequestValidatorId"));
+        verify(api).updateRequestValidator("us-east-1", "api-1", "val-1", List.of(
+                Map.of("op", "replace", "path", "/validateRequestBody", "value", "false"),
+                Map.of("op", "replace", "path", "/validateRequestParameters", "value", "true")));
+        verify(api, never()).createRequestValidator(anyString(), anyString(), anyMap());
+        assertFalse(provisioner.hasReplacementUpdate(r));
+    }
+
+    @Test
+    void requestValidatorWithABooleanThatIsNotOneIsRefused() throws Exception {
+        StackResource r = resource("AWS::ApiGateway::RequestValidator", "Check");
+
+        assertThrows(AwsException.class, () -> provisioner.provision(r, props("""
+                {"RestApiId": "api-1", "Name": "x", "ValidateRequestBody": "invalid"}
+                """), ctx()));
+
+        verify(api, never()).createRequestValidator(anyString(), anyString(), anyMap());
     }
 
     @Test
@@ -773,6 +864,10 @@ class ApiGatewayRestApiCfnProvisionerTest {
     }
 
     private ProvisionContext ctx(String priorPhysicalId) {
+        return ctx(priorPhysicalId, null);
+    }
+
+    private ProvisionContext ctx(String priorPhysicalId, JsonNode priorProperties) {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(inv -> {
             JsonNode node = inv.getArgument(0);
@@ -784,7 +879,10 @@ class ApiGatewayRestApiCfnProvisionerTest {
             ((JsonNode) inv.getArgument(0)).forEach(value -> values.add(value.asText()));
             return values;
         });
-        return new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack", priorPhysicalId);
+        return priorProperties == null
+                ? new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack", priorPhysicalId)
+                : new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack", priorPhysicalId,
+                        null, priorProperties);
     }
 
     /**

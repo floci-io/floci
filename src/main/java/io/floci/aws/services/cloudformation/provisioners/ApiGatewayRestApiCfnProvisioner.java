@@ -12,7 +12,6 @@ import io.floci.aws.services.apigateway.model.Authorizer;
 import io.floci.aws.services.apigateway.model.Deployment;
 import io.floci.aws.services.apigateway.model.EndpointConfiguration;
 import io.floci.aws.services.apigateway.model.EndpointType;
-import io.floci.aws.services.apigateway.model.RequestValidator;
 import io.floci.aws.services.apigateway.model.RestApi;
 import io.floci.aws.services.apigateway.model.Stage;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
@@ -29,7 +28,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.UUID;
 import java.util.function.Supplier;
 
 /**
@@ -765,52 +763,94 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * The name is the physical id and what a method's {@code RequestModels} names, and it is create-only,
-     * so a changed name is a new model and the old one is deleted once the update commits. A model
-     * left without a name is given an alphanumeric one, as the API requires.
+     * The name is the physical id and what a method's {@code RequestModels} names. {@code Description}
+     * and {@code Schema} update in place, keeping the model; {@code RestApiId}, {@code Name} and
+     * {@code ContentType} are create-only, so a change to one makes a new model and the old one is
+     * deleted once the update commits. A model left without a name is given an alphanumeric one, as
+     * the API requires, and keeps it across an update that does not replace it. As on AWS, a model
+     * with a name of its own cannot be replaced without a new name. An in-place update is written
+     * with no snapshot to put back, as a Method's is.
      */
     private void provisionModel(StackResource r, JsonNode props, ProvisionContext ctx) {
         Map<String, String> attributesBefore = new HashMap<>(r.getAttributes());
+        String region = ctx.region();
         String apiId = ctx.resolveOptional(props, "RestApiId");
-        String name = ctx.resolveOptional(props, "Name");
-        if (name == null) {
-            name = r.getLogicalId().replaceAll("[^A-Za-z0-9]", "")
-                    + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+        String declared = ctx.resolveOptional(props, "Name");
+        if (declared != null && !declared.matches("[A-Za-z0-9]+")) {
+            throw new AwsException("BadRequestException",
+                    "Invalid model name specified: " + declared + " (it must be alphanumeric)", 400);
         }
-        Map<String, Object> req = new HashMap<>();
-        req.put("name", name);
-        req.put("description", ctx.resolveOptional(props, "Description"));
-        String contentType = ctx.resolveOptional(props, "ContentType");
-        if (contentType != null) {
-            req.put("contentType", contentType);
+        ProvisionContext.NamedChange named = ctx.changes(MODEL, props, declared, r.getLogicalId(), 0, false,
+                generated -> generated.replaceAll("[^A-Za-z0-9]", ""));
+        String name = named.name();
+        boolean replaces = named.replaces();
+        String description = ctx.resolveOptional(props, "Description");
+        JsonNode schemaNode = props != null && props.has("Schema")
+                ? ctx.engine().resolveNode(props.get("Schema")) : null;
+        String schema = schemaNode == null || schemaNode.isNull() ? null
+                : schemaNode.isTextual() ? schemaNode.asText() : schemaNode.toString();
+        String finalName = name;
+        boolean live = ctx.isUpdate() && !replaces && findPrior("API model", finalName,
+                () -> apiGatewayService.getModel(region, apiId, finalName)) != null;
+        if (live) {
+            List<Map<String, String>> ops = new ArrayList<>();
+            if (description != null) {
+                ops.add(replacePatchOp("/description", description));
+            }
+            if (schema != null) {
+                ops.add(replacePatchOp("/schema", schema));
+            }
+            apiGatewayService.updateModel(region, apiId, name, ops);
+        } else {
+            Map<String, Object> req = new HashMap<>();
+            req.put("name", name);
+            req.put("description", description);
+            String contentType = ctx.resolveOptional(props, "ContentType");
+            if (contentType != null) {
+                req.put("contentType", contentType);
+            }
+            if (schema != null) {
+                req.put("schema", schema);
+            }
+            apiGatewayService.createModel(region, apiId, req);
         }
-        JsonNode schema = props != null && props.has("Schema") ? ctx.engine().resolveNode(props.get("Schema")) : null;
-        if (schema != null && !schema.isNull()) {
-            req.put("schema", schema.isTextual() ? schema.asText() : schema.toString());
-        }
-        apiGatewayService.createModel(ctx.region(), apiId, req);
         r.setPhysicalId(name);
         recordLocation(r, ctx, new Location(apiId, name, MODEL_KIND));
         ReplacementCleanup.record(r, ctx, attributesBefore);
     }
 
     /**
-     * An update makes a new validator, so the id a method names follows it and the old validator
-     * is deleted once the update commits.
+     * {@code ValidateRequestBody} and {@code ValidateRequestParameters} update in place, keeping the id
+     * a method names; {@code RestApiId} and {@code Name} are create-only, so a change to one makes a
+     * new validator and the old one is deleted once the update commits. An in-place update is written
+     * with no snapshot to put back, as a Method's is.
      */
     private void provisionRequestValidator(StackResource r, JsonNode props, ProvisionContext ctx) {
         Map<String, String> attributesBefore = new HashMap<>(r.getAttributes());
+        String region = ctx.region();
         String apiId = ctx.resolveOptional(props, "RestApiId");
-        Map<String, Object> req = new HashMap<>();
-        req.put("name", ctx.resolveOptional(props, "Name"));
-        req.put("validateRequestBody",
-                Boolean.parseBoolean(ctx.resolveOrDefault(props, "ValidateRequestBody", "false")));
-        req.put("validateRequestParameters",
-                Boolean.parseBoolean(ctx.resolveOrDefault(props, "ValidateRequestParameters", "false")));
-        RequestValidator validator = apiGatewayService.createRequestValidator(ctx.region(), apiId, req);
-        r.setPhysicalId(validator.getId());
-        r.getAttributes().put("RequestValidatorId", validator.getId());
-        recordLocation(r, ctx, new Location(apiId, validator.getId(), REQUEST_VALIDATOR_KIND));
+        boolean body = Boolean.TRUE.equals(ctx.resolveOptionalBoolean(props, "ValidateRequestBody"));
+        boolean parameters = Boolean.TRUE.equals(ctx.resolveOptionalBoolean(props, "ValidateRequestParameters"));
+        PropertyChanges changes = ctx.isUpdate() ? ctx.changes(REQUEST_VALIDATOR, props) : null;
+        boolean replaces = changes != null && changes.requiresReplacement();
+        boolean live = ctx.isUpdate() && !replaces && findPrior("API request validator", ctx.priorPhysicalId(),
+                () -> apiGatewayService.getRequestValidator(region, apiId, ctx.priorPhysicalId())) != null;
+        String validatorId;
+        if (live) {
+            validatorId = ctx.priorPhysicalId();
+            apiGatewayService.updateRequestValidator(region, apiId, validatorId, List.of(
+                    replacePatchOp("/validateRequestBody", String.valueOf(body)),
+                    replacePatchOp("/validateRequestParameters", String.valueOf(parameters))));
+        } else {
+            Map<String, Object> req = new HashMap<>();
+            req.put("name", ctx.resolveOptional(props, "Name"));
+            req.put("validateRequestBody", body);
+            req.put("validateRequestParameters", parameters);
+            validatorId = apiGatewayService.createRequestValidator(region, apiId, req).getId();
+        }
+        r.setPhysicalId(validatorId);
+        r.getAttributes().put("RequestValidatorId", validatorId);
+        recordLocation(r, ctx, new Location(apiId, validatorId, REQUEST_VALIDATOR_KIND));
         ReplacementCleanup.record(r, ctx, attributesBefore);
     }
 
