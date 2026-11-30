@@ -52,44 +52,45 @@ class EmrTrinoRoutesTest {
 
     @Test
     void aClusterWithNoTrinoOfFlocisIsNotFound() {
-        when(clusters.trinoCluster(CLUSTER)).thenReturn(Optional.empty());
+        when(clusters.queryEngineCluster(CLUSTER)).thenReturn(Optional.empty());
 
         AppUiRoute route = routes.route(HOST, "http");
 
         assertEquals(404, route.status());
-        assertEquals(String.format(EmrTrinoRoutes.NO_SUCH_CLUSTER, CLUSTER), route.refusal());
+        assertEquals(String.format(EmrQueryEngineRoutes.NO_SUCH_CLUSTER, CLUSTER, "Trino"), route.refusal());
     }
 
     @Test
     void aClusterStillStartingIsAskedAgainAndOneThatHasEndedIsGone() {
-        when(clusters.trinoCluster(CLUSTER)).thenReturn(Optional.of(cluster("STARTING")));
+        when(clusters.queryEngineCluster(CLUSTER)).thenReturn(Optional.of(cluster("STARTING")));
         assertEquals(503, routes.route(HOST, "http").status());
 
-        when(clusters.trinoCluster(CLUSTER)).thenReturn(Optional.of(cluster("TERMINATED")));
+        when(clusters.queryEngineCluster(CLUSTER)).thenReturn(Optional.of(cluster("TERMINATED")));
         assertEquals(404, routes.route(HOST, "http").status());
-        when(clusters.trinoCluster(CLUSTER)).thenReturn(Optional.of(cluster("TERMINATING")));
-        assertEquals(String.format(EmrTrinoRoutes.CLUSTER_ENDED, CLUSTER), routes.route(HOST, "http").refusal());
+        when(clusters.queryEngineCluster(CLUSTER)).thenReturn(Optional.of(cluster("TERMINATING")));
+        assertEquals(String.format(EmrQueryEngineRoutes.CLUSTER_ENDED, CLUSTER, "Trino"),
+                routes.route(HOST, "http").refusal());
 
         verify(clusters, never()).startPrimaryNode(anyString());
-        verify(clusters, never()).trinoInterface(anyString(), anyInt());
+        verify(clusters, never()).queryEngineInterface(anyString(), anyInt());
     }
 
     @Test
     void aTrinoNotAnsweringYetHasItsPrimaryNodeStartedAndTheClientAskedAgain() {
-        when(clusters.trinoCluster(CLUSTER)).thenReturn(Optional.of(cluster("WAITING")));
-        when(clusters.trinoInterface(CLUSTER, 8890)).thenReturn(Optional.empty());
+        when(clusters.queryEngineCluster(CLUSTER)).thenReturn(Optional.of(cluster("WAITING")));
+        when(clusters.queryEngineInterface(CLUSTER, 8890)).thenReturn(Optional.empty());
 
         AppUiRoute route = routes.route(HOST, "http");
 
         assertEquals(503, route.status());
-        assertEquals(String.format(EmrTrinoRoutes.NOT_READY, CLUSTER), route.refusal());
+        assertEquals(String.format(EmrQueryEngineRoutes.NOT_READY, CLUSTER, "Trino"), route.refusal());
         verify(clusters).startPrimaryNode(CLUSTER);
     }
 
     @Test
     void aRunningTrinoIsReachedWithTheSchemeTheClientUsedItsPortFoundOnceInTenSeconds() {
-        when(clusters.trinoCluster(CLUSTER)).thenReturn(Optional.of(cluster("RUNNING")));
-        when(clusters.trinoInterface(CLUSTER, 8890)).thenReturn(Optional.of(ENDPOINT));
+        when(clusters.queryEngineCluster(CLUSTER)).thenReturn(Optional.of(cluster("RUNNING")));
+        when(clusters.queryEngineInterface(CLUSTER, 8890)).thenReturn(Optional.of(ENDPOINT));
 
         // A host name is read without case.
         AppUiRoute route = routes.route(HOST.toUpperCase(), "https");
@@ -101,20 +102,20 @@ class EmrTrinoRoutesTest {
         assertEquals(Map.of(), route.rewrites());
         assertEquals(503, route.unansweredStatus());
         assertEquals(Map.of("X-Forwarded-Proto", "http"), routes.route(HOST, "http").headers());
-        verify(clusters, times(1)).trinoInterface(CLUSTER, 8890);
+        verify(clusters, times(1)).queryEngineInterface(CLUSTER, 8890);
 
         clock.advance(Duration.ofSeconds(10));
         routes.route(HOST, "http");
-        verify(clusters, times(2)).trinoInterface(CLUSTER, 8890);
+        verify(clusters, times(2)).queryEngineInterface(CLUSTER, 8890);
 
         // One that does not answer is looked for again.
         routes.route(HOST, "http").unreachable().run();
         routes.route(HOST, "http");
-        verify(clusters, times(3)).trinoInterface(CLUSTER, 8890);
+        verify(clusters, times(3)).queryEngineInterface(CLUSTER, 8890);
         verify(clusters, never()).startPrimaryNode(anyString());
     }
 
-    private static EmrService.TrinoCluster cluster(String state) {
-        return new EmrService.TrinoCluster("000000000000", "us-east-1", CLUSTER, state, 8890);
+    private static EmrService.QueryEngineCluster cluster(String state) {
+        return new EmrService.QueryEngineCluster("000000000000", "us-east-1", CLUSTER, state, EmrTrino.ENGINE, 8890);
     }
 }

@@ -75,9 +75,9 @@ class EmrTrinoHttpsIntegrationTest {
     @BeforeEach
     void runningCluster() {
         EmrService clusters = mock(EmrService.class);
-        when(clusters.trinoCluster(CLUSTER)).thenReturn(Optional.of(new EmrService.TrinoCluster("000000000000",
-                "us-east-1", CLUSTER, EmrClusterLifecycle.WAITING, EmrTrino.PORT)));
-        when(clusters.trinoInterface(CLUSTER, EmrTrino.PORT)).thenReturn(Optional.of(
+        when(clusters.queryEngineCluster(CLUSTER)).thenReturn(Optional.of(new EmrService.QueryEngineCluster(
+                "000000000000", "us-east-1", CLUSTER, EmrClusterLifecycle.WAITING, EmrTrino.ENGINE, EmrTrino.PORT)));
+        when(clusters.queryEngineInterface(CLUSTER, EmrTrino.PORT)).thenReturn(Optional.of(
                 new ContainerLifecycleManager.EndpointInfo("127.0.0.1", trino.getAddress().getPort())));
         QuarkusMock.installMockForType(clusters, EmrService.class);
         schemes.clear();

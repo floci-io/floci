@@ -46,8 +46,8 @@ public interface ClusterStorage {
     }
 
     /**
-     * Cluster {@code clusterId}'s network, its own, made when missing, with its instance metadata relay running there in
-     * {@code relayImage}, which the cluster's containers join to read their nodes' metadata at 169.254.169.254; null
+     * Cluster {@code clusterId}'s network, its own, made when missing, with its instance metadata relay running there
+     * in {@code relayImage}, which the cluster's containers join to read their nodes' metadata at 169.254.169.254; null
      * where its steps share a namespace or have no network, or no relay serves the metadata.
      */
     default String metadataNetwork(String clusterId, String accountId, String region, String relayImage,
@@ -82,12 +82,11 @@ public interface ClusterStorage {
      * unless it is running, and returns the cluster's storage with them: its primary node's {@code host} name, which a
      * step's container resolves to the address given, on the network given, the metastore's URI, and YARN's
      * ResourceManager with the address Floci has on that network, the metastore and YARN only on a network of the
-     * cluster's own, where Trino's coordinator runs too, in a container of its own on the primary node's network,
-     * when {@code hiveMetastore} asks for it, and its workers ({@link Trino}). Its core and task nodes, {@code yarn}'s,
-     * run in containers of their own on that network, and {@code yarn} is read as they start, so a resize since the
-     * step was queued counts, as Trino's own nodes are. A failure
-     * to start them is thrown, and {@link Stopped} once {@code stopped} says the step is past starting, or a teardown
-     * has stopped the HDFS.
+     * cluster's own, where its query engine's coordinator runs too, in a container of its own on the primary node's
+     * network, when {@code hiveMetastore} asks for it, and its workers ({@link QueryEngine}). Its core and task nodes,
+     * {@code yarn}'s, run in containers of their own on that network, and {@code yarn} is read as they start, so a
+     * resize since the step was queued counts, as the engine's own nodes are. A failure to start them is thrown, and
+     * {@link Stopped} once {@code stopped} says the step is past starting, or a teardown has stopped the HDFS.
      */
     SparkJobRunner.Storage hdfs(String clusterId, String accountId, String region, String host, String image,
                                 String dockerNetwork, HiveMetastore hiveMetastore, Supplier<Yarn> yarn,
@@ -101,12 +100,12 @@ public interface ClusterStorage {
     void resize(String clusterId, Supplier<Yarn> yarn);
 
     /**
-     * Brings the Trino workers of {@code clusterId}, a cluster whose Trino has nodes of its own
-     * ({@link Trino#ownNodes}), to its core and task nodes as they are at that moment, when a step has started its
-     * Trino: a worker on a node that is new starts, and one on a node that is no longer wanted goes, while the rest
-     * carry on. Clusters no step has started yet get theirs when one does.
+     * Brings the query engine's workers of {@code clusterId}, a cluster whose engine has nodes of its own
+     * ({@link QueryEngine#ownNodes}), to its core and task nodes as they are at that moment, when a step has started
+     * its engine: a worker on a node that is new starts, and one on a node that is no longer wanted goes, while the
+     * rest carry on. Clusters no step has started yet get theirs when one does.
      */
-    default void resizeTrino(String clusterId) {
+    default void resizeQueryEngine(String clusterId) {
     }
 
     /**
@@ -119,49 +118,50 @@ public interface ClusterStorage {
 
     /**
      * Hive's metastore service on a cluster's primary node, which reaches S3 as the cluster's EC2 instance profile's
-     * {@code role} does, or as its account when that is null, with the cluster's {@code settings}, its
-     * {@code core-site} and {@code hive-site} properties, after its own, and {@code trino} beside it unless that is
+     * {@code role} does, or as its account when that is null, with the cluster's {@code settings}, its {@code
+     * core-site} and {@code hive-site} properties, after its own, and {@code queryEngine} beside it unless that is
      * null, as EMR installs {@code hcatalog-server} with Trino; with the cluster's HDFS unless {@code hdfs} is false,
-     * as on a cluster with Trino alone from emr-7.14.0 ({@link EmrSparkSteps#trinoAlone}), whose primary node runs
-     * the metastore without it.
+     * as on a cluster with Trino alone from emr-7.14.0 ({@link EmrSparkSteps#trinoAlone}), whose primary node runs the
+     * metastore without it.
      */
-    record HiveMetastore(String role, Map<String, String> settings, Trino trino, boolean hdfs) {
+    record HiveMetastore(String role, Map<String, String> settings, QueryEngine queryEngine, boolean hdfs) {
 
         /** The metastore alone, beside the cluster's HDFS. */
         HiveMetastore(String role, Map<String, String> settings) {
             this(role, settings, null, true);
         }
 
-        /** The metastore and {@code trino}, beside the cluster's HDFS. */
-        HiveMetastore(String role, Map<String, String> settings, Trino trino) {
-            this(role, settings, trino, true);
+        /** The metastore and {@code queryEngine}, beside the cluster's HDFS. */
+        HiveMetastore(String role, Map<String, String> settings, QueryEngine queryEngine) {
+            this(role, settings, queryEngine, true);
         }
     }
 
     /**
-     * Trino on a cluster: its coordinator on the primary node, and its workers on the core and task nodes, no more than
-     * {@code maxWorkers} of them, each container getting {@code workerMemoryMb}. The {@code image} they run from, the
-     * memory the coordinator's container gets,
-     * the cluster's {@code trino-connector-<catalog>} properties by catalog, which its catalogs get after Floci's (see
-     * {@link EmrTrino#catalogs}), its {@code trino-config} properties, which its {@code config.properties} gets after
-     * Floci's (see {@link EmrTrino#config}), its {@code trino-node} and {@code trino-log} properties, which its
-     * {@code node.properties} and {@code log.properties} get after its image's own (see {@link EmrTrino#ENTRYPOINT}),
-     * the variables its {@code trino-env} exports, which its environment gets after Floci's own, its
-     * {@code trino-exchange-manager} properties, null where it has none, which make its exchange manager (see
-     * {@link EmrTrino#exchangeManager}), its {@code trino-password-authenticator} properties, which make its password
-     * authenticator, and the image its bootstrap actions left, null where it has none, from which the files those
-     * properties name are copied into the coordinator's container ({@link EmrTrino#authenticatorFiles}), as EMR's
-     * Trino finds what they wrote on the primary node it runs on, and into a worker's from its node's own, else that
-     * one. Every node reaches S3 and Glue as the metastore does. Its workers run on {@code yarn}'s nodes, sharing each
-     * node's network, on a cluster that runs YARN, and on {@code ownNodes}, its core and task nodes as they are when
-     * read, on one with Trino alone from emr-7.14.0, whose nodes run no YARN or HDFS
-     * ({@link EmrSparkSteps#trinoAlone}): there a worker is all its node runs, in a container of its own on the
-     * cluster's network at its node's host name. {@code ownNodes} is null on any other cluster.
+     * A query engine on a cluster, {@code engine}, Trino: its coordinator on the primary node, and its workers on the
+     * core and task nodes, no more than {@code maxWorkers} of them, each container getting {@code workerMemoryMb}. The
+     * {@code image} they run from, the memory the coordinator's container gets, the cluster's {@code
+     * <engine>-connector-<catalog>} properties by catalog, which its catalogs get after Floci's (see {@link
+     * EmrQueryEngine#catalogs}), its {@code <engine>-config} properties, which its {@code config.properties} gets after
+     * Floci's (see {@link EmrQueryEngine#config}), its {@code <engine>-node} and {@code <engine>-log} properties, which
+     * its {@code node.properties} and {@code log.properties} get after its image's own (see {@link
+     * EmrQueryEngine#entrypoint}), the variables its {@code <engine>-env} exports, which its environment gets after
+     * Floci's own, its {@code trino-exchange-manager} properties, null where it has none, which make its exchange
+     * manager (see {@link EmrTrino#exchangeManager}), its {@code <engine>-password-authenticator} properties, which
+     * make its password authenticator, and the image its bootstrap actions left, null where it has none, from which the
+     * files those properties name are copied into the coordinator's container ({@link
+     * EmrQueryEngine#authenticatorFiles}), as EMR's engine finds what they wrote on the primary node it runs on, and
+     * into a worker's from its node's own, else that one. Every node reaches S3 and Glue as the metastore does. Its
+     * workers run on {@code yarn}'s nodes, sharing each node's network, on a cluster that runs YARN, and on {@code
+     * ownNodes}, its core and task nodes as they are when read, on one with Trino alone from emr-7.14.0, whose nodes
+     * run no YARN or HDFS ({@link EmrSparkSteps#trinoAlone}): there a worker is all its node runs, in a container of
+     * its own on the cluster's network at its node's host name. {@code ownNodes} is null on any other cluster.
      */
-    record Trino(String image, int memoryMb, Map<String, Map<String, String>> connectors, Map<String, String> config,
-                 Map<String, String> node, Map<String, String> log, Map<String, String> environment,
-                 Map<String, String> exchangeManager, Map<String, String> passwordAuthenticator,
-                 String bootstrapImage, int maxWorkers, int workerMemoryMb, Supplier<List<Node>> ownNodes) {
+    record QueryEngine(EmrQueryEngine engine, String image, int memoryMb, Map<String, Map<String, String>> connectors,
+                       Map<String, String> config, Map<String, String> node, Map<String, String> log,
+                       Map<String, String> environment, Map<String, String> exchangeManager,
+                       Map<String, String> passwordAuthenticator, String bootstrapImage, int maxWorkers,
+                       int workerMemoryMb, Supplier<List<Node>> ownNodes) {
 
         /**
          * The nodes that run its workers: {@code yarn}'s, else its own, read now, else none
@@ -248,10 +248,10 @@ public interface ClusterStorage {
     }
 
     /**
-     * Where Floci reaches {@code port}, its Trino's, on {@code clusterId}'s primary node: empty until that Trino has
-     * answered queries ({@link #hdfs}), and while it is not running, or where Floci cannot reach it.
+     * Where Floci reaches {@code port}, its query engine's, on {@code clusterId}'s primary node: empty until that
+     * engine has answered queries ({@link #hdfs}), and while it is not running, or where Floci cannot reach it.
      */
-    default Optional<ContainerLifecycleManager.EndpointInfo> trinoInterface(String clusterId, int port) {
+    default Optional<ContainerLifecycleManager.EndpointInfo> queryEngineInterface(String clusterId, int port) {
         return Optional.empty();
     }
 

@@ -213,7 +213,7 @@ final class EmrServiceFixture {
         }
 
         @Override
-        public void resizeTrino(String clusterId) {
+        public void resizeQueryEngine(String clusterId) {
             trinoResizes.add(clusterId);
         }
 
@@ -271,7 +271,7 @@ final class EmrServiceFixture {
 
         @Override
         public String image(String releaseLabel, String sparkImage, String hiveImage, boolean withHive,
-                            boolean withPig, String trinoImage) {
+                            boolean withPig, EmrQueryEngine engine, String trinoImage) {
             asked.add(List.of(releaseLabel, sparkImage, hiveImage, String.valueOf(withHive), String.valueOf(withPig)));
             trinoImages.add(trinoImage);
             if (failure != null) {

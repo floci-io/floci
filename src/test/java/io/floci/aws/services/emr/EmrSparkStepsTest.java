@@ -28,6 +28,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class EmrSparkStepsTest {
 
+    private static final EmrQueryEngine TRINO = EmrTrino.ENGINE;
+
     // A cluster's Applications, as RunJobFlow stores them, in a case of their own.
     private static final String HIVE_AND_SPARK = "[{\"Name\": \"Spark\"}, {\"Name\": \"hive\"}]";
     private static final String RELEASE = "emr-7.5.0";
@@ -279,15 +281,17 @@ class EmrSparkStepsTest {
                   "Configurations": [{"Classification": "export", "Properties": {"HADOOP_HEAPSIZE": "2048"}}]}]
                 """;
 
-        assertEquals(Map.of("node.environment", "production"), EmrSparkSteps.trinoNode(configurations, objectMapper));
-        assertEquals(Map.of("io.trino", "DEBUG"), EmrSparkSteps.trinoLog(configurations, objectMapper));
-        // "If any classification ends in env, use the export sub-classification."
-        assertEquals(Map.of("DB_PASSWORD", "s3cret"), EmrSparkSteps.trinoEnvironment(configurations, objectMapper));
-        assertEquals(Map.of(), EmrSparkSteps.trinoEnvironment(null, objectMapper));
-        // An exchange manager only where the cluster names one, one with no properties at EMR's defaults.
-        assertNull(EmrSparkSteps.trinoExchangeManager(configurations, objectMapper));
-        assertEquals(Map.of(), EmrSparkSteps.trinoExchangeManager("[{\"Classification\": \"trino-exchange-manager\"}]",
+        assertEquals(Map.of("node.environment", "production"), EmrSparkSteps.engineNode(TRINO, configurations,
                 objectMapper));
+        assertEquals(Map.of("io.trino", "DEBUG"), EmrSparkSteps.engineLog(TRINO, configurations, objectMapper));
+        // "If any classification ends in env, use the export sub-classification."
+        assertEquals(Map.of("DB_PASSWORD", "s3cret"), EmrSparkSteps.engineEnvironment(TRINO, configurations,
+                objectMapper));
+        assertEquals(Map.of(), EmrSparkSteps.engineEnvironment(TRINO, null, objectMapper));
+        // An exchange manager only where the cluster names one, one with no properties at EMR's defaults.
+        assertNull(EmrSparkSteps.engineExchangeManager(TRINO, configurations, objectMapper));
+        assertEquals(Map.of(), EmrSparkSteps.engineExchangeManager(TRINO,
+                "[{\"Classification\": \"trino-exchange-manager\"}]", objectMapper));
     }
 
     @Test
@@ -304,8 +308,8 @@ class EmrSparkStepsTest {
         assertEquals(Map.of("password-authenticator.name", "ldap", "ldap.url",
                 "ldaps://ip-xxx-xxx-xxx-xxx.ec2.internal:636", "ldap.user-bind-pattern",
                 "uid=${USER},ou=admins,dc=ec2,dc=internal"),
-                EmrSparkSteps.trinoPasswordAuthenticator(configurations, objectMapper));
-        assertEquals(Map.of(), EmrSparkSteps.trinoPasswordAuthenticator("[]", objectMapper));
+                EmrSparkSteps.enginePasswordAuthenticator(TRINO, configurations, objectMapper));
+        assertEquals(Map.of(), EmrSparkSteps.enginePasswordAuthenticator(TRINO, "[]", objectMapper));
     }
 
     @Test
@@ -322,15 +326,16 @@ class EmrSparkStepsTest {
                  {"Classification": "trino-config", "Properties": {"http-server.http.port": "8890"}}]
                 """;
 
-        Map<String, Map<String, String>> connectors = EmrSparkSteps.trinoConnectors(configurations, objectMapper);
+        Map<String, Map<String, String>> connectors = EmrSparkSteps.engineConnectors(TRINO, configurations,
+                objectMapper);
 
         assertEquals(List.of("hive", "iceberg", "tpch"), List.copyOf(connectors.keySet()));
         assertEquals(Map.of("hive.metastore", "glue", "hive.metastore.glue.catalogid", "444455556666"),
                 connectors.get("hive"));
         assertEquals(Map.of(), connectors.get("tpch"));
-        assertEquals(Map.of("http-server.http.port", "8890"), EmrSparkSteps.trinoConfig(configurations,
+        assertEquals(Map.of("http-server.http.port", "8890"), EmrSparkSteps.engineConfig(TRINO, configurations,
                 objectMapper));
-        assertEquals(Map.of(), EmrSparkSteps.trinoConnectors(null, objectMapper));
+        assertEquals(Map.of(), EmrSparkSteps.engineConnectors(TRINO, null, objectMapper));
     }
 
     @Test
