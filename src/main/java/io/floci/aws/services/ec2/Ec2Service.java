@@ -3845,7 +3845,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      */
     private TransitGatewayVpcAttachment requireAttachmentOfSameGateway(
             String region, TransitGatewayRouteTable routeTable, String attachmentId) {
-        TransitGatewayVpcAttachment attachment = getRequiredVpcAttachment(region, attachmentId);
+        TransitGatewayVpcAttachment attachment =
+                getRequiredVpcAttachment(region, attachmentId, "Transit Gateway Attachment");
         if (!routeTable.getTransitGatewayId().equals(attachment.getTransitGatewayId())) {
             throw new AwsException("InvalidTransitGatewayAttachmentID.NotFound",
                     "Transit Gateway Attachment " + attachmentId + " was deleted or does not exist.", 400);
@@ -4403,6 +4404,14 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     private TransitGatewayVpcAttachment getRequiredVpcAttachment(String region, String attachmentId) {
+        return getRequiredVpcAttachment(region, attachmentId, "Transit Gateway VPC Attachment");
+    }
+
+    /**
+     * {@code noun} names the attachment in the NotFound message: the VPC-attachment operations say
+     * "Transit Gateway VPC Attachment", the route-table operations keep the generic wording.
+     */
+    private TransitGatewayVpcAttachment getRequiredVpcAttachment(String region, String attachmentId, String noun) {
         if (attachmentId == null || attachmentId.isBlank()) {
             throw new AwsException("MissingParameter",
                     "The request must contain the parameter TransitGatewayAttachmentId.", 400);
@@ -4411,7 +4420,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return transitGatewayVpcAttachments.get(key(region, attachmentId))
                 .filter(attachment -> !"deleted".equals(attachment.getState()))
                 .orElseThrow(() -> new AwsException("InvalidTransitGatewayAttachmentID.NotFound",
-                        "Transit Gateway VPC Attachment " + attachmentId + " was deleted or does not exist.", 400));
+                        noun + " " + attachmentId + " was deleted or does not exist.", 400));
     }
 
     // ─── Instances ─────────────────────────────────────────────────────────────

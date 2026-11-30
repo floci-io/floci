@@ -9979,6 +9979,20 @@ class Ec2ServiceTest {
                 .getTransitGatewayAttachmentId());
     }
 
+    /** Route-table operations keep the generic attachment wording for an unknown id. */
+    @Test
+    void routeTableOperationsNameAnUnknownAttachmentGenerically() {
+        Ec2Service service = prefixListService();
+        String[] fixture = routeTableFixture(service);
+        String unknown = "tgw-attach-0123456789abcdef0";
+
+        AwsException missing = assertThrows(AwsException.class, () -> service
+                .associateTransitGatewayRouteTable("us-east-1", fixture[4], unknown));
+        assertEquals("InvalidTransitGatewayAttachmentID.NotFound", missing.getErrorCode());
+        assertEquals("Transit Gateway Attachment " + unknown + " was deleted or does not exist.",
+                missing.getMessage());
+    }
+
     /** Verified live: propagation reports the settled state at once, and refuses a duplicate. */
     @Test
     void propagationIsEnabledAtOnceAndOnlyOnce() {
