@@ -2,6 +2,7 @@ package io.floci.aws.services.ec2.net;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.api.command.ConnectToNetworkCmd;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.ContainerNetwork;
@@ -686,15 +687,13 @@ public class VpcNetworkManager {
      * flight is lost.
      */
     private void connectUnplaced(VpcBinding vpc, String containerId, Set<String> attached, boolean flociItself) {
-        ContainerNetwork config = flociItself ? new GatewayPriorityNetwork(FLOCI_GATEWAY_PRIORITY)
-                : new ContainerNetwork();
         Optional<String> address = unleasedAddress(vpc, attached);
         if (address.isPresent()) {
             try {
                 dockerClient.connectToNetworkCmd()
                         .withContainerId(containerId)
                         .withNetworkId(vpc.networkName)
-                        .withContainerNetwork(config
+                        .withContainerNetwork(containerNetwork(flociItself)
                                 .withIpamConfig(new ContainerNetwork.Ipam().withIpv4Address(address.get())))
                         .exec();
                 return;
@@ -703,11 +702,14 @@ public class VpcNetworkManager {
                         containerId, address.get(), vpc.networkName, refused.getMessage());
             }
         }
-        dockerClient.connectToNetworkCmd()
+        ConnectToNetworkCmd connect = dockerClient.connectToNetworkCmd()
                 .withContainerId(containerId)
-                .withNetworkId(vpc.networkName)
-                .withContainerNetwork(config)
-                .exec();
+                .withNetworkId(vpc.networkName);
+        (flociItself ? connect.withContainerNetwork(containerNetwork(true)) : connect).exec();
+    }
+
+    private static ContainerNetwork containerNetwork(boolean flociItself) {
+        return flociItself ? new GatewayPriorityNetwork(FLOCI_GATEWAY_PRIORITY) : new ContainerNetwork();
     }
 
     /** The addresses of the /28 prefix starting at {@code network}. */
