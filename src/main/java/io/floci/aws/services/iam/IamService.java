@@ -550,6 +550,11 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     private final boolean seedDeployerPrincipal;
     private final String seededDeployerAccessKeyId;
     private final String seededAccountAlias;
+    /**
+     * The UUID {@code floci.services.iam.outbound-federation-issuer-id} fixes the default account's
+     * issuer on, or null to mint one.
+     */
+    private final String outboundFederationIssuerId;
     /** Guards case-insensitive IAM name uniqueness checks and their corresponding writes. */
     private final Object resourceNameLock = new Object();
     // Undo handles retain their ownership keys; completed attempts leave no permanent history.
@@ -657,6 +662,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             config.services().iam().seedDeployerPrincipal(),
             config.services().iam().seedDeployerAccessKeyId(),
             config.services().iam().accountAlias().orElse(null),
+            config.services().iam().outboundFederationIssuerId().orElse(null),
             PartnerPermissionBoundaries.load(config.services().iam().partnerPermissionBoundariesPath())
                     .documentsByArn(),
             clock
@@ -787,7 +793,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
                 passwordPolicies, loginProfiles, oidcProviders, serviceLinkedRoleDeletions, orgRootFeatures,
                 credentialReports, virtualMfaDevices, serverCertificates, signingCertificates, sshPublicKeys,
                 serviceCredentials, accountProperties, stsPreferences, outboundFederation,
-                regionResolver, seedDeployerPrincipal, DEFAULT_DEPLOYER_ACCESS_KEY_ID, seededAccountAlias, Map.of(),
+                regionResolver, seedDeployerPrincipal, DEFAULT_DEPLOYER_ACCESS_KEY_ID, seededAccountAlias,
+                null, Map.of(),
                 Clock.systemUTC());
     }
 
@@ -821,13 +828,15 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
                 passwordPolicies, loginProfiles, oidcProviders, serviceLinkedRoleDeletions, orgRootFeatures,
                 credentialReports, virtualMfaDevices, serverCertificates, signingCertificates, sshPublicKeys,
                 serviceCredentials, accountProperties, stsPreferences, outboundFederation,
-                regionResolver, seedDeployerPrincipal, DEFAULT_DEPLOYER_ACCESS_KEY_ID, seededAccountAlias, Map.of(),
+                regionResolver, seedDeployerPrincipal, DEFAULT_DEPLOYER_ACCESS_KEY_ID, seededAccountAlias,
+                null, Map.of(),
                 clock);
     }
 
     /**
      * The same with the permissions boundaries registered for a delegation partner, which no
-     * account holds and no caller can create. Every other constructor registers none.
+     * account holds and no caller can create, and with the issuer UUID configured for the default
+     * account. Every other constructor takes neither.
      */
     IamService(StorageBackend<String, IamUser> users,
                StorageBackend<String, IamGroup> groups,
@@ -855,6 +864,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
                boolean seedDeployerPrincipal,
                String seededDeployerAccessKeyId,
                String seededAccountAlias,
+               String outboundFederationIssuerId,
                Map<String, String> partnerPermissionBoundaries,
                Clock clock) {
         this.users = users;
@@ -883,6 +893,10 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         this.seedDeployerPrincipal = seedDeployerPrincipal;
         this.seededDeployerAccessKeyId = seededDeployerAccessKeyId;
         this.seededAccountAlias = seededAccountAlias;
+        // A declared-but-empty setting means the same as no setting, which is how a compose file
+        // spells "not fixed" once it lists the variable so a stack can override it.
+        this.outboundFederationIssuerId = outboundFederationIssuerId == null
+                || outboundFederationIssuerId.isBlank() ? null : outboundFederationIssuerId;
         this.partnerPermissionBoundaries = Map.copyOf(partnerPermissionBoundaries);
         this.clock = clock;
     }
@@ -894,6 +908,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             seedDefaultDeployerPrincipal();
         }
         seedConfiguredAccountAlias();
+        validateConfiguredOutboundFederationIssuer();
     }
 
     private Map<String, IamPolicy> awsManagedPolicies(String partition) {
@@ -960,6 +975,20 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             // value is ignored on later starts. Say so rather than leaving it to be puzzled out.
             LOG.debugv("Configured IAM account alias {0} ignored; {1} is already stored",
                     seededAccountAlias, stored.get());
+        }
+    }
+
+    /**
+     * Refuses an issuer UUID configured outside the form IAM mints, at startup rather than on the
+     * enable that would have used it. The form is not cosmetic: the discovery routes resolve an
+     * issuer back to its account by that UUID, so a setting outside it fixes an issuer no route
+     * answers for.
+     */
+    private void validateConfiguredOutboundFederationIssuer() {
+        if (outboundFederationIssuerId != null
+                && !ISSUER_ID.matcher(outboundFederationIssuerId).matches()) {
+            throw new IllegalArgumentException("floci.services.iam.outbound-federation-issuer-id must be "
+                    + "a lowercase UUID, the form IAM mints for an issuer: " + outboundFederationIssuerId);
         }
     }
 
@@ -3892,6 +3921,14 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             if (state == null) {
                 state = new OutboundWebIdentityFederation();
                 state.setIssuerIdentifier(mintIssuerIdentifier());
+            } else if (configuredIssuerApplies() && state.getIssuerIdentifier() != null
+                    && !state.getIssuerIdentifier()
+                            .startsWith("https://" + outboundFederationIssuerId + ".")) {
+                // An issuer is minted once and outlives a disable, so a setting made after the
+                // default account first enabled the feature cannot take hold. Say so rather than
+                // leave it to be puzzled out by a relying party configured with the new issuer.
+                LOG.debugv("Configured outbound web identity issuer {0} ignored; {1} is already stored",
+                        outboundFederationIssuerId, state.getIssuerIdentifier());
             }
             state.setEnabled(true);
             outboundFederation.put(OUTBOUND_FEDERATION_KEY, state);
@@ -3989,12 +4026,42 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
      * {@code tokens.sts.global.<dual-stack suffix>}, which the API Reference shows as
      * {@code https://<uuid>.tokens.sts.global.api.aws}. The suffix comes from the request's
      * partition rather than the literal, since {@code api.aws} is only the commercial one.
+     *
+     * <p>The UUID is the configured one for the default account, because a stack has to name the
+     * issuer, and the key set route keyed by it, to a relying party before that party has seen a
+     * token. Any other account still gets a UUID of its own: the discovery routes resolve an issuer
+     * back to its account by that UUID alone (see {@link #findOutboundWebIdentityIssuer}), so two
+     * accounts sharing one would have their tokens verified against the wrong account's keys.
      */
     private String mintIssuerIdentifier() {
         String suffix = AwsPartitions.find(regionResolver.getPartition())
                 .map(AwsPartition::dualStackDnsSuffix)
                 .orElseGet(() -> AwsRegions.dnsSuffixFor(regionResolver.getDefaultRegion()));
-        return "https://" + UUID.randomUUID() + ".tokens.sts.global." + suffix;
+        String issuerId = configuredIssuerApplies()
+                ? outboundFederationIssuerId
+                : UUID.randomUUID().toString();
+        return "https://" + issuerId + ".tokens.sts.global." + suffix;
+    }
+
+    /**
+     * Whether this request's account is the one the configured issuer UUID is meant for: the setting
+     * fixes the default account's issuer, since an account that is not the default one has to keep an
+     * issuer of its own for the routes to resolve it back.
+     */
+    private boolean configuredIssuerApplies() {
+        return outboundFederationIssuerId != null
+                && regionResolver.getDefaultAccountId().equals(federationAccount());
+    }
+
+    /**
+     * The account whose federation state this request reads: the store's own, which is the
+     * request's account or, outside a request, the default one. A store that namespaces no accounts
+     * holds a single account, which is read as the default one.
+     */
+    private String federationAccount() {
+        return outboundFederation instanceof AccountAwareStorageBackend<?> aware
+                ? aware.accountId()
+                : regionResolver.getDefaultAccountId();
     }
 
     // Server certificates

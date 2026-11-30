@@ -588,6 +588,14 @@ floci:
       # account-alias: ""  # When set, seeds the account alias at startup so callers can read one
                            # without creating it first. Unset means the account has no alias,
                            # matching AWS. Example: FLOCI_SERVICES_IAM_ACCOUNT_ALIAS=my-account
+      # outbound-federation-issuer-id: ""
+                           # When set, enabling outbound web identity federation fixes the default
+                           # account's issuer at https://<this uuid>.tokens.sts.global.<suffix>
+                           # instead of minting a UUID, so a relying party and the key set route
+                           # keyed by that UUID can be configured before any token exists. Unset
+                           # mints one, matching AWS. The form is the lowercase UUID IAM mints:
+                           # FLOCI_SERVICES_IAM_OUTBOUND_FEDERATION_ISSUER_ID=
+                           #   a1d2b0fd-1177-4468-9351-2f7a90bc1723
       partner-permission-boundaries-path: ${FLOCI_SERVICES_IAM_PARTNER_PERMISSION_BOUNDARIES_PATH:}
                            # A JSON object of partner account id to an object of boundary ARN to
                            # policy document, standing in for the permissions boundaries AWS
