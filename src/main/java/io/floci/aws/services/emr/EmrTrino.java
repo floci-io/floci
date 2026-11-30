@@ -112,6 +112,8 @@ final class EmrTrino {
      * other with, which Trino needs with authentication on and every node shares.
      */
     static final String SHARED_SECRET = "internal-communication.shared-secret";
+    /** The property of Trino's {@code node.properties} that names a node, which must be every node's own. */
+    static final String NODE_ID = "node.id";
     /** The prefix of the variables it writes its catalogs from, one each, the rest of whose name names it. */
     static final String CATALOG_PREFIX = "FLOCI_TRINO_CATALOG_";
     /**
@@ -251,12 +253,15 @@ final class EmrTrino {
     /**
      * A worker's {@code node.properties} additions: the address the other nodes reach it at, its node's
      * {@code host}, which Trino would otherwise pick from the node's addresses, link-local ones and those of other
-     * networks among them; then the cluster's {@code trino-node}, each in its place.
+     * networks among them; then the cluster's {@code trino-node}, each in its place, but a {@code node.id}, which Trino
+     * needs "unique for every node": that one is the coordinator's, and the entrypoint names a worker after its
+     * node's host, as it does a node given no id.
      */
     static Map<String, String> workerNode(Map<String, String> classification, String host) {
         Map<String, String> node = new LinkedHashMap<>();
         node.put("node.internal-address", host);
         node.putAll(classification);
+        node.remove(NODE_ID);
         return node;
     }
 
