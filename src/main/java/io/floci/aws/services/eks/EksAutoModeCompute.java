@@ -97,6 +97,11 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
     static final String MANAGED_BY = ServicePrincipals.of("eks");
     /** How long a launched node may take to register before its pool may get another. */
     static final Duration REGISTRATION_WAIT = Duration.ofMinutes(3);
+    /**
+     * How long an underutilized node's replacement may take to be Ready before the replacement is called off, as
+     * Karpenter's disruption queue gives a replacement 10 minutes to initialize.
+     */
+    static final Duration REPLACEMENT_WAIT = Duration.ofMinutes(10);
     /** How long a deleted cluster waits for its Auto Mode instances to finish terminating, which EC2 does after. */
     static final Duration TERMINATION_WAIT = Duration.ofMinutes(1);
 
@@ -113,6 +118,7 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
      * no pending pod. Kept in memory, so a restart starts each node's wait again.
      */
     private final Map<String, Map<String, Instant>> emptySince = new HashMap<>();
+    private final EksAutoModeConsolidation consolidation = new EksAutoModeConsolidation();
     private final ScheduledExecutorService scheduler =
             Executors.newSingleThreadScheduledExecutor(r -> new Thread(r, "eks-auto-mode-compute"));
 
@@ -183,6 +189,7 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
         List<EksAutoModeNodes.PendingPod> pods = EksAutoModeNodes.unschedulablePods(podList);
         if (launched.isEmpty()) {
             emptySince.remove(cluster.getArn());
+            consolidation.forget(cluster.getArn());
         }
         Map<String, JsonNode> nodesByName = nodesByName(cluster);
         removeStrayNodes(cluster, region, nodesByName);
@@ -213,6 +220,9 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
         Map<String, long[]> requests = EksAutoModeNodes.requestsByNode(podList);
         Map<String, List<EksAutoModeNodes.BoundPod>> boundPods = EksAutoModeNodes.boundPodsByNode(podList);
         Set<String> busy = EksAutoModeNodes.nodesWithWorkloads(podList);
+        Map<String, EksAutoModeNodes.NodeWorkload> workloads = EksAutoModeNodes.workloadPods(podList);
+        List<EksAutoModeConsolidation.Candidate> underutilized = new ArrayList<>();
+        Set<String> readyIds = new HashSet<>();
         List<EksAutoModeNodes.PoolNode> poolNodes = new ArrayList<>();
         Map<String, Instance> idle = new HashMap<>();
         List<Instance> neverRegistered = new ArrayList<>();
@@ -280,6 +290,15 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
             if (node != null && !busy.contains(nodeName)) {
                 idle.put(instance.getInstanceId(), instance);
             }
+            if (node != null && schedulable && "True".equals(EksAutoModeNodes.conditionStatus(node, "Ready"))
+                    && !unavailable(node) && !disrupted(node)) {
+                readyIds.add(instance.getInstanceId());
+                EksAutoModeNodes.NodeWorkload workload = workloads.get(nodeName);
+                if (workload != null && busy.contains(nodeName)) {
+                    underutilized.add(new EksAutoModeConsolidation.Candidate(instance, nodeName, pool, type.get(),
+                            workload.pods(), workload.kept()));
+                }
+            }
         }
         if (!neverRegistered.isEmpty()) {
             // A node that never joins would hold its pods' room for good; it goes, and they get another.
@@ -289,7 +308,13 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
                     REGISTRATION_WAIT);
         }
         EksAutoModeNodes.Room room = EksAutoModeNodes.withoutRoom(pods, poolNodes);
-        removeEmptyNodes(cluster, region, launched, nodesByName, idle, room.counted(), pools, poolGone);
+        Map<String, String> replacing = consolidation.replacing(cluster.getArn());
+        // A replacement waiting for its pods is no empty node to remove.
+        Set<String> counted = new HashSet<>(room.counted());
+        counted.addAll(replacing.values());
+        Disruptions disruptions = new Disruptions(joinedByPool(cluster, region, launched, nodesByName),
+                unavailableByPool(cluster, region, launched, nodesByName), new HashSet<>(), new HashSet<>());
+        removeEmptyNodes(cluster, region, launched, nodesByName, idle, counted, pools, poolGone, disruptions);
         for (Instance instance : poolGone) {
             String nodeName = clusterManager.deriveInstanceNodeName(instance, region);
             boolean joined = nodesByName.containsKey(nodeName);
@@ -299,6 +324,7 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
                             "taint node " + nodeName);
                 }
                 retire(cluster, region, instance, nodeName, joined);
+                disruptions.gone().add(instance.getInstanceId());
                 LOG.infov("EKS Auto Mode removed node {0} ({1}) of cluster {2}, whose pool {3} or claim is gone",
                         nodeName, instance.getInstanceId(), cluster.getName(), tag(instance, POOL_TAG));
             } catch (RuntimeException e) {
@@ -306,7 +332,13 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
                         nodeName, cluster.getName(), e.getMessage());
             }
         }
+        finishReplacements(cluster, region, launched, nodesByName, readyIds, workloads, pools, disruptions);
         List<EksAutoModeNodes.PendingPod> withoutRoom = room.left();
+        if (pods.isEmpty()) {
+            // Consolidation waits while pods wait for room, as their nodes may be the room it would count on.
+            consolidate(cluster, region, claims, underutilized, poolNodes, readyIds, disruptions, poolItems,
+                    poolUsed);
+        }
         if (withoutRoom.isEmpty()) {
             return;
         }
@@ -316,22 +348,12 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
                     cluster.getName());
             return;
         }
-        Map<String, JsonNode> nodeClasses = new HashMap<>();
-        Set<String> subnetIds = new LinkedHashSet<>();
-        for (JsonNode nodeClass : read(cluster, "nodeclasses").path("items")) {
-            nodeClasses.put(nodeClass.path("metadata").path("name").asText(), nodeClass.path("spec"));
-            subnetIds.addAll(ids(nodeClass.path("spec").path("subnetSelectorTerms")));
-        }
-        Map<String, String> subnetZones = subnetZones(region, subnetIds);
-        // Each pool places its nodes in the zones of its own NodeClass's subnets.
-        Map<String, List<String>> zonesByNodeClass = new HashMap<>();
-        nodeClasses.forEach((name, spec) -> zonesByNodeClass.put(name, ids(spec.path("subnetSelectorTerms")).stream()
-                .map(subnetZones::get).filter(Objects::nonNull).distinct().toList()));
+        Placing placing = placing(cluster, region);
         for (Launch launch : EksAutoModeNodes.plan(List.copyOf(pools.values()), withoutRoom,
-                instanceTypes.instanceTypes(), zonesByNodeClass, daemons, region, poolUsed)) {
+                instanceTypes.instanceTypes(), placing.zonesByNodeClass(), daemons, region, poolUsed)) {
             try {
-                launch(cluster, region, launch, claims, nodeClasses.get(launch.pool().nodeClass()), subnetZones,
-                        poolItems.getOrDefault(launch.pool().name(), MAPPER.createObjectNode()));
+                launch(cluster, region, launch, claims, placing.nodeClasses().get(launch.pool().nodeClass()),
+                        placing.subnetZones(), poolItems.getOrDefault(launch.pool().name(), MAPPER.createObjectNode()));
             } catch (RuntimeException e) {
                 LOG.warnv("EKS Auto Mode pool {0} of cluster {1} launched no node for {2}: {3}",
                         launch.pool().name(), cluster.getName(), podNames(launch), e.getMessage());
@@ -349,27 +371,12 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
      */
     private void removeEmptyNodes(Cluster cluster, String region, List<Instance> launched,
                                   Map<String, JsonNode> nodesByName, Map<String, Instance> empty, Set<String> counted,
-                                  Map<String, NodePool> pools, List<Instance> poolGone) {
+                                  Map<String, NodePool> pools, List<Instance> poolGone, Disruptions disruptions) {
+        Map<String, Integer> removed = disruptions.disrupted();
         Instant now = clock.instant();
         Map<String, Instant> since = emptySince.computeIfAbsent(cluster.getArn(), arn -> new HashMap<>());
         // A node that runs a workload again, or that a pending pod counts on, waits from the start next time.
         since.keySet().removeIf(id -> !empty.containsKey(id) || counted.contains(id));
-        // A budget's percentage is of the pool's joined nodes: one still joining isn't counted at all, as Karpenter
-        // leaves out nodes that aren't initialized yet.
-        Map<String, Integer> poolSizes = new HashMap<>();
-        for (Instance instance : launched) {
-            if (nodesByName.containsKey(clusterManager.deriveInstanceNodeName(instance, region))) {
-                poolSizes.merge(String.valueOf(tag(instance, POOL_TAG)), 1, Integer::sum);
-            }
-        }
-        // As Karpenter counts a budget: the pool's nodes already unavailable, not Ready or being deleted, use it up
-        // first. One this removal tainted before is the same removal tried again, not another.
-        Map<String, Integer> removed = new HashMap<>();
-        for (Instance instance : launched) {
-            if (unavailable(nodesByName.get(clusterManager.deriveInstanceNodeName(instance, region)))) {
-                removed.merge(String.valueOf(tag(instance, POOL_TAG)), 1, Integer::sum);
-            }
-        }
         List<Instance> due = new ArrayList<>();
         empty.values().stream()
                 .filter(instance -> !counted.contains(instance.getInstanceId()))
@@ -382,15 +389,18 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
                         return;
                     }
                     int done = removed.getOrDefault(pool.name(), 0);
-                    if (done < pool.disruptable(poolSizes.getOrDefault(pool.name(), 0))) {
+                    if (done < pool.disruptable(disruptions.joined().getOrDefault(pool.name(), 0))) {
                         removed.put(pool.name(), done + 1);
                         due.add(instance);
                     }
                 });
+        // A node being replaced keeps its taint until it goes, or its replacement is called off.
+        Set<String> replaced = consolidation.replacing(cluster.getArn()).keySet();
         for (Instance instance : launched) {
             String nodeName = clusterManager.deriveInstanceNodeName(instance, region);
             JsonNode node = nodesByName.get(nodeName);
-            if (node != null && !due.contains(instance) && !poolGone.contains(instance) && disrupted(node)) {
+            if (node != null && !due.contains(instance) && !poolGone.contains(instance)
+                    && !replaced.contains(instance.getInstanceId()) && disrupted(node)) {
                 try {
                     // A drain that failed left it cordoned too; the taint comes off last, so it marks the node
                     // until both are undone.
@@ -422,6 +432,7 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
                 }
                 retire(cluster, region, instance, nodeName, true);
                 since.remove(instance.getInstanceId());
+                disruptions.gone().add(instance.getInstanceId());
                 LOG.infov("EKS Auto Mode removed empty node {0} ({1}) of pool {2} of cluster {3}", nodeName,
                         instance.getInstanceId(), tag(instance, POOL_TAG), cluster.getName());
             } catch (RuntimeException e) {
@@ -431,8 +442,279 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
         }
     }
 
-    private void launch(Cluster cluster, String region, Launch launch, ClaimSync claims, JsonNode nodeClass,
-                        Map<String, String> subnetZones, JsonNode poolItem) {
+    /**
+     * What a pass's removals share, so together they stay within each pool's budgets: the pool's joined nodes, which
+     * a budget's percentage is of; the ones disrupted, unavailable already or removed by the pass; the pools whose
+     * underutilized node the pass replaced or removed, one a pass; and the instances the pass removed, whose room
+     * no later step may count on.
+     */
+    private record Disruptions(Map<String, Integer> joined, Map<String, Integer> disrupted, Set<String> acted,
+                               Set<String> gone) {
+    }
+
+    /**
+     * A budget's percentage is of the pool's joined nodes: one still joining isn't counted at all, as Karpenter
+     * leaves out nodes that aren't initialized yet.
+     */
+    private Map<String, Integer> joinedByPool(Cluster cluster, String region, List<Instance> launched,
+                                              Map<String, JsonNode> nodesByName) {
+        Map<String, Integer> poolSizes = new HashMap<>();
+        for (Instance instance : launched) {
+            if (nodesByName.containsKey(clusterManager.deriveInstanceNodeName(instance, region))) {
+                poolSizes.merge(String.valueOf(tag(instance, POOL_TAG)), 1, Integer::sum);
+            }
+        }
+        return poolSizes;
+    }
+
+    /**
+     * As Karpenter counts a budget: the pool's nodes already unavailable, not Ready or being deleted, and those being
+     * replaced, from their replacement's launch until they go, use it up first, and each node a pass removes counts as
+     * it goes. One a removal tainted before is the same removal tried again, not another.
+     */
+    private Map<String, Integer> unavailableByPool(Cluster cluster, String region, List<Instance> launched,
+                                                   Map<String, JsonNode> nodesByName) {
+        Map<String, String> replacing = consolidation.replacing(cluster.getArn());
+        Map<String, Integer> removed = new HashMap<>();
+        for (Instance instance : launched) {
+            if (replacing.containsKey(instance.getInstanceId())
+                    || unavailable(nodesByName.get(clusterManager.deriveInstanceNodeName(instance, region)))) {
+                removed.merge(String.valueOf(tag(instance, POOL_TAG)), 1, Integer::sum);
+            }
+        }
+        return removed;
+    }
+
+    /**
+     * Consolidates the pools' underutilized nodes, as Auto Mode does for a pool whose {@code consolidationPolicy} is
+     * {@code WhenEmptyOrUnderutilized}: of the nodes {@link EksAutoModeConsolidation#due} gives, the first of each
+     * pool whose pods have room on the pool's other Ready nodes goes as an empty node does (tainted
+     * {@code karpenter.sh/disrupted:NoSchedule}, drained, its node taken out and its instance terminated); else, when
+     * a smaller instance type the pool allows holds its pods, one is launched for them, and the node goes once that
+     * one is joined and Ready. One node of a pool a pass, within the budgets that cover underutilized nodes.
+     */
+    private void consolidate(Cluster cluster, String region, ClaimSync claims,
+                             List<EksAutoModeConsolidation.Candidate> candidates,
+                             List<EksAutoModeNodes.PoolNode> poolNodes, Set<String> readyIds,
+                             Disruptions disruptions, Map<String, JsonNode> poolItems,
+                             Map<String, EksAutoModeNodes.Capacity> poolUsed) {
+        // A node the pass removed already is no candidate, and has no room for another's pods.
+        candidates = candidates.stream()
+                .filter(candidate -> !disruptions.gone().contains(candidate.instance().getInstanceId())).toList();
+        if (candidates.isEmpty()) {
+            return;
+        }
+        Map<String, Integer> disrupted = disruptions.disrupted();
+        Map<String, String> replacing = consolidation.replacing(cluster.getArn());
+        // A pool replaces one node at a time: the node being replaced, tainted, is no candidate itself.
+        Set<String> poolsReplacing = new HashSet<>();
+        for (EksAutoModeNodes.PoolNode node : poolNodes) {
+            if (replacing.containsKey(node.instanceId())) {
+                poolsReplacing.add(node.pool().name());
+            }
+        }
+        List<EksAutoModeConsolidation.Candidate> due;
+        try {
+            due = consolidation.due(cluster.getArn(), candidates,
+                    () -> EksAutoModeNodes.blockingDisruptionBudgets(read(cluster, "pdb")), disruptions.joined(),
+                    disrupted, poolsReplacing, clock.instant());
+        } catch (RuntimeException e) {
+            // Without the disruption budgets no node can be known to be free to go.
+            LOG.warnv("EKS Auto Mode consolidated no node of cluster {0}: {1}", cluster.getName(), e.getMessage());
+            return;
+        }
+        List<EksAutoModeNodes.PoolNode> ready = poolNodes.stream()
+                .filter(node -> readyIds.contains(node.instanceId()) && !disruptions.gone().contains(node.instanceId()))
+                .toList();
+        Set<String> acted = disruptions.acted();
+        Placing placing = null;
+        List<EksAutoModeNodes.PendingPod> daemons = List.of();
+        for (EksAutoModeConsolidation.Candidate candidate : due) {
+            NodePool pool = candidate.pool();
+            if (acted.contains(pool.name())) {
+                continue;
+            }
+            String nodeName = candidate.nodeName();
+            try {
+                if (EksAutoModeConsolidation.fitsElsewhere(candidate, ready)) {
+                    exec(cluster, List.of("kubectl", "taint", "node", nodeName, DISRUPTED_TAINT, "--overwrite"),
+                            "taint node " + nodeName);
+                    retire(cluster, region, candidate.instance(), nodeName, true);
+                    consolidation.restart(cluster.getArn(), candidate.instance().getInstanceId());
+                    acted.add(pool.name());
+                    disrupted.merge(pool.name(), 1, Integer::sum);
+                    disruptions.gone().add(candidate.instance().getInstanceId());
+                    LOG.infov("EKS Auto Mode removed underutilized node {0} ({1}) of pool {2} of cluster {3}: its "
+                            + "pods fit on the pool''s other nodes", nodeName, candidate.instance().getInstanceId(),
+                            pool.name(), cluster.getName());
+                    continue;
+                }
+                // A replacement is a launch, which waits for a pass that reads the claims.
+                if (!claims.read()) {
+                    continue;
+                }
+                if (placing == null) {
+                    placing = placing(cluster, region);
+                    daemons = EksAutoModeNodes.daemonPods(read(cluster, "daemonsets"));
+                }
+                // Sized for its pods and the DaemonSet pods that would run there too, as a launch is.
+                List<Launch> launches = EksAutoModeNodes.plan(List.of(pool), candidate.pods(),
+                        instanceTypes.instanceTypes(), placing.zonesByNodeClass(), daemons, region, poolUsed);
+                // The plan sizes a node for the largest pod it can't place elsewhere, and may group others with it
+                // that need another type: the replacement must have room for every one of them.
+                if (launches.size() != 1
+                        || !EksAutoModeConsolidation.holds(launches.getFirst(), candidate.pods(), daemons, region)
+                        || !EksAutoModeConsolidation.smaller(launches.getFirst().instanceType(), candidate.type())) {
+                    continue;
+                }
+                // As Karpenter does, the node is tainted before its replacement launches, so no new pod lands on it
+                // meanwhile. A launch that fails leaves it tainted for this pass; the next one lifts the taint.
+                exec(cluster, List.of("kubectl", "taint", "node", nodeName, DISRUPTED_TAINT, "--overwrite"),
+                        "taint node " + nodeName);
+                String replacement = launch(cluster, region, launches.getFirst(), claims,
+                        placing.nodeClasses().get(pool.nodeClass()), placing.subnetZones(),
+                        poolItems.getOrDefault(pool.name(), MAPPER.createObjectNode()));
+                if (replacement != null) {
+                    replacing.put(candidate.instance().getInstanceId(), replacement);
+                    acted.add(pool.name());
+                    disrupted.merge(pool.name(), 1, Integer::sum);
+                    LOG.infov("EKS Auto Mode replaces underutilized node {0} ({1}, {2}) of pool {3} of cluster {4} "
+                            + "with {5} ({6})", nodeName, candidate.instance().getInstanceId(),
+                            candidate.type().instanceType, pool.name(), cluster.getName(), replacement,
+                            launches.getFirst().instanceType().instanceType);
+                }
+            } catch (RuntimeException e) {
+                LOG.warnv("EKS Auto Mode underutilized node {0} of cluster {1} wasn''t consolidated: {2}", nodeName,
+                        cluster.getName(), e.getMessage());
+            }
+        }
+    }
+
+    /**
+     * Ends the replacements of underutilized nodes under way, as Karpenter does: what a replacement began on was
+     * validated once, before the taint and the launch, and once the replacement is joined and Ready, the node it
+     * replaces (tainted since, and counted against its pool's budget) goes as an empty node does, its pods placed again
+     * on the new one. A pod that can't be evicted, annotated {@code karpenter.sh/do-not-disrupt}, pinned to it, or
+     * covered by a disruption budget that allows none, holds the node there, still tainted, until a later pass can
+     * drain it, as it holds a node's termination on Karpenter. A replacement that's gone, as one that never registered,
+     * or that isn't Ready within {@link #REPLACEMENT_WAIT} is called off; one whose old node is gone ends.
+     */
+    private void finishReplacements(Cluster cluster, String region, List<Instance> launched,
+                                    Map<String, JsonNode> nodesByName, Set<String> readyIds,
+                                    Map<String, EksAutoModeNodes.NodeWorkload> workloads, Map<String, NodePool> pools,
+                                    Disruptions disruptions) {
+        Map<String, String> replacing = consolidation.replacing(cluster.getArn());
+        if (replacing.isEmpty()) {
+            return;
+        }
+        Map<String, Instance> byId = new HashMap<>();
+        launched.forEach(instance -> byId.put(instance.getInstanceId(), instance));
+        for (Map.Entry<String, String> entry : List.copyOf(replacing.entrySet())) {
+            Instance old = byId.get(entry.getKey());
+            if (old == null || disruptions.gone().contains(entry.getKey())) {
+                replacing.remove(entry.getKey());
+            } else if (!byId.containsKey(entry.getValue())) {
+                callOff(cluster, region, old, entry.getValue(), nodesByName, "the replacement is gone");
+            }
+        }
+        List<EksAutoModeNodes.PodTerm> blocking = null;
+        for (Map.Entry<String, String> entry : List.copyOf(replacing.entrySet())) {
+            Instance old = byId.get(entry.getKey());
+            if (!readyIds.contains(entry.getValue())) {
+                // One registered but never Ready would keep the old node tainted, and its pool from consolidating.
+                Instant launchTime = byId.get(entry.getValue()).getLaunchTime();
+                if (launchTime != null && launchTime.plus(REPLACEMENT_WAIT).isBefore(clock.instant())) {
+                    callOff(cluster, region, old, entry.getValue(), nodesByName,
+                            "the replacement wasn't Ready within " + REPLACEMENT_WAIT);
+                }
+                continue;
+            }
+            String nodeName = clusterManager.deriveInstanceNodeName(old, region);
+            NodePool pool = pools.get(tag(old, POOL_TAG));
+            try {
+                if (blocking == null) {
+                    blocking = EksAutoModeNodes.blockingDisruptionBudgets(read(cluster, "pdb"));
+                }
+                String held = EksAutoModeConsolidation.evictionHeld(workloads.get(nodeName), blocking);
+                if (held != null) {
+                    // Checked every pass while the pod stays, as the other per-pass states are: at debug.
+                    LOG.debugv("EKS Auto Mode underutilized node {0} ({1}) of cluster {2}, replaced by {3}, stays "
+                            + "until {4}", nodeName, entry.getKey(), cluster.getName(), entry.getValue(), held);
+                    continue;
+                }
+                if (nodesByName.containsKey(nodeName)) {
+                    exec(cluster, List.of("kubectl", "taint", "node", nodeName, DISRUPTED_TAINT, "--overwrite"),
+                            "taint node " + nodeName);
+                }
+                retire(cluster, region, old, nodeName, nodesByName.containsKey(nodeName));
+                replacing.remove(entry.getKey());
+                consolidation.restart(cluster.getArn(), entry.getKey());
+                if (pool != null) {
+                    disruptions.acted().add(pool.name());
+                }
+                disruptions.gone().add(entry.getKey());
+                LOG.infov("EKS Auto Mode removed underutilized node {0} ({1}) of cluster {2}, replaced by {3}",
+                        nodeName, entry.getKey(), cluster.getName(), entry.getValue());
+            } catch (RuntimeException e) {
+                // Without the disruption budgets the old node can't be known to be free to go: it waits a pass.
+                LOG.warnv("EKS Auto Mode underutilized node {0} of cluster {1} wasn''t removed yet: {2}", nodeName,
+                        cluster.getName(), e.getMessage());
+            }
+        }
+    }
+
+    /**
+     * Calls off the replacement of {@code old} by {@code replacement}: the node stays, uncordoned when a drain that
+     * failed left it cordoned and then its taint lifted, as the empty-node removal recovers a node (which, the taint
+     * still on when either fails, does it on the next pass), and waits from the start again.
+     */
+    private void callOff(Cluster cluster, String region, Instance old, String replacement,
+                         Map<String, JsonNode> nodesByName, String reason) {
+        consolidation.replacing(cluster.getArn()).remove(old.getInstanceId());
+        consolidation.restart(cluster.getArn(), old.getInstanceId());
+        String nodeName = clusterManager.deriveInstanceNodeName(old, region);
+        LOG.infov("EKS Auto Mode called off the replacement of underutilized node {0} ({1}) of cluster {2} by {3}: "
+                + "{4}", nodeName, old.getInstanceId(), cluster.getName(), replacement, reason);
+        JsonNode node = nodesByName.get(nodeName);
+        if (node == null || !disrupted(node)) {
+            return;
+        }
+        try {
+            // The taint comes off last, so it marks the node until both are undone.
+            if (node.path("spec").path("unschedulable").asBoolean(false)) {
+                exec(cluster, List.of("kubectl", "uncordon", nodeName), "uncordon node " + nodeName);
+            }
+            exec(cluster, List.of("kubectl", "taint", "node", nodeName, DISRUPTED_TAINT + "-"),
+                    "untaint node " + nodeName);
+        } catch (RuntimeException e) {
+            LOG.warnv("EKS Auto Mode node {0} of cluster {1} keeps its disrupted taint until the next pass: {2}",
+                    nodeName, cluster.getName(), e.getMessage());
+        }
+    }
+
+    /** The cluster's NodeClasses by name, their subnets' zones, and the zones each NodeClass's subnets are in. */
+    private record Placing(Map<String, JsonNode> nodeClasses, Map<String, String> subnetZones,
+                           Map<String, List<String>> zonesByNodeClass) {
+    }
+
+    private Placing placing(Cluster cluster, String region) {
+        Map<String, JsonNode> nodeClasses = new HashMap<>();
+        Set<String> subnetIds = new LinkedHashSet<>();
+        for (JsonNode nodeClass : read(cluster, "nodeclasses").path("items")) {
+            nodeClasses.put(nodeClass.path("metadata").path("name").asText(), nodeClass.path("spec"));
+            subnetIds.addAll(ids(nodeClass.path("spec").path("subnetSelectorTerms")));
+        }
+        Map<String, String> subnetZones = subnetZones(region, subnetIds);
+        // Each pool places its nodes in the zones of its own NodeClass's subnets.
+        Map<String, List<String>> zonesByNodeClass = new HashMap<>();
+        nodeClasses.forEach((name, spec) -> zonesByNodeClass.put(name, ids(spec.path("subnetSelectorTerms")).stream()
+                .map(subnetZones::get).filter(Objects::nonNull).distinct().toList()));
+        return new Placing(nodeClasses, subnetZones, zonesByNodeClass);
+    }
+
+    /** Launches a node; the instance ID launched, or {@code null} when the cluster was deleted meanwhile. */
+    private String launch(Cluster cluster, String region, Launch launch, ClaimSync claims, JsonNode nodeClass,
+                          Map<String, String> subnetZones, JsonNode poolItem) {
         if (nodeClass == null) {
             throw new IllegalStateException("its NodeClass " + launch.pool().nodeClass() + " isn't there");
         }
@@ -452,7 +734,7 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
                         + "2023 " + architecture + " image for Kubernetes " + cluster.getVersion()));
         // A cluster deleted since the pass began keeps nothing this pass would make.
         if (!stillRunning(cluster)) {
-            return;
+            return null;
         }
         String profileArn = instanceProfile(cluster, region, launch.pool().nodeClass(), role).getArn();
         // The instance joins over the cluster's VPC, where the endpoint published on the host isn't reachable.
@@ -471,7 +753,7 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
             // Deleted while this launch ran: what the deletion missed goes now. Its security group is gone already,
             // so nothing waits for the instance to end.
             removeAll(cluster, region);
-            return;
+            return null;
         }
         LOG.infov("EKS Auto Mode pool {0} of cluster {1} launched {2} ({3}) for {4}", launch.pool().name(),
                 cluster.getName(), instanceId, launch.instanceType().instanceType, podNames(launch));
@@ -483,6 +765,7 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
         claims.taken().add(claim);
         makeNodeClaim(cluster, region, launch, instance, claim, imageId, poolItem,
                 EksAutoModeNodeClaims.requests(launch));
+        return instanceId;
     }
 
     /** The name derived from an instance's pool and ID, another derivation while {@code taken} holds it. */
@@ -938,6 +1221,7 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
      */
     synchronized void removeNodes(Cluster cluster, String region) {
         emptySince.remove(cluster.getArn());
+        consolidation.forget(cluster.getArn());
         List<Instance> launched = instancesOf(cluster, region, "pending", "running", "stopping", "stopped");
         List<String> removed = new ArrayList<>();
         for (Instance instance : launched) {
@@ -967,6 +1251,7 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
     @Override
     public synchronized void clusterDeleted(Cluster cluster, String region) {
         emptySince.remove(cluster.getArn());
+        consolidation.forget(cluster.getArn());
         removeAll(cluster, region);
         // EC2 ends an instance after TerminateInstances answers, and one shutting down still holds the cluster
         // security group, which EKS deletes next: wait until none is. One that doesn't end in time fails the
