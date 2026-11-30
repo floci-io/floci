@@ -1027,22 +1027,12 @@ class EksAutoModeComputeTest {
         verify(ec2, never()).terminateInstances(anyString(), anyList());
     }
 
+    /** A c7a.large Auto Mode instance on {@code nodeName}, the one instance every describe finds, whatever its state. */
     private Instance joinedNode(String id, String nodeName) {
-        Instance node = new Instance();
-        node.setInstanceId(id);
-        node.setInstanceType("c7a.large");
-        node.setLaunchTime(clock.instant());
-        node.setTags(List.of(new Tag(EksAutoModeCompute.POOL_TAG, "general-purpose")));
+        Instance node = autoModeInstance(id, nodeName, "c7a.large");
         Reservation reservation = new Reservation();
         reservation.setInstances(List.of(node));
         when(ec2.describeInstances(eq(REGION), anyList(), any())).thenReturn(List.of(reservation));
-        when(clusterManager.deriveInstanceNodeName(node, REGION)).thenReturn(nodeName);
-        CatalogInstanceType large = new CatalogInstanceType();
-        large.instanceType = "c7a.large";
-        large.vcpu = 2;
-        large.memoryMib = 4096;
-        large.supportedArchitectures = List.of("x86_64");
-        when(instanceTypes.find("c7a.large")).thenReturn(Optional.of(large));
         return node;
     }
 
@@ -1297,10 +1287,15 @@ class EksAutoModeComputeTest {
         clock.advance(Duration.ofSeconds(31));
         compute.reconcile(cluster, REGION);
 
-        verify(ec2).runInstances(eq(REGION), anyString(), eq("c7a.large"), eq(1), eq(1), any(), anyList(),
+        // Tainted first, as Karpenter does, so no new pod lands on it while the replacement joins.
+        InOrder order = inOrder(clusterManager, ec2);
+        order.verify(clusterManager).execInContainerForResult("k3s-1", new String[]{"kubectl", "taint", "node",
+                "node-big", "karpenter.sh/disrupted:NoSchedule", "--overwrite"}, 15);
+        order.verify(ec2).runInstances(eq(REGION), anyString(), eq("c7a.large"), eq(1), eq(1), any(), anyList(),
                 anyString(), anyString(), anyList(), anyString(), anyString(), any(), any(), anyInt(), any(), any(),
                 any(), anyString(), anyBoolean(), any(), any(), any(), anyBoolean(), any(), any());
         verify(ec2, never()).terminateInstances(anyString(), anyList());
+        lists.put("nodes", "{\"items\": [" + disruptedNode("node-big") + "]}");
 
         // The replacement has launched but not joined: the old node stays, and no second replacement is launched.
         Instance replacement = autoModeInstance("i-1", "node-new", "c7a.large");
@@ -1313,7 +1308,7 @@ class EksAutoModeComputeTest {
                 any(), any(), any(), anyString(), anyBoolean(), any(), any(), any(), anyBoolean(), any(), any());
 
         // Joined and Ready: the old node goes, the replacement stays.
-        lists.put("nodes", "{\"items\": [" + readyNode("node-big") + ", " + readyNode("node-new") + "]}");
+        lists.put("nodes", "{\"items\": [" + disruptedNode("node-big") + ", " + readyNode("node-new") + "]}");
         clock.advance(Duration.ofSeconds(31));
         compute.reconcile(cluster, REGION);
         verify(clusterManager).execInContainerForResult("k3s-1", new String[]{"kubectl", "drain", "node-big",
@@ -1378,7 +1373,7 @@ class EksAutoModeComputeTest {
         Instance big = startReplacingAnOversizedNode();
         lists.put("pods", "{\"items\": [" + runningPod("web-1", "node-big", "300m",
                 "\"annotations\": {\"karpenter.sh/do-not-disrupt\": \"true\"}, ") + "]}");
-        lists.put("nodes", "{\"items\": [" + readyNode("node-big") + ", " + readyNode("node-new") + "]}");
+        lists.put("nodes", "{\"items\": [" + disruptedNode("node-big") + ", " + readyNode("node-new") + "]}");
         Instance replacement = autoModeInstance("i-1", "node-new", "c7a.large");
         instancesByState(List.of(big, replacement), List.of(), List.of());
 
@@ -1386,6 +1381,8 @@ class EksAutoModeComputeTest {
         compute.reconcile(cluster("prod"), REGION);
 
         verify(ec2, never()).terminateInstances(REGION, List.of("i-big"));
+        verify(clusterManager).execInContainerForResult("k3s-1", new String[]{"kubectl", "taint", "node",
+                "node-big", "karpenter.sh/disrupted:NoSchedule-"}, 15);
         verify(clusterManager, never()).execInContainerForResult("k3s-1", new String[]{"kubectl", "drain",
                 "node-big", "--ignore-daemonsets", "--delete-emptydir-data", "--force", "--timeout=10s",
                 "--grace-period=0"}, 15);
@@ -1402,7 +1399,7 @@ class EksAutoModeComputeTest {
         Instance b = autoModeInstance("i-b", "node-b", "c7a.large");
         Instance replacement = autoModeInstance("i-1", "node-new", "c7a.large");
         instancesByState(List.of(big, replacement, a, b), List.of(), List.of());
-        lists.put("nodes", "{\"items\": [" + readyNode("node-big") + ", " + readyNode("node-a") + ", "
+        lists.put("nodes", "{\"items\": [" + disruptedNode("node-big") + ", " + readyNode("node-a") + ", "
                 + readyNode("node-b") + "]}");
         lists.put("pods", "{\"items\": [" + runningPod("web-1", "node-big", "300m", "") + ", "
                 + runningPod("web-2", "node-a", "800m", "") + ", " + runningPod("web-3", "node-b", "800m", "") + "]}");
@@ -1435,6 +1432,52 @@ class EksAutoModeComputeTest {
         compute.reconcile(cluster, REGION);
 
         verify(ec2, never()).terminateInstances(REGION, List.of("i-a"));
+    }
+
+    /** A replacement that's gone, as one that never registered, is called off: the old node's taint is lifted. */
+    @Test
+    void aReplacementThatsGoneLiftsTheOldNodesTaint() {
+        Instance big = startReplacingAnOversizedNode();
+        lists.put("nodes", "{\"items\": [" + disruptedNode("node-big") + "]}");
+        instancesByState(List.of(big), List.of(), List.of());
+
+        clock.advance(Duration.ofSeconds(10));
+        compute.reconcile(cluster("prod"), REGION);
+
+        verify(clusterManager).execInContainerForResult("k3s-1", new String[]{"kubectl", "taint", "node",
+                "node-big", "karpenter.sh/disrupted:NoSchedule-"}, 15);
+        verify(ec2, never()).terminateInstances(anyString(), anyList());
+    }
+
+    /**
+     * A pool replaces one node at a time: while a replacement joins, another oversized node of the pool, due as well,
+     * gets none, though the node being replaced, tainted, is no candidate any more.
+     */
+    @Test
+    void aPoolLaunchesNoSecondReplacementWhileOneJoins() {
+        Instance big = autoModeInstance("i-big", "node-big", "c7a.xlarge");
+        Instance big2 = autoModeInstance("i-big2", "node-big2", "c7a.xlarge");
+        instancesByState(List.of(big, big2), List.of(), List.of());
+        lists.put("nodepools", POOLS.replace("\"spec\": {\"template\"",
+                "\"spec\": {\"disruption\": {\"consolidateAfter\": \"30s\", \"budgets\": [{\"nodes\": \"100%\"}]}, "
+                        + "\"template\""));
+        lists.put("nodes", "{\"items\": [" + readyNode("node-big") + ", " + readyNode("node-big2") + "]}");
+        lists.put("pods", "{\"items\": [" + runningPod("web-1", "node-big", "1500m", "") + ", "
+                + runningPod("web-2", "node-big2", "1600m", "") + "]}");
+        compute.reconcile(cluster("prod"), REGION);
+        clock.advance(Duration.ofSeconds(31));
+        compute.reconcile(cluster("prod"), REGION);
+        verifyInstanceLaunched();
+
+        Instance replacement = autoModeInstance("i-1", "node-new", "c7a.large");
+        instancesByState(List.of(big, big2, replacement), List.of(), List.of());
+        lists.put("nodes", "{\"items\": [" + disruptedNode("node-big") + ", " + readyNode("node-big2") + "]}");
+        clock.advance(Duration.ofSeconds(10));
+        compute.reconcile(cluster("prod"), REGION);
+
+        verify(ec2, times(1)).runInstances(anyString(), anyString(), anyString(), anyInt(), anyInt(), any(),
+                anyList(), anyString(), anyString(), anyList(), anyString(), anyString(), any(), any(), anyInt(),
+                any(), any(), any(), anyString(), anyBoolean(), any(), any(), any(), anyBoolean(), any(), any());
     }
 
     /**
@@ -1502,6 +1545,12 @@ class EksAutoModeComputeTest {
         return "{\"metadata\": {\"name\": \"" + name + "\", \"labels\": {}}, \"status\": {\"allocatable\": "
                 + "{\"cpu\": \"1930m\", \"memory\": \"3500Mi\", \"pods\": \"110\"}, "
                 + "\"conditions\": [{\"type\": \"Ready\", \"status\": \"True\"}]}}";
+    }
+
+    /** {@link #readyNode}, tainted {@code karpenter.sh/disrupted:NoSchedule} as a node being removed or replaced is. */
+    private static String disruptedNode(String name) {
+        return readyNode(name).replace("\"labels\": {}}, ", "\"labels\": {}}, \"spec\": {\"taints\": [{\"key\": "
+                + "\"karpenter.sh/disrupted\", \"effect\": \"NoSchedule\"}]}, ");
     }
 
     /** A running pod labelled {@code app: web} on {@code node}, requesting {@code cpu}, with more {@code metadata}. */
