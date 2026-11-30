@@ -68,7 +68,7 @@ An omitted or empty list selects all recorders; one unknown name returns
 |---|---|
 | `PutConformancePack` | Create or update a conformance pack |
 | `DeleteConformancePack` | Delete a conformance pack |
-| `DescribeConformancePacks` | List conformance packs, paginated via `Limit`/`NextToken` (default page 100) |
+| `DescribeConformancePacks` | List conformance packs, paginated via `Limit`/`NextToken` |
 | `DescribeConformancePackStatus` | Get the deployment status of conformance packs |
 
 ### Aggregation Authorizations
@@ -76,7 +76,7 @@ An omitted or empty list selects all recorders; one unknown name returns
 | Action | Description |
 |---|---|
 | `PutAggregationAuthorization` | Authorize an account and region to aggregate this account's Config data |
-| `DescribeAggregationAuthorizations` | List aggregation authorizations, paginated via `Limit`/`NextToken` (default page 100) |
+| `DescribeAggregationAuthorizations` | List aggregation authorizations, paginated via `Limit`/`NextToken` |
 | `DeleteAggregationAuthorization` | Revoke an aggregation authorization |
 
 ### Configuration Aggregators
