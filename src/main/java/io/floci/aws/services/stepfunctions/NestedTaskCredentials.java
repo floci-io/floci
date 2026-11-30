@@ -21,7 +21,6 @@ import java.util.Set;
  */
 @ApplicationScoped
 public class NestedTaskCredentials {
-    private static final String WAIT_FOR_TASK_TOKEN = ".waitForTaskToken";
 
     private final IamService iam;
     private final EmulatorConfig config;
@@ -169,9 +168,9 @@ public class NestedTaskCredentials {
      */
     static void validateTarget(String resource, JsonNode input, StateMachine machine, String taskAccount) {
         // A callback task, optimized or AWS SDK, starts the child too once the executor strips .waitForTaskToken.
-        boolean callback = resource != null && resource.endsWith(WAIT_FOR_TASK_TOKEN);
-        StatesIntegration integration = StatesIntegration.parse(callback
-                ? resource.substring(0, resource.length() - WAIT_FOR_TASK_TOKEN.length()) : resource).orElse(null);
+        boolean callback = StatesIntegration.isCallback(resource);
+        StatesIntegration integration = StatesIntegration.parse(StatesIntegration.withoutCallback(resource))
+                .orElse(null);
         String target = input.path("StateMachineArn").asText(null);
         if (!isNested(integration) || !AwsArnUtils.isArn(target)) {
             return;
