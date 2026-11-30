@@ -515,12 +515,12 @@ public class NetworkFirewallService {
     }
 
     public synchronized ObjectNode tagResource(String arn, JsonNode tags, String region) {
-        if (tags == null || !tags.isArray()) {
-            throw new AwsException("InvalidRequestException", "Tags is required.", 400);
+        if (tags == null || !tags.isArray() || tags.isEmpty() || tags.size() > 200) {
+            throw new AwsException("InvalidRequestException", "Tags is required, with 1 to 200 entries.", 400);
         }
         for (JsonNode tag : tags) {
-            String key = tag.path("Key").asText("");
-            if (key.isEmpty() || key.length() > 128 || tag.path("Value").asText("").length() > 256) {
+            JsonNode value = tag.path("Value");
+            if (!validTagString(tag.path("Key"), 1, 128) || !validTagString(value, 0, 256)) {
                 throw new AwsException("InvalidRequestException",
                         "Each tag needs a Key of 1 to 128 characters and a Value of at most 256.", 400);
             }
@@ -534,14 +534,24 @@ public class NetworkFirewallService {
     }
 
     public synchronized ObjectNode untagResource(String arn, JsonNode tagKeys, String region) {
-        if (tagKeys == null || !tagKeys.isArray()) {
-            throw new AwsException("InvalidRequestException", "TagKeys is required.", 400);
+        if (tagKeys == null || !tagKeys.isArray() || tagKeys.isEmpty() || tagKeys.size() > 200) {
+            throw new AwsException("InvalidRequestException", "TagKeys is required, with 1 to 200 entries.", 400);
+        }
+        for (JsonNode key : tagKeys) {
+            if (!validTagString(key, 1, 128)) {
+                throw new AwsException("InvalidRequestException",
+                        "Each tag key must be 1 to 128 characters.", 400);
+            }
         }
         return mutateTags(arn, region, list -> {
             for (JsonNode key : tagKeys) {
                 removeKey(list, key.asText());
             }
         });
+    }
+
+    private static boolean validTagString(JsonNode node, int min, int max) {
+        return node.isTextual() && node.asText().length() >= min && node.asText().length() <= max;
     }
 
     private static void removeKey(ArrayNode tags, String key) {

@@ -1225,6 +1225,35 @@ class NetworkFirewallIntegrationTest {
     }
 
     @Test
+    void tagOperations_withMalformedTagsOrKeys_areRefusedAndLeaveTagsUnchanged() {
+        String arn = createRuleGroupArn("tag-shape-rg");
+        String[] badTags = {
+            "[{\"Key\":\"k\",\"Value\":{}}]", "[{\"Key\":{},\"Value\":\"v\"}]",
+            "[{\"Key\":\"k\"}]", "[]", manyTags(201)};
+        for (String tags : badTags) {
+            call("TagResource", "{\"ResourceArn\":\"" + arn + "\",\"Tags\":" + tags + "}")
+                .statusCode(400).body("__type", equalTo("InvalidRequestException"));
+        }
+        call("TagResource", "{\"ResourceArn\":\"" + arn + "\",\"Tags\":[{\"Key\":\"k\",\"Value\":\"\"}]}")
+            .statusCode(200);
+        String[] badKeys = {"[]", "[{}]", "[\"\"]", "[\"" + "x".repeat(129) + "\"]"};
+        for (String keys : badKeys) {
+            call("UntagResource", "{\"ResourceArn\":\"" + arn + "\",\"TagKeys\":" + keys + "}")
+                .statusCode(400).body("__type", equalTo("InvalidRequestException"));
+        }
+        call("ListTagsForResource", "{\"ResourceArn\":\"" + arn + "\"}")
+            .statusCode(200).body("Tags.size()", equalTo(1)).body("Tags[0].Value", equalTo(""));
+    }
+
+    private static String manyTags(int n) {
+        StringBuilder sb = new StringBuilder("[");
+        for (int i = 0; i < n; i++) {
+            sb.append(i == 0 ? "" : ",").append("{\"Key\":\"k").append(i).append("\",\"Value\":\"v\"}");
+        }
+        return sb.append(']').toString();
+    }
+
+    @Test
     void tagOperations_withoutResourceArn_areInvalidRequests() {
         call("TagResource", "{\"Tags\":[{\"Key\":\"k\",\"Value\":\"v\"}]}")
             .statusCode(400).body("__type", equalTo("InvalidRequestException"));
