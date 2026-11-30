@@ -970,10 +970,11 @@ def test_redshift_serverless_account_inference_preserves_the_generated_resources
                                                document["arnFormats"]["redshift-serverless"], models, None,
                                                document["forwardedActions"]), operation, models)
         assert derived == entry, operation
-        if r.account_members(models, operation.split(":", 1)[1]) == ["ownerAccount"]:
+        if any(resource.get("account") == "ownerAccount" for resource in entry["resources"]):
             account_operations.add(operation.split(":", 1)[1])
-    assert account_operations == {"GetSnapshot", "ListEndpointAccess", "ListSnapshots", "ListWorkgroups",
-                                  "RestoreFromSnapshot"}
+    # The snapshot a request names is its ownerAccount's: botocore 1.44.14 types the member `.*(\d{12}).*`, no
+    # account id pattern, so it is the Snapshot structure's own ownerAccount that says so (structure_account_members).
+    assert account_operations == {"GetSnapshot", "RestoreFromSnapshot"}
 
 
 def test_a_format_whose_account_is_an_account_id_variable_takes_the_account_every_other_format_does():

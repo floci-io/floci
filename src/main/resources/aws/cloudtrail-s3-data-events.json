@@ -1,6 +1,6 @@
 {
   "_source": {
-    "botocore": "botocore 1.44.9 (installed package)",
+    "botocore": "botocore 1.44.14 (local/aws/botocore)",
     "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/cloudtrail-logging-s3-info.html",
     "reference": "https://servicereference.us-east-1.amazonaws.com/v1/s3/s3.json",
     "generator": "tools/aws/regen_cloudtrail_s3_data_events.py",

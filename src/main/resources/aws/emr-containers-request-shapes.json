@@ -1,7 +1,7 @@
 {
   "_source": {
     "generator": "tools/aws/regen_emr_containers_shapes.py",
-    "botocore": "botocore 1.44.13 (local/aws/botocore)"
+    "botocore": "botocore 1.44.14 (local/aws/botocore)"
   },
   "operations": {
     "CancelJobRun": "CancelJobRunRequest",
@@ -946,7 +946,10 @@
         "RUNNING",
         "TERMINATING",
         "TERMINATED",
-        "ARRESTED"
+        "ARRESTED",
+        "SUBMITTED",
+        "BOOTSTRAPPING",
+        "TERMINATED_WITH_ERRORS"
       ]
     },
     "VirtualClusterStates": {
