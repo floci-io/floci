@@ -2955,8 +2955,9 @@ endpoint is. Amazon SES v2's
 and Amazon Pinpoint Email's routes are checked by their routes, on the resources the table reads, as SES v1's Query
 requests are by their `Action`. Two `GET` routes an SDK built before botocore moved `ListConfigurationSets` and
 `ListEmailIdentities` to `POST /v2/email/list-configuration-sets` and `POST /v2/email/list-identities` still sends,
-`GET /v2/email/configuration-sets` and `GET /v2/email/identities`, are served but match no route of the model, so
-they are not checked.
+`GET /v2/email/configuration-sets` and `GET /v2/email/identities`, are checked as the same actions. The generator
+reads them from botocore 1.43.104's own model, which still gave them (`make legacy-routes-sync`), rather than
+having them typed by hand.
 AWS AppConfig (with its data plane),
 AWS CodeArtifact and Amazon CodeGuru Reviewer are checked by their routes on the resources the table of request
 resources reads. Nine of AppConfig's operations act on a type the Service Authorization Reference marks required that

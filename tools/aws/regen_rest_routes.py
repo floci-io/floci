@@ -21,6 +21,11 @@ route requiring all a request carries being its operation (`shared_routes`). The
 otherwise. Supported shared-controller alternatives are generated beside the modeled URI, with
 member-location overrides for the bare route, and its own method where that is not the operation's.
 These alternatives describe existing Floci compatibility paths, not additional botocore operations.
+A route SDKs built on an older botocore release still send beside the current one is a legacy alternative
+(`LEGACY`), read from that release's own model rather than typed by hand: an operation both models hold, on
+another route than the pinned model gives it, has the older route vendored as its alternative, checked as the
+same action. Reading them needs the network, so a regeneration carries them over from the vendored file,
+`--fetch-legacy` reads them again, and `--verify` checks the vendored ones against the release.
 
 The models are botocore's `<model>/<apiVersion>/service-2.json` (Apache-2.0,
 https://github.com/boto/botocore), the latest API version of each, located as
@@ -38,7 +43,8 @@ Run from anywhere in the repo:
     python3 tools/aws/regen_rest_routes.py                       # rewrite the vendored file in place
     python3 tools/aws/regen_rest_routes.py --check               # exit 1 when the vendored file is stale
     python3 tools/aws/regen_rest_routes.py --fetch-documented    # also read the documented endpoints again
-    python3 tools/aws/regen_rest_routes.py --verify              # exit 1 when a documented endpoint's page differs
+    python3 tools/aws/regen_rest_routes.py --fetch-legacy        # also read the legacy routes again
+    python3 tools/aws/regen_rest_routes.py --verify              # exit 1 when a source differs from the vendored
 """
 from __future__ import annotations
 
@@ -142,6 +148,15 @@ DOCUMENTED: dict[str, dict[str, str]] = {
         "page": "https://docs.aws.amazon.com/glue/latest/dg/iceberg-rest-apis.html",
         "type": "Iceberg REST Catalog API",
     },
+}
+
+# Each model and the botocore release whose model of it still carries the routes SDKs built before a later move
+# send. Nothing here names a route: `build_legacy` reads the release's own model and takes, for an operation both
+# models hold on different routes, the older one as its alternative. Botocore's sesv2 model moved its two list
+# operations from their `GET` routes to the `POST /v2/email/list-*` ones between 1.43.104 and 1.43.105, and an SDK
+# built on the model before that move sends the legacy `GET`s still.
+LEGACY: dict[str, str] = {
+    "sesv2": "1.43.104",
 }
 
 # A definition link: https://github.com/<owner>/<repo>/blob/<ref>/<path>#L<line>, the line of the operation's method.
@@ -260,10 +275,14 @@ def documented_route(page_route: str, defined_path: str) -> tuple[str, str, list
     return page_method, route, prefix, differs
 
 
-def fetch_url(url: str) -> str:
+def fetch_bytes(url: str) -> bytes:
     request = urllib.request.Request(url, headers={"User-Agent": "floci-aws-data-generator"})
     with urllib.request.urlopen(request, timeout=60) as response:
-        return response.read().decode("utf-8")
+        return response.read()
+
+
+def fetch_url(url: str) -> str:
+    return fetch_bytes(url).decode("utf-8")
 
 
 def build_documented(spec: dict[str, str], fetch=fetch_url) -> dict:
@@ -341,10 +360,73 @@ def carried_documented(current: str) -> dict[str, dict]:
 METHODS = ("GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS")
 
 
+def model_at(name: str, release: str, api_version: str, fetch=fetch_bytes) -> dict:
+    """The model of `name` as botocore `release` stores it, gunzipped when that release gzips its data."""
+    url = f"https://raw.githubusercontent.com/boto/botocore/{release}/botocore/data/{name}/{api_version}/service-2.json"
+    try:
+        body = fetch(url)
+    except OSError as error:
+        raise SystemExit(f"error: botocore {release} holds no {name} model to read the legacy routes from: {error}")
+    if body[:2] == b"\x1f\x8b":
+        body = gzip.decompress(body)
+    try:
+        return json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise SystemExit(f"error: {url} is no JSON model of {name}: {error}")
+
+
+def build_legacy(name: str, release: str, model: dict, fetch=fetch_bytes) -> dict:
+    """The legacy routes of `name`, read from botocore `release`: an operation both models hold, on another route
+    than the pinned model gives it, has the release's route vendored as its alternative, so a request of the route
+    an SDK built before the move sends is checked as the operation's action. No route is typed by hand."""
+    older = model_at(name, release, model["metadata"]["apiVersion"], fetch)
+    routes = {}
+    for operation, spec in older.get("operations", {}).items():
+        current = model["operations"].get(operation)
+        if current is None or "http" not in spec:
+            continue
+        moved = spec["http"]["method"], spec["http"]["requestUri"]
+        if moved != (current["http"]["method"], current["http"]["requestUri"]):
+            routes[operation] = [{"method": moved[0], "requestUri": moved[1]}]
+    return {"release": release, "routes": dict(sorted(routes.items())), "retrieved": date.today().isoformat()}
+
+
+def carried_legacy(current: str, models: dict[str, dict]) -> dict[str, dict]:
+    """The legacy routes the vendored file holds, each read from the release `LEGACY` names, so a regeneration
+    needs no network. The only place a legacy route is checked: `build_legacy` reads routes from a botocore model,
+    which gives no other, while the vendored block is what anyone can edit."""
+    vendored = json.loads(current).get("models", {}) if current.strip() else {}
+    carried = {}
+    for name, release in LEGACY.items():
+        block = vendored.get(name, {}).get("legacyRoutes")
+        if block is None:
+            raise SystemExit(f"error: the vendored file holds no legacy routes of {name}: run with --fetch-legacy")
+        if block.get("release") != release:
+            raise SystemExit(f"error: the legacy routes of {name} are read from botocore {block.get('release')}, "
+                             f"not {release}: run with --fetch-legacy")
+        operations = models.get(name, {}).get("operations", {})
+        routes = block.get("routes")
+        if not isinstance(routes, dict):
+            raise SystemExit(f"error: the legacy routes of {name} are no operation-to-routes object: run with "
+                             f"--fetch-legacy")
+        for operation, each in routes.items():
+            if operation not in operations:
+                raise SystemExit(f"error: {name} holds no operation the legacy routes name: {operation}")
+            if not isinstance(each, list) or not each or not all(
+                    isinstance(route, dict) and route.get("method") in METHODS
+                    and str(route.get("requestUri", "")).startswith("/") for route in each):
+                raise SystemExit(f"error: a legacy route of {name}.{operation} names no method a REST request "
+                                 f"carries or no absolute path: run with --fetch-legacy")
+        carried[name] = {"release": release, "routes": dict(sorted(routes.items())),
+                         "retrieved": block.get("retrieved", "")}
+    return carried
+
+
 def build(models: dict[str, dict], provenance: str, documented: dict[str, dict] | None = None,
-          elsewhere: dict[str, dict[str, str]] | None = None) -> dict:
-    """The vendored document from each loaded model, and the routes of each documented endpoint. `elsewhere` gives
-    each model's operations signed for another service (`signed_elsewhere`)."""
+          elsewhere: dict[str, dict[str, str]] | None = None, legacy: dict[str, dict] | None = None) -> dict:
+    """The vendored document from each loaded model, the routes of each documented endpoint, and the legacy routes
+    of each model `LEGACY` names. `elsewhere` gives each model's operations signed for another service
+    (`signed_elsewhere`)."""
     routes = {}
     denial_statuses = {}
     for name in sorted(models):
@@ -353,6 +435,7 @@ def build(models: dict[str, dict], provenance: str, documented: dict[str, dict] 
             raise SystemExit(f"error: {name} is not a REST model")
         shared = SHARED_ROUTES.get(name, frozenset())
         signed = (elsewhere or {}).get(name, {})
+        held = (legacy or {}).get(name)
         operations = {}
         for operation in sorted(model["operations"]):
             if operation in signed:
@@ -364,14 +447,19 @@ def build(models: dict[str, dict], provenance: str, documented: dict[str, dict] 
                 # span them or the route matches no tag request at all.
                 request_uri = re.sub(r"\{([^}]*[Aa]rn[^}]*)}", r"{\1+}", request_uri)
             route = {"method": http["method"], "requestUri": request_uri}
+            if held and operation in held["routes"]:
+                route["alternatives"] = [legacy_alternative(each, http["method"]) for each in held["routes"][operation]]
             if operation in shared:
-                route["alternatives"] = [bare_tags_route(http["method"])]
+                route.setdefault("alternatives", []).append(bare_tags_route(http["method"]))
             operations[operation] = route
         routes[name] = {
             "credentialScope": MODELS[name],
             "apiVersion": model["metadata"]["apiVersion"],
             "operations": operations,
         }
+        if held:
+            routes[name]["legacyRoutes"] = {"release": held["release"], "routes": held["routes"],
+                                            "retrieved": held.get("retrieved", "")}
         if signed:
             routes[name]["signedElsewhere"] = dict(sorted(signed.items()))
         status = access_denied_status(model)
@@ -479,6 +567,13 @@ def load_rulesets(data: Path) -> tuple[dict[str, dict], dict | None]:
     return rulesets, json.loads(partitions.read_text(encoding="utf-8")) if partitions.is_file() else None
 
 
+def legacy_alternative(legacy: dict[str, str], modelled_method: str) -> dict:
+    """The alternative a legacy route is checked as: the members its path holds none of, its own method where that
+    is not the operation's. `carried_legacy` is where a vendored legacy route is checked."""
+    alternative = {"requestUri": legacy["requestUri"], "located": {}}
+    return alternative if legacy["method"] == modelled_method else {"method": legacy["method"], **alternative}
+
+
 def bare_tags_route(method: str) -> dict:
     """The bare `/tags` route SharedTagsController also serves for a shared tags route of the method, with where it
     reads the ARN: a tagging request is a POST whose body names it, whether the service tags with POST or with
@@ -547,6 +642,8 @@ def render(doc: dict) -> str:
             lines.append(f'      "accessDeniedStatus": {model["accessDeniedStatus"]},')
         if "documented" in model:
             lines.append(f'      "documented": {json.dumps(model["documented"])},')
+        if "legacyRoutes" in model:
+            lines.append(f'      "legacyRoutes": {json.dumps(model["legacyRoutes"])},')
         if "signedElsewhere" in model:
             lines.append(f'      "signedElsewhere": {json.dumps(model["signedElsewhere"])},')
         lines.append('      "operations": {')
@@ -579,26 +676,49 @@ def verify_documented(vendored: dict[str, dict], fetch=fetch_url) -> int:
     return 1 if stale else 0
 
 
+def verify_legacy(vendored: dict[str, dict], models: dict[str, dict], fetch=fetch_bytes) -> int:
+    """Whether each release `LEGACY` names still gives the vendored legacy routes, the retrieval date aside."""
+    stale = []
+    for name, release in LEGACY.items():
+        fresh = build_legacy(name, release, models[name], fetch)
+        ours = json.loads(json.dumps(vendored.get(name, {}).get("legacyRoutes", {})))
+        ours.pop("retrieved", None)
+        fresh.pop("retrieved", None)
+        if ours != fresh:
+            stale.append(name)
+    for name in stale:
+        print(f"error: botocore {LEGACY[name]} gives other legacy routes of {name} than the vendored: run with "
+              f"--fetch-legacy", file=sys.stderr)
+    if not stale:
+        print(f"{len(LEGACY)} model(s) match the legacy routes of their botocore release")
+    return 1 if stale else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--check", action="store_true", help="exit 1 when the vendored file differs from a fresh generation")
     parser.add_argument("--fetch-documented", action="store_true",
                         help="online: read the documented endpoints' routes again from their AWS pages")
+    parser.add_argument("--fetch-legacy", action="store_true",
+                        help="online: read the legacy routes again from the botocore release each is read from")
     parser.add_argument("--verify", action="store_true",
-                        help="online: exit 1 when a documented endpoint's AWS page gives other routes than the vendored")
+                        help="online: exit 1 when a source gives other routes than the vendored")
     parser.add_argument("--botocore-data", type=Path, help="botocore data directory")
     parser.add_argument("--output", type=Path, default=OUTPUT, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
 
     current = args.output.read_text(encoding="utf-8") if args.output.exists() else ""
-    if args.verify:
-        return verify_documented(carried_documented(current))
-    documented = {name: build_documented(spec) for name, spec in DOCUMENTED.items()} if args.fetch_documented \
-        else carried_documented(current)
     data, provenance = resolve_botocore_data(args.botocore_data)
     models = load_models(data)
+    if args.verify:
+        vendored = json.loads(current).get("models", {}) if current.strip() else {}
+        return max(verify_documented(carried_documented(current)), verify_legacy(vendored, models))
+    documented = {name: build_documented(spec) for name, spec in DOCUMENTED.items()} if args.fetch_documented \
+        else carried_documented(current)
+    legacy = {name: build_legacy(name, release, models[name]) for name, release in LEGACY.items()} \
+        if args.fetch_legacy else carried_legacy(current, models)
     rulesets, partitions = load_rulesets(data)
-    fresh = render(build(models, provenance, documented, signed_elsewhere(models, rulesets, partitions)))
+    fresh = render(build(models, provenance, documented, signed_elsewhere(models, rulesets, partitions), legacy))
 
     if args.check:
         if strip_source(current) != strip_source(fresh):

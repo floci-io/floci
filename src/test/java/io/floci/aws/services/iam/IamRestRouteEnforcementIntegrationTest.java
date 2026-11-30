@@ -669,6 +669,26 @@ class IamRestRouteEnforcementIntegrationTest {
         return eksCluster(name, "{}");
     }
 
+    /**
+     * The legacy GET routes an SDK built on the sesv2 model before it moved its list operations to the POST
+     * {@code /v2/email/list-*} routes still sends are checked as the same actions: a caller with no SES grant is
+     * refused, an allow on everything lists, and a deny on the action holds under an allow on everything.
+     */
+    @Test
+    void aLegacySesListRouteIsCheckedAsItsOperationsAction() {
+        String user = user("route-ses-legacy-list");
+        refused(as(user, "ses").get("/v2/email/identities").then(), "ses:ListEmailIdentities");
+        refused(as(user, "ses").get("/v2/email/configuration-sets").then(), "ses:ListConfigurationSets");
+
+        policy(user, allow("ses:ListEmailIdentities", "*") + "," + allow("ses:ListConfigurationSets", "*"));
+        as(user, "ses").get("/v2/email/identities").then().statusCode(200);
+        as(user, "ses").get("/v2/email/configuration-sets").then().statusCode(200);
+
+        policy(user, allow("ses:*", "*") + "," + deny("ses:ListEmailIdentities", "*"));
+        refused(as(user, "ses").get("/v2/email/identities").then(), "ses:ListEmailIdentities");
+        as(user, "ses").get("/v2/email/configuration-sets").then().statusCode(200);
+    }
+
     /** A cluster an administrator creates with {@code tags}, a JSON map, removed afterwards; its ARN. */
     private String eksCluster(String name, String tags) {
         String arn = eks().body("{\"name\":\"" + name + "\",\"roleArn\":\"arn:aws:iam::" + ACCOUNT

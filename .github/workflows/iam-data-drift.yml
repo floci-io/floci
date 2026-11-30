@@ -9,7 +9,8 @@ name: IAM Data Drift
 # operation's request names, the DynamoDB condition key table, the IAM condition key table, the
 # S3 Control tag condition key table, and the request condition key table (Lambda Web and Redshift). It
 # also checks the routes rest-routes.json takes from the AWS page that documents an endpoint botocore does
-# not model (Glue's Iceberg REST endpoint). That
+# not model (Glue's Iceberg REST endpoint) and the legacy routes it takes from the botocore release whose
+# model still gave them (SES v2's list GETs). That
 # needs the live service reference index, so unlike every other check here it can
 # fail without anything in the repository having changed: an AWS outage, or a namespace AWS has
 # retired. It therefore runs on its own, never as part of a job that ordinary changes trigger.

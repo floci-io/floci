@@ -1022,10 +1022,12 @@ request-condition-keys-check: ## Check the request condition key members against
 request-condition-keys-verify: ## Check the request condition action keys against AWS
 	$(PYTHON) tools/aws/regen_request_condition_keys.py --verify
 
-.PHONY: documented-routes-sync documented-routes-verify
+.PHONY: documented-routes-sync legacy-routes-sync documented-routes-verify
 documented-routes-sync: ## Read the REST routes AWS documents for endpoints botocore does not model again (commit the result)
 	$(PYTHON) tools/aws/regen_rest_routes.py --fetch-documented
-documented-routes-verify: ## CI gate (online): the vendored documented REST routes must still be the ones AWS's pages give
+legacy-routes-sync: ## Read the legacy REST routes again from the botocore release each model's are read from (commit the result)
+	$(PYTHON) tools/aws/regen_rest_routes.py --fetch-legacy
+documented-routes-verify: ## CI gate (online): the vendored documented and legacy REST routes must still be what their sources give
 	$(PYTHON) tools/aws/regen_rest_routes.py --verify
 
 cloudtrail-s3-data-events-sync: ## Regenerate src/main/resources/aws/cloudtrail-s3-data-events.json (online; commit the result)

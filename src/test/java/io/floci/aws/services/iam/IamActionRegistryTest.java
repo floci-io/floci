@@ -505,8 +505,9 @@ class IamActionRegistryTest {
     /**
      * SES v2 is routed by its vendored model, every route checked as its operation's action by the route coverage
      * test: a route names its whole path, not one below it. {@code ListConfigurationSets} is
-     * {@code POST /v2/email/list-configuration-sets} there; the {@code GET /v2/email/configuration-sets} an SDK built
-     * before the model moved it still sends matches no route, so it is not checked.
+     * {@code POST /v2/email/list-configuration-sets} there, and the {@code GET /v2/email/configuration-sets} an SDK
+     * built before the model moved it sends is its alternative, checked as the same action, as
+     * {@code GET /v2/email/identities} is of {@code ListEmailIdentities}.
      */
     @Test
     void sesV2IsRoutedByItsModelsWholePaths() {
@@ -519,8 +520,11 @@ class IamActionRegistryTest {
         assertNull(registry.resolve("ses",
                 mockCtx("GET", "/v2/email/configuration-sets/my-set/unknown", new MultivaluedHashMap<>(),
                         MediaType.APPLICATION_JSON_TYPE, "{}")));
-        assertNull(registry.resolve("ses",
+        assertEquals("ses:ListConfigurationSets", registry.resolve("ses",
                 mockCtx("GET", "/v2/email/configuration-sets", new MultivaluedHashMap<>(),
+                        MediaType.APPLICATION_JSON_TYPE, "{}")));
+        assertEquals("ses:ListEmailIdentities", registry.resolve("ses",
+                mockCtx("GET", "/v2/email/identities", new MultivaluedHashMap<>(),
                         MediaType.APPLICATION_JSON_TYPE, "{}")));
     }
 
