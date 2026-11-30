@@ -1756,6 +1756,30 @@ class Ec2ContainerManagerTest {
                 .releasePrivateIp(null, "us-west-2", "subnet-lease", "10.0.1.10");
     }
 
+    /**
+     * The instance's IMDS proxy dials Floci's address on the VPC network the launch joined it to, not the docker host
+     * override: nodeadm reads its NodeConfig through it on first boot.
+     */
+    @Test
+    void launchPointsTheImdsProxyAtFlocisAddressOnTheVpcNetworkItJoined() throws Exception {
+        LaunchHarness harness = launchHarness();
+        harness.stubSuccessfulExecs(new CountDownLatch(0), new CountDownLatch(0));
+        InspectContainerCmd inspect = mock(InspectContainerCmd.class);
+        InspectContainerResponse response = vpcAttachedInspectResponse("10.0.1.10", "172.17.0.9");
+        when(harness.dockerClient.inspectContainerCmd(TEST_CONTAINER_ID)).thenReturn(inspect);
+        when(inspect.exec()).thenReturn(response);
+        when(harness.vpcNetworkManager.attach(any(), eq("us-west-2"), eq("vpc-lease"), eq("subnet-lease"),
+                eq(TEST_CONTAINER_ID), eq("10.0.1.10"))).thenReturn(Optional.of("floci-vpc-4566-us-west-2-vpc-1"));
+        when(harness.dockerHostResolver.attachedAddressOn("floci-vpc-4566-us-west-2-vpc-1"))
+                .thenReturn(Optional.of("10.0.1.2"));
+
+        harness.manager.launch(leasedInstance("i-imds-vpc"), "ubuntu:24.04", null, "us-west-2");
+
+        String[] proxyStart = Ec2ContainerManager.metadataProxyStartCommand("10.0.1.2", 9169);
+        awaitUntil(() -> harness.executedCommands.stream().anyMatch(cmd -> Arrays.equals(cmd, proxyStart)),
+                Duration.ofSeconds(5));
+    }
+
     private static Instance leasedInstance(String instanceId) {
         Instance instance = instance(instanceId);
         instance.setRegion("us-west-2");
@@ -3047,7 +3071,7 @@ class Ec2ContainerManagerTest {
                         userDataTimeout);
         return new LaunchHarness(manager, lifecycleManager, dockerClient, streamingDockerClient, metadataServer,
                 logStreamer, containerBuilder, builder, portAllocator, portForwardManager, config, vpcNetworkManager,
-                new CopyOnWriteArrayList<>());
+                dockerHostResolver, new CopyOnWriteArrayList<>());
     }
 
     // ── startup reconciliation of EC2 containers orphaned by a previous run ──────
@@ -3612,6 +3636,7 @@ class Ec2ContainerManagerTest {
                                  Ec2PortForwardManager portForwardManager,
                                  EmulatorConfig config,
                                  VpcNetworkManager vpcNetworkManager,
+                                 DockerHostResolver dockerHostResolver,
                                  List<String[]> executedCommands) {
         void stubSuccessfulExecs(CountDownLatch userDataStarted, CountDownLatch finishUserData) throws Exception {
             AtomicReference<String[]> currentCommand = new AtomicReference<>();

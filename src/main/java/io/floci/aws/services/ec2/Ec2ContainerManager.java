@@ -1150,12 +1150,17 @@ public class Ec2ContainerManager {
     /** Whether the container is attached to {@code network}; false when it can't be inspected. */
     private boolean isOnNetwork(String containerId, String network) {
         try {
-            InspectContainerResponse inspect = dockerClient.inspectContainerCmd(containerId).exec();
-            return inspect.getNetworkSettings() != null && inspect.getNetworkSettings().getNetworks() != null
-                    && inspect.getNetworkSettings().getNetworks().containsKey(network);
+            return attachments(containerId).containsKey(network);
         } catch (RuntimeException e) {
             return false;
         }
+    }
+
+    /** The container's network attachments by network name, as Docker reports them; empty when it gives none. */
+    private Map<String, ContainerNetwork> attachments(String containerId) {
+        InspectContainerResponse inspect = dockerClient.inspectContainerCmd(containerId).exec();
+        return inspect.getNetworkSettings() == null || inspect.getNetworkSettings().getNetworks() == null
+                ? Map.of() : inspect.getNetworkSettings().getNetworks();
     }
 
     /**
@@ -1512,12 +1517,8 @@ public class Ec2ContainerManager {
 
     private void refreshMetadataAddresses(Instance instance, String containerId) {
         try {
-            InspectContainerResponse inspect = dockerClient.inspectContainerCmd(containerId).exec();
-            if (inspect.getNetworkSettings() == null || inspect.getNetworkSettings().getNetworks() == null) {
-                return;
-            }
             Set<String> addresses = new HashSet<>();
-            for (ContainerNetwork network : inspect.getNetworkSettings().getNetworks().values()) {
+            for (ContainerNetwork network : attachments(containerId).values()) {
                 if (network != null && network.getIpAddress() != null && !network.getIpAddress().isBlank()) {
                     addresses.add(network.getIpAddress());
                 }
