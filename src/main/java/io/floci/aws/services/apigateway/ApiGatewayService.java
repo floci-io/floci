@@ -2240,6 +2240,11 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         return responses;
     }
 
+    public PaginatedResult<GatewayResponse> getGatewayResponsePage(String region, String apiId, Integer limit,
+                                                                   String position) {
+        return pageById(getGatewayResponses(region, apiId), GatewayResponse::getResponseType, limit, position);
+    }
+
     /** Removes the customisation so the type falls back to its default. */
     public void deleteGatewayResponse(String region, String apiId, String responseType) {
         getRestApi(region, apiId);

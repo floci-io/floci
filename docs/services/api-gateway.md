@@ -466,6 +466,9 @@ the integration, produces the response. All 21 AWS response types are accepted, 
 `x-amazon-apigateway-gateway-responses` OpenAPI extension is imported by `ImportRestApi` and
 `PutRestApi`, and `AWS::ApiGateway::GatewayResponse` is provisioned by CloudFormation.
 
+`GetGatewayResponses` accepts `limit` and `position` and caps pages at 500. A nonterminal page
+includes `position`; the final page omits it, and an unknown `position` is a `BadRequestException`.
+
 On the execute plane every gateway-generated answer resolves the customisation for its type,
 then for `DEFAULT_4XX` / `DEFAULT_5XX`, and applies the configured `statusCode`, the
 `gatewayresponse.header.*` parameters (`'static'`, `method.request.header.*`,

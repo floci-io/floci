@@ -1085,13 +1085,13 @@ public class ApiGatewayController {
 
     @GET
     @Path("/restapis/{apiId}/gatewayresponses")
-    public Response getGatewayResponses(@Context HttpHeaders headers, @PathParam("apiId") String apiId) {
+    public Response getGatewayResponses(@Context HttpHeaders headers, @PathParam("apiId") String apiId,
+                                        @QueryParam("limit") String limit, @QueryParam("position") String position,
+                                        @Context UriInfo uriInfo) {
         String region = regionResolver.resolveRegion(headers);
-        List<GatewayResponse> responses = service.getGatewayResponses(region, apiId);
-        ObjectNode root = objectMapper.createObjectNode();
-        ArrayNode items = root.putArray("item");
-        responses.forEach(response -> items.add(toGatewayResponseNode(response)));
-        return Response.ok(root.toString()).type(MediaType.APPLICATION_JSON).build();
+        PaginatedResult<GatewayResponse> page = service.getGatewayResponsePage(region, apiId, pageLimit(limit),
+                requestedPosition(position, uriInfo));
+        return pageResponse(page, this::toGatewayResponseNode);
     }
 
     @GET
