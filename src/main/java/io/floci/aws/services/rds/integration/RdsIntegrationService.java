@@ -146,26 +146,46 @@ public class RdsIntegrationService implements Resettable, RdsService.TagResource
     }
 
     @Override
-    public Map<String, String> readTags(String region, String resourceId, boolean storedOnly) {
+    public String resourceType() {
+        return "integration";
+    }
+
+    @Override
+    public Map<String, String> readTags(String resourceArn, boolean storedOnly) {
         synchronized (lock) {
-            try {
-                return new LinkedHashMap<>(requireIntegration(region, resourceId).getTags());
-            } catch (AwsException e) {
-                if (storedOnly && "IntegrationNotFoundFault".equals(e.getErrorCode())) {
+            Optional<Integration> integration = findTagIntegration(resourceArn);
+            if (integration.isEmpty()) {
+                if (storedOnly) {
                     return null;
                 }
-                throw e;
+                throw integrationNotFound(resourceArn);
             }
+            return new LinkedHashMap<>(integration.get().getTags());
         }
     }
 
     @Override
-    public void saveTags(String region, String resourceId, Map<String, String> tags) {
+    public void saveTags(String resourceArn, Map<String, String> tags) {
         synchronized (lock) {
-            Integration integration = requireIntegration(region, resourceId);
+            Integration integration = findTagIntegration(resourceArn)
+                    .orElseThrow(() -> integrationNotFound(resourceArn));
             integration.setTags(tags);
-            integrations.put(key(region, integration.integrationId()), integration);
+            integrations.put(key(integration.getRegion(), integration.integrationId()), integration);
         }
+    }
+
+    /** A tagging target only by its exact stored ARN; integration names are not ARN identifiers. */
+    private Optional<Integration> findTagIntegration(String resourceArn) {
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(resourceArn);
+        String resource = arn.resource();
+        String resourceId = resource.substring(resource.indexOf(':') + 1);
+        return AccountAwareStorageBackend.readInAccount(
+                integrations, arn.accountId(), key(arn.region(), resourceId))
+                .filter(integration -> resourceArn.equals(integration.getIntegrationArn()));
+    }
+
+    private static AwsException integrationNotFound(String identifier) {
+        return new AwsException("IntegrationNotFoundFault", "Integration " + identifier + " not found.", 404);
     }
 
     /** The Region's integrations, oldest first, narrowed by an identifier and the filters. */

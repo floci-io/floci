@@ -178,6 +178,32 @@ class RdsIntegrationIntegrationTest {
     }
 
     @Test
+    void integrationTagsRejectAnArnEndingInTheIntegrationName() {
+        try (RdsClient rds = rdsClient("us-east-1", ACCOUNT);
+             RedshiftServerlessClient serverless = serverlessClient()) {
+            String sourceArn = createSource(rds);
+            String targetArn = createTarget(serverless);
+            CreateIntegrationResponse created = rds.createIntegration(request -> request
+                    .integrationName("orders-zero-etl").sourceArn(sourceArn).targetArn(targetArn)
+                    .dataFilter(FILTER).tags(Tag.builder().key("team").value("data").build()));
+            String integrationArn = created.integrationArn();
+            String nameArn = integrationArn.substring(0, integrationArn.lastIndexOf(':') + 1)
+                    + "orders-zero-etl";
+
+            assertThrows(IntegrationNotFoundException.class, () -> rds.listTagsForResource(
+                    request -> request.resourceName(nameArn)));
+            assertThrows(IntegrationNotFoundException.class, () -> rds.addTagsToResource(
+                    request -> request.resourceName(nameArn)
+                            .tags(Tag.builder().key("environment").value("test").build())));
+            assertThrows(IntegrationNotFoundException.class, () -> rds.removeTagsFromResource(
+                    request -> request.resourceName(nameArn).tagKeys("team")));
+
+            assertThat(rds.listTagsForResource(request -> request.resourceName(integrationArn)).tagList(),
+                    contains(Tag.builder().key("team").value("data").build()));
+        }
+    }
+
+    @Test
     void createIntegrationRefusesAMissingSourceOrTarget() {
         try (RdsClient rds = rdsClient("us-east-1", ACCOUNT);
              RedshiftServerlessClient serverless = serverlessClient()) {

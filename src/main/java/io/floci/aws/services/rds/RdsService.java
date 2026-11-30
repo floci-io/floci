@@ -77,6 +77,7 @@ import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
@@ -277,7 +278,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                       CloudWatchMetricsService metricsService) {
         this(containerManager, proxyManager, ec2Service, regionResolver, config, storageFactory,
                 secretsManagerService, dockerHostResolver, currentContainerNetworkResolver, taggingService,
-                kmsService, metricsService, null, null);
+                kmsService, metricsService, null, null, null);
     }
 
     @Inject
@@ -294,7 +295,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                       KmsService kmsService,
                       CloudWatchMetricsService metricsService,
                       RdsEventPublisher eventPublisher,
-                      RdsEndpointAddresses endpointAddresses) {
+                      RdsEndpointAddresses endpointAddresses,
+                      Instance<TagResourceResolver> cdiTagResourceResolvers) {
         this.containerManager = containerManager;
         this.proxyManager = proxyManager;
         this.ec2Service = ec2Service;
@@ -308,6 +310,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         this.metricsService = metricsService;
         this.eventPublisher = eventPublisher;
         this.endpointAddresses = endpointAddresses;
+        this.cdiTagResourceResolvers = cdiTagResourceResolvers;
         this.instances = storageFactory.create("rds", "rds-instances.json",
                 new TypeReference<Map<String, DbInstance>>() {});
         this.eventSubscriptions = storageFactory.create("rds", "rds-event-subscriptions.json",
@@ -508,6 +511,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         this.metricsService = null;
         this.eventPublisher = eventPublisher;
         this.endpointAddresses = endpointAddresses;
+        this.cdiTagResourceResolvers = null;
         this.globalClusters = new InMemoryStorage<>();
         this.snapshots = new InMemoryStorage<>();
         this.clusterSnapshots = new InMemoryStorage<>();
@@ -3698,15 +3702,29 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
      * not-found fault.
      */
     public interface TagResourceResolver {
-        Map<String, String> readTags(String region, String resourceId, boolean storedOnly);
+        String resourceType();
 
-        void saveTags(String region, String resourceId, Map<String, String> tags);
+        Map<String, String> readTags(String resourceArn, boolean storedOnly);
+
+        void saveTags(String resourceArn, Map<String, String> tags);
     }
 
     private final Map<String, TagResourceResolver> tagResourceResolvers = new ConcurrentHashMap<>();
+    private final Instance<TagResourceResolver> cdiTagResourceResolvers;
 
     public void registerTagResourceResolver(String type, TagResourceResolver resolver) {
         tagResourceResolvers.put(type, resolver);
+    }
+
+    private TagResourceResolver findTagResourceResolver(String type) {
+        if (cdiTagResourceResolvers != null) {
+            for (TagResourceResolver resolver : cdiTagResourceResolvers) {
+                if (type.equals(resolver.resourceType())) {
+                    return resolver;
+                }
+            }
+        }
+        return tagResourceResolvers.get(type);
     }
 
     /**
@@ -3763,13 +3781,13 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         String resourceId = id;
         String targetArn = AwsArnUtils.isArn(resourceName) ? resourceName
                 : regionResolver.buildArn("rds", effectiveRegion, type + ":" + resourceId);
-        TagResourceResolver externalResolver = tagResourceResolvers.get(type);
+        TagResourceResolver externalResolver = findTagResourceResolver(type);
         if (externalResolver != null) {
-            Map<String, String> tags = externalResolver.readTags(effectiveRegion, resourceId, storedOnly);
+            Map<String, String> tags = externalResolver.readTags(targetArn, storedOnly);
             if (tags == null) {
                 return null;
             }
-            return new TagHandle(tags, updated -> externalResolver.saveTags(effectiveRegion, resourceId, updated));
+            return new TagHandle(tags, updated -> externalResolver.saveTags(targetArn, updated));
         }
         return switch (type) {
             case "db" -> {
