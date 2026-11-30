@@ -1,9 +1,11 @@
 package io.floci.aws.services.apigateway;
 
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.Test;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.equalTo;
 
 @QuarkusTest
@@ -62,5 +64,49 @@ class ApiGatewayUpdateMethodIntegrationTest {
                 .then()
                 .statusCode(200)
                 .body("authorizationType", equalTo("AWS_IAM"));
+    }
+
+    private String[] newMethod() {
+        String apiId = given().contentType("application/json").body("{\"name\":\"method-patch\"}")
+                .post("/restapis").then().statusCode(201).extract().path("id");
+        String rootId = given().get("/restapis/" + apiId + "/resources").then().extract().path("item[0].id");
+        given().contentType("application/json").body("{\"authorizationType\":\"NONE\"}")
+                .put("/restapis/" + apiId + "/resources/" + rootId + "/methods/GET").then().statusCode(201);
+        return new String[] {"/restapis/" + apiId + "/resources/" + rootId + "/methods/GET"};
+    }
+
+    private ValidatableResponse patch(String url, String ops) {
+        return given().contentType("application/json").body("{\"patchOperations\":[" + ops + "]}")
+                .patch(url).then();
+    }
+
+    @Test
+    void testUnknownPatchPathRejectedAndNothingApplied() {
+        String url = newMethod()[0];
+        patch(url, "{\"op\":\"replace\",\"path\":\"/apiKeyRequired\",\"value\":\"true\"},"
+                + "{\"op\":\"replace\",\"path\":\"/httpMethod\",\"value\":\"POST\"}")
+                .statusCode(400).body("message", equalTo("Invalid patch path /httpMethod"));
+        given().get(url).then().statusCode(200).body("apiKeyRequired", equalTo(false));
+    }
+
+    @Test
+    void testCustomAuthorizationTypeWithoutAuthorizerRejected() {
+        String url = newMethod()[0];
+        patch(url, "{\"op\":\"replace\",\"path\":\"/authorizationType\",\"value\":\"CUSTOM\"}")
+                .statusCode(400).body("message", equalTo("Invalid authorizer ID specified. Setting the "
+                        + "authorization type to CUSTOM or COGNITO_USER_POOLS requires a valid authorizer."));
+        given().get(url).then().body("authorizationType", equalTo("NONE"));
+        patch(url, "{\"op\":\"replace\",\"path\":\"/authorizationType\",\"value\":\"CUSTOM\"},"
+                + "{\"op\":\"replace\",\"path\":\"/authorizerId\",\"value\":\"abc123\"}")
+                .statusCode(200).body("authorizationType", equalTo("CUSTOM"));
+    }
+
+    @Test
+    void testAuthorizationScopesPatchedPerEntry() {
+        String url = newMethod()[0];
+        patch(url, "{\"op\":\"add\",\"path\":\"/authorizationScopes/a\"},"
+                + "{\"op\":\"add\",\"path\":\"/authorizationScopes/b\"}").statusCode(200);
+        patch(url, "{\"op\":\"remove\",\"path\":\"/authorizationScopes/a\"}").statusCode(200);
+        given().get(url).then().body("authorizationScopes", contains("b"));
     }
 }

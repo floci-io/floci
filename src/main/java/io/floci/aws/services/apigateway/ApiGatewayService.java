@@ -4036,13 +4036,28 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         }
     }
 
+    private static final Set<String> UPDATE_METHOD_PATHS = Set.of("/authorizationType", "/authorizerId",
+            "/authorizationScopes", "/apiKeyRequired", "/requestValidatorId", "/operationName");
+
     public MethodConfig updateMethod(String region, String apiId, String resourceId, String httpMethod, List<Map<String, String>> patchOperations) {
         MethodConfig method = getMethod(region, apiId, resourceId, httpMethod);
         if (patchOperations != null) {
+            String nextAuthType = method.getAuthorizationType();
+            String nextAuthorizerId = method.getAuthorizerId();
             for (Map<String, String> op : patchOperations) {
                 String path = op.getOrDefault("path", "");
                 String opType = op.get("op");
                 String value = op.get("value");
+                // httpMethod, methodResponses and methodIntegration are not patchable here.
+                if (!UPDATE_METHOD_PATHS.contains(path)
+                        && !path.startsWith("/requestParameters/") && !path.startsWith("/requestModels/")
+                        && !path.startsWith("/authorizationScopes/")) {
+                    throw new AwsException("BadRequestException", "Invalid patch path " + path, 400);
+                }
+                if ("replace".equals(opType)) {
+                    if ("/authorizationType".equals(path)) nextAuthType = value;
+                    else if ("/authorizerId".equals(path)) nextAuthorizerId = value;
+                }
                 if ("/apiKeyRequired".equals(path)) {
                     if (!"replace".equals(opType)) {
                         throw new AwsException("BadRequestException", "Invalid patch operation '" + opType + "' for path '" + path + "'. Supported operation is: replace", 400);
@@ -4057,6 +4072,11 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                     validateRequestParameterNames(
                             Map.of(unescapeJsonPointer(path.substring("/requestParameters/".length())), Boolean.TRUE));
                 }
+            }
+            if (("CUSTOM".equals(nextAuthType) || "COGNITO_USER_POOLS".equals(nextAuthType))
+                    && (nextAuthorizerId == null || nextAuthorizerId.isBlank())) {
+                throw new AwsException("BadRequestException", "Invalid authorizer ID specified. Setting the "
+                        + "authorization type to CUSTOM or COGNITO_USER_POOLS requires a valid authorizer.", 400);
             }
             for (Map<String, String> op : patchOperations) {
                 String opType = op.get("op");
@@ -4080,6 +4100,18 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                     } else if (("add".equals(opType) || "replace".equals(opType)) && value != null) {
                         method.getRequestModels().put(contentType, value);
                     }
+                    continue;
+                }
+                if (path.startsWith("/authorizationScopes/")) {
+                    String scope = unescapeJsonPointer(path.substring("/authorizationScopes/".length()));
+                    List<String> scopes = new ArrayList<>(method.getAuthorizationScopes() == null
+                            ? List.of() : method.getAuthorizationScopes());
+                    if ("remove".equals(opType)) {
+                        scopes.remove(scope);
+                    } else if (("add".equals(opType) || "replace".equals(opType)) && !scopes.contains(scope)) {
+                        scopes.add(scope);
+                    }
+                    method.setAuthorizationScopes(scopes);
                     continue;
                 }
                 if (!"replace".equals(opType)) continue;
