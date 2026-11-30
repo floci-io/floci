@@ -339,6 +339,7 @@ Run from anywhere in the repo:
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import re
 import sys
@@ -349,6 +350,7 @@ from pathlib import Path
 import fetch_apigateway_arn_formats
 import fetch_athena_glue_ddl_permissions
 import fetch_codeartifact_permissions
+import fetch_dms_arn_formats
 import fetch_dynamodb_permissions
 import fetch_ec2_id_examples
 import fetch_iam_identifiers
@@ -621,6 +623,29 @@ PERMISSION_FETCHERS = {
     "sqs": fetch_sqs_redrive_permissions,
     "secretsmanager": fetch_secretsmanager_required_permissions,
     "lambda": fetch_lambda_layer_permissions,
+}
+
+# ---------------------------------------------------------------------------------------------------------------------
+# ARN_FORMAT_SOURCES: the namespaces whose Service Reference formats end in a wildcard where the resource goes, and the
+# vendored pages that say what goes there.
+#
+# Granted for DMS alone. Its User Guide gives the syntax of a DMS ARN ("An ARN for an AWS DMS resource uses the
+# following syntax: arn:aws:dms:region:account number:resourcetype:resourcename"; "resourcename is the resource name
+# assigned to the AWS DMS resource"), where the Service Reference ends each DMS format in a wildcard
+# (`arn:${Partition}:dms:${Region}:${Account}:endpoint:*`), which no ARN a request names matches as written.
+# tools/aws/fetch_dms_arn_formats.py vendors the page, pairs its syntax with each such format by its resource type and
+# writes the format with the page's placeholder where the wildcard was; `arn_formats` takes those formats as they
+# stand, each checked to differ from the Service Reference's only there. Nothing about a format is stated here.
+# ---------------------------------------------------------------------------------------------------------------------
+ARN_FORMAT_SOURCES: dict[str, Path] = {
+    "dms": REPO_ROOT / "tools/aws/sources/dms-arn-formats.json",
+}
+# A source may also record what AWS answers each of the namespace's creates with (`creates`), from AWS's recorded
+# exchanges and botocore's examples: the ARN of what a create makes ending in a member of the request, or in a value no
+# member gives, which `with_recorded_mints` leaves open, as the rule for a variable a create's response answers does.
+# The script that writes each namespace's ARN format source, whose pages `verify_sources` reads it against.
+ARN_FORMAT_FETCHERS = {
+    "dms": fetch_dms_arn_formats,
 }
 
 # Fetched API response examples supplement the identifier prefixes in botocore.
@@ -941,14 +966,34 @@ def _shape_name(kind: str) -> str:
 
 def arn_formats(documents: list[dict], namespaces: set[str]) -> dict[str, dict[str, str]]:
     """Each resource type of the namespaces given, as its first ARN format, its account `${Account}` where the
-    reference names it `${AccountId}` (DataSync's, IAM Identity Center's applications)."""
+    reference names it `${AccountId}` (DataSync's, IAM Identity Center's applications), and, in a namespace granted
+    an ARN format source (`ARN_FORMAT_SOURCES`), the vendored format of a type whose format ends in a wildcard."""
     formats = {}
     for document in documents:
         if document["Name"] in namespaces:
             formats[document["Name"]] = dict(sorted(
                 (resource["Name"], ACCOUNT_ID_SLOT_RE.sub(r"\1${Account}:", resource["ARNFormats"][0]))
                 for resource in document.get("Resources", []) if resource.get("ARNFormats")))
+    for namespace, path in sorted(ARN_FORMAT_SOURCES.items()):
+        if namespace in formats:
+            formats[namespace] = with_vendored_formats(namespace, formats[namespace],
+                                                       json.loads(path.read_text(encoding="utf-8")))
     return dict(sorted(formats.items()))
+
+
+def with_vendored_formats(namespace: str, formats: dict[str, str], source: dict) -> dict[str, str]:
+    """`formats` with each vendored format of the namespace's ARN format source (its `arnFormats`) in place of the
+    Service Reference's: one that is not the reference's with a variable where the reference ends in a wildcard is
+    refused, the source being one the reference no longer agrees with."""
+    vendored = source.get("arnFormats", {})
+    for kind, written in sorted(vendored.items()):
+        listed = formats.get(kind, "")
+        if not listed.endswith("*") or VARIABLE_RE.fullmatch(written[len(listed) - 1:]) is None \
+                or written[:len(listed) - 1] != listed[:-1]:
+            raise ValueError(f"{ARN_FORMAT_SOURCES[namespace].name} gives {namespace}'s {kind} the format {written}, "
+                             f"not the Service Reference's {listed or 'none'} with a variable for its wildcard: run "
+                             f"{source['_source']['fetcher']}")
+    return {kind: vendored.get(kind, written) for kind, written in formats.items()}
 
 
 # --------------------------------------------------------------------------- #
@@ -965,8 +1010,8 @@ def with_absent_arn(resources: list[dict], formats: dict[str, str], optional: se
     account and Region, the one its service acts on then (`DescribeHub` with no `HubArn`). Any other is the one its
     service uses for a request naming none (`default`), which the reader asks the service for, and none when it has
     none: Resource Explorer's `Search` with no `ViewArn` searches with the Region's default view. A format ending in a
-    wildcard (DMS's `cert:*`) names every resource of its type, not one, so a request leaving the member out names
-    none of them."""
+    wildcard (Identity Store's `membership/*`) names every resource of its type, not one, so a request leaving the
+    member out names none of them."""
     named = {resource["type"] for resource in resources if "type" in resource}
     added = []
     for resource in resources:
@@ -2579,6 +2624,31 @@ RESOURCE_PART_RE = re.compile(r"^arn:\$\{Partition}:[^:]*:[^:]*:[^:]*:([A-Za-z][
 ACCOUNT_SLOT_RE = re.compile(r"^arn:\$\{Partition}:[^:]*:[^:]*:\$\{(\w+)}:")
 
 
+def recorded_creates(namespace: str) -> dict[str, dict]:
+    """What the namespace's ARN format source records AWS answering each of its creates with (`creates`), or none."""
+    path = ARN_FORMAT_SOURCES.get(namespace)
+    return _recorded_creates(str(path)) if path is not None else {}
+
+
+@functools.lru_cache(maxsize=None)
+def _recorded_creates(path: str) -> dict[str, dict]:
+    return json.loads(Path(path).read_text(encoding="utf-8")).get("creates", {})
+
+
+def with_recorded_mints(resources: list[dict], operation: str) -> list[dict]:
+    """The resources, or the ones a create's tags are checked on (`makes`), the type a create makes left open, every
+    variable of it, where its namespace's ARN format source records AWS answering that create with the type's ARN
+    ending in a value no member of the request gives: its service mints it, so it stays open whatever member a rule
+    would fill it from, as a variable a create's response answers does (DMS's `CreateReplicationInstance`, `rep:*`,
+    though its request names the instance it makes, and the task whose tags `CreateReplicationTask` checks)."""
+    namespace, name = operation.split(":", 1)
+    entry = recorded_creates(namespace).get(name)
+    if entry is None or entry.get("arn") != "minted":
+        return resources
+    return [dict(resource, fill={}) if resource.get("type") == entry["type"] and resource.get("fill")
+            and not {"find", "when", "unless", "default"} & set(resource) else resource for resource in resources]
+
+
 def with_made(resources: list[dict], operation: str, formats: dict[str, str]) -> list[dict]:
     """The resources, those a create makes marked `made` when it names others too (the pipeline a webhook connects
     to, the namespace a service is created in), so that its tags are checked on what it makes alone: of a type, or
@@ -3187,6 +3257,7 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
         resources = by_client(operation, models, lambda read: read_resources(operation, types, formats, read), formats)
         resources = with_documented_creation(resources, operation, types, formats, models)
         resources = with_made(resources, operation, formats)
+        resources = with_recorded_mints(resources, operation)
         resources = with_answered_token(resources, operation, types, models)
         required = required_types(upstream["action"], types)
         if required:
@@ -3257,9 +3328,9 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
     creates = creates_for(operation, types, formats, members)
     if creates:
         entry["creates"] = creates
-    makes = makes_for(operation, types, formats, members, arn_members,
-                      path_labels(models, operation.split(":", 1)[1]), alias_members(models, operation.split(":", 1)[1]),
-                      models)
+    makes = with_recorded_mints(makes_for(operation, types, formats, members, arn_members,
+                                          path_labels(models, operation.split(":", 1)[1]),
+                                          alias_members(models, operation.split(":", 1)[1]), models), operation)
     if makes:
         entry["makes"] = makes
     named = _named(resources) | _named(creates) | _named(makes)
@@ -6201,8 +6272,8 @@ def main(argv: list[str] | None = None) -> int:
         try:
             untrue += verify_statements(document, documents)
             untrue += verify_path_sources()
-            untrue += verify_sources({**PERMISSION_SOURCES, **ID_EXAMPLE_SOURCES},
-                                     {**PERMISSION_FETCHERS, **ID_EXAMPLE_FETCHERS})
+            untrue += verify_sources({**PERMISSION_SOURCES, **ID_EXAMPLE_SOURCES, **ARN_FORMAT_SOURCES},
+                                     {**PERMISSION_FETCHERS, **ID_EXAMPLE_FETCHERS, **ARN_FORMAT_FETCHERS})
             untrue += verify_required_type_source()
         except OSError as e:
             print(f"error: {e}", file=sys.stderr)

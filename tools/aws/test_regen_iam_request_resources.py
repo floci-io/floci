@@ -1607,12 +1607,28 @@ def test_the_vendored_file_is_well_formed():
          "fill": {"AggregatorAccount": "AuthorizedAccountId", "AggregatorRegion": "AuthorizedAwsRegion"}}]
     assert {"type": "ConfigurationRecorder", "fill": {"RecorderName": "ConfigurationRecorder.name"}} in operations[
         "config:PutConfigurationRecorder"]["resources"]
-    # DMS is read whole: an existing resource by the ARN its request names it by, each format ending in a literal `*`.
-    assert document["arnFormats"]["dms"]["Endpoint"] == "arn:${Partition}:dms:${Region}:${Account}:endpoint:*"
+    # DMS is read whole: an existing resource by the ARN its request names it by, each format the DMS User Guide's
+    # syntax gives where the Service Reference ends it in a wildcard (`ARN_FORMAT_SOURCES`), and a subnet group by its
+    # identifier, which the reader finds as DMS stores it.
+    assert document["arnFormats"]["dms"]["Endpoint"] == \
+        "arn:${Partition}:dms:${Region}:${Account}:endpoint:${resourcename}"
     assert "dms" in document["namespaces"] and "dms" not in document["notCovered"]
     assert without_apis(operations["dms:DeleteEndpoint"]["resources"]) == [{"types": ["Endpoint"], "arn": "EndpointArn"}]
-    # An endpoint written with no CertificateArn names no certificate.
-    assert not any(resource.get("type") == "Certificate" for resource in operations["dms:CreateEndpoint"]["resources"])
+    assert without_apis(operations["dms:DeleteReplicationSubnetGroup"]["resources"]) == [
+        {"type": "ReplicationSubnetGroup", "fill": {"resourcename": "ReplicationSubnetGroupIdentifier"}}]
+    # AWS answers a create with an ARN ending in an id DMS mints (the source's recorded `creates`), so the instance a
+    # create makes is left open, though its request names it; a subnet group's ARN ends in the identifier it is given.
+    assert {"type": "ReplicationInstance", "fill": {}, "made": True} in without_apis(
+        operations["dms:CreateReplicationInstance"]["resources"])
+    assert {"type": "ReplicationSubnetGroup", "fill": {"resourcename": "ReplicationSubnetGroupIdentifier"}} in \
+        without_apis(operations["dms:CreateReplicationSubnetGroup"]["resources"])
+    # So is the task whose tags a CreateReplicationTask checks, which its action does not act on.
+    assert without_apis(operations["dms:CreateReplicationTask"]["makes"]) == [{"type": "ReplicationTask", "fill": {}}]
+    # An endpoint written with no CertificateArn names the certificate DMS uses for one naming none, which the reader
+    # asks DMS for, and DMS has none.
+    assert [resource for resource in without_apis(operations["dms:CreateEndpoint"]["resources"])
+            if resource.get("type") == "Certificate"] == [
+        {"type": "Certificate", "fill": {}, "when": {"CertificateArn": [None]}, "default": True}]
     # ElastiCache is read whole: a cluster, group or user by the identifier its request names.
     assert "elasticache" in document["namespaces"] and "elasticache" not in document["notCovered"]
     assert operations["elasticache:DeleteCacheCluster"]["resources"][0] == {
@@ -4264,3 +4280,48 @@ def test_an_example_arn_with_a_variable_empty_names_it_empty_for_a_request_leavi
     assert r.with_empty_variables([given], examples, REPOSITORIES) == [given]
     assert r.with_empty_variables([package], [{"arn": "arn:aws:svc:r:1:package/d/r/npm/scope/react"}],
                                   REPOSITORIES) == [package]
+
+
+def test_a_vendored_arn_format_replaces_the_reference_wildcard_alone(tmp_path, monkeypatch):
+    """A namespace's vendored ARN format takes the place of the Service Reference's where the reference ends the format
+    in a wildcard, the vendored one having a variable there; one differing anywhere else is refused, the source being
+    one the reference no longer agrees with."""
+    source = tmp_path / "dms-arn-formats.json"
+    monkeypatch.setitem(r.ARN_FORMAT_SOURCES, "dms", source)
+    document = {"Name": "dms", "Resources": [
+        {"Name": "Endpoint", "ARNFormats": ["arn:${Partition}:dms:${Region}:${Account}:endpoint:*"]},
+        {"Name": "Certificate", "ARNFormats": ["arn:${Partition}:dms:${Region}:${Account}:cert:*"]}]}
+    vendored = {"_source": {"fetcher": "tools/aws/fetch_dms_arn_formats.py"}, "arnFormats": {
+        "Endpoint": "arn:${Partition}:dms:${Region}:${Account}:endpoint:${resourcename}"}}
+    source.write_text(json.dumps(vendored), encoding="utf-8")
+    assert r.arn_formats([document], {"dms"})["dms"] == {
+        "Certificate": "arn:${Partition}:dms:${Region}:${Account}:cert:*",
+        "Endpoint": "arn:${Partition}:dms:${Region}:${Account}:endpoint:${resourcename}"}
+    for written in ("arn:${Partition}:dms:${Region}:${Account}:ep:${resourcename}",
+                    "arn:${Partition}:dms:${Region}:${Account}:endpoint:x${resourcename}"):
+        vendored["arnFormats"]["Endpoint"] = written
+        source.write_text(json.dumps(vendored), encoding="utf-8")
+        with pytest.raises(ValueError, match="fetch_dms_arn_formats"):
+            r.arn_formats([document], {"dms"})
+
+
+def test_a_create_aws_answers_with_a_minted_arn_leaves_what_it_makes_open(tmp_path, monkeypatch):
+    """A create the namespace's ARN format source records AWS answering with an ARN no member of its request gives
+    leaves the type it makes open, whatever member a rule filled it from; one recorded as named by a member, or a type
+    of another row, keeps its fill."""
+    source = tmp_path / "dms-arn-formats.json"
+    source.write_text(json.dumps({"creates": {
+        "CreateReplicationInstance": {"type": "ReplicationInstance", "arn": "minted", "evidence": []},
+        "CreateReplicationSubnetGroup": {"type": "ReplicationSubnetGroup", "arn": "named",
+                                         "member": "ReplicationSubnetGroupIdentifier", "evidence": []}}}),
+        encoding="utf-8")
+    monkeypatch.setitem(r.ARN_FORMAT_SOURCES, "dms", source)
+    r._recorded_creates.cache_clear()
+    made = {"type": "ReplicationInstance", "fill": {"resourcename": "ReplicationInstanceIdentifier"}, "made": True}
+    group = {"type": "ReplicationSubnetGroup", "fill": {"resourcename": "ReplicationSubnetGroupIdentifier"}}
+    assert r.with_recorded_mints([made, group], "dms:CreateReplicationInstance") == [
+        {"type": "ReplicationInstance", "fill": {}, "made": True}, group]
+    assert r.with_recorded_mints([group], "dms:CreateReplicationSubnetGroup") == [group]
+    assert r.with_recorded_mints([made], "elasticache:CreateReplicationInstance") == [made]
+    r._recorded_creates.cache_clear()
+
