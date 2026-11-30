@@ -4,7 +4,6 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsNamespaces;
 import io.floci.aws.core.common.AwsQueryResponse;
 import io.floci.aws.core.common.PaginatedResult;
-import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.services.autoscaling.model.*;
@@ -282,19 +281,9 @@ public class AutoScalingQueryHandler {
     }
 
     private Response handleDescribeAutoScalingGroups(MultivaluedMap<String, String> p, String region) {
-        List<Map.Entry<String, List<String>>> filters = parseFilters(p);
-        List<AutoScalingGroup> matches = service.describeAutoScalingGroups(
-                        region, memberList(p, "AutoScalingGroupNames")).stream()
-                .filter(g -> filters.stream().allMatch(f -> matchesGroupFilter(g, f)))
-                .toList();
-        Integer maxRecords = nullableIntParam(p, "MaxRecords");
-        if (maxRecords != null && (maxRecords < 1 || maxRecords > 100)) {
-            throw new AwsException("ValidationError", "MaxRecords must be between 1 and 100.", 400);
-        }
-        PaginatedResult<AutoScalingGroup> page = Pagination.paginate(matches,
-                AutoScalingGroup::getAutoScalingGroupName, maxRecords != null ? maxRecords : 50,
-                p.getFirst("NextToken"), "autoscaling-groups",
-                token -> new AwsException("InvalidNextToken", "The token '" + token + "' was invalid", 400));
+        PaginatedResult<AutoScalingGroup> page = service.describeAutoScalingGroups(region,
+                memberList(p, "AutoScalingGroupNames"), parseFilters(p),
+                nullableIntParam(p, "MaxRecords"), p.getFirst("NextToken"));
         List<AutoScalingGroup> groups = page.items();
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeAutoScalingGroupsResponse", NS)
@@ -313,20 +302,6 @@ public class AutoScalingQueryHandler {
            .raw(AwsQueryResponse.responseMetadata())
            .end("DescribeAutoScalingGroupsResponse");
         return ok(xml.build());
-    }
-
-    // AWS documents no error for an unknown filter name, so it is ignored.
-    private static boolean matchesGroupFilter(AutoScalingGroup g, Map.Entry<String, List<String>> f) {
-        String name = f.getKey();
-        List<String> values = f.getValue();
-        if (name == null || values == null || values.isEmpty()) { return true; }
-        Map<String, String> tags = g.getTags();
-        if (name.startsWith("tag:")) { return values.contains(tags.get(name.substring(4))); }
-        return switch (name) {
-            case "tag-key" -> tags.keySet().stream().anyMatch(values::contains);
-            case "tag-value" -> tags.values().stream().anyMatch(values::contains);
-            default -> true;
-        };
     }
 
     private void appendAsgXml(XmlBuilder xml, AutoScalingGroup asg) {
