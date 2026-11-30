@@ -57,4 +57,21 @@ class ConfigStoredResourceArnsTest {
         assertEquals(Map.of(), stored.storedTags(aggregator));
         assertEquals(Map.of(), stored.storedTags(arns.rule().replace(REGION, "zz-nowhere-9")));
     }
+
+    /**
+     * Reading the tags of a resource Config does not hold, in a Region it holds nothing in, creates no state for that
+     * Region and no lock: an ARN a request names, denied ones included, leaves nothing behind.
+     */
+    @Test
+    void readingAResourceItDoesNotHoldLeavesNoStateBehind() {
+        ConfigFixtures.stored(config, REGION);
+        String before = config.heldState();
+        for (String kind : List.of("config-rule/config-rule-x", "conformance-pack/pack/conformance-pack-x",
+                "aggregation-authorization/111122223333/eu-west-1", "configuration-recorder/default/x")) {
+            assertEquals(Map.of(), stored.storedTags("arn:aws:config:zz-nowhere-9:000000000000:" + kind));
+            assertEquals(Map.of(), stored.storedTags("arn:aws:config:" + REGION + ":000000000000:" + kind));
+        }
+
+        assertEquals(before, config.heldState());
+    }
 }
