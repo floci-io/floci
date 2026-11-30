@@ -1179,8 +1179,8 @@ identity policies and the populated principal condition keys. Each resource ARN 
 owner account when present. Otherwise the simulator reads `ResourceOwner` as an account ID or
 account ARN, defaulting to the caller's account. Across accounts, both the identity policies and
 the resource policy must allow access. Identity-only simulations use same-account rules.
-Resource policy condition keys count toward `MissingContextValues`. Resource policy statements
-are not listed in `MatchedStatements` yet, and `SimulateCustomPolicy` ignores `ResourcePolicy`.
+Resource policy condition keys count toward `MissingContextValues`.
+`SimulateCustomPolicy` ignores `ResourcePolicy`.
 AWS returns a decision per policy type in `EvalDecisionDetails` for cross-account simulations.
 For each named resource that passes the SCP walk, a cross-account simulation reports `IAM Policy`
 and `Resource Policy` decisions, plus `Permissions Boundary Policy` when a boundary is supplied.
@@ -1192,7 +1192,7 @@ one was not denied by an SCP. Floci omits the top-level member when an SCP denie
 resource.
 
 A result names the statements that decided it. `MatchedStatements` reports each one by the policy
-it came from and the place it sits in that policy's text: a supplied document is
+it came from and the place it sits in that policy's text. A `PolicyInputList` document is
 `PolicyInputList.N`, the identifier AWS's own example reports and the position the member arrived
 under, and a policy the principal holds is named by its own name with the type the published list
 gives it, `user`, `group` or `role` for a policy embedded in the entity holding it and
@@ -1201,12 +1201,23 @@ anything, such as the password self-service grant, is named by neither: no polic
 publishes no spelling for one, so only its position is reported. The positions are the published
 convention, which AWS's own example fixes to the character: its document opens the statement with a
 brace in column 15 of line 3 and the response reports column 16, so each position is the character
-just past the statement's braces. An allow reports every statement that allowed, an explicit deny
-reports the one that denied, "the deny statement is the only entry included in the result", and an
-implicit deny reports none. The top-level list is "the union of matched statements across all
+just past the statement's braces. An explicit deny from either policy
+reports the one that denied, "the deny statement is the only entry included in the result".
+If an SCP and an identity policy both explicitly deny the action, the result lists the matching identity deny.
+The top-level list is "the union of matched statements across all
 requested resources" held to the sentence beside it, "only statements that contributed to the
 reported decision are included", so an action allowed on one resource and denied on another reports
-the deny alone.
+the deny alone. An identity grant that decides an allow lists its matching identity statements.
+A cross-account allow lists both the identity and resource grants. A same-account allow decided
+by the resource policy alone lists only its matching resource grants, including a direct grant
+to an IAM user when a permissions boundary implicitly denies the action. On an implicit deny,
+only a cross-account resource result lists all matching resource policy Allow statements.
+A same-account grant to the account root delegates to identity policies. A top-level implicit deny
+has an empty list. The [AWS cross-account simulation example](https://docs.aws.amazon.com/IAM/latest/APIReference/API_SimulatePrincipalPolicy.html#API_SimulatePrincipalPolicy_Example_3)
+shows both lists and reports the request parameter name `ResourcePolicy` as the `SourcePolicyId`,
+`Resource Policy` as the `SourcePolicyType`, and positions in the supplied document.
+The [Statement data type](https://docs.aws.amazon.com/IAM/latest/APIReference/API_Statement.html)
+lists `resource`, and Floci follows the example's response spelling, `Resource Policy`.
 
 `MissingContextValues` names the "context keys that are required by the included input policies but
 that were not provided by one of the input parameters". A key is wanted when a statement the
