@@ -131,6 +131,26 @@ class ElastiCacheServerlessServiceTest {
         assertEquals(code, assertThrows(AwsException.class, action::run).getErrorCode());
     }
 
+    /**
+     * IAM reads the tags of the serverless cache an ARN names, in the ARN's Region and whatever case it spells the name
+     * in, as the handlers find it, as a copy; an ARN of another Region, account or kind, or naming no serverless
+     * cache, has none.
+     */
+    @Test
+    void storedTagsReadTheServerlessCacheTheArnNames() {
+        String arn = service.createServerlessCache(create("tagged", "valkey", null)).getArn();
+
+        assertEquals(Map.of("team", "local"), service.storedTags(arn));
+        assertEquals(Map.of("team", "local"), service.storedTags(arn.replace(":tagged", ":TaGgEd")));
+        service.storedTags(arn).put("forged", "yes");
+        assertEquals(Map.of("team", "local"), service.storedTags(arn));
+        assertEquals(Map.of(), service.storedTags(arn.replace(":us-east-1:", ":eu-west-1:")));
+        assertEquals(Map.of(), service.storedTags(arn.replace(":000000000000:", ":111122223333:")));
+        assertEquals(Map.of(), service.storedTags(arn.replace(":serverlesscache:", ":cluster:")));
+        assertEquals(Map.of(), service.storedTags(arn + "-missing"));
+        assertEquals(Map.of(), service.storedTags("not-an-arn"));
+    }
+
     @Test
     void createsHiddenRuntimeMutatesMetadataAndReleasesPortOnDelete() {
         ServerlessCache cache = service.createServerlessCache(create("cache", "valkey", "team"));

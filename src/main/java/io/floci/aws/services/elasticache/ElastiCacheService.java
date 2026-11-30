@@ -69,9 +69,12 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
+
+import static io.floci.aws.core.storage.AccountAwareStorageBackend.readInAccount;
 
 /**
  * Core ElastiCache business logic — replication groups and users.
@@ -2478,6 +2481,97 @@ public class ElastiCacheService implements ResourceProvider {
         users.put(userId, user);
         LOG.infov("ElastiCache user {0} created with authMode={1}", userId, authMode);
         return user;
+    }
+
+    /**
+     * The tags of the user, user group, replication group, cache cluster, snapshot, subnet group or parameter group the
+     * ARN names, in the caller's account, the ones {@code ListTagsForResource} reads, copied under the lock their tag
+     * changes hold; empty for an ARN of another account, of another kind (a serverless cache is {@link
+     * ElastiCacheServerlessService#storedTags}), or naming no resource this service holds. A resource stored with its
+     * ARN is matched on its kind and id ({@link #sameResource}), as the handlers find it; a subnet group, stored by
+     * name alone, only in the request's Region, where {@code ListTagsForResource} reads it; a parameter group in the
+     * ARN's Region. Read in place: the lookups the handlers make move a pre-multi-account entry into the caller's
+     * account, which a read made before the request is allowed must not do. The resource is found before its lock is
+     * taken, so an ARN naming nothing leaves no lock behind, and found again under it, so a delete in between is seen.
+     */
+    public Map<String, String> storedTags(String arn) {
+        AwsArnUtils.Arn parsed;
+        try {
+            parsed = AwsArnUtils.parse(arn);
+        } catch (IllegalArgumentException expected) {
+            // Not an ARN: it names no resource.
+            return Map.of();
+        }
+        String[] resource = parsed.resource().split(":", 2);
+        if (!"elasticache".equals(parsed.service()) || resource.length != 2
+                || !regionResolver.getAccountId().equals(parsed.accountId())) {
+            return Map.of();
+        }
+        String account = parsed.accountId();
+        String region = parsed.region();
+        String id = resource[1];
+        return switch (resource[0]) {
+            case "user" -> heldTags(arn, () -> readInAccount(users, account, id), ElastiCacheUser::getArn,
+                    ElastiCacheUser::getTags, () -> userGroupLock);
+            case "usergroup" -> heldTags(arn, () -> readInAccount(userGroups, account, id.toLowerCase(Locale.ROOT)),
+                    ElastiCacheUserGroup::getArn, ElastiCacheUserGroup::getTags, () -> userGroupLock);
+            case "replicationgroup" -> heldTags(arn, () -> readInAccount(groups, account, id), ReplicationGroup::getArn,
+                    ReplicationGroup::getTags, () -> lockFor("rg:" + id));
+            case "cluster" -> heldTags(arn, () -> readInAccount(cacheClusters, account, id)
+                            .or(() -> readInAccount(memcachedClusters, account, id))
+                            .filter(cluster -> cluster.getServerlessCacheName() == null),
+                    CacheCluster::getArn, CacheCluster::getTags, () -> lockFor("cc:" + id));
+            case "snapshot" -> heldTags(arn, () -> readInAccount(snapshots, account, id), ElastiCacheSnapshot::getArn,
+                    ElastiCacheSnapshot::getTags, () -> lockFor("snapshot:" + id));
+            case "subnetgroup" -> region.equals(regionResolver.getRegion())
+                    ? heldTags(arn, () -> readInAccount(subnetGroups, account, id), group -> arn,
+                            CacheSubnetGroup::getTags, () -> lockFor("sng:" + id))
+                    : Map.of();
+            case "parametergroup" -> heldTags(arn,
+                    () -> readInAccount(parameterGroups, account, parameterGroupKey(region, id)), group -> arn,
+                    CacheParameterGroup::getTags, () -> lockFor(parameterGroupKey(region, id)));
+            default -> Map.of();
+        };
+    }
+
+    /**
+     * Whether {@code stored}, the ARN a resource is stored with, names the resource {@code arn} does as the handlers
+     * find it: by its kind and id, in any case, whatever Region either names. The handlers that change or delete a
+     * user, a user group, a replication group, a cluster or a snapshot find it by its id alone, whatever Region a
+     * request is signed for, so IAM checks the one they act on with its tags.
+     */
+    private static boolean sameResource(String arn, String stored) {
+        if (stored == null) {
+            return false;
+        }
+        try {
+            return AwsArnUtils.parse(arn).resource().equalsIgnoreCase(AwsArnUtils.parse(stored).resource());
+        } catch (IllegalArgumentException expected) {
+            // A stored ARN that is not one names no resource a request can.
+            return false;
+        }
+    }
+
+    /** The locks this service keeps; tests read this to see that a read of a resource it does not hold leaves none. */
+    int heldLocks() {
+        return parameterGroupLocks.size();
+    }
+
+    /**
+     * A copy of the tags of the resource {@code find} gives when its ARN ({@code arnOf}) names the resource {@code arn}
+     * does ({@link #sameResource}), taken under {@code lock}, which is asked for only once the resource is found.
+     */
+    private static <T> Map<String, String> heldTags(String arn, Supplier<Optional<T>> find, Function<T, String> arnOf,
+                                                    Function<T, Map<String, String>> tagsOf, Supplier<Object> lock) {
+        if (find.get().filter(resource -> sameResource(arn, arnOf.apply(resource))).isEmpty()) {
+            return Map.of();
+        }
+        synchronized (lock.get()) {
+            return find.get().filter(resource -> sameResource(arn, arnOf.apply(resource)))
+                    .map(tagsOf)
+                    .<Map<String, String>>map(LinkedHashMap::new)
+                    .orElse(Map.of());
+        }
     }
 
     public Map<String, String> addTagsToResource(String resourceArn, Map<String, String> tags,
