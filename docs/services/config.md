@@ -83,7 +83,7 @@ An omitted or empty list selects all recorders; one unknown name returns
 
 | Action | Description |
 |---|---|
-| `PutConfigurationAggregator` | Create or update (same ARN, `LastUpdatedTime` moves) an aggregator from exactly one of `AccountAggregationSources` or `OrganizationAggregationSource`, each naming `AllAwsRegions` or `AwsRegions` but not both; `AggregatorFilters` is stored and echoed (only checked for `ResourceType` or `ServicePrincipal`, not applied); creation `Tags` are visible through the tagging actions |
+| `PutConfigurationAggregator` | Create or update (same ARN, `LastUpdatedTime` moves) an aggregator from exactly one of `AccountAggregationSources` or `OrganizationAggregationSource`, each source setting either `AllAwsRegions: true` without `AwsRegions`, or a nonempty `AwsRegions` list with `AllAwsRegions` absent or `false`; `AggregatorFilters` is stored and echoed (only checked for `ResourceType` or `ServicePrincipal`, not applied); creation `Tags` are visible through the tagging actions |
 | `DescribeConfigurationAggregators` | List aggregators, optionally by name (unknown name fails with `NoSuchConfigurationAggregatorException`), paginated via `Limit`/`NextToken` (default page 100) |
 | `DeleteConfigurationAggregator` | Delete an aggregator and its tags |
 
