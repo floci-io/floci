@@ -19,7 +19,6 @@ import java.sql.Types;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -79,23 +78,6 @@ class RedshiftZeroEtlWriterRowChangeTest {
     }
 
     @Test
-    void anUpdateSetsItsValuesWhereTheKeyMatches() {
-        RowChange change = new RowChange(RowChange.Kind.UPDATE, LINES, List.of(value("note")),
-                List.of(value("id"), value("line")));
-
-        assertEquals("UPDATE \"sales\".\"order lines\" SET \"note\" = CAST(? AS x) "
-                        + "WHERE \"id\" = CAST(? AS x) AND \"line\" = CAST(? AS x)",
-                RedshiftZeroEtlWriter.rowChangeSql(change));
-    }
-
-    @Test
-    void anUpdateWithNothingToSetIsLeftOut() {
-        RowChange change = new RowChange(RowChange.Kind.UPDATE, LINES, List.of(), List.of(value("id")));
-
-        assertNull(RedshiftZeroEtlWriter.rowChangeSql(change));
-    }
-
-    @Test
     void aDeleteRemovesTheRowUnderItsKey() {
         RowChange change = new RowChange(RowChange.Kind.DELETE, LINES, List.of(),
                 List.of(value("id"), value("line")));
@@ -119,23 +101,22 @@ class RedshiftZeroEtlWriterRowChangeTest {
     }
 
     @Test
-    void applyRowChangesBindsUpdateValuesBeforeKeysAndCommits() throws SQLException {
+    void applyRowChangesBindsUpsertValuesInOrderAndCommits() throws SQLException {
         Connection connection = mock(Connection.class);
         PreparedStatement statement = mock(PreparedStatement.class);
         when(connection.prepareStatement(anyString())).thenReturn(statement);
         RedshiftZeroEtlWriter writer = writerWith(connection);
-        RowChange update = new RowChange(RowChange.Kind.UPDATE, LINES,
-                List.of(value("note", "revised")),
-                List.of(value("id", "42"), value("line", "7")));
+        RowChange upsert = new RowChange(RowChange.Kind.UPSERT, LINES,
+                List.of(value("id", "42"), value("line", "7"), value("note", "revised")), List.of());
 
-        writer.applyRowChanges(ACCOUNT_ID, TARGET_ARN, "analytics", List.of(update));
+        writer.applyRowChanges(ACCOUNT_ID, TARGET_ARN, "analytics", List.of(upsert));
 
         InOrder order = inOrder(connection, statement);
         order.verify(connection).setAutoCommit(false);
-        order.verify(connection).prepareStatement(RedshiftZeroEtlWriter.rowChangeSql(update));
-        order.verify(statement).setString(1, "revised");
-        order.verify(statement).setString(2, "42");
-        order.verify(statement).setString(3, "7");
+        order.verify(connection).prepareStatement(RedshiftZeroEtlWriter.rowChangeSql(upsert));
+        order.verify(statement).setString(1, "42");
+        order.verify(statement).setString(2, "7");
+        order.verify(statement).setString(3, "revised");
         order.verify(statement).executeUpdate();
         order.verify(statement).close();
         order.verify(connection).commit();
@@ -212,5 +193,36 @@ class RedshiftZeroEtlWriterRowChangeTest {
         writer.applyRowChanges(ACCOUNT_ID, TARGET_ARN, "analytics", List.of());
 
         verifyNoInteractions(factory);
+    }
+
+    @Test
+    void applyRowChangesStreamSkipsOpeningAConnectionWhenProducerEmitsNothing() {
+        RedshiftDataConnectionFactory factory = mock(RedshiftDataConnectionFactory.class);
+        RedshiftZeroEtlWriter writer = new RedshiftZeroEtlWriter(
+                mock(RedshiftService.class), mock(RedshiftZeroEtlEndpoints.class), factory, new ObjectMapper());
+
+        writer.applyRowChanges(ACCOUNT_ID, TARGET_ARN, "analytics", sink -> { });
+
+        verifyNoInteractions(factory);
+    }
+
+    @Test
+    void applyRowChangesStreamRollsBackWhenProducerFailsMidBatch() throws SQLException {
+        Connection connection = mock(Connection.class);
+        PreparedStatement statement = mock(PreparedStatement.class);
+        when(connection.prepareStatement(anyString())).thenReturn(statement);
+        RedshiftZeroEtlWriter writer = writerWith(connection);
+        RowChange truncate = new RowChange(RowChange.Kind.TRUNCATE, LINES, List.of(), List.of());
+
+        assertThrows(IllegalStateException.class, () -> writer.applyRowChanges(ACCOUNT_ID, TARGET_ARN, "analytics",
+                sink -> {
+                    sink.accept(truncate);
+                    throw new IllegalStateException("corrupt pgoutput");
+                }));
+
+        verify(statement).executeUpdate();
+        verify(connection).rollback();
+        verify(connection, never()).commit();
+        verify(connection).close();
     }
 }
