@@ -585,6 +585,11 @@ AMIs saved by an earlier Floci version report none. The `source-image-id`, `sour
 `source-instance-id` filters match these fields, and `source-image-id` also takes a catalog alias,
 as `image-id` does.
 
+A `DescribeImages` request that names a catalog alias such as `ami-ubuntu2004` returns that alias as
+the image's `ImageId`, so a caller (the Terraform/OpenTofu AWS provider, for example) that resolves
+an `image_id` by matching `ImageId` finds it. Listing without `image-id`, and requesting a catalog
+AMI by its own id, keep reporting the catalog's canonical id.
+
 ### Tags
 
 | Action | Description |

@@ -570,6 +570,25 @@ class Ec2IntegrationTest {
 
     @Test
     @Order(9)
+    void describeImagesReturnsRequestedCatalogAliasAsImageId() {
+        // The Terraform/OpenTofu AWS provider resolves a launch configuration's image_id with
+        // DescribeImages and matches on ImageId, so an alias response that carried the catalog's
+        // own id instead of the requested one left the launch configuration unresolved.
+        given()
+            .formParam("Action", "DescribeImages")
+            .formParam("ImageId.1", "ami-ubuntu2004")
+            .header("Authorization", AUTH_HEADER)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .contentType("application/xml")
+            .body("DescribeImagesResponse.imagesSet.item.size()", equalTo(1))
+            .body("DescribeImagesResponse.imagesSet.item.imageId", equalTo("ami-ubuntu2004"));
+    }
+
+    @Test
+    @Order(9)
     void synthesizedLookupImageSatisfiesAnInfixWildcardName() {
         // Truncating at the first wildcard produced "unmatched-vendor-20260101", which does not
         // satisfy the pattern the caller asked for.

@@ -4608,6 +4608,43 @@ class Ec2ServiceTest {
     }
 
     @Test
+    void describeImagesReturnsRequestedCatalogAliasAsImageId() {
+        Ec2ImageCatalog imageCatalog = new Ec2ImageCatalog();
+        Ec2Service service = new Ec2Service(mockConfig(true), mock(Ec2ContainerManager.class),
+                mock(Ec2PortForwardManager.class),
+                new AmiImageResolver(imageCatalog), imageCatalog, new Ec2InstanceTypeCatalog(),
+                new InMemoryStorageFactory());
+
+        List<Image> images = service.describeImages(
+                "us-east-1", List.of("ami-ubuntu2004"), List.of(), Map.of());
+
+        assertEquals(1, images.size());
+        assertEquals("ami-ubuntu2004", images.getFirst().getImageId());
+    }
+
+    @Test
+    void describeImagesKeepsCanonicalIdsWhenListingOrRequestingCanonicalId() {
+        Ec2ImageCatalog imageCatalog = new Ec2ImageCatalog();
+        Ec2Service service = new Ec2Service(mockConfig(true), mock(Ec2ContainerManager.class),
+                mock(Ec2PortForwardManager.class),
+                new AmiImageResolver(imageCatalog), imageCatalog, new Ec2InstanceTypeCatalog(),
+                new InMemoryStorageFactory());
+        String canonicalId = "ami-0abcdef1234567892";
+
+        Image listed = service.describeImages("us-east-1", List.of(), List.of(), Map.of()).stream()
+                .filter(image -> canonicalId.equals(image.getImageId()))
+                .findFirst().orElseThrow();
+        Image explicitlyRequested = service.describeImages(
+                "us-east-1", List.of(canonicalId), List.of(), Map.of()).getFirst();
+        Image requestedByBothIds = service.describeImages(
+                "us-east-1", List.of("ami-ubuntu2004", canonicalId), List.of(), Map.of()).getFirst();
+
+        assertEquals(canonicalId, listed.getImageId());
+        assertEquals(canonicalId, explicitlyRequested.getImageId());
+        assertEquals(canonicalId, requestedByBothIds.getImageId());
+    }
+
+    @Test
     void describeImagesResolvesUnknownLaunchableAmiId() {
         Ec2ImageCatalog imageCatalog = new Ec2ImageCatalog();
         Ec2Service service = new Ec2Service(mockConfig(true), mock(Ec2ContainerManager.class),

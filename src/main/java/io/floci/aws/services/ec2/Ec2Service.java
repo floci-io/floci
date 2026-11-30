@@ -9988,7 +9988,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 // matching still runs on the materialized image so AWS aliases such as amazon/self
                 // are resolved against the real owner account id consistently with registered images.
                 .filter(img -> matchesImageFilters(img, filters))
-                .map(Ec2ImageCatalog.CatalogImage::toImage)
+                .map(img -> imageForRequestedId(img, imageIds))
                 .filter(img -> matchesImageOwners(img, owners))
                 .collect(Collectors.toList());
         List<Image> createdImages = registeredImages.scan(k -> true).stream()
@@ -10005,6 +10005,20 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         images.addAll(createdImages);
         addFallbackLaunchableImages(region, images, imageIds, owners, filters);
         return images;
+    }
+
+    private Image imageForRequestedId(Ec2ImageCatalog.CatalogImage catalogImage, List<String> imageIds) {
+        Image image = catalogImage.toImage();
+        if (imageIds == null || imageIds.isEmpty() || imageIds.contains(image.getImageId())) {
+            return image;
+        }
+        for (String imageId : imageIds) {
+            if (catalogImage.aliases().contains(imageId)) {
+                image.setImageId(imageId);
+                break;
+            }
+        }
+        return image;
     }
 
     // RunInstances launches an unrecognised AMI id by falling back to the catalog default image (see
