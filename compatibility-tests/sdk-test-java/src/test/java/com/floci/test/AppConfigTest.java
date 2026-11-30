@@ -351,7 +351,9 @@ class AppConfigTest {
             try {
                 appConfig.deleteDeploymentStrategy(DeleteDeploymentStrategyRequest.builder()
                         .deploymentStrategyId(tagStrategyId).build());
-            } catch (Exception ignored) {}
+            } catch (Exception ignored) {
+                // Best-effort cleanup: a failed delete must not hide the assertion that failed above it.
+            }
         }
     }
 
@@ -377,7 +379,9 @@ class AppConfigTest {
             try {
                 appConfig.deleteApplication(DeleteApplicationRequest.builder()
                         .applicationId(tagAppId).build());
-            } catch (Exception ignored) {}
+            } catch (Exception ignored) {
+                // Best-effort cleanup: a failed delete must not hide the assertion that failed above it.
+            }
         }
     }
 
