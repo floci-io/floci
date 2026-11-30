@@ -17,6 +17,7 @@ import io.floci.aws.services.eks.model.KubernetesNetworkConfig;
 import io.floci.aws.services.eks.model.Logging;
 import io.floci.aws.services.eks.model.Nodegroup;
 import io.floci.aws.services.eks.model.OidcIdentity;
+import io.floci.aws.services.eks.model.ResourcesVpcConfig;
 import io.floci.aws.services.eks.model.StorageConfig;
 import io.floci.aws.services.eks.model.UpdateClusterConfigRequest;
 import io.floci.aws.services.eks.model.UpgradePolicy;
@@ -138,6 +139,40 @@ class EksCfnProvisionerTest {
                 new UpdateClusterConfigRequest(null, null, null, new UpgradePolicy("EXTENDED"), null));
         assertTrue(provisioner.rollbackUpdate(r));
         verify(eks).restoreClusterConfig("prod", null, null, null, new UpgradePolicy("STANDARD"));
+    }
+
+    @Test
+    void aRollbackRestoresTheSubnetsAndSecurityGroupsTheUpdateChanged() throws Exception {
+        Cluster created = new Cluster();
+        created.setName("prod");
+        created.setArn("arn:aws:eks:us-east-1:000000000000:cluster/prod");
+        ResourcesVpcConfig vpc = new ResourcesVpcConfig();
+        vpc.setSubnetIds(List.of("subnet-a", "subnet-b"));
+        vpc.setSecurityGroupIds(List.of("sg-1"));
+        vpc.setEndpointPublicAccess(true);
+        vpc.setEndpointPrivateAccess(false);
+        vpc.setPublicAccessCidrs(List.of("0.0.0.0/0"));
+        created.setResourcesVpcConfig(vpc);
+        created.setLogging(new Logging());
+        when(eks.createCluster(any(CreateClusterRequest.class))).thenReturn(created);
+        StackResource r = resource("AWS::EKS::Cluster", "Control");
+        JsonNode before = props("{\"Name\": \"prod\", \"RoleArn\": \"arn:aws:iam::000000000000:role/eks\", "
+                + "\"ResourcesVpcConfig\": {\"SubnetIds\": [\"subnet-a\", \"subnet-b\"], "
+                + "\"SecurityGroupIds\": [\"sg-1\"]}}");
+        provisioner.provision(r, before, ctx());
+        when(eks.describeCluster("prod")).thenReturn(created);
+        JsonNode after = props("{\"Name\": \"prod\", \"RoleArn\": \"arn:aws:iam::000000000000:role/eks\", "
+                + "\"ResourcesVpcConfig\": {\"SubnetIds\": [\"subnet-b\", \"subnet-c\"], "
+                + "\"SecurityGroupIds\": [\"sg-2\"]}}");
+        ProvisionContext update = new ProvisionContext(ctx().engine(), "us-east-1", "000000000000", "my-stack",
+                "prod", event -> { }, before, PropertyChanges.between("AWS::EKS::Cluster", true, before, after));
+        provisioner.provision(r, after, update);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+        ArgumentCaptor<ResourcesVpcConfig> restored = ArgumentCaptor.forClass(ResourcesVpcConfig.class);
+        verify(eks).restoreClusterConfig(eq("prod"), restored.capture(), any(), any(), any());
+        assertEquals(List.of("subnet-a", "subnet-b"), restored.getValue().getSubnetIds());
+        assertEquals(List.of("sg-1"), restored.getValue().getSecurityGroupIds());
     }
 
     @Test

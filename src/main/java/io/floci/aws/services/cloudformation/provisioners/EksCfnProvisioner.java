@@ -521,7 +521,15 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
         }
         ResourcesVpcConfig vpc = live.getResourcesVpcConfig();
         if (request.resourcesVpcConfig() != null && vpc != null) {
-            snapshot.set("endpoint", MAPPER.valueToTree(vpc));
+            ObjectNode endpoint = MAPPER.valueToTree(vpc);
+            // The lists go back only when this update names them, as the other families do.
+            if (request.resourcesVpcConfig().getSubnetIds() == null) {
+                endpoint.remove("subnetIds");
+            }
+            if (request.resourcesVpcConfig().getSecurityGroupIds() == null) {
+                endpoint.remove("securityGroupIds");
+            }
+            snapshot.set("endpoint", endpoint);
         }
         if (request.logging() != null && live.getLogging() != null) {
             snapshot.set("logging", MAPPER.valueToTree(live.getLogging()));

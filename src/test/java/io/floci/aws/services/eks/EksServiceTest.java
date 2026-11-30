@@ -1534,6 +1534,64 @@ class EksServiceTest {
     }
 
     @Test
+    void resubmittedSubnetsWithAnEndpointChangeAreTwoTypesOfUpdate() {
+        EksAddonService addons = mock(EksAddonService.class);
+        EksService service = serviceRecordingUpdates(addons);
+        ResourcesVpcConfig created = new ResourcesVpcConfig();
+        created.setSubnetIds(List.of(defaultSubnet("a"), defaultSubnet("b")));
+        CreateClusterRequest create = new CreateClusterRequest();
+        create.setName("vpc-mixed");
+        create.setRoleArn("arn:aws:iam::000000000000:role/eks-role");
+        create.setResourcesVpcConfig(created);
+        service.createCluster(create);
+
+        ResourcesVpcConfig mixed = new ResourcesVpcConfig();
+        mixed.setSubnetIds(List.of(defaultSubnet("a"), defaultSubnet("b")));
+        mixed.setEndpointPrivateAccess(true);
+        AwsException e = assertThrows(AwsException.class, () -> service.updateClusterConfig("vpc-mixed", vpcUpdate(mixed)));
+        assertEquals("Only one type of update can be allowed.", e.getMessage());
+        verify(addons, never()).recordUpdate(any(), anyString(), any(), any(), any());
+    }
+
+    @Test
+    void describeClusterReportsAwsManagedForAStoredClusterWithoutAnEgressMode() {
+        CreateClusterRequest create = new CreateClusterRequest();
+        create.setName("egress-legacy");
+        create.setRoleArn("arn:aws:iam::000000000000:role/eks-role");
+        eksService.createCluster(create);
+        eksService.describeCluster("egress-legacy").getResourcesVpcConfig().setControlPlaneEgressMode(null);
+
+        assertEquals("AWS_MANAGED",
+                eksService.describeCluster("egress-legacy").getResourcesVpcConfig().getControlPlaneEgressMode());
+    }
+
+    @Test
+    void restoreClusterConfigPutsBackTheSubnetsAndSecurityGroups() {
+        EksService service = serviceRecordingUpdates(mock(EksAddonService.class));
+        ResourcesVpcConfig created = new ResourcesVpcConfig();
+        created.setSubnetIds(List.of(defaultSubnet("a"), defaultSubnet("b")));
+        created.setSecurityGroupIds(List.of("sg-1"));
+        CreateClusterRequest create = new CreateClusterRequest();
+        create.setName("vpc-restore");
+        create.setRoleArn("arn:aws:iam::000000000000:role/eks-role");
+        create.setResourcesVpcConfig(created);
+        service.createCluster(create);
+        ResourcesVpcConfig changed = new ResourcesVpcConfig();
+        changed.setSubnetIds(List.of(defaultSubnet("b"), defaultSubnet("c")));
+        changed.setSecurityGroupIds(List.of("sg-2"));
+        service.updateClusterConfig("vpc-restore", vpcUpdate(changed));
+
+        ResourcesVpcConfig before = new ResourcesVpcConfig();
+        before.setSubnetIds(List.of(defaultSubnet("a"), defaultSubnet("b")));
+        before.setSecurityGroupIds(List.of("sg-1"));
+        service.restoreClusterConfig("vpc-restore", before, null, null, null);
+
+        ResourcesVpcConfig stored = service.describeCluster("vpc-restore").getResourcesVpcConfig();
+        assertEquals(List.of(defaultSubnet("a"), defaultSubnet("b")), stored.getSubnetIds());
+        assertEquals(List.of("sg-1"), stored.getSecurityGroupIds());
+    }
+
+    @Test
     void anUpdateThatChangesNothingNamedNamesDeletionProtectionAmongWhatIsSupported() {
         CreateClusterRequest create = new CreateClusterRequest();
         create.setName("empty-update");
@@ -1586,7 +1644,7 @@ class EksServiceTest {
         String foreignSubnet = ec2Service.createSubnet("us-east-1", otherVpc, "10.9.1.0/24", "us-east-1a").getSubnetId();
 
         List<ResourcesVpcConfig> refused = new ArrayList<>();
-        for (List<String> subnets : List.of(List.of(defaultSubnet("a")), List.of(defaultSubnet("a"), "subnet-nope"),
+        for (List<String> subnets : List.of(List.of(defaultSubnet("a")), List.of(defaultSubnet("a"), "subnet-nope"), List.of(defaultSubnet("a"), defaultSubnet("a")),
                 List.of(defaultSubnet("a"), foreignSubnet))) {
             ResourcesVpcConfig vpc = new ResourcesVpcConfig();
             vpc.setSubnetIds(subnets);

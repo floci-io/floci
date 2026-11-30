@@ -1650,6 +1650,12 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                 current.getResourcesVpcConfig().setEndpointPublicAccess(endpoint.getEndpointPublicAccess());
                 current.getResourcesVpcConfig().setEndpointPrivateAccess(endpoint.getEndpointPrivateAccess());
                 current.getResourcesVpcConfig().setPublicAccessCidrs(endpoint.getPublicAccessCidrs());
+                if (endpoint.getSubnetIds() != null) {
+                    current.getResourcesVpcConfig().setSubnetIds(endpoint.getSubnetIds());
+                }
+                if (endpoint.getSecurityGroupIds() != null) {
+                    current.getResourcesVpcConfig().setSecurityGroupIds(endpoint.getSecurityGroupIds());
+                }
             }
             if (logging != null) {
                 current.setLogging(logging);
@@ -1714,7 +1720,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         List<String> subnets = requested.getSubnetIds();
         List<String> groups = requested.getSecurityGroupIds();
         if (subnets != null) {
-            if (subnets.size() < 2) {
+            if (new HashSet<>(subnets).size() < 2) {
                 throw new AwsException("InvalidParameterException",
                         "resourcesVpcConfig.subnetIds must specify at least 2 subnets", 400);
             }
@@ -1782,6 +1788,10 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                 .orElseThrow(() -> clusterNotFound(name));
         if (cluster.getLogging() == null) {
             cluster.setLogging(defaultLogging());
+        }
+        // A record stored before the mode existed reports what AWS reports for a cluster that named none.
+        if (cluster.getResourcesVpcConfig() != null && cluster.getResourcesVpcConfig().getControlPlaneEgressMode() == null) {
+            cluster.getResourcesVpcConfig().setControlPlaneEgressMode("AWS_MANAGED");
         }
         return cluster;
     }
@@ -1905,10 +1915,6 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             if (cluster.getAccountId() == null) {
                 cluster.setAccountId(regionResolver.getAccountId());
             }
-            if (cluster.isDeletionProtection()) {
-                throw new AwsException("InvalidRequestException",
-                        "Cluster " + name + " cannot be deleted while DeletionProtection is enabled.", 400);
-            }
             return deleteClusterHoldingCapacity(name, cluster);
         }
     }
@@ -1917,9 +1923,19 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         // One delete at a time per cluster, so a delete that fails cannot restore the status or
         // state of a cluster another delete is tearing down. Deletes from other threads already
         // wait on the capacity lock; this refuses one nested on the same thread.
-        if (!clustersBeingDeleted.add(cluster)) {
-            throw new AwsException("ResourceInUseException",
-                    "Cluster is already being deleted: " + name, 409);
+        // Protection is read in the monitor updateClusterConfig writes under, so a protection update cannot land
+        // between the check and the claim.
+        synchronized (clustersBeingDeleted) {
+            boolean protectedNow = findClusterForAccount(cluster.getAccountId(), clusterKey(cluster))
+                    .orElse(cluster).isDeletionProtection();
+            if (protectedNow) {
+                throw new AwsException("InvalidRequestException",
+                        "Cluster " + name + " cannot be deleted while DeletionProtection is enabled.", 400);
+            }
+            if (!clustersBeingDeleted.add(cluster)) {
+                throw new AwsException("ResourceInUseException",
+                        "Cluster is already being deleted: " + name, 409);
+            }
         }
         try {
             ClusterStatus previousStatus = cluster.getStatus();

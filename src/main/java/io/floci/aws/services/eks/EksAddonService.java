@@ -32,7 +32,6 @@ import org.jboss.logging.Logger;
 
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -388,7 +387,8 @@ public class EksAddonService {
                                UpdateClusterConfigRequest request) {
         Update update = new Update(UUID.randomUUID().toString(), "Successful", type, params,
                 EpochSeconds.fromInstant(Instant.now()), List.of());
-        updatesStorage.put(prefix(cluster) + update.id(), new StoredUpdate(update, addonName, request));
+        updatesStorage.put(prefix(cluster) + update.id(),
+                new StoredUpdate(update, addonName == null ? null : addonName.trim(), request));
         return update;
     }
 
@@ -408,15 +408,17 @@ public class EksAddonService {
                                                  Integer maxResults, String nextToken) {
         String p = prefix(cluster);
         boolean clusterLevel = addonName == null || addonName.isBlank();
-        List<String> ids = nodegroupName != null && !nodegroupName.isBlank() ? List.of()
+        List<Update> updates = nodegroupName != null && !nodegroupName.isBlank() ? List.of()
                 : updatesStorage.scan(key -> key.startsWith(p)).stream()
-                        .filter(u -> clusterLevel ? u.addonName() == null : addonName.trim().equalsIgnoreCase(u.addonName()))
+                        .filter(u -> clusterLevel ? u.addonName() == null
+                                : u.addonName() != null && addonName.trim().equalsIgnoreCase(u.addonName().trim()))
                         .map(StoredUpdate::update)
-                        .sorted(Comparator.comparingDouble(Update::createdAt).thenComparing(Update::id))
-                        .map(Update::id)
                         .toList();
-        return Pagination.paginate(ids, Function.identity(), maxResults, nextToken, DEFAULT_PAGE_SIZE,
+        // Pagination orders by cursor, so the cursor leads with the fixed-width creation time to keep oldest first.
+        PaginatedResult<Update> page = Pagination.paginate(updates,
+                u -> String.format("%020.6f|%s", u.createdAt(), u.id()), maxResults, nextToken, DEFAULT_PAGE_SIZE,
                 MAX_PAGE_SIZE, "InvalidParameterException");
+        return new PaginatedResult<>(page.items().stream().map(Update::id).toList(), page.nextToken());
     }
 
     public boolean hasAddon(Cluster cluster, String addonName) {
@@ -426,7 +428,7 @@ public class EksAddonService {
     public Update describeUpdate(Cluster cluster, String updateId, String addonName) {
         StoredUpdate stored = storedUpdate(cluster, updateId);
         if (addonName != null && !addonName.isBlank()
-                && (stored.addonName() == null || !stored.addonName().equalsIgnoreCase(addonName.trim()))) {
+                && (stored.addonName() == null || !stored.addonName().trim().equalsIgnoreCase(addonName.trim()))) {
             throw new AwsException("ResourceNotFoundException",
                     "No update: " + updateId + " found for addon: " + addonName, 404);
         }
