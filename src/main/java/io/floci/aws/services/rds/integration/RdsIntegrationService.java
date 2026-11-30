@@ -89,7 +89,6 @@ public class RdsIntegrationService implements Resettable, RdsService.TagResource
         this.redshiftServerlessService = redshiftServerlessService;
         this.regionResolver = regionResolver;
         this.clock = clock;
-        rdsService.registerTagResourceResolver("integration", this);
     }
 
     public record CreateRequest(String integrationName, String sourceArn, String targetArn, String kmsKeyId,
@@ -297,8 +296,8 @@ public class RdsIntegrationService implements Resettable, RdsService.TagResource
      */
     public Integration startDestinationSync(Integration integration, String sourceDatabase, String loadId) {
         synchronized (lock) {
-            Integration current = findCurrent(integration).orElseThrow(() -> new AwsException(
-                    "IntegrationNotFoundFault", "Integration " + integration.integrationId() + " not found.", 404));
+            Integration current = findCurrent(integration)
+                    .orElseThrow(() -> integrationNotFound(integration.integrationId()));
             Integration.Destination destination = current.destinationFor(sourceDatabase)
                     .filter(candidate -> Objects.equals(loadId, candidate.getLoadId()))
                     .orElseThrow(() -> new AwsException("InvalidIntegrationStateFault",
@@ -315,8 +314,8 @@ public class RdsIntegrationService implements Resettable, RdsService.TagResource
                                             String initialState, boolean previousDatabaseGone,
                                             String droppedDatabaseName, String droppedLoadId) {
         synchronized (lock) {
-            Integration current = findCurrent(integration).orElseThrow(() -> new AwsException(
-                    "IntegrationNotFoundFault", "Integration " + integration.integrationId() + " not found.", 404));
+            Integration current = findCurrent(integration)
+                    .orElseThrow(() -> integrationNotFound(integration.integrationId()));
             if (!Set.of(Integration.STATUS_ACTIVE, Integration.STATUS_SYNCING, Integration.STATUS_FAILED)
                     .contains(current.getStatus())) {
                 throw new AwsException("InvalidIntegrationStateFault", "Integration " + current.integrationId()
@@ -657,8 +656,7 @@ public class RdsIntegrationService implements Resettable, RdsService.TagResource
                 .or(() -> all.stream().filter(integration -> identifier.equals(integration.integrationId())).findFirst())
                 .or(() -> all.stream()
                         .filter(integration -> identifier.equals(integration.getIntegrationName())).findFirst())
-                .orElseThrow(() -> new AwsException("IntegrationNotFoundFault",
-                        "Integration " + identifier + " not found.", 404));
+                .orElseThrow(() -> integrationNotFound(identifier));
     }
 
     private Optional<Integration> findByName(String region, String integrationName) {

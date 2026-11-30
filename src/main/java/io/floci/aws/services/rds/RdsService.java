@@ -3709,12 +3709,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         void saveTags(String resourceArn, Map<String, String> tags);
     }
 
-    private final Map<String, TagResourceResolver> tagResourceResolvers = new ConcurrentHashMap<>();
     private final Instance<TagResourceResolver> cdiTagResourceResolvers;
-
-    public void registerTagResourceResolver(String type, TagResourceResolver resolver) {
-        tagResourceResolvers.put(type, resolver);
-    }
 
     private TagResourceResolver findTagResourceResolver(String type) {
         if (cdiTagResourceResolvers != null) {
@@ -3724,7 +3719,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 }
             }
         }
-        return tagResourceResolvers.get(type);
+        return null;
     }
 
     /**
