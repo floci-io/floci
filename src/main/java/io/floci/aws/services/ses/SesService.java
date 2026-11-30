@@ -54,6 +54,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Supplier;
@@ -1389,6 +1390,39 @@ public class SesService {
             return List.of();
         }
         return tags;
+    }
+
+    /**
+     * The ARN of the caller's tenant named {@code tenantName} in {@code region}, read in place; empty when there is
+     * none. IAM reads it for a request naming a tenant by its name, whose ARN ends in the id SES minted.
+     */
+    public Optional<String> tenantArn(String tenantName, String region) {
+        return tenantService.storedArn(tenantName, region, callerAccountId());
+    }
+
+    /**
+     * The tags of the identity, configuration set, template, contact list, custom verification email template,
+     * dedicated IP pool or tenant the ARN names, in the account and Region it names, as {@code ListTagsForResource}
+     * reads them; empty for an ARN of another account or with no Region, of a kind SES does not tag, or naming no
+     * resource it holds. Read in place, as each domain's {@code storedTags} reads it: the lookup the tag operations
+     * make moves a pre-multi-account entry into the caller's account, which a read made before the request is allowed
+     * must not do. Every tag change stores a new list, so the copy each domain hands back is of one whole set.
+     */
+    public Map<String, String> storedTags(String arn) {
+        try {
+            ResourceRef ref = parseSesArn(arn);
+            if (!ref.account().equals(callerAccountId()) || ref.region().isBlank()) {
+                return Map.of();
+            }
+            Map<String, String> tags = new LinkedHashMap<>();
+            for (Tag tag : taggableDomains.get(ref.type()).storedTags(ref.name(), ref.region(), ref.account())) {
+                tags.put(tag.key(), tag.value());
+            }
+            return tags;
+        } catch (AwsException expected) {
+            // An ARN that names no resource SES holds has no stored tags for IAM to read.
+            return Map.of();
+        }
     }
 
     public void tagResource(String arn, String region, List<Tag> newTags) {

@@ -4033,8 +4033,10 @@ floci populates:
   CloudWatch for its alarms, dashboards and metric streams, Pricing Calculator for its workload estimates, AWS
   Config for its rules, conformance packs, aggregation authorizations and configuration recorder (the kinds it
   holds; tags it keeps on an ARN of another kind, with no resource behind it, satisfy no condition), EFS for its file
-  systems and access points, Route 53 Resolver for its endpoints, rules and firewall domain lists, and Amazon Managed
-  Service for Prometheus for its workspaces and rule groups namespaces. Tag keys
+  systems and access points, Route 53 Resolver for its endpoints, rules and firewall domain lists, Transfer Family
+  for its servers and users, SES for its identities, configuration sets, templates, contact lists, custom
+  verification email templates, dedicated IP pools and tenants, and Amazon Managed Service for Prometheus for its
+  workspaces and rule groups namespaces. Tag keys
   differing only in case are one condition key holding every value.
 - EC2 resource keys such as a network interface's `ec2:Vpc`, `ec2:Subnet`, `ec2:AvailabilityZone` and
   `ec2:NetworkInterfaceID`: for every action on a resource EC2 holds, the members of the resource the

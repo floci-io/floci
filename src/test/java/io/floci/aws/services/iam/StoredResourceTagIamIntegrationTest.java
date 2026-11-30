@@ -10,6 +10,7 @@ import io.floci.aws.testing.Route53ResolverRequests;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -23,16 +24,18 @@ import java.net.URI;
 import java.util.UUID;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * A condition on {@code aws:ResourceTag} reads the tags a service keeps on the resource a request names, for the types
- * the request-resources table gives resource-tag keys: a Config rule, an EFS file system and a Route 53 Resolver rule.
- * A caller allowed an action only on resources tagged {@code team=blue} may act on the blue one and is refused the red
- * one.
+ * the request-resources table gives resource-tag keys: a Config rule, an EFS file system, a Route 53 Resolver rule, a
+ * Transfer Family server, an SES configuration set and an SES tenant. A caller allowed an action only on resources
+ * tagged {@code team=blue} may act on the blue one and is refused the red one.
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -124,6 +127,91 @@ class StoredResourceTagIamIntegrationTest {
         cleanup.register(() -> Route53ResolverRequests.call(endpoint.getPort(), "DeleteResolverRule",
                 "{\"ResolverRuleId\":\"" + id + "\"}", authorization));
         return id;
+    }
+
+    @Test
+    void aTransferServerIsCheckedWithItsTags() {
+        String admin = auth(ACCOUNT, REGION.id(), "transfer");
+        String[] ids = new String[2];
+        for (int i = 0; i < 2; i++) {
+            String team = i == 0 ? "blue" : "red";
+            String id = json("TransferService.CreateServer", """
+                    {"Tags":[{"Key":"team","Value":"%s"}]}""".formatted(team), admin)
+                    .statusCode(200).extract().path("ServerId");
+            cleanup.register(() -> json("TransferService.DeleteServer", "{\"ServerId\":\"" + id + "\"}", admin));
+            ids[i] = id;
+        }
+        String caller = auth(user("transfer:DescribeServer").accessKeyId(), REGION.id(), "transfer");
+        json("TransferService.DescribeServer", "{\"ServerId\":\"" + ids[1] + "\"}", caller)
+                .statusCode(400).body(containsString("AccessDenied"))
+                .body(containsString("not authorized to perform: transfer:DescribeServer"));
+        json("TransferService.DescribeServer", "{\"ServerId\":\"" + ids[0] + "\"}", caller)
+                .statusCode(200).body("Server.ServerId", equalTo(ids[0]));
+    }
+
+    @Test
+    void anSesConfigurationSetIsCheckedWithItsTags() {
+        String admin = auth(ACCOUNT, REGION.id(), "ses");
+        String[] names = new String[2];
+        for (int i = 0; i < 2; i++) {
+            String team = i == 0 ? "blue" : "red";
+            String name = team + "-" + suffix();
+            given().port(endpoint.getPort()).header("Authorization", admin).contentType("application/json")
+                    .body("""
+                            {"ConfigurationSetName":"%s","Tags":[{"Key":"team","Value":"%s"}]}"""
+                            .formatted(name, team))
+                    .when().post("/v2/email/configuration-sets").then().statusCode(200);
+            cleanup.register(() -> given().port(endpoint.getPort()).header("Authorization", admin)
+                    .when().delete("/v2/email/configuration-sets/" + name));
+            names[i] = name;
+        }
+        String caller = auth(user("ses:GetConfigurationSet").accessKeyId(), REGION.id(), "ses");
+        given().port(endpoint.getPort()).header("Authorization", caller)
+                .when().get("/v2/email/configuration-sets/" + names[1]).then()
+                .statusCode(403).body(containsString("AccessDenied"))
+                .body(containsString("not authorized to perform: ses:GetConfigurationSet"));
+        given().port(endpoint.getPort()).header("Authorization", caller)
+                .when().get("/v2/email/configuration-sets/" + names[0]).then()
+                .statusCode(200).body("ConfigurationSetName", equalTo(names[0]));
+    }
+
+    /**
+     * A tenant's ARN ends in the id SES mints, which {@code GetTenant} leaves out by naming the tenant alone: IAM
+     * checks the tenant the name finds, with its tags.
+     */
+    @Test
+    void anSesTenantNamedByItsNameIsCheckedWithItsTags() {
+        String admin = auth(ACCOUNT, REGION.id(), "ses");
+        String[] names = new String[2];
+        for (int i = 0; i < 2; i++) {
+            String team = i == 0 ? "blue" : "red";
+            String name = team + "-" + suffix();
+            given().port(endpoint.getPort()).header("Authorization", admin).contentType("application/json")
+                    .body("""
+                            {"TenantName":"%s","Tags":[{"Key":"team","Value":"%s"}]}""".formatted(name, team))
+                    .when().post("/v2/email/tenants").then().statusCode(200);
+            cleanup.register(() -> given().port(endpoint.getPort()).header("Authorization", admin)
+                    .contentType("application/json").body("{\"TenantName\":\"" + name + "\"}")
+                    .when().post("/v2/email/tenants/delete"));
+            names[i] = name;
+        }
+        String caller = auth(user("ses:GetTenant").accessKeyId(), REGION.id(), "ses");
+        given().port(endpoint.getPort()).header("Authorization", caller).contentType("application/json")
+                .body("{\"TenantName\":\"" + names[1] + "\"}").when().post("/v2/email/tenants/get").then()
+                .statusCode(403).body(containsString("not authorized to perform: ses:GetTenant"));
+        given().port(endpoint.getPort()).header("Authorization", caller).contentType("application/json")
+                .body("{\"TenantName\":\"" + names[0] + "\"}").when().post("/v2/email/tenants/get").then()
+                .statusCode(200).body("Tenant.TenantName", equalTo(names[0]));
+    }
+
+    /**
+     * A JSON 1.1 call on the test's port: a cleanup runs after the test method, once Quarkus has reset RestAssured's
+     * port, so every call names it.
+     */
+    private ValidatableResponse json(String target, String body, String authorization) {
+        return given().port(endpoint.getPort()).contentType("application/x-amz-json-1.1")
+                .header("X-Amz-Target", target).header("Authorization", authorization)
+                .body(body).when().post("/").then();
     }
 
     private UserCredentials user(String action) {
