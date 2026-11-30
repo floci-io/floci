@@ -829,6 +829,31 @@ public class Route53ResolverService {
      * the caller owns it, so another account cannot claim it by naming its ARN. AWS-managed
      * firewall domain lists are not stored and so are not taggable here.
      */
+    /**
+     * The tags of the caller's endpoint, rule or firewall domain list the ARN names, by key, as {@link #tagResource}
+     * set them; empty for a resource of another account, Region or ARN, or one this service holds none of. Read under
+     * the monitor tag changes hold, so the set read is one whole set.
+     */
+    public synchronized Map<String, String> storedTags(String arn, String accountId) {
+        if (!AwsArnUtils.isArnFor(arn, "route53resolver")) {
+            return Map.of();
+        }
+        String region = AwsArnUtils.parse(arn).region();
+        try {
+            requireTaggable(arn, region, accountId);
+        } catch (AwsException expected) {
+            // A resource the service does not hold has no stored tags for IAM to read.
+            return Map.of();
+        }
+        ObjectNode stored = tagStore.get(arn).orElse(null);
+        if (stored == null) {
+            return Map.of();
+        }
+        Map<String, String> tags = new LinkedHashMap<>();
+        stored.fields().forEachRemaining(tag -> tags.put(tag.getKey(), tag.getValue().asText("")));
+        return tags;
+    }
+
     private ObjectNode requireTaggable(String arn, String region, String accountId) {
         if (arn == null || arn.isBlank()) {
             throw new AwsException(INVALID_PARAMETER, "ResourceArn is required", 400);

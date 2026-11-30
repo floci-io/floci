@@ -27,7 +27,7 @@ class EfsStoredResourceArnsTest {
     @BeforeEach
     void setUp() {
         service = new EfsService(new InMemoryStorageFactory(ACCOUNT), new RegionResolver(REGION, ACCOUNT));
-        stored = new EfsStoredResourceArns(service);
+        stored = new EfsStoredResourceArns(service, new RegionResolver(REGION, ACCOUNT));
         fileSystem = service.createFileSystem(new CreateFileSystemRequest(), REGION);
     }
 
