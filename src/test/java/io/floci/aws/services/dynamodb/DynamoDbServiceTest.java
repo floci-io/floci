@@ -1381,6 +1381,101 @@ class DynamoDbServiceTest {
                 "target should receive source's value when source exists");
     }
 
+    private void putDottedAliasItem(String region, boolean withTopLevelDotted) {
+        createUsersTable(region);
+        ObjectNode existing = mapper.createObjectNode();
+        ObjectNode userIdVal = mapper.createObjectNode(); userIdVal.put("S", "u-dot");
+        existing.set("userId", userIdVal);
+        if (withTopLevelDotted) {
+            ObjectNode top = mapper.createObjectNode(); top.put("S", "top");
+            existing.set("a.b", top);
+        }
+        ObjectNode nestedLeaf = mapper.createObjectNode(); nestedLeaf.put("S", "nested");
+        ObjectNode nestedMap = mapper.createObjectNode();
+        nestedMap.set("b", nestedLeaf);
+        ObjectNode aVal = mapper.createObjectNode();
+        aVal.set("M", nestedMap);
+        existing.set("a", aVal);
+        service.putItem("Users", existing, region);
+    }
+
+    @Test
+    void updateItemSetCopiesAttributeWhoseAliasedNameHoldsADot() {
+        String region = "eu-west-1";
+        putDottedAliasItem(region, true);
+        ObjectNode key = item("userId", "u-dot");
+
+        ObjectNode exprNames = mapper.createObjectNode();
+        exprNames.put("#t", "copy");
+        exprNames.put("#s", "a.b");
+
+        service.updateItem("Users", key, null, "SET #t = #s", exprNames, null, null, region);
+
+        JsonNode stored = service.getItem("Users", key, region);
+        assertNotNull(stored);
+        assertEquals("top", stored.get("copy").get("S").asText());
+    }
+
+    @Test
+    void updateItemIfNotExistsChecksAttributeWhoseAliasedNameHoldsADot() {
+        String region = "eu-west-1";
+        putDottedAliasItem(region, true);
+        ObjectNode key = item("userId", "u-dot");
+
+        ObjectNode exprNames = mapper.createObjectNode();
+        exprNames.put("#t", "copy");
+        exprNames.put("#s", "a.b");
+        ObjectNode exprValues = mapper.createObjectNode();
+        ObjectNode defaultVal = mapper.createObjectNode(); defaultVal.put("S", "default");
+        exprValues.set(":d", defaultVal);
+
+        service.updateItem("Users", key, null, "SET #t = if_not_exists(#s, :d)",
+                exprNames, exprValues, null, region);
+
+        JsonNode stored = service.getItem("Users", key, region);
+        assertNotNull(stored);
+        assertEquals("top", stored.get("copy").get("S").asText());
+    }
+
+    @Test
+    void updateItemIfNotExistsUsesFallbackWhenDottedAliasedAttributeIsAbsent() {
+        String region = "eu-west-1";
+        putDottedAliasItem(region, false);
+        ObjectNode key = item("userId", "u-dot");
+
+        ObjectNode exprNames = mapper.createObjectNode();
+        exprNames.put("#t", "copy");
+        exprNames.put("#s", "a.b");
+        ObjectNode exprValues = mapper.createObjectNode();
+        ObjectNode defaultVal = mapper.createObjectNode(); defaultVal.put("S", "default");
+        exprValues.set(":d", defaultVal);
+
+        service.updateItem("Users", key, null, "SET #t = if_not_exists(#s, :d)",
+                exprNames, exprValues, null, region);
+
+        JsonNode stored = service.getItem("Users", key, region);
+        assertNotNull(stored);
+        assertEquals("default", stored.get("copy").get("S").asText());
+    }
+
+    @Test
+    void updateItemSetCopiesNestedPathBuiltFromAliasedSegments() {
+        String region = "eu-west-1";
+        putDottedAliasItem(region, true);
+        ObjectNode key = item("userId", "u-dot");
+
+        ObjectNode exprNames = mapper.createObjectNode();
+        exprNames.put("#t", "copy");
+        exprNames.put("#m", "a");
+        exprNames.put("#k", "b");
+
+        service.updateItem("Users", key, null, "SET #t = #m.#k", exprNames, null, null, region);
+
+        JsonNode stored = service.getItem("Users", key, region);
+        assertNotNull(stored);
+        assertEquals("nested", stored.get("copy").get("S").asText());
+    }
+
     @Test
     void updateItemSetIfNotExistsUsesFallbackWhenCheckAttrAbsentAndAttrNameDiffers() {
         String region = "eu-west-1";

@@ -3990,7 +3990,7 @@ public class DynamoDbService {
         if (startsWithFunctionCall(expr.toLowerCase(), "if_not_exists")) {
             String[] args = extractFunctionArgs(expr);
             if (args.length == 2) {
-                String checkAttr = resolveAttributeName(stripOuterParens(args[0]), exprAttrNames);
+                String checkAttr = stripOuterParens(args[0]);
                 if (hasValueAtPath(item, checkAttr, exprAttrNames)) {
                     return getValueAtPath(item, checkAttr, exprAttrNames);
                 }
@@ -4000,7 +4000,7 @@ public class DynamoDbService {
         } else if (expr.startsWith(":") && exprAttrValues != null) {
             return exprAttrValues.get(expr);
         }
-        JsonNode value = getValueAtPath(item, resolveAttributeName(expr, exprAttrNames), exprAttrNames);
+        JsonNode value = getValueAtPath(item, expr, exprAttrNames);
         if (value == null) {
             throw UpdateOperandException.absentAttribute();
         }
