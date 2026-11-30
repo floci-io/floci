@@ -199,6 +199,18 @@ class EmrTrinoTest {
     }
 
     @Test
+    void aNodeIdTheClusterGivesIsTheCoordinatorsAloneAsTrinoNeedsEveryNodesOwn() {
+        Map<String, String> classification = new LinkedHashMap<>();
+        classification.put("node.id", "coordinator-1");
+        classification.put("node.environment", "production");
+
+        // Each worker is then named after its node's host by the entrypoint, as a node given no id is.
+        assertEquals(List.of("node.internal-address=ip-10-0-0-2.ec2.internal", "node.environment=production"),
+                List.of(EmrTrino.properties(EmrTrino.workerNode(classification, "ip-10-0-0-2.ec2.internal"))
+                        .split("\n")));
+    }
+
+    @Test
     void aWorkersCatalogsReachTheMetastoreOnThePrimaryNode() {
         assertEquals("thrift://ip-10-0-0-1.ec2.internal:9083",
                 EmrTrino.catalogs(Map.of(), PRIMARY, ENDPOINT, "us-east-1").get("hive").get("hive.metastore.uri"));
