@@ -3352,6 +3352,7 @@
     "sesv2": {
       "credentialScope": "ses",
       "apiVersion": "2019-09-27",
+      "legacyRoutes": {"release": "1.43.104", "routes": {"ListConfigurationSets": [{"method": "GET", "requestUri": "/v2/email/configuration-sets"}], "ListEmailIdentities": [{"method": "GET", "requestUri": "/v2/email/identities"}]}, "retrieved": "2026-11-30"},
       "operations": {
         "AssociateEmailIdentityCertificate": {"method": "POST", "requestUri": "/v2/email/identity/certificates"},
         "BatchGetMetricData": {"method": "POST", "requestUri": "/v2/email/metrics/batch"},

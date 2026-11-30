@@ -71,7 +71,7 @@ def test_a_model_that_is_not_rest_is_refused():
 
 def test_check_passes_on_a_fresh_generation_and_fails_on_a_stale_one(tmp_path, monkeypatch):
     monkeypatch.setattr(r, "DOCUMENTED", {})
-    monkeypatch.setattr(r, "LEGACY_ROUTES", {})
+    monkeypatch.setattr(r, "LEGACY", {})
     for name in r.MODELS:
         directory = tmp_path / "data" / name / "2020-01-01"
         directory.mkdir(parents=True)
@@ -274,15 +274,17 @@ def test_an_alternative_is_keyed_by_its_own_method():
                                  PutTags=("PUT", "/tags"))}, "test")
 
 
-def test_a_legacy_route_is_an_alternative_keyed_by_its_own_method(monkeypatch):
-    # The sesv2 model moved its list operations to the POST /v2/email/list-* routes; an SDK built on the model
-    # before that move sends the legacy GETs still, checked as the same actions (floci-io/floci#9818).
-    monkeypatch.setattr(r, "LEGACY_ROUTES", {"sesv2": {
+def test_a_legacy_route_is_an_alternative_keyed_by_its_own_method():
+    # The sesv2 model moved its list operations to the POST /v2/email/list-* routes between botocore 1.43.105 and
+    # 1.43.104; an SDK built on the model before the move sends the legacy GETs still, checked as the same actions
+    # (floci-io/floci#9818).
+    held = {"release": "1.43.104", "routes": {
         "ListEmailIdentities": [{"method": "GET", "requestUri": "/v2/email/identities"}],
-        "ListConfigurationSets": [{"method": "GET", "requestUri": "/v2/email/configuration-sets"}]}})
+        "ListConfigurationSets": [{"method": "GET", "requestUri": "/v2/email/configuration-sets"}]}}
     doc = r.build({"sesv2": model("rest-json", "2019-09-27", ListEmailIdentities=("POST", "/v2/email/list-identities"),
                                   ListConfigurationSets=("POST", "/v2/email/list-configuration-sets"),
-                                  CreateEmailIdentity=("POST", "/v2/email/identities"))}, "botocore test")
+                                  CreateEmailIdentity=("POST", "/v2/email/identities"))},
+                 "botocore test", legacy={"sesv2": held})
     operations = doc["models"]["sesv2"]["operations"]
     assert operations["ListEmailIdentities"] == {
         "method": "POST", "requestUri": "/v2/email/list-identities",
@@ -291,38 +293,122 @@ def test_a_legacy_route_is_an_alternative_keyed_by_its_own_method(monkeypatch):
         "method": "POST", "requestUri": "/v2/email/list-configuration-sets",
         "alternatives": [{"method": "GET", "requestUri": "/v2/email/configuration-sets", "located": {}}]}
     assert "alternatives" not in operations["CreateEmailIdentity"]
+    assert doc["models"]["sesv2"]["legacyRoutes"] == {**held, "retrieved": ""}
     assert json.loads(r.render(doc)) == doc
 
 
-def test_a_legacy_route_of_the_operations_own_method_says_nothing_but_its_path(monkeypatch):
-    monkeypatch.setattr(r, "LEGACY_ROUTES", {"sesv2": {
-        "ListContactLists": [{"method": "GET", "requestUri": "/v2/email/contact-lists"}]}})
+def test_a_legacy_route_of_the_operations_own_method_says_nothing_but_its_path():
+    held = {"release": "1.43.104", "routes": {"ListContactLists": [{"method": "GET",
+                                                                   "requestUri": "/v2/email/contact-lists"}]}}
     doc = r.build({"sesv2": model("rest-json", "2019-09-27",
-                                  ListContactLists=("GET", "/v2/email/current-contact-lists"))}, "test")
+                                  ListContactLists=("GET", "/v2/email/current-contact-lists"))},
+                 "test", legacy={"sesv2": held})
     assert doc["models"]["sesv2"]["operations"]["ListContactLists"]["alternatives"] == [
         {"requestUri": "/v2/email/contact-lists", "located": {}}]
 
 
-def test_a_legacy_route_that_names_no_absolute_path_or_an_unknown_method_is_refused(monkeypatch):
-    monkeypatch.setattr(r, "LEGACY_ROUTES", {"sesv2": {
-        "ListEmailIdentities": [{"method": "GET", "requestUri": "v2/email/identities"}]}})
+def test_a_legacy_route_that_names_no_absolute_path_or_an_unknown_method_is_refused():
+    def held(method, uri):
+        return {"release": "1.43.104", "routes": {"ListEmailIdentities": [{"method": method, "requestUri": uri}]}}
+    sesv2 = model("rest-json", "2019-09-27", ListEmailIdentities=("POST", "/v2/email/list-identities"))
     with pytest.raises(SystemExit, match="does not name an absolute path"):
-        r.build({"sesv2": model("rest-json", "2019-09-27",
-                                ListEmailIdentities=("POST", "/v2/email/list-identities"))}, "test")
-    monkeypatch.setattr(r, "LEGACY_ROUTES", {"sesv2": {
-        "ListEmailIdentities": [{"method": "FETCH", "requestUri": "/v2/email/identities"}]}})
+        r.build({"sesv2": sesv2}, "test", legacy={"sesv2": held("GET", "v2/email/identities")})
     with pytest.raises(SystemExit, match="no REST request carries"):
-        r.build({"sesv2": model("rest-json", "2019-09-27",
-                                ListEmailIdentities=("POST", "/v2/email/list-identities"))}, "test")
+        r.build({"sesv2": sesv2}, "test", legacy={"sesv2": held("FETCH", "/v2/email/identities")})
 
 
-def test_legacy_routes_naming_no_operation_of_the_model_are_refused(monkeypatch):
+def test_legacy_routes_naming_no_operation_of_the_model_are_refused():
     # An operation the model stopped serving leaves its legacy route stale: the generation says so.
-    monkeypatch.setattr(r, "LEGACY_ROUTES", {"sesv2": {
-        "ListIdentities": [{"method": "GET", "requestUri": "/v2/email/identities"}]}})
+    held = {"release": "1.43.104", "routes": {"ListIdentities": [{"method": "GET",
+                                                                  "requestUri": "/v2/email/identities"}]}}
     with pytest.raises(SystemExit, match="sesv2 holds no operation the legacy routes name"):
         r.build({"sesv2": model("rest-json", "2019-09-27",
-                                ListEmailIdentities=("POST", "/v2/email/list-identities"))}, "test")
+                                ListEmailIdentities=("POST", "/v2/email/list-identities"))},
+                "test", legacy={"sesv2": held})
+
+
+def sesv2_at(release, operations):
+    """A fetch giving botocore `release`'s sesv2 model with `operations`, each its method and request URI."""
+    modelled = {name: {"http": {"method": method, "requestUri": uri}} for name, (method, uri) in operations.items()}
+    body = json.dumps({"metadata": {"protocol": "rest-json", "apiVersion": "2019-09-27"}, "operations": modelled})
+    return lambda url: body.encode("utf-8")
+
+
+def test_legacy_routes_are_read_from_the_release_and_only_an_operation_that_moved_is_one():
+    # Nothing names a route: the release's model gives each operation's route, and only an operation whose route the
+    # two models disagree on takes the older one as its legacy route.
+    current = model("rest-json", "2019-09-27", ListEmailIdentities=("POST", "/v2/email/list-identities"),
+                    ListConfigurationSets=("POST", "/v2/email/list-configuration-sets"),
+                    CreateEmailIdentity=("POST", "/v2/email/identities"), GetEmailIdentity=("GET", "/x"))
+    older = r.build_legacy("sesv2", "1.43.104", current, sesv2_at("1.43.104", {
+        "ListEmailIdentities": ("GET", "/v2/email/identities"),
+        "ListConfigurationSets": ("GET", "/v2/email/configuration-sets"),
+        "CreateEmailIdentity": ("POST", "/v2/email/identities"),
+        "GetEmailIdentity": ("GET", "/x"),
+        "DeleteEmailIdentity": ("DELETE", "/v2/email/identities/{EmailIdentity}")}))
+    assert older["release"] == "1.43.104"
+    assert older["routes"] == {
+        "ListEmailIdentities": [{"method": "GET", "requestUri": "/v2/email/identities"}],
+        "ListConfigurationSets": [{"method": "GET", "requestUri": "/v2/email/configuration-sets"}]}
+    assert older == {**older, "retrieved": older["retrieved"]}
+
+
+def test_a_gzipped_model_of_the_release_is_read_all_the_same():
+    current = model("rest-json", "2019-09-27", ListEmailIdentities=("POST", "/v2/email/list-identities"))
+    body = json.dumps({"metadata": {"protocol": "rest-json", "apiVersion": "2019-09-27"},
+                      "operations": {"ListEmailIdentities": {"http": {"method": "GET",
+                                                                      "requestUri": "/v2/email/identities"}}}})
+    gzipped = r.build_legacy("sesv2", "1.43.104", current, lambda url: gzip.compress(body.encode("utf-8")))
+    assert gzipped["routes"] == {"ListEmailIdentities": [{"method": "GET", "requestUri": "/v2/email/identities"}]}
+
+
+def test_a_release_holding_no_model_or_no_json_of_it_is_refused():
+    current = model("rest-json", "2019-09-27", ListEmailIdentities=("POST", "/v2/email/list-identities"))
+    with pytest.raises(SystemExit, match="holds no sesv2 model"):
+        r.build_legacy("sesv2", "1.43.104", current, raising(OSError("404 Not Found")))
+    with pytest.raises(SystemExit, match="no JSON model"):
+        r.build_legacy("sesv2", "1.43.104", current, lambda url: b"not json")
+
+
+def raising(error):
+    def fetch(url):
+        raise error
+    return fetch
+
+
+def test_carried_legacy_keeps_the_vendored_routes_of_the_named_release():
+    models = {"sesv2": model("rest-json", "2019-09-27",
+                             ListEmailIdentities=("POST", "/v2/email/list-identities"))}
+    held = {"release": "1.43.104", "retrieved": "2026-11-30",
+            "routes": {"ListEmailIdentities": [{"method": "GET", "requestUri": "/v2/email/identities"}]}}
+    current = json.dumps({"models": {"sesv2": {"credentialScope": "ses", "apiVersion": "2019-09-27",
+                                               "legacyRoutes": held, "operations": {}}}})
+    assert r.carried_legacy(current, models) == {"sesv2": held}
+    moved = json.loads(json.dumps(held))
+    moved["release"] = "1.43.103"
+    stale = json.dumps({"models": {"sesv2": {"credentialScope": "ses", "apiVersion": "2019-09-27",
+                                             "legacyRoutes": moved, "operations": {}}}})
+    with pytest.raises(SystemExit, match="read from botocore 1.43.103, not 1.43.104"):
+        r.carried_legacy(stale, models)
+    gone = json.dumps({"models": {"sesv2": {"credentialScope": "ses", "apiVersion": "2019-09-27",
+                                            "operations": {}}}})
+    with pytest.raises(SystemExit, match="no legacy routes of sesv2"):
+        r.carried_legacy(gone, models)
+    absent = {**held, "routes": {"Nope": []}}
+    with pytest.raises(SystemExit, match="malformed or name operations"):
+        r.carried_legacy(json.dumps({"models": {"sesv2": {"credentialScope": "ses", "apiVersion": "2019-09-27",
+                                                          "legacyRoutes": absent, "operations": {}}}}), models)
+
+
+def test_verify_legacy_compares_the_vendored_routes_with_the_release():
+    current = model("rest-json", "2019-09-27", ListEmailIdentities=("POST", "/v2/email/list-identities"))
+    vendored = {"sesv2": {"credentialScope": "ses", "apiVersion": "2019-09-27", "operations": {}, "legacyRoutes": {
+        "release": "1.43.104", "retrieved": "2026-11-30",
+        "routes": {"ListEmailIdentities": [{"method": "GET", "requestUri": "/v2/email/identities"}]}}}}
+    same = sesv2_at("1.43.104", {"ListEmailIdentities": ("GET", "/v2/email/identities")})
+    assert r.verify_legacy(vendored, {"sesv2": current}, same) == 0
+    kept = sesv2_at("1.43.104", {"ListEmailIdentities": ("POST", "/v2/email/list-identities")})
+    assert r.verify_legacy(vendored, {"sesv2": current}, kept) == 1
 
 
 def test_a_label_its_controller_lets_span_slashes_keeps_the_models_one_segment():
@@ -457,7 +543,7 @@ def test_a_link_that_anchors_no_method_or_a_page_with_no_row_of_the_type_is_refu
 
 def test_check_carries_the_documented_routes_over_and_verify_compares_them_with_the_page(tmp_path, monkeypatch):
     monkeypatch.setattr(r, "DOCUMENTED", {"glue-iceberg-rest": GLUE})
-    monkeypatch.setattr(r, "LEGACY_ROUTES", {})
+    monkeypatch.setattr(r, "LEGACY", {})
     for name in r.MODELS:
         directory = tmp_path / "data" / name / "2020-01-01"
         directory.mkdir(parents=True)
