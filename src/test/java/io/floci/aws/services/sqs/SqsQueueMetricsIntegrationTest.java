@@ -49,8 +49,9 @@ class SqsQueueMetricsIntegrationTest {
     /** Quarkus test classes share one emulator, so the queue and the alarm go even when the test fails. */
     @AfterEach
     void deleteTheQueueAndTheAlarm() {
-        given().contentType(JSON).header("X-Amz-Target", "GraniteServiceVersion20100801.DeleteAlarms")
-                .body("{\"AlarmNames\":[\"" + ALARM + "\"]}").when().post("/");
+        // Floci answers 200 for a name it does not hold, so this also runs when the test failed before PutMetricAlarm.
+        call("GraniteServiceVersion20100801.DeleteAlarms", "{\"AlarmNames\":[\"" + ALARM + "\"]}");
+        // A missing queue answers 400 here, so GetQueueUrl is sent without call()'s 200 check.
         String queueUrl = given().contentType(JSON).header("X-Amz-Target", "AmazonSQS.GetQueueUrl")
                 .body("{\"QueueName\":\"" + QUEUE + "\"}").when().post("/").jsonPath().getString("QueueUrl");
         if (queueUrl != null) {
