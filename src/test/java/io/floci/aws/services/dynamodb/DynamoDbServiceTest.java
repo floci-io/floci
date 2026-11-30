@@ -1739,6 +1739,128 @@ class DynamoDbServiceTest {
         assertEquals(1, result.items().size(), "contains() on NS should match 1.0 == 1 numerically");
     }
 
+    private Set<String> numberSetMembers(JsonNode stored, String attribute) {
+        Set<String> members = new HashSet<>();
+        for (JsonNode member : stored.path(attribute).path("NS")) {
+            members.add(member.asText());
+        }
+        return members;
+    }
+
+    private ObjectNode legacySetUpdate(String attribute, String action, ObjectNode value) {
+        ObjectNode update = mapper.createObjectNode();
+        update.put("Action", action);
+        update.set("Value", value);
+        ObjectNode updates = mapper.createObjectNode();
+        updates.set(attribute, update);
+        return updates;
+    }
+
+    private ObjectNode legacyContainsFilter(String operator, String number) {
+        ObjectNode condition = mapper.createObjectNode();
+        condition.put("ComparisonOperator", operator);
+        ArrayNode attrList = mapper.createArrayNode();
+        attrList.add(attributeValue("N", number));
+        condition.set("AttributeValueList", attrList);
+        ObjectNode scanFilter = mapper.createObjectNode();
+        scanFilter.set("scores", condition);
+        return scanFilter;
+    }
+
+    @Test
+    void updateItemAddNumberSetTreatsEquivalentSpellingsAsOneMember() {
+        String region = "eu-west-1";
+        createUsersTable(region);
+        ObjectNode initialItem = item("userId", "ns-add");
+        initialItem.set("s", numberSetAttributeValue("1", "2"));
+        service.putItem("Users", initialItem, region);
+
+        ObjectNode values = mapper.createObjectNode();
+        values.set(":v", numberSetAttributeValue("1.0", "3"));
+        service.updateItem("Users", userIdKey("ns-add"), null,
+                "ADD s :v", null, values, "ALL_NEW", region);
+
+        JsonNode stored = service.getItem("Users", userIdKey("ns-add"), region);
+        assertEquals(3, stored.path("s").path("NS").size());
+        assertEquals(Set.of("1", "2", "3"), numberSetMembers(stored, "s"));
+    }
+
+    @Test
+    void updateItemDeleteNumberSetRemovesEquivalentSpelling() {
+        String region = "eu-west-1";
+        createUsersTable(region);
+        ObjectNode initialItem = item("userId", "ns-delete");
+        initialItem.set("s", numberSetAttributeValue("1", "2"));
+        service.putItem("Users", initialItem, region);
+
+        ObjectNode values = mapper.createObjectNode();
+        values.set(":v", numberSetAttributeValue("1.0"));
+        service.updateItem("Users", userIdKey("ns-delete"), null,
+                "DELETE s :v", null, values, "ALL_NEW", region);
+
+        JsonNode stored = service.getItem("Users", userIdKey("ns-delete"), region);
+        assertEquals(Set.of("2"), numberSetMembers(stored, "s"));
+    }
+
+    @Test
+    void updateItemDeleteNumberSetRemovesAttributeWhenEquivalentSpellingEmptiesIt() {
+        String region = "eu-west-1";
+        createUsersTable(region);
+        ObjectNode initialItem = item("userId", "ns-delete-empty");
+        initialItem.set("s", numberSetAttributeValue("1"));
+        service.putItem("Users", initialItem, region);
+
+        ObjectNode values = mapper.createObjectNode();
+        values.set(":v", numberSetAttributeValue("1.00"));
+        service.updateItem("Users", userIdKey("ns-delete-empty"), null,
+                "DELETE s :v", null, values, "ALL_NEW", region);
+
+        JsonNode stored = service.getItem("Users", userIdKey("ns-delete-empty"), region);
+        assertFalse(stored.has("s"), "DELETE must remove the attribute when the set becomes empty");
+    }
+
+    @Test
+    void legacyAttributeUpdatesNumberSetAddAndDeleteCompareByNumericValue() {
+        String region = "eu-west-1";
+        createUsersTable(region);
+        ObjectNode initialItem = item("userId", "ns-legacy");
+        initialItem.set("s", numberSetAttributeValue("1"));
+        service.putItem("Users", initialItem, region);
+
+        service.updateItem("Users", userIdKey("ns-legacy"),
+                legacySetUpdate("s", "ADD", numberSetAttributeValue("1.0")),
+                null, null, null, "NONE", region);
+        JsonNode stored = service.getItem("Users", userIdKey("ns-legacy"), region);
+        assertEquals(1, stored.path("s").path("NS").size());
+        assertEquals(Set.of("1"), numberSetMembers(stored, "s"));
+
+        service.updateItem("Users", userIdKey("ns-legacy"),
+                legacySetUpdate("s", "ADD", numberSetAttributeValue("2")),
+                null, null, null, "NONE", region);
+        service.updateItem("Users", userIdKey("ns-legacy"),
+                legacySetUpdate("s", "DELETE", numberSetAttributeValue("1.0")),
+                null, null, null, "NONE", region);
+        stored = service.getItem("Users", userIdKey("ns-legacy"), region);
+        assertEquals(Set.of("2"), numberSetMembers(stored, "s"));
+    }
+
+    @Test
+    void legacyScanFilterContainsOnNumberSetComparesByNumericValue() {
+        String region = "eu-west-1";
+        createUsersTable(region);
+        ObjectNode u1 = item("userId", "u1");
+        u1.set("scores", numberSetAttributeValue("1"));
+        service.putItem("Users", u1, region);
+
+        DynamoDbService.ScanResult contains = service.scan("Users", null, null, null,
+                legacyContainsFilter("CONTAINS", "1.0"), null, null, region);
+        assertEquals(1, contains.items().size(), "CONTAINS 1.0 must match a set holding 1");
+
+        DynamoDbService.ScanResult notContains = service.scan("Users", null, null, null,
+                legacyContainsFilter("NOT_CONTAINS", "1.0"), null, null, region);
+        assertEquals(0, notContains.items().size(), "NOT_CONTAINS 1.0 must not match a set holding 1");
+    }
+
     @Test
     void scanContainsOnBinarySet() {
         String region = "eu-west-1";
