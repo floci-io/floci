@@ -142,6 +142,23 @@ class CloudWatchDashboardsServiceTest {
                 service.listDashboards(null, REGION).stream().map(Dashboard::getDashboardName).toList());
     }
 
+    /**
+     * The tags read are a copy: changing it leaves the dashboard's tags as they are, and a later tag change leaves an
+     * earlier read as it was, so IAM's read of them can neither change them nor see them change under it.
+     */
+    @Test
+    void theTagsReadAreACopy() {
+        service.putDashboard("copy", BODY, Map.of("team", "platform"), REGION);
+        String arn = service.getDashboard("copy", REGION).getDashboardArn();
+
+        Map<String, String> read = service.listTagsForResource(arn, REGION);
+        read.put("forged", "yes");
+        service.tagResource(arn, Map.of("later", "change"), REGION);
+
+        assertEquals(Map.of("team", "platform", "later", "change"), service.listTagsForResource(arn, REGION));
+        assertEquals(Map.of("team", "platform", "forged", "yes"), read);
+    }
+
     @Test
     void tagsGivenOnCreateAreReadableByArn() {
         service.putDashboard("ops", BODY, Map.of("team", "platform"), REGION);
@@ -336,6 +353,9 @@ class CloudWatchDashboardsServiceTest {
         String arn = service.getDashboard("ops", REGION).getDashboardArn();
         String ghost = arn.replace("dashboard/ops", "dashboard/nosuch");
         assertTrue(CloudWatchDashboardsService.isDashboardArn(ghost));
+        // An alarm whose name holds the word is still an alarm.
+        assertFalse(CloudWatchDashboardsService.isDashboardArn(
+                "arn:aws:cloudwatch:us-east-1:000000000000:alarm:x:dashboard/ops"));
 
         for (Runnable call : List.<Runnable>of(
                 () -> service.tagResource(ghost, Map.of("env", "prod"), REGION),

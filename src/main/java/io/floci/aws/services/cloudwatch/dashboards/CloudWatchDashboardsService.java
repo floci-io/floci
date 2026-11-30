@@ -300,20 +300,27 @@ public class CloudWatchDashboardsService {
      * taggable resource it owns, so the handler needs to know which service should answer.
      */
     public static boolean isDashboardArn(String resourceArn) {
-        return resourceArn != null && resourceArn.contains(":dashboard/");
+        // The resource part the ARN starts with, not a match anywhere in it: another kind's name may hold this word
+        // (an alarm named x:dashboard/y).
+        return AwsArnUtils.resourceIfArnFor(resourceArn, "cloudwatch")
+                .filter(resource -> resource.startsWith("dashboard/")).isPresent();
     }
 
-    public Map<String, String> listTagsForResource(String resourceArn, String region) {
-        return requireDashboard(resourceArn).getTags();
+    /**
+     * The resource's tags, as a copy taken under the monitor its tag changes hold, so a concurrent change, IAM's read
+     * of them for an {@code aws:ResourceTag} condition included, sees them whole or not at all.
+     */
+    public synchronized Map<String, String> listTagsForResource(String resourceArn, String region) {
+        return new LinkedHashMap<>(requireDashboard(resourceArn).getTags());
     }
 
-    public void tagResource(String resourceArn, Map<String, String> tags, String region) {
+    public synchronized void tagResource(String resourceArn, Map<String, String> tags, String region) {
         Dashboard dashboard = requireDashboard(resourceArn);
         dashboard.getTags().putAll(tags);
         dashboardStore.put(dashboard.getDashboardName(), dashboard);
     }
 
-    public void untagResource(String resourceArn, List<String> tagKeys, String region) {
+    public synchronized void untagResource(String resourceArn, List<String> tagKeys, String region) {
         Dashboard dashboard = requireDashboard(resourceArn);
         tagKeys.forEach(dashboard.getTags()::remove);
         dashboardStore.put(dashboard.getDashboardName(), dashboard);
