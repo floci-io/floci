@@ -274,7 +274,8 @@ public class NetworkFirewallService {
         return response;
     }
 
-    public ObjectNode deleteFirewall(String arn, String name, String region) {
+    /** @see #associateSubnets for why this is synchronized. */
+    public synchronized ObjectNode deleteFirewall(String arn, String name, String region) {
         ObjectNode existing = require(firewalls, arn, name, "Firewall", "FirewallArn", "FirewallName", region);
         String firewallArn = existing.path("FirewallArn").asText();
         if (existing.path("DeleteProtection").asBoolean(false)) {
@@ -513,11 +514,18 @@ public class NetworkFirewallService {
         return objectMapper.createObjectNode();
     }
 
-    public synchronized ObjectNode tagResource(String arn, JsonNode tags) {
+    public synchronized ObjectNode tagResource(String arn, JsonNode tags, String region) {
         if (tags == null || !tags.isArray()) {
             throw new AwsException("InvalidRequestException", "Tags is required.", 400);
         }
-        return mutateTags(arn, list -> {
+        for (JsonNode tag : tags) {
+            String key = tag.path("Key").asText("");
+            if (key.isEmpty() || key.length() > 128 || tag.path("Value").asText("").length() > 256) {
+                throw new AwsException("InvalidRequestException",
+                        "Each tag needs a Key of 1 to 128 characters and a Value of at most 256.", 400);
+            }
+        }
+        return mutateTags(arn, region, list -> {
             for (JsonNode tag : tags) {
                 removeKey(list, tag.path("Key").asText());
                 list.add(tag.deepCopy());
@@ -525,11 +533,11 @@ public class NetworkFirewallService {
         });
     }
 
-    public synchronized ObjectNode untagResource(String arn, JsonNode tagKeys) {
+    public synchronized ObjectNode untagResource(String arn, JsonNode tagKeys, String region) {
         if (tagKeys == null || !tagKeys.isArray()) {
             throw new AwsException("InvalidRequestException", "TagKeys is required.", 400);
         }
-        return mutateTags(arn, list -> {
+        return mutateTags(arn, region, list -> {
             for (JsonNode key : tagKeys) {
                 removeKey(list, key.asText());
             }
@@ -545,8 +553,8 @@ public class NetworkFirewallService {
     }
 
     // shortcut: no MaxResults/NextToken, the full tag list is returned; no pagination helper exists in this service.
-    public synchronized ObjectNode listTagsForResource(String arn) {
-        requireResourceArn(arn);
+    public synchronized ObjectNode listTagsForResource(String arn, String region) {
+        requireResourceArn(arn, region);
         ObjectNode result = objectMapper.createObjectNode();
         ArrayNode tags = result.putArray("Tags");
         for (StorageBackend<String, ObjectNode> store : List.of(ruleGroups, firewallPolicies, firewalls)) {
@@ -559,8 +567,8 @@ public class NetworkFirewallService {
         throw notFound();
     }
 
-    private ObjectNode mutateTags(String arn, Consumer<ArrayNode> change) {
-        requireResourceArn(arn);
+    private ObjectNode mutateTags(String arn, String region, Consumer<ArrayNode> change) {
+        requireResourceArn(arn, region);
         for (StorageBackend<String, ObjectNode> store : List.of(ruleGroups, firewallPolicies, firewalls)) {
             ObjectNode stored = store.get(arn).orElse(null);
             if (stored != null) {
@@ -580,13 +588,16 @@ public class NetworkFirewallService {
         throw notFound();
     }
 
-    private static void requireResourceArn(String arn) {
+    private static void requireResourceArn(String arn, String region) {
         if (arn == null || arn.isBlank()) {
             throw new AwsException("InvalidRequestException", "ResourceArn is required.", 400);
         }
         if (!TAGGABLE_ARN.matcher(arn).matches()) {
             throw new AwsException("InvalidRequestException",
                     "ResourceArn does not name a firewall, firewall policy or rule group: " + arn, 400);
+        }
+        if (!inRegion(arn, region)) {
+            throw notFound();
         }
     }
 
