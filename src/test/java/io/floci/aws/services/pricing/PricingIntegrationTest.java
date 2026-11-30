@@ -146,14 +146,29 @@ class PricingIntegrationTest {
         assertEquals(List.of("m5.large"), instanceTypes("NONE_OF", "t3.micro,c5.large"));
     }
 
+    /** Only an exact regionCode picks a Region's snapshot; any other type filters the products the bundle has. */
+    @Test
+    void getProducts_appliesANonExactRegionFilterToTheProducts() {
+        assertEquals(List.of("c5.large", "m5.large", "t3.micro"), regionFiltered("CONTAINS", "us-east"));
+        assertEquals(List.of("c5.large", "m5.large", "t3.micro"), regionFiltered("ANY_OF", "us-east-1,us-west-2"));
+        assertEquals(List.of(), regionFiltered("NONE_OF", "us-east-1"));
+    }
+
+    private static List<String> regionFiltered(String type, String value) {
+        return instanceTypesFor("{\"Type\":\"" + type + "\",\"Field\":\"regionCode\",\"Value\":\"" + value + "\"}");
+    }
+
     private static List<String> instanceTypes(String type, String value) {
+        return instanceTypesFor("{\"Type\":\"" + type + "\",\"Field\":\"instanceType\",\"Value\":\"" + value + "\"},"
+                + "{\"Type\":\"TERM_MATCH\",\"Field\":\"regionCode\",\"Value\":\"us-east-1\"}");
+    }
+
+    private static List<String> instanceTypesFor(String filters) {
         List<String> priceList = given()
             .contentType(CONTENT_TYPE)
             .header("X-Amz-Target", "AWSPriceListService.GetProducts")
             .header("Authorization", AUTH_HEADER)
-            .body("{\"ServiceCode\":\"AmazonEC2\",\"Filters\":[" +
-                    "{\"Type\":\"" + type + "\",\"Field\":\"instanceType\",\"Value\":\"" + value + "\"}," +
-                    "{\"Type\":\"TERM_MATCH\",\"Field\":\"regionCode\",\"Value\":\"us-east-1\"}]}")
+            .body("{\"ServiceCode\":\"AmazonEC2\",\"Filters\":[" + filters + "]}")
         .when()
             .post("/")
         .then()

@@ -350,12 +350,16 @@ public class PricingService {
         return out;
     }
 
+    /**
+     * The Region whose snapshot to read: the value of an exact regionCode filter (TERM_MATCH or EQUALS). A
+     * regionCode filter of another type names no single Region, so it is applied to the bundled products instead.
+     */
     private static String resolveRegionFromFilters(List<FilterSpec> filters) {
         if (filters == null) {
             return null;
         }
         for (FilterSpec f : filters) {
-            if ("regionCode".equals(f.field())) {
+            if ("regionCode".equals(f.field()) && f.isExact()) {
                 return f.value();
             }
         }
@@ -471,6 +475,11 @@ public class PricingService {
                 case "NONE_OF" -> actual != null && !values().contains(actual);
                 default -> value.equals(actual);
             };
+        }
+
+        /** True for a filter that matches the value exactly, TERM_MATCH or EQUALS. */
+        boolean isExact() {
+            return "TERM_MATCH".equals(type) || "EQUALS".equals(type);
         }
 
         private List<String> values() {
