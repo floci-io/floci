@@ -48,7 +48,7 @@ class ApiGatewayApiKeyCompatibilityTest {
                     .includeValue(true));
             assertThat(readWithValue.value()).isEqualTo(value);
 
-            GetApiKeysResponse listed = apiGateway.getApiKeys();
+            GetApiKeysResponse listed = apiGateway.getApiKeys(request -> request.limit(500));
             ApiKey listedKey = listed.items().stream()
                     .filter(key -> created.id().equals(key.id()))
                     .findFirst()

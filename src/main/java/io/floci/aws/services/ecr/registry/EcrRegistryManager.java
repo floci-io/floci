@@ -23,6 +23,7 @@ import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.core.common.docker.PortAllocator;
+import io.floci.aws.core.common.docker.SidecarHealthHelper;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -33,10 +34,14 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.time.Clock;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.OptionalInt;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.regex.Matcher;
@@ -62,6 +67,9 @@ public class EcrRegistryManager {
     private static final int REPOSITORY_DELETION_KILL_GRACE_SECONDS = 1;
     private static final String NAMED_VOLUME = "ecr-registry-data";
     private static final String REPOSITORIES_PATH = "/var/lib/registry/docker/registry/v2/repositories/";
+    private static final Pattern REVISION_LINK = Pattern.compile(".*/_manifests/revisions/sha256/([a-f0-9]{64})/link");
+    private static final int GC_KILL_GRACE_SECONDS = 2;
+    static final long RECONCILE_RETRY_MILLIS = 30_000;
 
     /**
      * Matches an AWS-shaped ECR image URI in any partition:
@@ -83,6 +91,11 @@ public class EcrRegistryManager {
             + AwsPartitions.dnsSuffixRegex() + "|" + FLOCI_REGISTRY_HOST + ")"
             + "|" + FLOCI_REGISTRY_HOST + "/[0-9]{12}/([a-z0-9-]+))/.+$");
 
+    /** The account, Region and path of an image in an ECR repository, in {@link #ECR_IMAGE_REGION}'s forms. */
+    private static final Pattern ECR_IMAGE_PARTS = Pattern.compile("^(?:([0-9]{12})\\.dkr\\.ecr\\.([a-z0-9-]+)\\.(?:"
+            + AwsPartitions.dnsSuffixRegex() + "|" + FLOCI_REGISTRY_HOST + ")"
+            + "|" + FLOCI_REGISTRY_HOST + "/([0-9]{12})/([a-z0-9-]+))/(.+)$");
+
     /**
      * The container name actually in use. Differs from {@link #registryContainerName()} only when
      * a legacy-named container surviving a pre-migration version was adopted.
@@ -97,9 +110,19 @@ public class EcrRegistryManager {
     private final PortAllocator portAllocator;
     private final EmulatorConfig config;
     private final RegionResolver regionResolver;
+    private volatile Clock clock;
+    private volatile Sleeper sleeper;
 
     private volatile boolean started;
+    private volatile boolean ready;
     private volatile boolean reconciled;
+    /** When a reconcile retry last failed, by {@link #clock}; 0 while none has. */
+    private volatile long reconcileRetryFailedAt;
+    // Bug #6150: Track active garbage collection window
+    private volatile boolean garbageCollecting;
+    private final Object writeAdmissionLock = new Object();
+    private int admittedWrites;
+    private volatile String activeGcExecId;
     /** host:port Docker reports for the running registry; null until one is started or adopted. */
     private volatile String registryAddress;
     private volatile boolean unavailableLogged;
@@ -107,6 +130,8 @@ public class EcrRegistryManager {
     private volatile String containerId;
     private volatile Closeable logStream;
     private volatile Consumer<List<String>> reconcileHook;
+    /** Whether the Docker daemon is Docker Desktop; null until the daemon has answered. */
+    private volatile Boolean dockerDesktop;
 
     @Inject
     public EcrRegistryManager(ContainerBuilder containerBuilder,
@@ -117,6 +142,21 @@ public class EcrRegistryManager {
                               PortAllocator portAllocator,
                               EmulatorConfig config,
                               RegionResolver regionResolver) {
+        this(containerBuilder, lifecycleManager, logStreamer, containerDetector,
+                currentContainerNetworkResolver, portAllocator, config, regionResolver,
+                Clock.systemUTC(), Thread::sleep);
+    }
+
+    EcrRegistryManager(ContainerBuilder containerBuilder,
+                       ContainerLifecycleManager lifecycleManager,
+                       ContainerLogStreamer logStreamer,
+                       ContainerDetector containerDetector,
+                       CurrentContainerNetworkResolver currentContainerNetworkResolver,
+                       PortAllocator portAllocator,
+                       EmulatorConfig config,
+                       RegionResolver regionResolver,
+                       Clock clock,
+                       Sleeper sleeper) {
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
         this.logStreamer = logStreamer;
@@ -126,6 +166,21 @@ public class EcrRegistryManager {
         this.config = config;
         this.regionResolver = regionResolver;
         this.hostPort = config.services().ecr().registryBasePort();
+        this.clock = clock;
+        this.sleeper = sleeper;
+    }
+
+    @FunctionalInterface
+    interface Sleeper {
+        void sleep(long millis) throws InterruptedException;
+    }
+
+    void setClock(Clock clock) {
+        this.clock = clock;
+    }
+
+    void setSleeper(Sleeper sleeper) {
+        this.sleeper = sleeper;
     }
 
     /**
@@ -160,15 +215,53 @@ public class EcrRegistryManager {
         String region = m.group(2);
         String repoAndTag = m.group(3);
         ensureStarted();
-        // Path style on localhost whatever style the API advertises. A daemon with the
-        // containerd image store, the default from Docker Engine 29, reaches only localhost and
-        // 127.0.0.1 over plain HTTP and takes every other name, *.localhost included, for an
-        // HTTPS registry: Floci's plain port cannot answer that, and its TLS port cannot prove
-        // itself to a daemon that does not trust Floci's CA.
-        String rewritten = "localhost:" + advertisedPort() + "/" + internalRepoName(account, region, repoAndTag);
+        String rewritten;
+        if (dockerDesktop()) {
+            // Docker Desktop's daemon runs in a VM and dials localhost there, where a host port Docker
+            // chose for Floci's container is not bound. It sends any other registry name through its
+            // host proxy, which reaches the port, and pulls *.localhost over plain HTTP.
+            rewritten = account + ".dkr.ecr." + region + ".localhost:" + advertisedPort() + "/" + repoAndTag;
+        } else {
+            // Path style on localhost whatever style the API advertises. A daemon with the
+            // containerd image store, the default from Docker Engine 29, reaches only localhost and
+            // 127.0.0.1 over plain HTTP and takes every other name, *.localhost included, for an
+            // HTTPS registry: Floci's plain port cannot answer that, and its TLS port cannot prove
+            // itself to a daemon that does not trust Floci's CA.
+            rewritten = "localhost:" + advertisedPort() + "/" + internalRepoName(account, region, repoAndTag);
+        }
         LOG.infov("Rewriting ECR image URI {0} -> {1}", image, rewritten);
         return rewritten;
     }
+
+    /**
+     * The ECR repository an image URI names, in any of the forms {@link #imageRegion} reads, and the tag or digest it
+     * asks for, its tag {@code latest} where it names neither; empty for an image outside ECR.
+     */
+    public static Optional<EcrImage> ecrImage(String image) {
+        Matcher m = image != null ? ECR_IMAGE_PARTS.matcher(image) : null;
+        if (m == null || !m.matches()) {
+            return Optional.empty();
+        }
+        String path = m.group(5);
+        String digest = null;
+        int at = path.indexOf('@');
+        if (at >= 0) {
+            digest = path.substring(at + 1);
+            path = path.substring(0, at);
+        }
+        String tag = null;
+        int colon = path.lastIndexOf(':');
+        if (colon > path.lastIndexOf('/')) {
+            tag = path.substring(colon + 1);
+            path = path.substring(0, colon);
+        }
+        return Optional.of(new EcrImage(m.group(1) != null ? m.group(1) : m.group(3),
+                m.group(2) != null ? m.group(2) : m.group(4), path, digest == null && tag == null ? "latest" : tag,
+                digest));
+    }
+
+    /** An image in an ECR repository: its registry, Region and repository, and the tag or the digest asked for. */
+    public record EcrImage(String registryId, String region, String repository, String tag, String digest) {}
 
     /**
      * The Region of the ECR repository an image URI names, AWS-shaped or one Floci's ECR hands out; empty for an
@@ -193,6 +286,23 @@ public class EcrRegistryManager {
                     image, e.getMessage());
             return false;
         }
+    }
+
+    private boolean dockerDesktop() {
+        Boolean cached = dockerDesktop;
+        if (cached != null) {
+            return cached;
+        }
+        try {
+            String os = lifecycleManager.getDockerClient().infoCmd().exec().getOperatingSystem();
+            cached = os != null && os.toLowerCase(Locale.ROOT).contains("docker desktop");
+        } catch (RuntimeException e) {
+            LOG.warnv("Could not read the operating system of the Docker daemon ({0}); pulling ECR images from localhost",
+                    e.getMessage());
+            return false;
+        }
+        dockerDesktop = cached;
+        return cached;
     }
 
     /** Returns the docker-pullable repository URI for the given account/region/name. */
@@ -299,6 +409,33 @@ public class EcrRegistryManager {
     }
 
     /**
+     * Reads the catalog into the reconcile hook again when the read at start failed, so a
+     * registry that answered its health check but not its catalog does not leave the
+     * repositories it holds without metadata. A no-op once a read succeeded, with no hook,
+     * or before the registry started. A retry that fails waits {@link #RECONCILE_RETRY_MILLIS}
+     * before the next, so a lookup made meanwhile does not pay a catalog read each time.
+     *
+     * <p>Holds the monitor {@link #ensureStarted()} and the storage deletes take, so the
+     * hook's metadata writes cannot interleave with a forced repository delete.
+     */
+    public synchronized void ensureCatalogReconciled() {
+        if (reconciled || reconcileHook == null || !started) {
+            return;
+        }
+        long now = clock.millis();
+        if (reconcileRetryFailedAt != 0 && now - reconcileRetryFailedAt < RECONCILE_RETRY_MILLIS) {
+            return;
+        }
+        runReconcileOnce();
+        reconcileRetryFailedAt = reconciled ? 0 : now;
+    }
+
+    /** Whether the registry's catalog has been read into the reconcile hook since it started. */
+    public boolean isCatalogReconciled() {
+        return reconciled;
+    }
+
+    /**
      * Attempts {@link #ensureStarted()} and reports whether the backing registry is
      * usable, instead of propagating the failure. Callers that only need repository
      * metadata (ARN, URI, tags) use this so ECR's control plane keeps working when
@@ -332,13 +469,30 @@ public class EcrRegistryManager {
      * Lazily starts (or reuses) the {@code registry:2} container. Idempotent and
      * thread-safe. Throws if Docker is unreachable.
      */
-    public synchronized void ensureStarted() {
+    public void ensureStarted() {
+        if (!config.services().ecr().enabled()) {
+            throw new IllegalStateException("ECR is disabled, the backing registry is not started");
+        }
+        // Bug #6150: Fast-path probe avoids acquiring the monitor when already running
+        if (ready) {
+            ContainerPresence presence = lifecycleManager.presenceOf(containerId);
+            if (presence == ContainerPresence.RUNNING || presence == ContainerPresence.UNKNOWN) {
+                return;
+            }
+        }
+        ensureStartedSynchronized();
+    }
+
+    private synchronized void ensureStartedSynchronized() {
         if (!config.services().ecr().enabled()) {
             throw new IllegalStateException("ECR is disabled, the backing registry is not started");
         }
         if (started) {
             ContainerPresence presence = lifecycleManager.presenceOf(containerId);
             if (presence == ContainerPresence.RUNNING || presence == ContainerPresence.UNKNOWN) {
+                if (!ready) {
+                    completeStartup();
+                }
                 return;
             }
             String previousContainerId = containerId;
@@ -346,6 +500,10 @@ public class EcrRegistryManager {
             containerId = null;
             registryAddress = null;
             started = false;
+            ready = false;
+            // The recovered registry's catalog is read again: it can hold images the one read before did not.
+            reconciled = false;
+            reconcileRetryFailedAt = 0;
             if (presence == ContainerPresence.ABSENT) {
                 portAllocator.release(hostPort);
                 hostPort = config.services().ecr().registryBasePort();
@@ -370,7 +528,7 @@ public class EcrRegistryManager {
             } else if (!onAnotherNetwork(existing.get())) {
                 this.activeContainerName = adoptedName;
                 adoptExisting(existing.get());
-                runReconcileOnce();
+                completeStartup();
                 return;
             }
             // Recreated under the current name; the data volume is resolved by its own probe.
@@ -396,7 +554,13 @@ public class EcrRegistryManager {
         } catch (Exception e) {
             throw new RuntimeException("Failed to start ECR backing registry container: " + e.getMessage(), e);
         }
+        completeStartup();
+    }
+
+    private void completeStartup() {
+        SidecarHealthHelper.waitForHealth(httpClient().baseUrl(), "/v2/");
         runReconcileOnce();
+        this.ready = true;
     }
 
     private ContainerSpec registryContainerSpec(String name, int port) {
@@ -411,6 +575,7 @@ public class EcrRegistryManager {
                 .withLoopbackPortBinding(CONTAINER_INTERNAL_PORT, port)
                 .withDockerNetwork(resolveRegistryDockerNetwork())
                 .withLogRotation()
+                .withPushedLogs()
                 .withLabels(ContainerStorageHelper.resourceIdentityLabels(
                         "ecr", null, regionResolver.getAccountId(), regionResolver.getDefaultRegion()));
         addPersistenceMounts(specBuilder, env);
@@ -469,8 +634,8 @@ public class EcrRegistryManager {
         String region = regionResolver.getDefaultRegion();
 
         this.logStream = adopted
-                ? logStreamer.attachFromNow(containerId, logGroup, logStreamName, region, "ecr:registry")
-                : logStreamer.attach(containerId, logGroup, logStreamName, region, "ecr:registry");
+                ? logStreamer.attachPolledFromNow(containerId, logGroup, logStreamName, region, "ecr:registry")
+                : logStreamer.attachPolled(containerId, logGroup, logStreamName, region, "ecr:registry");
     }
 
     private void closeLogStream() {
@@ -502,19 +667,9 @@ public class EcrRegistryManager {
             return;
         }
         try {
-            // Give the registry a moment to be ready on first start
-            for (int i = 0; i < 10; i++) {
-                if (httpClient().ping()) {
-                    break;
-                }
-                try {
-                    Thread.sleep(200);
-                } catch (InterruptedException ie) {
-                    Thread.currentThread().interrupt();
-                    return;
-                }
-            }
-            List<String> repos = httpClient().catalog();
+            // The strict read: a catalog the registry failed to give is not an empty one, and taking
+            // it as one would leave the repositories it holds without metadata.
+            List<String> repos = httpClient().catalogStrict();
             reconcileHook.accept(repos);
             reconciled = true;
         } catch (Exception e) {
@@ -535,54 +690,141 @@ public class EcrRegistryManager {
      * @throws IllegalStateException if the registry is not started
      * @throws RuntimeException if the exec fails, exits non-zero, or times out
      */
-    public synchronized GcResult runGarbageCollect(int timeoutSeconds) {
+    public GcResult runGarbageCollect(int timeoutSeconds) {
         if (!started || containerId == null) {
             throw new IllegalStateException("ECR registry is not started");
         }
-        long startMs = System.currentTimeMillis();
-        StringBuilder output = new StringBuilder();
+        if (garbageCollecting) {
+            throw new IllegalStateException("ECR garbage collection is already in progress");
+        }
 
-        DockerClient dockerClient = lifecycleManager.getDockerClient();
-
-        ExecCreateCmdResponse exec = dockerClient
-                .execCreateCmd(containerId)
-                .withCmd("registry", "garbage-collect", "/etc/docker/registry/config.yml")
-                .withAttachStdout(true)
-                .withAttachStderr(true)
-                .exec();
-
-        try {
-            boolean completed = dockerClient.execStartCmd(exec.getId())
-                    .exec(new ResultCallback.Adapter<Frame>() {
-                        @Override
-                        public void onNext(Frame frame) {
-                            output.append(new String(frame.getPayload(), StandardCharsets.UTF_8));
-                        }
-                    })
-                    .awaitCompletion(timeoutSeconds, TimeUnit.SECONDS);
-
-            if (!completed) {
-                throw new RuntimeException("garbage-collect timed out after " + timeoutSeconds + "s");
+        // Bug #6150: Atomically close write admission and drain admitted writes before starting GC
+        synchronized (writeAdmissionLock) {
+            if (garbageCollecting) {
+                throw new IllegalStateException("ECR garbage collection is already in progress");
             }
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException("garbage-collect interrupted", e);
+            garbageCollecting = true;
+            long deadline = System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(timeoutSeconds);
+            while (admittedWrites > 0) {
+                long remaining = deadline - System.currentTimeMillis();
+                if (remaining <= 0) {
+                    garbageCollecting = false;
+                    writeAdmissionLock.notifyAll();
+                    throw new RuntimeException("garbage-collect timed out waiting for admitted writes to drain");
+                }
+                try {
+                    writeAdmissionLock.wait(remaining);
+                } catch (InterruptedException e) {
+                    garbageCollecting = false;
+                    writeAdmissionLock.notifyAll();
+                    Thread.currentThread().interrupt();
+                    throw new RuntimeException("garbage-collect interrupted while waiting for admitted writes to drain", e);
+                }
+            }
         }
 
-        InspectExecResponse inspect = dockerClient.inspectExecCmd(exec.getId()).exec();
-        long durationMs = System.currentTimeMillis() - startMs;
-        Long exitCode = inspect.getExitCodeLong();
+        // Bug #6150: Mutual exclusion with EcrService manifest delete/restore, pruneStorage, and
+        // deleteRepositoryStorage. Acquire the manager monitor ('this') only after admitted writes drain
+        // to prevent deadlock if an in-flight write requires ensureStartedSynchronized().
+        synchronized (this) {
+            if (!started || containerId == null) {
+                reopenWriteAdmission();
+                throw new IllegalStateException("ECR registry is not started");
+            }
+            boolean execStarted = false;
+            boolean execTerminated = false;
+            String execId = null;
+            try {
+                long startMs = System.currentTimeMillis();
+                StringBuilder output = new StringBuilder();
 
-        if (exitCode == null) {
-            throw new RuntimeException("garbage-collect did not exit (still running after await)");
-        }
-        if (exitCode != 0) {
-            LOG.warnv("ECR GC exited with code {0}: {1}", exitCode, output);
-            throw new RuntimeException("garbage-collect exited with code " + exitCode + ": " + output);
-        }
+                DockerClient dockerClient = lifecycleManager.getDockerClient();
 
-        LOG.infov("ECR GC completed in {0}ms", durationMs);
-        return new GcResult(output.toString(), durationMs);
+                ExecCreateCmdResponse exec = dockerClient
+                        .execCreateCmd(containerId)
+                        .withCmd("timeout", "-k", String.valueOf(GC_KILL_GRACE_SECONDS),
+                                String.valueOf(timeoutSeconds), "registry", "garbage-collect",
+                                "/etc/docker/registry/config.yml")
+                        .withAttachStdout(true)
+                        .withAttachStderr(true)
+                        .exec();
+
+                execId = exec.getId();
+                activeGcExecId = execId;
+                final String finalExecId = execId;
+
+                try {
+                    ResultCallback.Adapter<Frame> asyncCallback = lifecycleManager.getStreamingDockerClient()
+                            .execStartCmd(finalExecId)
+                            .exec(new ResultCallback.Adapter<Frame>() {
+                                @Override
+                                public void onNext(Frame frame) {
+                                    output.append(new String(frame.getPayload(), StandardCharsets.UTF_8));
+                                }
+
+                                @Override
+                                public void onComplete() {
+                                    super.onComplete();
+                                    confirmExecTerminated(finalExecId);
+                                }
+
+                                @Override
+                                public void onError(Throwable throwable) {
+                                    super.onError(throwable);
+                                    confirmExecTerminated(finalExecId);
+                                }
+                            });
+                    execStarted = true;
+                    boolean completed = asyncCallback
+                            .awaitCompletion(timeoutSeconds + GC_KILL_GRACE_SECONDS + 1, TimeUnit.SECONDS);
+
+                    if (!completed) {
+                        execTerminated = awaitTermination(dockerClient, finalExecId, 3);
+                        throw new RuntimeException("garbage-collect timed out after " + timeoutSeconds + "s");
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    execTerminated = awaitTermination(dockerClient, finalExecId, 3);
+                    throw new RuntimeException("garbage-collect interrupted", e);
+                } catch (Throwable t) {
+                    if (!execStarted) {
+                        reopenWriteAdmission();
+                    }
+                    throw t;
+                }
+
+                InspectExecResponse inspect;
+                try {
+                    inspect = dockerClient.inspectExecCmd(finalExecId).exec();
+                } catch (Throwable t) {
+                    execTerminated = true;
+                    reopenWriteAdmission();
+                    throw new RuntimeException("failed to inspect garbage-collect exec " + finalExecId, t);
+                }
+                long durationMs = System.currentTimeMillis() - startMs;
+                Long exitCode = inspect != null ? inspect.getExitCodeLong() : null;
+
+                if (exitCode != null) {
+                    execTerminated = true;
+                }
+                if (exitCode == null) {
+                    throw new RuntimeException("garbage-collect did not exit (still running after await)");
+                }
+                if (exitCode != 0) {
+                    LOG.warnv("ECR GC exited with code {0}: {1}", exitCode, output);
+                    throw new RuntimeException("garbage-collect exited with code " + exitCode + ": " + output);
+                }
+
+                LOG.infov("ECR GC completed in {0}ms", durationMs);
+                return new GcResult(output.toString(), durationMs);
+            } finally {
+                if (!execStarted || execTerminated) {
+                    reopenWriteAdmission();
+                } else {
+                    LOG.errorv("ECR GC exec {0} did not confirm termination; write admission remains closed for storage safety", execId);
+                }
+            }
+        }
     }
 
     /** Removes repository manifest storage without removing descendant repository directories. */
@@ -601,13 +843,47 @@ public class EcrRegistryManager {
             throw new IllegalStateException("ECR registry is not started");
         }
         String path = repositoryStoragePath(internalRepoName);
+        execInRegistry(containerId, "repository deletion", "rm", "-rf",
+                path + "/_layers", path + "/_manifests", path + "/_uploads");
+    }
+
+    /**
+     * The digests of every manifest the registry holds for one repository, untagged ones included, read from the
+     * revision links of its storage, since the distribution API lists tags only. A deleted manifest's link is gone,
+     * and a repository the registry never stored holds none.
+     */
+    public Set<String> heldManifestDigests(String internalRepoName) {
+        String id = containerId;
+        if (!started || id == null) {
+            throw new IllegalStateException("ECR registry is not started");
+        }
+        String revisions = repositoryStoragePath(internalRepoName) + "/_manifests/revisions/sha256";
+        String output = execInRegistry(id, "manifest listing", "sh", "-c",
+                "[ -d '" + revisions + "' ] || exit 0; find '" + revisions + "' -mindepth 2 -maxdepth 2 -name link");
+        Set<String> digests = new LinkedHashSet<>();
+        for (String line : output.split("\n")) {
+            Matcher revision = REVISION_LINK.matcher(line.trim());
+            if (revision.matches()) {
+                digests.add("sha256:" + revision.group(1));
+            }
+        }
+        return digests;
+    }
+
+    /**
+     * Runs {@code command} in the registry container under a bounded {@code timeout}, returning its output; one that
+     * times out, is interrupted or exits non-zero fails as {@code what}.
+     */
+    private String execInRegistry(String container, String what, String... command) {
+        List<String> bounded = new ArrayList<>(List.of("timeout", "-k",
+                String.valueOf(REPOSITORY_DELETION_KILL_GRACE_SECONDS),
+                String.valueOf(REPOSITORY_DELETION_TIMEOUT_SECONDS)));
+        bounded.addAll(List.of(command));
         StringBuilder output = new StringBuilder();
         DockerClient dockerClient = lifecycleManager.getDockerClient();
         ExecCreateCmdResponse exec = dockerClient
-                .execCreateCmd(containerId)
-                .withCmd("timeout", "-k", String.valueOf(REPOSITORY_DELETION_KILL_GRACE_SECONDS),
-                        String.valueOf(REPOSITORY_DELETION_TIMEOUT_SECONDS), "rm", "-rf",
-                        path + "/_layers", path + "/_manifests", path + "/_uploads")
+                .execCreateCmd(container)
+                .withCmd(bounded.toArray(String[]::new))
                 .withAttachStdout(true)
                 .withAttachStderr(true)
                 .exec();
@@ -622,16 +898,17 @@ public class EcrRegistryManager {
                     .awaitCompletion(REPOSITORY_DELETION_TIMEOUT_SECONDS
                             + REPOSITORY_DELETION_KILL_GRACE_SECONDS + 1, TimeUnit.SECONDS);
             if (!completed) {
-                throw new RuntimeException("repository deletion timed out");
+                throw new RuntimeException(what + " timed out");
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            throw new RuntimeException("repository deletion interrupted", e);
+            throw new RuntimeException(what + " interrupted", e);
         }
         Long exitCode = dockerClient.inspectExecCmd(exec.getId()).exec().getExitCodeLong();
         if (exitCode == null || exitCode != 0) {
-            throw new RuntimeException("repository deletion failed: " + output);
+            throw new RuntimeException(what + " failed: " + output);
         }
+        return output.toString();
     }
 
     /** Stops the container if {@code keepRunningOnShutdown=false}. Called from EmulatorLifecycle hooks. */
@@ -665,7 +942,10 @@ public class EcrRegistryManager {
         registryAddress = null;
         logStream = null;
         started = false;
+        ready = false;
         reconciled = false;
+        reconcileRetryFailedAt = 0;
+        reopenWriteAdmission();
         hostPort = config.services().ecr().registryBasePort();
     }
 
@@ -714,6 +994,8 @@ public class EcrRegistryManager {
             LOG.warnv("Failed to adopt existing ECR registry container: {0}", e.getMessage());
             this.containerId = null;
             this.registryAddress = null;
+            this.started = false;
+            this.ready = false;
         }
     }
 
@@ -754,8 +1036,78 @@ public class EcrRegistryManager {
         }
     }
 
-    // Test seam
-    boolean isStarted() {
+    // Bug #6150: Accessor for active garbage collection status
+    public boolean isGarbageCollecting() {
+        return garbageCollecting;
+    }
+
+    public boolean tryAcquireWriteAdmission() {
+        synchronized (writeAdmissionLock) {
+            if (garbageCollecting) {
+                return false;
+            }
+            admittedWrites++;
+            return true;
+        }
+    }
+
+    public void releaseWriteAdmission() {
+        synchronized (writeAdmissionLock) {
+            if (admittedWrites > 0) {
+                admittedWrites--;
+                if (admittedWrites == 0) {
+                    writeAdmissionLock.notifyAll();
+                }
+            }
+        }
+    }
+
+    boolean awaitTermination(DockerClient dockerClient, String execId, int maxSeconds) {
+        long deadline = clock.millis() + TimeUnit.SECONDS.toMillis(maxSeconds);
+        while (clock.millis() < deadline) {
+            try {
+                InspectExecResponse inspect = dockerClient.inspectExecCmd(execId).exec();
+                if (inspect != null && inspect.getExitCodeLong() != null) {
+                    return true;
+                }
+            } catch (Exception ignored) {
+            }
+            try {
+                // Bug #6150: Pause on every pass even if inspect throws to avoid tight spin loop
+                sleeper.sleep(200);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+        return false;
+    }
+
+    void confirmExecTerminated(String execId) {
+        try {
+            DockerClient dockerClient = lifecycleManager.getDockerClient();
+            InspectExecResponse inspect = dockerClient.inspectExecCmd(execId).exec();
+            if (inspect != null && inspect.getExitCodeLong() != null) {
+                synchronized (writeAdmissionLock) {
+                    if (execId.equals(activeGcExecId)) {
+                        reopenWriteAdmission();
+                    }
+                }
+            }
+        } catch (Exception e) {
+            LOG.debugv("Failed to inspect exec {0} on completion: {1}", execId, e.getMessage());
+        }
+    }
+
+    private void reopenWriteAdmission() {
+        synchronized (writeAdmissionLock) {
+            garbageCollecting = false;
+            activeGcExecId = null;
+            writeAdmissionLock.notifyAll();
+        }
+    }
+
+    public boolean isStarted() {
         return started;
     }
 }

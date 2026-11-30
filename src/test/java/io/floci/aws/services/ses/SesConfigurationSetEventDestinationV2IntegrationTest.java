@@ -10,6 +10,8 @@ import org.junit.jupiter.params.provider.CsvSource;
 
 import java.util.List;
 
+import static io.floci.aws.services.ses.SesV2Requests.AUTH;
+import static io.floci.aws.services.ses.SesV2Requests.v2;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
@@ -24,9 +26,6 @@ import static org.hamcrest.Matchers.nullValue;
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class SesConfigurationSetEventDestinationV2IntegrationTest {
 
-    private static final String AUTH_HEADER =
-            "AWS4-HMAC-SHA256 Credential=AKID/20260101/us-east-1/ses/aws4_request";
-
     private static final String CS = "v2-cs-ed";
 
     private static final String SCOPED_AUTH_HEADER =
@@ -37,9 +36,11 @@ class SesConfigurationSetEventDestinationV2IntegrationTest {
     @Test
     @Order(1)
     void createConfigurationSet() {
-        given()
-            .contentType("application/json")
-            .header("Authorization", AUTH_HEADER)
+        for (String topic : new String[] {"ses-events", "ses-events-2", "dup", "x", "ed-a", "ed-b", "ed-c",
+                "ed-a-updated"}) {
+            SnsTopicFixture.create("us-east-1", topic);
+        }
+        v2()
             .body("{\"ConfigurationSetName\": \"" + CS + "\"}")
         .when()
             .post("/v2/email/configuration-sets")
@@ -50,9 +51,7 @@ class SesConfigurationSetEventDestinationV2IntegrationTest {
     @Test
     @Order(2)
     void createEventDestination() {
-        given()
-            .contentType("application/json")
-            .header("Authorization", AUTH_HEADER)
+        v2()
             .body("""
                 {
                   "EventDestinationName": "ed-sns",
@@ -73,7 +72,7 @@ class SesConfigurationSetEventDestinationV2IntegrationTest {
     @Order(3)
     void getEventDestinations_returnsRoundTrip() {
         given()
-            .header("Authorization", AUTH_HEADER)
+            .header("Authorization", AUTH)
         .when()
             .get("/v2/email/configuration-sets/" + CS + "/event-destinations")
         .then()
@@ -90,9 +89,7 @@ class SesConfigurationSetEventDestinationV2IntegrationTest {
     @Test
     @Order(4)
     void createEventDestination_duplicateRejected() {
-        given()
-            .contentType("application/json")
-            .header("Authorization", AUTH_HEADER)
+        v2()
             .body("""
                 {
                   "EventDestinationName": "ed-sns",
@@ -114,15 +111,13 @@ class SesConfigurationSetEventDestinationV2IntegrationTest {
     @Test
     @Order(5)
     void createEventDestination_unknownConfigSetReturns404() {
-        given()
-            .contentType("application/json")
-            .header("Authorization", AUTH_HEADER)
+        v2()
             .body("""
                 {
                   "EventDestinationName": "ed-x",
                   "EventDestination": {
                     "MatchingEventTypes": ["SEND"],
-                    "SnsDestination": {"TopicArn": "arn:aws:sns:us-east-1:000000000000:ghost"}
+                    "SnsDestination": {"TopicArn": "arn:aws:sns:us-east-1:000000000000:x"}
                   }
                 }
                 """)
@@ -137,9 +132,7 @@ class SesConfigurationSetEventDestinationV2IntegrationTest {
     @Test
     @Order(6)
     void createEventDestination_emptyMatchingEventTypes_returns400() {
-        given()
-            .contentType("application/json")
-            .header("Authorization", AUTH_HEADER)
+        v2()
             .body("""
                 {
                   "EventDestinationName": "ed-empty",
@@ -159,9 +152,7 @@ class SesConfigurationSetEventDestinationV2IntegrationTest {
     @Test
     @Order(7)
     void createEventDestination_noDestination_returns400() {
-        given()
-            .contentType("application/json")
-            .header("Authorization", AUTH_HEADER)
+        v2()
             .body("""
                 {
                   "EventDestinationName": "ed-nodest",
@@ -180,9 +171,7 @@ class SesConfigurationSetEventDestinationV2IntegrationTest {
     @Test
     @Order(8)
     void updateEventDestination_replacesDefinition() {
-        given()
-            .contentType("application/json")
-            .header("Authorization", AUTH_HEADER)
+        v2()
             .body("""
                 {
                   "EventDestination": {
@@ -198,7 +187,7 @@ class SesConfigurationSetEventDestinationV2IntegrationTest {
             .statusCode(200);
 
         given()
-            .header("Authorization", AUTH_HEADER)
+            .header("Authorization", AUTH)
         .when()
             .get("/v2/email/configuration-sets/" + CS + "/event-destinations")
         .then()
@@ -214,9 +203,7 @@ class SesConfigurationSetEventDestinationV2IntegrationTest {
     @Test
     @Order(9)
     void updateEventDestination_unknownReturns404() {
-        given()
-            .contentType("application/json")
-            .header("Authorization", AUTH_HEADER)
+        v2()
             .body("""
                 {
                   "EventDestination": {
@@ -238,14 +225,14 @@ class SesConfigurationSetEventDestinationV2IntegrationTest {
     @Order(10)
     void deleteEventDestination() {
         given()
-            .header("Authorization", AUTH_HEADER)
+            .header("Authorization", AUTH)
         .when()
             .delete("/v2/email/configuration-sets/" + CS + "/event-destinations/ed-sns")
         .then()
             .statusCode(200);
 
         given()
-            .header("Authorization", AUTH_HEADER)
+            .header("Authorization", AUTH)
         .when()
             .get("/v2/email/configuration-sets/" + CS + "/event-destinations")
         .then()
@@ -257,7 +244,7 @@ class SesConfigurationSetEventDestinationV2IntegrationTest {
     @Order(11)
     void deleteEventDestination_unknownReturns404() {
         given()
-            .header("Authorization", AUTH_HEADER)
+            .header("Authorization", AUTH)
         .when()
             .delete("/v2/email/configuration-sets/" + CS + "/event-destinations/ed-ghost")
         .then()
@@ -271,7 +258,7 @@ class SesConfigurationSetEventDestinationV2IntegrationTest {
     @Order(12)
     void getEventDestinations_unknownConfigSetReturns404() {
         given()
-            .header("Authorization", AUTH_HEADER)
+            .header("Authorization", AUTH)
         .when()
             .get("/v2/email/configuration-sets/v2-cs-ghost/event-destinations")
         .then()
@@ -283,9 +270,7 @@ class SesConfigurationSetEventDestinationV2IntegrationTest {
     @Test
     @Order(13)
     void updateEventDestination_invalidName_returns400() {
-        given()
-            .contentType("application/json")
-            .header("Authorization", AUTH_HEADER)
+        v2()
             .body("""
                 {
                   "EventDestination": {
@@ -307,7 +292,7 @@ class SesConfigurationSetEventDestinationV2IntegrationTest {
     @Order(14)
     void deleteEventDestination_invalidName_returns400() {
         given()
-            .header("Authorization", AUTH_HEADER)
+            .header("Authorization", AUTH)
         .when()
             .delete("/v2/email/configuration-sets/" + CS + "/event-destinations/bad.name")
         .then()
@@ -321,9 +306,7 @@ class SesConfigurationSetEventDestinationV2IntegrationTest {
     @Order(15)
     void updateEventDestination_preservesOrderAmongMultiple() {
         String cs = "v2-cs-ed-multi";
-        given()
-            .contentType("application/json")
-            .header("Authorization", AUTH_HEADER)
+        v2()
             .body("{\"ConfigurationSetName\": \"" + cs + "\"}")
         .when()
             .post("/v2/email/configuration-sets")
@@ -331,9 +314,7 @@ class SesConfigurationSetEventDestinationV2IntegrationTest {
             .statusCode(200);
 
         for (String n : new String[]{"ed-a", "ed-b"}) {
-            given()
-                .contentType("application/json")
-                .header("Authorization", AUTH_HEADER)
+            v2()
                 .body("""
                     {
                       "EventDestinationName": "%s",
@@ -350,9 +331,7 @@ class SesConfigurationSetEventDestinationV2IntegrationTest {
                 .statusCode(200);
         }
 
-        given()
-            .contentType("application/json")
-            .header("Authorization", AUTH_HEADER)
+        v2()
             .body("""
                 {
                   "EventDestination": {
@@ -368,7 +347,7 @@ class SesConfigurationSetEventDestinationV2IntegrationTest {
             .statusCode(200);
 
         given()
-            .header("Authorization", AUTH_HEADER)
+            .header("Authorization", AUTH)
         .when()
             .get("/v2/email/configuration-sets/" + cs + "/event-destinations")
         .then()
@@ -385,9 +364,7 @@ class SesConfigurationSetEventDestinationV2IntegrationTest {
     @Order(16)
     void createEventBridgeConfigurationSet() {
         String cs = "v2-cs-ed-ebus";
-        given()
-            .contentType("application/json")
-            .header("Authorization", AUTH_HEADER)
+        v2()
             .body("{\"ConfigurationSetName\": \"" + cs + "\"}")
         .when()
             .post("/v2/email/configuration-sets")
@@ -399,9 +376,7 @@ class SesConfigurationSetEventDestinationV2IntegrationTest {
     @Order(17)
     void createEventDestination_eventBridgeCustomBusRejected() {
         String cs = "v2-cs-ed-ebus";
-        given()
-            .contentType("application/json")
-            .header("Authorization", AUTH_HEADER)
+        v2()
             .body("""
                 {
                   "EventDestinationName": "ed-eb-custom",
@@ -418,11 +393,12 @@ class SesConfigurationSetEventDestinationV2IntegrationTest {
             .post("/v2/email/configuration-sets/" + cs + "/event-destinations")
         .then()
             .statusCode(400)
-            .body("__type", equalTo("BadRequestException"));
+            .body("__type", equalTo("BadRequestException"))
+            .body("message", equalTo("Invalid Event Bridge destination, must be default bus."));
 
         // The rejected destination must not have been stored.
         given()
-            .header("Authorization", AUTH_HEADER)
+            .header("Authorization", AUTH)
         .when()
             .get("/v2/email/configuration-sets/" + cs + "/event-destinations")
         .then()
@@ -437,9 +413,7 @@ class SesConfigurationSetEventDestinationV2IntegrationTest {
         String defaultBusArn = "arn:aws:events:us-east-1:000000000000:event-bus/default";
 
         // Seed a destination on the default event bus.
-        given()
-            .contentType("application/json")
-            .header("Authorization", AUTH_HEADER)
+        v2()
             .body("""
                 {
                   "EventDestinationName": "ed-eb-default",
@@ -456,9 +430,7 @@ class SesConfigurationSetEventDestinationV2IntegrationTest {
             .statusCode(200);
 
         // An otherwise identical ARN naming a custom event bus must be rejected.
-        given()
-            .contentType("application/json")
-            .header("Authorization", AUTH_HEADER)
+        v2()
             .body("""
                 {
                   "EventDestination": {
@@ -474,11 +446,12 @@ class SesConfigurationSetEventDestinationV2IntegrationTest {
             .put("/v2/email/configuration-sets/" + cs + "/event-destinations/ed-eb-default")
         .then()
             .statusCode(400)
-            .body("__type", equalTo("BadRequestException"));
+            .body("__type", equalTo("BadRequestException"))
+            .body("message", equalTo("Invalid Event Bridge destination, must be default bus."));
 
         // The stored destination must still point at the default event bus.
         given()
-            .header("Authorization", AUTH_HEADER)
+            .header("Authorization", AUTH)
         .when()
             .get("/v2/email/configuration-sets/" + cs + "/event-destinations")
         .then()
@@ -493,22 +466,17 @@ class SesConfigurationSetEventDestinationV2IntegrationTest {
     @Order(19)
     void createEventDestination_eventBridgeDefaultBusNonCommercialPartitionSucceeds() {
         String cs = "v2-cs-ed-ebus";
-        String cnAuthHeader =
-                "AWS4-HMAC-SHA256 Credential=AKID/20260101/cn-north-1/ses/aws4_request";
+        String cnAuthHeader = SesV2Requests.authFor("cn-north-1");
         String cnDefaultBusArn =
                 "arn:aws-cn:events:cn-north-1:000000000000:event-bus/default";
-        given()
-            .contentType("application/json")
-            .header("Authorization", cnAuthHeader)
+        v2(cnAuthHeader)
             .body("{\"ConfigurationSetName\": \"" + cs + "\"}")
         .when()
             .post("/v2/email/configuration-sets")
         .then()
             .statusCode(200);
 
-        given()
-            .contentType("application/json")
-            .header("Authorization", cnAuthHeader)
+        v2(cnAuthHeader)
             .body("""
                 {
                   "EventDestinationName": "ed-eb-default-cn",
@@ -539,9 +507,7 @@ class SesConfigurationSetEventDestinationV2IntegrationTest {
     @Order(20)
     void createEventDestination_eventBridgeBlankBusArnRejected() {
         String cs = "v2-cs-ed-ebus";
-        given()
-            .contentType("application/json")
-            .header("Authorization", AUTH_HEADER)
+        v2()
             .body("""
                 {
                   "EventDestinationName": "ed-eb-blank",
@@ -574,9 +540,7 @@ class SesConfigurationSetEventDestinationV2IntegrationTest {
     void createEventDestination_eventBridgeInvalidArnRejected(String caseName, String busArn) {
         String cs = "v2-cs-ed-ebus";
         String destinationName = "ed-eb-invalid-create-" + caseName;
-        given()
-            .contentType("application/json")
-            .header("Authorization", AUTH_HEADER)
+        v2()
             .body("""
                 {
                   "EventDestinationName": "%s",
@@ -594,7 +558,7 @@ class SesConfigurationSetEventDestinationV2IntegrationTest {
             .body("__type", equalTo("BadRequestException"));
 
         given()
-            .header("Authorization", AUTH_HEADER)
+            .header("Authorization", AUTH)
         .when()
             .get("/v2/email/configuration-sets/" + cs + "/event-destinations")
         .then()
@@ -619,9 +583,7 @@ class SesConfigurationSetEventDestinationV2IntegrationTest {
         String cs = "v2-cs-ed-ebus";
         String destinationName = "ed-eb-invalid-update-" + caseName;
         String defaultBusArn = "arn:aws:events:us-east-1:000000000000:event-bus/default";
-        given()
-            .contentType("application/json")
-            .header("Authorization", AUTH_HEADER)
+        v2()
             .body("""
                 {
                   "EventDestinationName": "%s",
@@ -638,9 +600,7 @@ class SesConfigurationSetEventDestinationV2IntegrationTest {
             .statusCode(200);
 
         try {
-            given()
-                .contentType("application/json")
-                .header("Authorization", AUTH_HEADER)
+            v2()
                 .body("""
                     {
                       "EventDestination": {
@@ -657,7 +617,7 @@ class SesConfigurationSetEventDestinationV2IntegrationTest {
                 .body("__type", equalTo("BadRequestException"));
 
             given()
-                .header("Authorization", AUTH_HEADER)
+                .header("Authorization", AUTH)
             .when()
                 .get("/v2/email/configuration-sets/" + cs + "/event-destinations")
             .then()
@@ -670,7 +630,7 @@ class SesConfigurationSetEventDestinationV2IntegrationTest {
                         + ".EventBridgeDestination.EventBusArn", equalTo(defaultBusArn));
         } finally {
             given()
-                .header("Authorization", AUTH_HEADER)
+                .header("Authorization", AUTH)
             .when()
                 .delete("/v2/email/configuration-sets/" + cs + "/event-destinations/" + destinationName)
             .then()
@@ -682,18 +642,14 @@ class SesConfigurationSetEventDestinationV2IntegrationTest {
     @Order(23)
     void eventBridgeDefaultBusMatchingNonDefaultRequestScopeSucceeds() {
         String cs = "v2-cs-ed-request-scope";
-        given()
-            .contentType("application/json")
-            .header("Authorization", SCOPED_AUTH_HEADER)
+        v2(SCOPED_AUTH_HEADER)
             .body("{\"ConfigurationSetName\": \"" + cs + "\"}")
         .when()
             .post("/v2/email/configuration-sets")
         .then()
             .statusCode(200);
 
-        given()
-            .contentType("application/json")
-            .header("Authorization", SCOPED_AUTH_HEADER)
+        v2(SCOPED_AUTH_HEADER)
             .body("""
                 {
                   "EventDestinationName": "ed-eb-scoped-default",
@@ -709,9 +665,7 @@ class SesConfigurationSetEventDestinationV2IntegrationTest {
         .then()
             .statusCode(200);
 
-        given()
-            .contentType("application/json")
-            .header("Authorization", SCOPED_AUTH_HEADER)
+        v2(SCOPED_AUTH_HEADER)
             .body("""
                 {
                   "EventDestination": {
@@ -737,5 +691,56 @@ class SesConfigurationSetEventDestinationV2IntegrationTest {
             .body("EventDestinations[0].MatchingEventTypes", equalTo(List.of("BOUNCE")))
             .body("EventDestinations[0].EventBridgeDestination.EventBusArn",
                     equalTo(SCOPED_DEFAULT_BUS_ARN));
+    }
+
+    @Test
+    @Order(100)
+    void snsDestination_missingTopicRejectedOnCreateAndUpdate() {
+        String body = """
+                {
+                  "EventDestinationName": "ed-sns",
+                  "EventDestination": {
+                    "MatchingEventTypes": ["SEND"],
+                    "SnsDestination": {"TopicArn": "arn:aws:sns:us-east-1:000000000000:never-created"}
+                  }
+                }
+                """;
+        String message = "SNS topic <arn:aws:sns:us-east-1:000000000000:never-created> not found.";
+        String set = "v2-cs-sns-check";
+        v2()
+            .body("{\"ConfigurationSetName\": \"" + set + "\"}")
+        .when()
+            .post("/v2/email/configuration-sets")
+        .then()
+            .statusCode(200);
+        v2()
+            .body(body.replace("never-created", "x"))
+        .when()
+            .post("/v2/email/configuration-sets/" + set + "/event-destinations")
+        .then()
+            .statusCode(200);
+        v2()
+            .body(body)
+        .when()
+            .post("/v2/email/configuration-sets/" + set + "/event-destinations")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("BadRequestException"))
+            .body("message", equalTo(message));
+        v2()
+            .body(body)
+        .when()
+            .post("/v2/email/configuration-sets/v2-cs-ghost/event-destinations")
+        .then()
+            .statusCode(400)
+            .body("message", equalTo(message));
+        v2()
+            .body(body)
+        .when()
+            .put("/v2/email/configuration-sets/" + set + "/event-destinations/ed-sns")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("BadRequestException"))
+            .body("message", equalTo(message));
     }
 }

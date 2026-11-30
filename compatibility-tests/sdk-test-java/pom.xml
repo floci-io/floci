@@ -16,8 +16,8 @@
         <maven.compiler.source>17</maven.compiler.source>
         <maven.compiler.target>17</maven.compiler.target>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-        <aws.sdk.version>2.55.11</aws.sdk.version>
-        <awsjavasdk.version>2.55.11</awsjavasdk.version>
+        <aws.sdk.version>2.59.7</aws.sdk.version>
+        <awsjavasdk.version>2.59.7</awsjavasdk.version>
         <jackson.version>2.18.8</jackson.version>
         <kafka.clients.version>3.9.2</kafka.clients.version>
         <netty.version>4.1.135.Final</netty.version>
@@ -231,6 +231,10 @@
         </dependency>
         <dependency>
             <groupId>software.amazon.awssdk</groupId>
+            <artifactId>ec2instanceconnect</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>software.amazon.awssdk</groupId>
             <artifactId>sts</artifactId>
         </dependency>
         <dependency>
@@ -383,6 +387,11 @@
             <groupId>software.amazon.awssdk</groupId>
             <artifactId>emr</artifactId>
         </dependency>
+        <!-- EMR on EKS client -->
+        <dependency>
+            <groupId>software.amazon.awssdk</groupId>
+            <artifactId>emrcontainers</artifactId>
+        </dependency>
         <!-- EMR Serverless client -->
         <dependency>
             <groupId>software.amazon.awssdk</groupId>
@@ -397,6 +406,11 @@
         <dependency>
             <groupId>software.amazon.awssdk</groupId>
             <artifactId>kinesis</artifactId>
+        </dependency>
+        <!-- Kinesis Video Streams client -->
+        <dependency>
+            <groupId>software.amazon.awssdk</groupId>
+            <artifactId>kinesisvideo</artifactId>
         </dependency>
         <!-- Netty async HTTP client — required for KinesisAsyncClient (SubscribeToShard) -->
         <dependency>
@@ -534,6 +548,10 @@
             <groupId>software.amazon.awssdk</groupId>
             <artifactId>scheduler</artifactId>
         </dependency>
+        <dependency>
+            <groupId>software.amazon.awssdk</groupId>
+            <artifactId>applicationautoscaling</artifactId>
+        </dependency>
         <!-- Auto Scaling client -->
         <dependency>
             <groupId>software.amazon.awssdk</groupId>
@@ -650,6 +668,16 @@
         <dependency>
             <groupId>software.amazon.awssdk</groupId>
             <artifactId>dlm</artifactId>
+        </dependency>
+        <!-- Signer client -->
+        <dependency>
+            <groupId>software.amazon.awssdk</groupId>
+            <artifactId>signer</artifactId>
+        </dependency>
+        <!-- X-Ray client -->
+        <dependency>
+            <groupId>software.amazon.awssdk</groupId>
+            <artifactId>xray</artifactId>
         </dependency>
         <!-- DataSync client -->
         <dependency>

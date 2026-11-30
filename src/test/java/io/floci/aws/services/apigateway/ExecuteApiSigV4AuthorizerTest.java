@@ -5,6 +5,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.AccessKey;
 import io.floci.aws.services.iam.model.IamUser;
+import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testutil.ExecuteApiRequestSigner;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MultivaluedHashMap;
@@ -12,6 +13,8 @@ import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.net.URI;
 import java.net.URLDecoder;
@@ -22,11 +25,14 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
 
+import static io.floci.aws.testing.ResteasyRequestFixtures.withRequest;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -34,6 +40,7 @@ import static org.mockito.Mockito.when;
  * presigned query-string form, a credential scoped to another service, a registered IAM user's
  * identity, and the virtual-host path rewrite that would otherwise make every signature mismatch.
  */
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class ExecuteApiSigV4AuthorizerTest {
 
     private static final String HOST = "localhost:4566";
@@ -256,6 +263,53 @@ class ExecuteApiSigV4AuthorizerTest {
                 "GET", PATH, HOST, "AKIALONGTERM", "s3cr3t", REGION, Instant.now(), 900);
         assertTrue(authorizer.authorize("GET", headers(Map.of("X-Amz-Security-Token", "bogus")),
                 uriInfo(PATH, presigned), null, null).authorized());
+    }
+
+    @Test
+    void headerSignedRequestWithoutQuerySkipsQueryMap() throws Exception {
+        Map<String, String> signed = ExecuteApiRequestSigner.signedHeaders(
+                "GET", PATH, Map.of(), HOST, null, "test", "test", REGION, Instant.now());
+        UriInfo uri = uriInfo(PATH, null);
+        withRequest(null, uri, () -> {
+            assertTrue(authorizer.authorize("GET", headers(signed), uri, null, null).authorized());
+            verify(uri, never()).getQueryParameters();
+        });
+    }
+
+    @Test
+    void unsignedRequestWithoutQueryStillRejectsWithoutQueryMap() {
+        UriInfo uri = uriInfo(PATH, null);
+        withRequest(null, uri, () -> {
+            assertEquals(ExecuteApiSigV4Authorizer.Failure.MISSING,
+                    authorizer.authorize("GET", headers(Map.of()), uri, null, null).failure());
+            verify(uri, never()).getQueryParameters();
+        });
+    }
+
+    @Test
+    void headerSignedRequestWithQueryStillChecksRawQuery() throws Exception {
+        Map<String, String> signed = ExecuteApiRequestSigner.signedHeaders(
+                "GET", PATH, Map.of("limit", "10"), HOST, null, "test", "test", REGION, Instant.now());
+        UriInfo uri = uriInfo(PATH, "limit=10&admin=true");
+        withRequest("limit=10&admin=true", uri, () -> {
+            assertEquals(ExecuteApiSigV4Authorizer.Failure.MISMATCH,
+                    authorizer.authorize("GET", headers(signed), uri, null, null).failure());
+            verify(uri).getQueryParameters();
+        });
+    }
+
+    @Test
+    void presignedRequestWithQueryStillChecksSessionToken() throws Exception {
+        liveSession("ASIAPRESIGNED", ISSUED_TOKEN);
+        String query = ExecuteApiRequestSigner.presignedQueryString(
+                "GET", PATH, HOST, "ASIAPRESIGNED", "session-secret", REGION,
+                Instant.now(), 900, "forged-session-token");
+        UriInfo uri = uriInfo(PATH, query);
+        withRequest(query, uri, () -> {
+            assertEquals(ExecuteApiSigV4Authorizer.Failure.INVALID_TOKEN,
+                    authorizer.authorize("GET", headers(Map.of()), uri, null, null).failure());
+            verify(uri).getQueryParameters();
+        });
     }
 
     private void liveSession(String accessKeyId, String issuedToken) {

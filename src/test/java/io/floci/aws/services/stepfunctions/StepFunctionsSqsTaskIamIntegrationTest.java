@@ -31,6 +31,7 @@ import java.util.UUID;
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.floci.aws.testing.StepFunctionsTestClient.LAMBDA_TRUST;
 import static io.floci.aws.testing.StepFunctionsTestClient.STATES_TRUST;
+import static io.floci.aws.testing.StepFunctionsTestClient.allow;
 import static io.floci.aws.testing.StepFunctionsTestClient.trusting;
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -43,9 +44,9 @@ class StepFunctionsSqsTaskIamIntegrationTest {
     private static final String OTHER_ACCOUNT = "000000000442";
     private static final String REGION = "us-east-1";
     private static final ObjectMapper MAPPER = new ObjectMapper();
-    private static final String SEND = allow("sqs:SendMessage");
-    private static final String READ_ONLY = allow("sqs:GetQueueUrl");
-    private static final String ASSUME = allow("sts:AssumeRole");
+    private static final String SEND = allow("*", "sqs:SendMessage");
+    private static final String READ_ONLY = allow("*", "sqs:GetQueueUrl");
+    private static final String ASSUME = allow("*", "sts:AssumeRole");
 
     @TestHTTPResource
     URI baseUri;
@@ -164,7 +165,7 @@ class StepFunctionsSqsTaskIamIntegrationTest {
     void aCredentialsRoleNotAllowedTheActionIsRefusedEvenIfTheExecutionRoleIs(String integration, String error)
             throws Exception {
         SqsTestQueue queue = queue();
-        String executionRole = role(STATES_TRUST, allow("sts:AssumeRole", "sqs:SendMessage"));
+        String executionRole = role(STATES_TRUST, allow("*", "sts:AssumeRole", "sqs:SendMessage"));
         String taskRole = role(trusting(executionRole), READ_ONLY);
         String machine = machine(jsonPathTask(integration, queue, taskRole), executionRole);
 
@@ -180,8 +181,7 @@ class StepFunctionsSqsTaskIamIntegrationTest {
     void aForeignCredentialsRoleNeedsTheQueueToGrantIt() throws Exception {
         SqsTestQueue queue = queue();
         String executionRole = role(STATES_TRUST, ASSUME);
-        String foreignRole = EnforcementFixtures.createRole(cleanup, baseUri.getPort(), OTHER_ACCOUNT, "/",
-                "sfn-sqs-" + UUID.randomUUID(), trusting(executionRole), SEND);
+        String foreignRole = sfn().role(OTHER_ACCOUNT, "sfn-sqs-", trusting(executionRole), SEND);
         String machine = machine(jsonPathTask("sqs:sendMessage", queue, foreignRole), executionRole);
 
         Response refused = terminal(start(machine, "{}"));
@@ -198,10 +198,49 @@ class StepFunctionsSqsTaskIamIntegrationTest {
         assertEquals("hello", queue.receive().getFirst().getBody());
     }
 
+    /**
+     * The call runs in the Credentials role's account (Developer Guide, "Accessing cross-account AWS resources in Step
+     * Functions"), so a queue named without its URL is the one of that account, which its own policy lets it send to.
+     */
+    @Test
+    void aForeignCredentialsRoleSendsToTheSameNamedQueueOfItsOwnAccount() throws Exception {
+        String name = "sfn-sqs-iam-" + UUID.randomUUID().toString().substring(0, 8);
+        SqsTestQueue own = namedQueue(ACCOUNT, name);
+        SqsTestQueue foreign = namedQueue(OTHER_ACCOUNT, name);
+        String executionRole = role(STATES_TRUST, ASSUME);
+        String foreignRole = sfn().role(OTHER_ACCOUNT, "sfn-sqs-", trusting(executionRole), allow(foreign.arn(),
+                "sqs:SendMessage"));
+        String machine = machine(namedQueueTask(name, foreignRole), executionRole);
+
+        Response completed = terminal(start(machine, "{}"));
+
+        assertEquals("SUCCEEDED", completed.jsonPath().getString("status"), completed.asString());
+        assertEquals("hello", foreign.receive().getFirst().getBody());
+        assertEquals(0, own.receive().size());
+    }
+
+    /** The target role's trust has to name the state machine's side; one that trusts only Lambda reaches neither queue. */
+    @Test
+    void aForeignCredentialsRoleWhoseTrustDoesNotNameTheMachineIsRefused() throws Exception {
+        String name = "sfn-sqs-iam-" + UUID.randomUUID().toString().substring(0, 8);
+        SqsTestQueue own = namedQueue(ACCOUNT, name);
+        SqsTestQueue foreign = namedQueue(OTHER_ACCOUNT, name);
+        String executionRole = role(STATES_TRUST, ASSUME);
+        String foreignRole = sfn().role(OTHER_ACCOUNT, "sfn-sqs-", LAMBDA_TRUST, SEND);
+        String machine = machine(namedQueueTask(name, foreignRole), executionRole);
+
+        Response completed = terminal(start(machine, "{}"));
+
+        assertFailed(completed, "States.TaskFailed");
+        assertEquals("The role " + executionRole + " is not authorized to assume the task state's role, "
+                + foreignRole + ".", completed.jsonPath().getString("cause"));
+        assertEquals(0, foreign.receive().size());
+        assertEquals(0, own.receive().size());
+    }
+
     @Test
     void aQueueInAnotherAccountNeedsItsOwnGrant() throws Exception {
-        SqsTestQueue queue = SqsTestQueue.create(sqsService, OTHER_ACCOUNT, REGION, "sfn-sqs-iam-");
-        cleanup.register(queue::delete);
+        SqsTestQueue queue = sfn().queue(sqsService, OTHER_ACCOUNT, REGION, "sfn-sqs-iam-");
         String role = role(STATES_TRUST, SEND);
         String machine = machine(jsonPathTask("sqs:sendMessage", queue, null), role);
 
@@ -219,8 +258,7 @@ class StepFunctionsSqsTaskIamIntegrationTest {
 
     @Test
     void aQueueInAnotherAccountCannotGrantWhatTheRoleLacks() throws Exception {
-        SqsTestQueue queue = SqsTestQueue.create(sqsService, OTHER_ACCOUNT, REGION, "sfn-sqs-iam-");
-        cleanup.register(queue::delete);
+        SqsTestQueue queue = sfn().queue(sqsService, OTHER_ACCOUNT, REGION, "sfn-sqs-iam-");
         String role = role(STATES_TRUST, READ_ONLY);
         queue.setPolicy(queuePolicy("Allow", role, queue.arn()));
 
@@ -301,13 +339,21 @@ class StepFunctionsSqsTaskIamIntegrationTest {
         assertEquals("SUCCEEDED", completed.jsonPath().getString("status"), completed.asString());
     }
 
+    /**
+     * A refusal is caught under its own error name for every integration. The Retry path in front of
+     * the Catch is the same for all of them and costs a real one-second interval, so one integration
+     * proves it.
+     */
     @ParameterizedTest
     @CsvSource({"sqs:sendMessage,SQS.AccessDeniedException", "aws-sdk:sqs:sendMessage,Sqs.AccessDeniedException"})
     void aRefusalCanBeRetriedAndCaught(String integration, String error) throws Exception {
         SqsTestQueue queue = queue();
         Map<String, Object> task = new LinkedHashMap<>(jsonPathTask(integration, queue, null));
-        task.put("Retry", List.of(Map.of("ErrorEquals", List.of(error), "IntervalSeconds", 1,
-                "BackoffRate", 1.0, "MaxAttempts", 1)));
+        boolean retried = "sqs:sendMessage".equals(integration);
+        if (retried) {
+            task.put("Retry", List.of(Map.of("ErrorEquals", List.of(error), "IntervalSeconds", 1,
+                    "BackoffRate", 1.0, "MaxAttempts", 1)));
+        }
         task.put("Catch", List.of(Map.of("ErrorEquals", List.of(error), "Next", "Recovered")));
         String definition = MAPPER.writeValueAsString(Map.of("StartAt", "Send", "States", Map.of("Send", task,
                 "Recovered", Map.of("Type", "Pass", "End", true))));
@@ -316,7 +362,7 @@ class StepFunctionsSqsTaskIamIntegrationTest {
         Response completed = terminal(execution);
 
         assertEquals("SUCCEEDED", completed.jsonPath().getString("status"), completed.asString());
-        assertEquals(2, eventsOfType(execution, "TaskFailed").size());
+        assertEquals(retried ? 2 : 1, eventsOfType(execution, "TaskFailed").size());
         assertEquals(error, eventsOfType(execution, "TaskFailed").getLast()
                 .path("taskFailedEventDetails").path("error").asText());
     }
@@ -342,15 +388,6 @@ class StepFunctionsSqsTaskIamIntegrationTest {
 
         assertEquals("SUCCEEDED", completed.jsonPath().getString("status"), completed.asString());
         assertEquals("hello", queue.receive().getFirst().getBody());
-    }
-
-    private static String allow(String... actions) {
-        try {
-            return MAPPER.writeValueAsString(Map.of("Version", "2012-10-17", "Statement", List.of(
-                    Map.of("Effect", "Allow", "Action", List.of(actions), "Resource", "*"))));
-        } catch (Exception e) {
-            throw new IllegalStateException(e);
-        }
     }
 
     private static String queuePolicy(String effect, String principal, String queueArn) {
@@ -390,24 +427,32 @@ class StepFunctionsSqsTaskIamIntegrationTest {
         };
     }
 
-    private SqsTestQueue queue() {
-        SqsTestQueue queue = SqsTestQueue.create(sqsService, ACCOUNT, REGION, "sfn-sqs-iam-");
+    private SqsTestQueue namedQueue(String account, String name) {
+        SqsTestQueue queue = SqsTestQueue.named(sqsService, account, REGION, name);
         cleanup.register(queue::delete);
         return queue;
     }
 
+    private static Map<String, Object> namedQueueTask(String name, String taskRole) {
+        return new LinkedHashMap<>(Map.of("Type", "Task", "Resource", "arn:aws:states:::sqs:sendMessage",
+                "Credentials", Map.of("RoleArn", taskRole),
+                "Parameters", Map.of("QueueUrl", name, "MessageBody", "hello"), "End", true));
+    }
+
+    private SqsTestQueue queue() {
+        return sfn().queue(sqsService, ACCOUNT, REGION, "sfn-sqs-iam-");
+    }
+
     private String role(String trust, String policy) {
-        return EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, "/",
-                "sfn-sqs-" + UUID.randomUUID(), trust, policy);
+        return sfn().role(ACCOUNT, "sfn-sqs-", trust, policy);
     }
 
     private String machine(Map<String, Object> task, String role) throws Exception {
-        return machineWithDefinition(MAPPER.writeValueAsString(
-                Map.of("StartAt", "Send", "States", Map.of("Send", task))), role);
+        return sfn().machine(ACCOUNT, "sfn-sqs-iam-", task, role);
     }
 
     private String machineWithDefinition(String definition, String role) {
-        return sfn().createMachine(ACCOUNT, "sfn-sqs-iam-", definition, "STANDARD", role);
+        return sfn().machineWithDefinition(ACCOUNT, "sfn-sqs-iam-", definition, role);
     }
 
     private String start(String machine, String input) {

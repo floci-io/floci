@@ -10,6 +10,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
 import io.floci.aws.services.scheduler.SchedulerService;
 import io.floci.aws.services.scheduler.model.FlexibleTimeWindow;
 import io.floci.aws.services.scheduler.model.Schedule;
@@ -24,15 +25,19 @@ import java.time.format.DateTimeParseException;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.UnaryOperator;
 
-/** Provisions schedules through the same Scheduler service used by its REST API. */
+/**
+ * Provisions schedules through the same Scheduler service used by its REST API.
+ * The CloudFormation engine decides replacement from the create-only {@code Name} property.
+ * An in-place change to {@code GroupName} moves the schedule and keeps its name as {@code Ref}.
+ */
 @ApplicationScoped
 public class SchedulerScheduleCfnProvisioner implements CfnResourceProvisioner {
 
     private static final String TYPE = "AWS::Scheduler::Schedule";
     private static final Logger LOG = Logger.getLogger(SchedulerScheduleCfnProvisioner.class);
     private static final String GROUP_ATTR = "FlociSchedulerGroupName";
-    private static final String NAME_MODE_ATTR = "FlociSchedulerNameMode";
     private static final String NAME_REPLACEMENT_ATTR = "__FlociSchedulerNameReplacement";
     private static final String SNAPSHOT_ATTR = "__FlociSchedulerUpdateSnapshot";
     private static final ObjectMapper MAPPER = JsonMapper.builder()
@@ -63,8 +68,7 @@ public class SchedulerScheduleCfnProvisioner implements CfnResourceProvisioner {
         if (ctx.isUpdate() && resource.getAttributes().containsKey(SNAPSHOT_ATTR)) {
             try {
                 rollbackUpdate(resource);
-                ctx = new ProvisionContext(ctx.engine(), ctx.region(), ctx.accountId(), ctx.stackName(),
-                        resource.getPhysicalId(), ctx.progress(), ctx.priorProperties());
+                ctx = ctx.withPriorPhysicalId(resource.getPhysicalId());
                 resource.getAttributes().remove(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR);
                 resource.getAttributes().remove(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR);
             } catch (RuntimeException failure) {
@@ -77,11 +81,10 @@ public class SchedulerScheduleCfnProvisioner implements CfnResourceProvisioner {
         if (explicitName != null && explicitName.isBlank()) {
             throw validation("Name must not be blank");
         }
-        boolean named = explicitName != null && !explicitName.isBlank();
-        boolean removedName = ctx.isUpdate() && !named
-                && "explicit".equals(attributesBefore.get(NAME_MODE_ATTR));
-        String name = removedName ? ctx.generatePhysicalName(resource.getLogicalId(), 64, false)
-                : ctx.stablePhysicalName(explicitName, resource.getLogicalId(), 64, false);
+        boolean priorIsStub = CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), attributesBefore);
+        NamedChange change = ctx.changes(TYPE, props, explicitName, resource.getLogicalId(),
+                64, false, UnaryOperator.identity(), priorIsStub);
+        String name = change.name();
         String explicitGroup = optional(props, "GroupName", ctx);
         if (explicitGroup != null && explicitGroup.isBlank()) {
             throw validation("GroupName must not be blank");
@@ -89,8 +92,9 @@ public class SchedulerScheduleCfnProvisioner implements CfnResourceProvisioner {
         String group = explicitGroup == null ? "default" : explicitGroup;
         ScheduleRequest request = request(props, name, group, ctx);
         String priorGroup = attributesBefore.getOrDefault(GROUP_ATTR, "default");
-        boolean sameAddress = ctx.reusesPriorEntity(name) && priorGroup.equals(group);
-        boolean groupMove = ctx.reusesPriorEntity(name) && !priorGroup.equals(group);
+        boolean inPlace = ctx.isUpdate() && !change.replaces() && !priorIsStub;
+        boolean sameAddress = inPlace && priorGroup.equals(group);
+        boolean groupMove = inPlace && !sameAddress;
 
         Schedule schedule;
         ObjectNode moveSnapshot = null;
@@ -126,20 +130,18 @@ public class SchedulerScheduleCfnProvisioner implements CfnResourceProvisioner {
         resource.setPhysicalId(schedule.getName());
         resource.getAttributes().put("Arn", schedule.getArn());
         resource.getAttributes().put(GROUP_ATTR, schedule.getGroupName());
-        resource.getAttributes().put(NAME_MODE_ATTR, named ? "explicit" : "generated");
-        resource.getAttributes().put(NAME_REPLACEMENT_ATTR,
-                Boolean.toString(ctx.isUpdate() && !ctx.priorPhysicalId().equals(name)));
+        resource.getAttributes().put(NAME_REPLACEMENT_ATTR, Boolean.toString(change.replaces()));
 
         // Ref is the name, but deletion needs both name and group. The cleanup helper's private
         // identity includes the group so a group move with an unchanged Ref is still tracked.
         String priorIdentity = null;
         if (ctx.isUpdate()) {
-            priorIdentity = CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), attributesBefore)
+            priorIdentity = priorIsStub
                     ? ctx.priorPhysicalId() : address(priorGroup, ctx.priorPhysicalId());
         }
-        ProvisionContext cleanupContext = new ProvisionContext(ctx.engine(), ctx.region(), ctx.accountId(),
-                ctx.stackName(), priorIdentity, ctx.progress(), ctx.priorProperties());
-        ReplacementCleanup.record(cleanupResource(resource), cleanupContext, attributesBefore);
+        ProvisionContext cleanupContext = ctx.withPriorPhysicalId(priorIdentity);
+        ReplacementCleanup.record(cleanupResource(resource), cleanupContext, attributesBefore,
+                change.replaces() || groupMove);
         if (moveSnapshot != null) {
             moveSnapshot.put("destinationCreated", true);
             resource.getAttributes().put(SNAPSHOT_ATTR, moveSnapshot.toString());

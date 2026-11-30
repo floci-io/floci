@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ses.model.Contact;
@@ -49,7 +50,6 @@ public class SesContactService implements SesTaggable {
     private static final Logger LOG = Logger.getLogger(SesContactService.class);
 
     private static final Set<String> SUBSCRIPTION_STATUSES = Set.of("OPT_IN", "OPT_OUT");
-    private static final Pattern CONTACT_LIST_NAME_CHARS = Pattern.compile("^[A-Za-z0-9_-]{1,64}$");
     private static final Pattern EMAIL_PATTERN = Pattern.compile("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$");
     private static final int MAX_TOPICS_PER_LIST = 20;
     private static final int MAX_DISPLAY_NAME_LENGTH = 128;
@@ -111,6 +111,14 @@ public class SesContactService implements SesTaggable {
     public ContactList getContactList(String name, String region) {
         return contactListStore.get(contactListKey(region, name))
                 .orElseThrow(() -> contactListNotFound(name));
+    }
+
+    @Override
+    public List<Tag> storedTags(String name, String region, String accountId) {
+        return AccountAwareStorageBackend.readInAccount(contactListStore, accountId, contactListKey(region, name))
+                .map(ContactList::getTags)
+                .<List<Tag>>map(ArrayList::new)
+                .orElse(List.of());
     }
 
     @Override
@@ -231,7 +239,7 @@ public class SesContactService implements SesTaggable {
         if (name.isBlank()) {
             throw new AwsException("BadRequestException", "ContactListName can't be blank.", 400);
         }
-        if (!CONTACT_LIST_NAME_CHARS.matcher(name).matches()) {
+        if (!SesNames.isValid(name)) {
             throw new AwsException("BadRequestException",
                     "ContactListName can contain up to 64 characters. Only alphanumeric characters, "
                             + "underscores(_) and hyphens(-) are allowed.", 400);
@@ -277,7 +285,7 @@ public class SesContactService implements SesTaggable {
         if (name.isBlank()) {
             throw new AwsException("BadRequestException", "ContactListName can't be blank.", 400);
         }
-        if (!CONTACT_LIST_NAME_CHARS.matcher(name).matches()) {
+        if (!SesNames.isValid(name)) {
             throw new AwsException("BadRequestException",
                     "ContactListName can contain up to 64 characters. Only alphanumeric characters, "
                             + "underscores(_) and hyphens(-) are allowed.", 400);
@@ -292,7 +300,7 @@ public class SesContactService implements SesTaggable {
                 if (t.getTopicName().isBlank()) {
                     throw new AwsException("BadRequestException", "TopicName can't be blank.", 400);
                 }
-                if (!CONTACT_LIST_NAME_CHARS.matcher(t.getTopicName()).matches()) {
+                if (!SesNames.isValid(t.getTopicName())) {
                     throw new AwsException("BadRequestException",
                             "TopicName can contain up to 64 characters. Only alphanumeric characters, "
                                     + "underscores(_) and hyphens(-) are allowed.", 400);

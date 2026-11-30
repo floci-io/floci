@@ -9,7 +9,7 @@ import java.util.HexFormat;
  * <pre>
  *   1. IPEK derivation        BDK + initial KSN        -&gt; IPEK
  *   2. Transaction key        IPEK + KSN counter bits  -&gt; derived key (one-way)
- *   3. Working-key variant    derived key XOR mask     -&gt; MAC-request key
+ *   3. Working-key variants   derived key XOR mask     -&gt; PIN / MAC-request key
  * </pre>
  *
  * <p>Validated against the vectors ANSI X9.24-1 publishes, which the test holds: the
@@ -23,6 +23,7 @@ import java.util.HexFormat;
 public final class DukptCrypto {
 
     private static final byte[] KEY_VARIANT = HexFormat.of().parseHex("C0C0C0C000000000C0C0C0C000000000");
+    private static final byte[] PIN_MASK = HexFormat.of().parseHex("00000000000000FF00000000000000FF");
     private static final byte[] MAC_REQUEST_MASK = HexFormat.of().parseHex("000000000000FF00000000000000FF00");
 
     private DukptCrypto() {
@@ -72,7 +73,7 @@ public final class DukptCrypto {
             throw new IllegalArgumentException("BDK must be a 16-byte (double-length TDES) key");
         }
         byte[] left8 = Arrays.copyOfRange(zeroCounter(normalizeKsn(ksnHex)), 0, 8);
-        return concat(
+        return Bytes.concat(
                 Ciphers.tdes2Encrypt(left8, bdk),
                 Ciphers.tdes2Encrypt(left8, Ciphers.xor(bdk, KEY_VARIANT)));
     }
@@ -80,7 +81,7 @@ public final class DukptCrypto {
     /** The X9.24-1 non-reversible key generation step, the single-DES "black box". */
     public static byte[] deriveStep(byte[] key16, byte[] reg8) {
         // Order matters: the variant-keyed half comes first.
-        return concat(right(Ciphers.xor(key16, KEY_VARIANT), reg8), right(key16, reg8));
+        return Bytes.concat(right(Ciphers.xor(key16, KEY_VARIANT), reg8), right(key16, reg8));
     }
 
     /**
@@ -110,6 +111,11 @@ public final class DukptCrypto {
         return key;
     }
 
+    /** The PIN encryption working key. */
+    public static byte[] pinKey(String bdkHex, String ksnHex) {
+        return Ciphers.xor(deriveTransactionKey(bdkHex, ksnHex), PIN_MASK);
+    }
+
     /** The MAC-request working key. */
     public static byte[] macKey(String bdkHex, String ksnHex) {
         return Ciphers.xor(deriveTransactionKey(bdkHex, ksnHex), MAC_REQUEST_MASK);
@@ -121,17 +127,4 @@ public final class DukptCrypto {
         return Ciphers.xor(Ciphers.tdesSingleDesEncrypt(Ciphers.xor(reg8, kr), kl), kr);
     }
 
-    private static byte[] concat(byte[]... parts) {
-        int n = 0;
-        for (byte[] p : parts) {
-            n += p.length;
-        }
-        byte[] out = new byte[n];
-        int at = 0;
-        for (byte[] p : parts) {
-            System.arraycopy(p, 0, out, at, p.length);
-            at += p.length;
-        }
-        return out;
-    }
 }

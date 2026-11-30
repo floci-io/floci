@@ -17,16 +17,21 @@ import io.floci.aws.services.ecs.model.EcsTaskAddress;
 import io.floci.aws.services.ecs.model.LaunchType;
 import io.floci.aws.services.ecs.model.NetworkBinding;
 import io.floci.aws.services.ecs.model.NetworkMode;
+import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
+import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
+import static io.floci.aws.testing.EcsTaskWaits.awaitLastStatus;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -35,6 +40,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -45,6 +51,7 @@ import static org.mockito.Mockito.when;
  * without a graceful shutdown left serving, and the load balancer targets and Cloud Map instances
  * that even a graceful one leaves registered.
  */
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class EcsServiceRestartLeftoversTest {
 
     private static final String REGION = "us-east-1";
@@ -65,8 +72,11 @@ class EcsServiceRestartLeftoversTest {
         });
         EcsService restarted = service(storage, false, manager, mock(EcsLoadBalancerRegistrar.class), null);
         restarted.releasePreviousRunLeftovers();
-        EcsTask task = restarted.runTask("app-cluster", "web", 1, LaunchType.EC2, null, null,
-                null, null, REGION).getFirst();
+        String taskArn = restarted.runTask("app-cluster", "web", 1,
+                LaunchType.EC2, null, null, null, null, REGION).getFirst().getTaskArn();
+        EcsTask task = awaitLastStatus(
+                () -> restarted.describeTasks("app-cluster", List.of(taskArn), REGION).getFirst(),
+                EcsTask::getLastStatus, Duration.ofSeconds(5), "RUNNING", "STOPPED");
         assertEquals("RUNNING", task.getLastStatus());
         restarted.reconcileServices();
         verify(manager, times(2)).startTask(any(), any(), any(), anyString());
@@ -100,7 +110,10 @@ class EcsServiceRestartLeftoversTest {
         definition.setImage("busybox:stable");
         restarted.registerTaskDefinition("web", List.of(definition), NetworkMode.bridge, null, null,
                 null, null, List.of(), REGION);
-        restarted.runTask(null, "web", 1, LaunchType.EC2, null, null, null, null, REGION);
+        String taskArn = restarted.runTask(null, "web", 1, LaunchType.EC2, null, null, null, null, REGION)
+                .getFirst().getTaskArn();
+        awaitLastStatus(() -> restarted.describeTasks(null, List.of(taskArn), REGION).getFirst(),
+                EcsTask::getLastStatus, Duration.ofSeconds(5), "RUNNING", "STOPPED");
         restarted.reconcile();
         restarted.reconcile();
         restarted.reconcile();
@@ -166,14 +179,20 @@ class EcsServiceRestartLeftoversTest {
                 null, null, List.of(), REGION);
 
         restarted.releasePreviousRunLeftovers();
-        EcsTask blocked = restarted.runTask("app-cluster", "web", 1, LaunchType.EC2, null, null,
-                null, null, REGION).getFirst();
+        String blockedArn = restarted.runTask("app-cluster", "web", 1,
+                LaunchType.EC2, null, null, null, null, REGION).getFirst().getTaskArn();
+        EcsTask blocked = awaitLastStatus(
+                () -> restarted.describeTasks("app-cluster", List.of(blockedArn), REGION).getFirst(),
+                EcsTask::getLastStatus, Duration.ofSeconds(5), "RUNNING", "STOPPED");
 
         assertEquals("STOPPED", blocked.getLastStatus());
         assertThat(blocked.getStoppedReason(), containsString("previous run"));
         verify(containerManager, never()).startTask(any(), any(), any(), anyString());
 
-        restarted.runTask("app-cluster", "web", 1, LaunchType.EC2, null, null, null, null, REGION);
+        String taskArn = restarted.runTask("app-cluster", "web", 1, LaunchType.EC2, null, null, null, null, REGION)
+                .getFirst().getTaskArn();
+        awaitLastStatus(() -> restarted.describeTasks("app-cluster", List.of(taskArn), REGION).getFirst(),
+                EcsTask::getLastStatus, Duration.ofSeconds(5), "RUNNING", "STOPPED");
 
         verify(containerManager, times(3)).removeLeftoverContainers();
         verify(containerManager).startTask(any(), any(), any(), anyString());
@@ -215,7 +234,10 @@ class EcsServiceRestartLeftoversTest {
                 null, null, List.of(), REGION);
 
         restarted.releasePreviousRunLeftovers();
-        restarted.runTask("app-cluster", "web", 1, LaunchType.EC2, null, null, null, null, REGION);
+        String taskArn = restarted.runTask("app-cluster", "web", 1, LaunchType.EC2, null, null, null, null, REGION)
+                .getFirst().getTaskArn();
+        awaitLastStatus(() -> restarted.describeTasks("app-cluster", List.of(taskArn), REGION).getFirst(),
+                EcsTask::getLastStatus, Duration.ofSeconds(5), "RUNNING", "STOPPED");
 
         verify(containerManager, never()).removeLeftoverContainers();
         verify(containerManager, never()).removeLeftoverTaskVolumes();
@@ -275,14 +297,18 @@ class EcsServiceRestartLeftoversTest {
         ecs.createService("app-cluster", "alpha", "web", 0, LaunchType.EC2, List.of(lb), null, REGION);
 
         // A task of no service at all: any container can take the address a stale entry points at.
-        EcsTask task = ecs.runTask("app-cluster", "web", 1, LaunchType.EC2, null, null, null, null, REGION)
-                .getFirst();
+        String taskArn = ecs.runTask("app-cluster", "web", 1, LaunchType.EC2, null, null, null, null, REGION)
+                .getFirst().getTaskArn();
+        EcsTask task = awaitLastStatus(
+                () -> ecs.describeTasks("app-cluster", List.of(taskArn), REGION).getFirst(),
+                EcsTask::getLastStatus, Duration.ofSeconds(5), "RUNNING", "STOPPED");
 
         assertEquals("RUNNING", task.getLastStatus());
         // A target only on the ports the container serves, and never at the VPC-scoped ENI address.
-        verify(lbRegistrar).evictUnrecordedTargets(task, Set.of(TARGET_GROUP_ARN),
+        // The launch evicts them just after it marks the task RUNNING.
+        verify(lbRegistrar, timeout(5000)).evictUnrecordedTargets(task, Set.of(TARGET_GROUP_ARN),
                 Set.of(new EcsTaskAddress(host, targetPort)), REGION);
-        verify(discoveryRegistrar).evictUnrecordedInstances(task, Set.of("srv-alpha"),
+        verify(discoveryRegistrar, timeout(5000)).evictUnrecordedInstances(task, Set.of("srv-alpha"),
                 Set.of(new EcsTaskAddress("10.0.1.5", null, "vpc-app"), new EcsTaskAddress("172.19.0.4", null)),
                 REGION);
     }

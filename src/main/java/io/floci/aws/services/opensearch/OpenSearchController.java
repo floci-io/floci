@@ -639,7 +639,8 @@ public class OpenSearchController {
         // The Terraform AWS provider's create waiter polls this, not Processing.
         node.put("DomainProcessingStatus",
                 domain.isDeleted() ? "Deleting" : domain.isProcessing() ? "Creating" : "Active");
-        String endpoint = domain.getEndpoint() != null ? domain.getEndpoint() : "";
+        String endpoint = domain.getEndpoint() != null
+                ? domain.getEndpoint().replaceFirst("(?i)^https?://", "") : "";
         if (domain.getVpcOptions() == null) {
             node.put("Endpoint", endpoint);
         } else if (!endpoint.isEmpty()) {

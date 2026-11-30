@@ -5,6 +5,9 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.BackupWindows;
+import io.floci.aws.core.common.MemoizedSupplier;
+import io.floci.aws.core.common.PaginatedResult;
+import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
@@ -13,6 +16,8 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.StorageJson;
+import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.Subnet;
@@ -26,9 +31,11 @@ import io.floci.aws.services.elasticache.model.CacheClusterStatus;
 import io.floci.aws.services.elasticache.model.CacheParameterGroup;
 import io.floci.aws.services.elasticache.model.CacheSubnetGroup;
 import io.floci.aws.services.elasticache.model.ClusterNode;
+import io.floci.aws.services.elasticache.model.ElastiCacheSnapshot;
 import io.floci.aws.services.elasticache.model.ElastiCacheUser;
 import io.floci.aws.services.elasticache.model.ElastiCacheUserGroup;
 import io.floci.aws.services.elasticache.model.Endpoint;
+import io.floci.aws.services.elasticache.model.LogDeliveryConfiguration;
 import io.floci.aws.services.elasticache.model.ReplicationGroup;
 import io.floci.aws.services.elasticache.model.ReplicationGroupSettings;
 import io.floci.aws.services.elasticache.model.ReplicationGroupStatus;
@@ -39,6 +46,7 @@ import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsKey;
 import io.floci.aws.services.kms.model.KmsKeySpec;
 import io.floci.aws.services.kms.model.KmsKeyUsage;
+import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -49,6 +57,7 @@ import java.net.UnknownHostException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -60,8 +69,12 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
+
+import static io.floci.aws.core.storage.AccountAwareStorageBackend.readInAccount;
 
 /**
  * Core ElastiCache business logic — replication groups and users.
@@ -88,12 +101,16 @@ public class ElastiCacheService implements ResourceProvider {
     private final AccountAwareStorageBackend<ElastiCacheUserGroup> userGroups;
     private final AccountAwareStorageBackend<CacheParameterGroup> parameterGroups;
     private final StorageBackend<String, CacheSubnetGroup> subnetGroups;
+    private final AccountAwareStorageBackend<ElastiCacheSnapshot> snapshots;
+    /** RDB archives, base64 encoded, keyed like the snapshot records they belong to. */
+    private final AccountAwareStorageBackend<String> snapshotArchives;
     private final ElastiCacheContainerManager containerManager;
     private final ElastiCacheProxyManager proxyManager;
     private final ValkeyClusterFormation clusterFormation;
     private final EmulatorConfig config;
     private final KmsService kmsService;
     private final Ec2Service ec2Service;
+    private final CloudWatchLogsService logsService;
     private final RegionResolver regionResolver;
     private final Set<Integer> usedPorts = ConcurrentHashMap.newKeySet();
     /**
@@ -114,6 +131,9 @@ public class ElastiCacheService implements ResourceProvider {
      */
     private final Set<String> recordsHoldingTheirPort = ConcurrentHashMap.newKeySet();
 
+    /** Running cluster-mode clusters whose nodes have replication credentials: see {@link #secureClusterReplication}. */
+    private final Set<String> securedClusterReplication = ConcurrentHashMap.newKeySet();
+
     /**
      * A record's entry in {@link #recordsHoldingTheirPort}: its owning account, then its id. Ids
      * are unique only within an account, so two accounts' records of the same name each hold
@@ -123,6 +143,8 @@ public class ElastiCacheService implements ResourceProvider {
         return accountId + "/" + id;
     }
     private final ConcurrentHashMap<String, Object> parameterGroupLocks = new ConcurrentHashMap<>();
+    // Separates a cache parameter group's key's Region from its name (parameterGroupKey).
+    private static final String PARAMETER_GROUP_KEY_SEPARATOR = "::";
     /**
      * Parameter groups claimed by in-flight creates, keyed by account and name (see
      * {@link #parameterGroupReservationKey}) with the number of creates holding each. A
@@ -154,8 +176,10 @@ public class ElastiCacheService implements ResourceProvider {
                               Ec2Service ec2Service,
                               RegionResolver regionResolver,
                               KmsService kmsService,
+                              CloudWatchLogsService logsService,
                               ElastiCacheProvisioningIds provisioningIds) {
         this.kmsService = kmsService;
+        this.logsService = logsService;
         this.provisioningIds = provisioningIds;
         this.containerManager = containerManager;
         this.proxyManager = proxyManager;
@@ -177,6 +201,10 @@ public class ElastiCacheService implements ResourceProvider {
                 new TypeReference<Map<String, CacheParameterGroup>>() {});
         this.subnetGroups = storageFactory.create("elasticache", "elasticache-subnet-groups.json",
                 new TypeReference<Map<String, CacheSubnetGroup>>() {});
+        this.snapshots = storageFactory.create("elasticache", "elasticache-snapshots.json",
+                new TypeReference<Map<String, ElastiCacheSnapshot>>() {});
+        this.snapshotArchives = storageFactory.create("elasticache", "elasticache-snapshot-data.json",
+                new TypeReference<Map<String, String>>() {});
     }
 
     /**
@@ -204,7 +232,22 @@ public class ElastiCacheService implements ResourceProvider {
             ReplicationGroupSettings settings,
             Map<String, String> tags,
             List<String> userGroupIds,
-            List<String> securityGroupIds) {
+            List<String> securityGroupIds,
+            List<LogDeliveryConfiguration> logDeliveryConfigurations) {
+
+        public CreateReplicationGroupRequest(String replicationGroupId, String description, AuthMode authMode,
+                                             String authToken, String region, String engine, String engineVersion,
+                                             String cacheNodeType, String cacheParameterGroupName,
+                                             String cacheSubnetGroupName, String clusterMode, Integer numNodeGroups,
+                                             Integer replicasPerNodeGroup, Integer numCacheClusters,
+                                             Boolean automaticFailoverEnabled, Boolean multiAzEnabled, Integer port,
+                                             ReplicationGroupSettings settings, Map<String, String> tags,
+                                             List<String> userGroupIds, List<String> securityGroupIds) {
+            this(replicationGroupId, description, authMode, authToken, region, engine, engineVersion, cacheNodeType,
+                    cacheParameterGroupName, cacheSubnetGroupName, clusterMode, numNodeGroups, replicasPerNodeGroup,
+                    numCacheClusters, automaticFailoverEnabled, multiAzEnabled, port, settings, tags, userGroupIds,
+                    securityGroupIds, List.of());
+        }
     }
 
     public ReplicationGroup createReplicationGroup(String groupId, String description,
@@ -223,6 +266,17 @@ public class ElastiCacheService implements ResourceProvider {
     }
 
     public ReplicationGroup createReplicationGroup(CreateReplicationGroupRequest request) {
+        return createReplicationGroup(request, null);
+    }
+
+    /**
+     * A snapshot's RDB a new group is created holding: loaded into its backend before the group is
+     * stored or its proxy started, so no client sees the group before its data.
+     */
+    private record SnapshotSeed(String snapshotName, String rdbBase64) {
+    }
+
+    private ReplicationGroup createReplicationGroup(CreateReplicationGroupRequest request, SnapshotSeed seed) {
         ReplicationGroupSettings settings = request.settings() != null
                 ? request.settings() : ReplicationGroupSettings.defaults();
         settings.validate();
@@ -236,7 +290,7 @@ public class ElastiCacheService implements ResourceProvider {
                 settings.withKmsKeyId(resolveKmsKeyArn(settings.kmsKeyId(), request.region()));
         List<String> userGroupReservation = reserveUserGroups(request);
         try {
-            return createReplicationGroupWithSettings(request, resolvedSettings);
+            return createReplicationGroupWithSettings(request, resolvedSettings, seed);
         } finally {
             releaseUserGroups(userGroupReservation);
         }
@@ -301,11 +355,12 @@ public class ElastiCacheService implements ResourceProvider {
     }
 
     private ReplicationGroup createReplicationGroupWithSettings(CreateReplicationGroupRequest request,
-                                                                ReplicationGroupSettings resolvedSettings) {
+                                                                ReplicationGroupSettings resolvedSettings,
+                                                                SnapshotSeed seed) {
         String groupId = request.replicationGroupId();
         // Held until the group is persisted (or the attempt fails) so a concurrent
         // DeleteCacheParameterGroup sees the dependency before the stored-groups scan can.
-        String parameterGroupReservation = reserveParameterGroup(request.cacheParameterGroupName());
+        String parameterGroupReservation = reserveParameterGroup(request.cacheParameterGroupName(), request.region());
         try {
             // A standalone cache cluster of that id counts as taken, memcached included: see
             // provisioningIds, and cacheClusterIdTaken for the same test the other way round.
@@ -334,7 +389,7 @@ public class ElastiCacheService implements ResourceProvider {
                 if (resolveClusterEnabled(request)) {
                     return provisionClusterModeGroup(request, resolvedSettings);
                 }
-                return provisionSingleNodeGroup(request, resolvedSettings);
+                return provisionSingleNodeGroup(request, resolvedSettings, seed);
             } finally {
                 provisioningIds.release(groupId);
             }
@@ -349,13 +404,13 @@ public class ElastiCacheService implements ResourceProvider {
      * can't straddle a delete. Returns the reservation key, or {@code null} when the request
      * names no parameter group, for the matching {@link #releaseParameterGroup} call.
      */
-    private String reserveParameterGroup(String requestedName) {
+    private String reserveParameterGroup(String requestedName, String region) {
         if (requestedName == null || requestedName.isBlank()) {
             return null;
         }
-        synchronized (lockFor(requestedName)) {
-            requireParameterGroup(requestedName);
-            String reservation = parameterGroupReservationKey(requestedName);
+        synchronized (lockFor(parameterGroupKey(region, requestedName))) {
+            requireParameterGroup(requestedName, region);
+            String reservation = parameterGroupReservationKey(region, requestedName);
             reservedParameterGroups.merge(reservation, 1, Integer::sum);
             return reservation;
         }
@@ -370,17 +425,22 @@ public class ElastiCacheService implements ResourceProvider {
     }
 
     /**
-     * Parameter groups are stored per account, so a reservation is scoped the same way: the
-     * account the store is currently prefixing keys with, then the name. Without that, one
-     * account's in-flight create would block another account's delete of its own group of the
+     * Parameter groups are stored per account and Region, so a reservation is scoped the same way: the
+     * account the store is currently prefixing keys with, then the group's key. Without that, one
+     * account's or Region's in-flight create would block another's delete of its own group of the
      * same name.
      */
     private String parameterGroupReservationKey(String name) {
-        return parameterGroups.accountId() + "/" + name;
+        return parameterGroupReservationKey(regionResolver.getRegion(), name);
+    }
+
+    private String parameterGroupReservationKey(String region, String name) {
+        return parameterGroups.accountId() + "/" + parameterGroupKey(region, name);
     }
 
     private ReplicationGroup provisionSingleNodeGroup(CreateReplicationGroupRequest request,
-                                                      ReplicationGroupSettings resolvedSettings) {
+                                                      ReplicationGroupSettings resolvedSettings,
+                                                      SnapshotSeed seed) {
         String groupId = request.replicationGroupId();
         AuthMode authMode = request.authMode();
         int proxyPort = allocateProxyPort(request.port());
@@ -395,7 +455,22 @@ public class ElastiCacheService implements ResourceProvider {
             // derived from configuration and need no Docker, so the group is created and reaches
             // 'available' even when no daemon is reachable. Only connecting to the cache needs
             // the container.
-            handle = containerManager.tryStart(groupId, image, request.region());
+            // A snapshot is placed in the data directory before the server starts, so the server
+            // loads it itself and no server version needs DEBUG.
+            try {
+                handle = seed == null
+                        ? containerManager.tryStart(groupId, image, request.region())
+                        : containerManager.tryStart(groupId, image, request.region(), seed.rdbBase64());
+            } catch (ElastiCacheContainerManager.SnapshotRestoreException e) {
+                LOG.warnv(e, "Failed to restore snapshot {0} into replication group {1}",
+                        seed.snapshotName(), groupId);
+                throw new AwsException("InvalidSnapshotState", "Failed to restore snapshot " + seed.snapshotName()
+                        + " into replication group " + groupId + ": " + e.getMessage(), 400);
+            }
+            if (seed != null && handle == null) {
+                throw new AwsException("InvalidReplicationGroupState", "Replication group " + groupId
+                        + " has no running backend to restore snapshot " + seed.snapshotName() + " into.", 400);
+            }
 
             String endpointHost = resolveEndpointHost();
             Endpoint endpoint = new Endpoint(endpointHost, proxyPort);
@@ -550,6 +625,15 @@ public class ElastiCacheService implements ResourceProvider {
         }
     }
 
+    /** AWS settles a configuration naming a CloudWatch Logs group that does not exist to an error. */
+    private LogDeliveryConfiguration settleLogDelivery(LogDeliveryConfiguration configuration, String region) {
+        if ("cloudwatch-logs".equals(configuration.destinationType())
+                && !logsService.logGroupExists(configuration.logGroup(), region)) {
+            return configuration.failed("Destination log group " + configuration.logGroup() + " does not exist.");
+        }
+        return configuration;
+    }
+
     private void applyCommonAttributes(ReplicationGroup group, CreateReplicationGroupRequest request,
                                        ReplicationGroupSettings resolvedSettings) {
         group.setEngine(engineFor(request));
@@ -565,6 +649,8 @@ public class ElastiCacheService implements ResourceProvider {
         group.setCacheParameterGroupName(request.cacheParameterGroupName());
         group.setCacheSubnetGroupName(request.cacheSubnetGroupName());
         group.setSecurityGroupIds(request.securityGroupIds());
+        group.setLogDeliveryConfigurations(request.logDeliveryConfigurations().stream()
+                .map(c -> settleLogDelivery(c, request.region())).toList());
         group.setAutomaticFailoverEnabled(Boolean.TRUE.equals(request.automaticFailoverEnabled()));
         group.setMultiAzEnabled(Boolean.TRUE.equals(request.multiAzEnabled()));
         group.setSnapshotWindow(ReplicationGroupSettings.DEFAULT_SNAPSHOT_WINDOW);
@@ -626,7 +712,7 @@ public class ElastiCacheService implements ResourceProvider {
             if (parameterGroupName.endsWith(".cluster.on")) {
                 return true;
             }
-            boolean customClusterGroup = findParameterGroup(parameterGroupName)
+            boolean customClusterGroup = findParameterGroup(parameterGroupName, request.region())
                     .map(group -> "yes".equalsIgnoreCase(group.getParameters().get("cluster-enabled")))
                     .orElse(false);
             if (customClusterGroup) {
@@ -867,11 +953,6 @@ public class ElastiCacheService implements ResourceProvider {
         }
     }
 
-    /** The region in a restored resource's ARN; one recorded without an ARN counts as the default region's. */
-    private String regionOf(String arn) {
-        return AwsArnUtils.regionOrDefault(arn, regionResolver.getDefaultRegion());
-    }
-
     /**
      * Restarts the container and auth proxy behind a standalone Redis or Valkey cache cluster,
      * the same pair {@link #provisionCacheCluster} creates. The cache comes back empty, as it
@@ -892,7 +973,8 @@ public class ElastiCacheService implements ResourceProvider {
         String clusterId = cluster.getCacheClusterId();
         String image = config.services().elasticache().defaultImage();
         try {
-            ElastiCacheContainerHandle handle = containerManager.tryStart(clusterId, image, regionOf(cluster.getArn()));
+            ElastiCacheContainerHandle handle = containerManager.tryStart(clusterId, image,
+                    regionResolver.regionOf(cluster.getArn()));
             synchronized (lockFor("cc:" + clusterId)) {
                 if (cacheClusterRestoreTargetLost(accountId, clusterId)) {
                     abandonRestoredCacheClusterContainer(clusterId, handle);
@@ -1021,7 +1103,8 @@ public class ElastiCacheService implements ResourceProvider {
         String groupId = group.getReplicationGroupId();
         String image = config.services().elasticache().defaultImage();
         try {
-            ElastiCacheContainerHandle handle = containerManager.tryStart(groupId, image, regionOf(group.getArn()));
+            ElastiCacheContainerHandle handle = containerManager.tryStart(groupId, image,
+                    regionResolver.regionOf(group.getArn()));
             synchronized (lockFor("rg:" + groupId)) {
                 if (restoreTargetLost(accountId, groupId)) {
                     abandonRestoredContainer(groupId, handle);
@@ -1159,7 +1242,8 @@ public class ElastiCacheService implements ResourceProvider {
                 inFlightMemberId = node.getMemberClusterId();
                 ElastiCacheContainerHandle handle = containerManager.start(
                         node.getMemberClusterId(), image,
-                        clusterNodeFlags(endpointHost, announceIp, node.getProxyPort()), regionOf(group.getArn()));
+                        clusterNodeFlags(endpointHost, announceIp, node.getProxyPort()),
+                        regionResolver.regionOf(group.getArn()));
                 inFlightMemberId = null;
                 handles.add(handle);
                 node.setContainerId(handle.getContainerId());
@@ -1271,12 +1355,12 @@ public class ElastiCacheService implements ResourceProvider {
 
     public Collection<ReplicationGroup> listReplicationGroups(String filterGroupId) {
         if (filterGroupId != null && !filterGroupId.isBlank()) {
-            return groups.get(filterGroupId)
+            return groups.get(filterGroupId).filter(g -> regionResolver.inRequestRegion(g.getArn()))
                     .map(List::of)
                     .orElseThrow(() -> new AwsException("ReplicationGroupNotFoundFault",
                             "Replication group " + filterGroupId + " not found.", 404));
         }
-        return groups.scan(k -> true);
+        return groups.scan(k -> true).stream().filter(g -> regionResolver.inRequestRegion(g.getArn())).toList();
     }
 
     public void deleteReplicationGroup(String groupId) {
@@ -1321,6 +1405,193 @@ public class ElastiCacheService implements ResourceProvider {
             groups.delete(groupId);
             LOG.infov("Replication group {0} deleted", groupId);
         }
+    }
+
+    // ── Snapshots ─────────────────────────────────────────────────────────────
+
+    /**
+     * Takes a manual snapshot of a cluster-mode-disabled replication group: the RDB file of its
+     * backend, complete when this returns, so the snapshot is {@code available} straight away.
+     * A cache cluster id names the group it is a member of.
+     */
+    public ElastiCacheSnapshot createSnapshot(String snapshotName, String groupId, String cacheClusterId) {
+        return createSnapshot(snapshotName, groupId, cacheClusterId, Map.of());
+    }
+
+    public ElastiCacheSnapshot createSnapshot(String snapshotName, String groupId, String cacheClusterId,
+                                              Map<String, String> tags) {
+        if (snapshotName == null || snapshotName.isBlank()) {
+            throw new AwsException("InvalidParameterValue", "The parameter SnapshotName must be provided.", 400);
+        }
+        ReplicationGroup group = snapshotSource(groupId, cacheClusterId);
+        String sourceId = group.getReplicationGroupId();
+        if (group.isClusterEnabled()) {
+            throw new AwsException("InvalidParameterValue", "Floci takes snapshots of cluster-mode-disabled"
+                    + " replication groups only; " + sourceId + " is cluster-mode enabled.", 400);
+        }
+        // The group's monitor, which delete and modify take, is held while its RDB is read, so the
+        // backend cannot be stopped under the SAVE; the group is read again under it.
+        synchronized (lockFor("snapshot:" + snapshotName)) {
+            synchronized (lockFor("rg:" + sourceId)) {
+                return createSnapshotOf(snapshotName, getReplicationGroup(sourceId), cacheClusterId, tags);
+            }
+        }
+    }
+
+    private ElastiCacheSnapshot createSnapshotOf(String snapshotName, ReplicationGroup group, String cacheClusterId,
+                                                 Map<String, String> tags) {
+        String sourceId = group.getReplicationGroupId();
+        if (snapshots.get(snapshotName).isPresent()) {
+            throw new AwsException("SnapshotAlreadyExistsFault",
+                    "Snapshot " + snapshotName + " already exists.", 400);
+        }
+        if (group.getStatus() != ReplicationGroupStatus.AVAILABLE) {
+            throw new AwsException("InvalidReplicationGroupState",
+                    "Replication group " + sourceId + " is not available.", 400);
+        }
+        if (group.getContainerId() == null) {
+            throw new AwsException("InvalidReplicationGroupState",
+                    "Replication group " + sourceId + " has no running backend to snapshot.", 400);
+        }
+        String archive;
+        try {
+            archive = containerManager.snapshot(group.getContainerId());
+        } catch (RuntimeException e) {
+            LOG.warnv(e, "Failed to snapshot replication group {0}", sourceId);
+            throw new AwsException("InvalidReplicationGroupState",
+                    "Failed to read the data of replication group " + sourceId + ": " + e.getMessage(), 400);
+        }
+        if (archive == null || archive.isEmpty()) {
+            throw new AwsException("InvalidReplicationGroupState",
+                    "Replication group " + sourceId + " returned no data to snapshot.", 400);
+        }
+        ElastiCacheSnapshot snapshot = new ElastiCacheSnapshot();
+        snapshot.setSnapshotName(snapshotName);
+        snapshot.setReplicationGroupId(sourceId);
+        snapshot.setReplicationGroupDescription(group.getDescription());
+        snapshot.setCacheClusterId(cacheClusterId == null || cacheClusterId.isBlank() ? null : cacheClusterId);
+        snapshot.setSnapshotStatus("available");
+        snapshot.setSnapshotSource("manual");
+        snapshot.setEngine(group.getEngine());
+        snapshot.setEngineVersion(group.getEngineVersion());
+        snapshot.setCacheNodeType(group.getCacheNodeType());
+        snapshot.setNumCacheClusters(group.getNumCacheClusters());
+        snapshot.setArn(regionResolver.buildArn("elasticache", regionResolver.regionOf(group.getArn()),
+                "snapshot:" + snapshotName));
+        snapshot.setCreatedAt(Instant.now());
+        snapshot.setSizeBytes(archive.length() * 3L / 4L);
+        snapshot.setTags(tags != null ? new LinkedHashMap<>(tags) : new LinkedHashMap<>());
+        snapshotArchives.put(snapshotName, archive);
+        snapshots.put(snapshotName, snapshot);
+        LOG.infov("ElastiCache snapshot {0} of {1} created ({2} bytes)",
+                snapshotName, sourceId, String.valueOf(snapshot.getSizeBytes()));
+        return snapshot;
+    }
+
+    /** The replication group a CreateSnapshot names, directly or through one of its cache clusters. */
+    private ReplicationGroup snapshotSource(String groupId, String cacheClusterId) {
+        boolean namesGroup = groupId != null && !groupId.isBlank();
+        if (cacheClusterId == null || cacheClusterId.isBlank()) {
+            if (namesGroup) {
+                return getReplicationGroup(groupId);
+            }
+            throw new AwsException("InvalidParameterValue",
+                    "Either ReplicationGroupId or CacheClusterId must be provided.", 400);
+        }
+        Optional<ReplicationGroup> member = listMemberCacheClusters(cacheClusterId).stream()
+                .findFirst().map(MemberCacheCluster::group);
+        if (namesGroup) {
+            ReplicationGroup group = getReplicationGroup(groupId);
+            if (member.isEmpty() || !groupId.equals(member.get().getReplicationGroupId())) {
+                throw new AwsException("InvalidParameterCombination", "Cache cluster " + cacheClusterId
+                        + " is not a member of replication group " + groupId + ".", 400);
+            }
+            return group;
+        }
+        if (member.isPresent()) {
+            return member.get();
+        }
+        if (cacheClusters.get(cacheClusterId).isPresent() || memcachedClusters.get(cacheClusterId).isPresent()) {
+            throw new AwsException("InvalidParameterValue", "Floci takes snapshots of replication groups;"
+                    + " " + cacheClusterId + " is a standalone cache cluster.", 400);
+        }
+        throw new AwsException("CacheClusterNotFound", "Cache cluster " + cacheClusterId + " not found.", 404);
+    }
+
+    public ElastiCacheSnapshot getSnapshot(String snapshotName) {
+        return snapshots.get(snapshotName).orElseThrow(() ->
+                new AwsException("SnapshotNotFoundFault", "Snapshot " + snapshotName + " not found.", 404));
+    }
+
+    /**
+     * A page of {@link #describeSnapshots(String, String, String, String)}, in snapshot name order:
+     * {@code MaxRecords} 20 to 50, 50 when not given, and a {@code Marker} from the previous page.
+     */
+    public PaginatedResult<ElastiCacheSnapshot> describeSnapshots(String snapshotName, String groupId,
+                                                                  String cacheClusterId, String snapshotSource,
+                                                                  Integer maxRecords, String marker) {
+        if (maxRecords != null && (maxRecords < 20 || maxRecords > 50)) {
+            throw new AwsException("InvalidParameterValue", "MaxRecords must be between 20 and 50.", 400);
+        }
+        List<ElastiCacheSnapshot> matching = describeSnapshots(snapshotName, groupId, cacheClusterId, snapshotSource)
+                .stream().sorted(Comparator.comparing(ElastiCacheSnapshot::getSnapshotName)).toList();
+        return Pagination.paginate(matching, ElastiCacheSnapshot::getSnapshotName,
+                maxRecords != null ? maxRecords : 50, marker, "elasticache-snapshots",
+                token -> new AwsException("InvalidParameterValue", "Invalid Marker.", 400));
+    }
+
+    /** Snapshots matching every one of the name, replication group, cache cluster and source given. */
+    public List<ElastiCacheSnapshot> describeSnapshots(String snapshotName, String groupId, String cacheClusterId,
+                                                       String snapshotSource) {
+        List<ElastiCacheSnapshot> candidates = snapshotName != null && !snapshotName.isBlank()
+                ? List.of(getSnapshot(snapshotName))
+                : snapshots.scan(k -> true);
+        return candidates.stream()
+                .filter(s -> groupId == null || groupId.isBlank() || groupId.equals(s.getReplicationGroupId()))
+                .filter(s -> cacheClusterId == null || cacheClusterId.isBlank()
+                        || cacheClusterId.equals(s.getCacheClusterId()))
+                .filter(s -> snapshotSource == null || snapshotSource.isBlank()
+                        || snapshotSource.equals(s.getSnapshotSource()))
+                .toList();
+    }
+
+    public ElastiCacheSnapshot deleteSnapshot(String snapshotName) {
+        if (snapshotName == null || snapshotName.isBlank()) {
+            throw new AwsException("InvalidParameterValue", "The parameter SnapshotName must be provided.", 400);
+        }
+        synchronized (lockFor("snapshot:" + snapshotName)) {
+            ElastiCacheSnapshot snapshot = getSnapshot(snapshotName);
+            snapshots.delete(snapshotName);
+            snapshotArchives.delete(snapshotName);
+            snapshot.setSnapshotStatus("deleting");
+            return snapshot;
+        }
+    }
+
+    /**
+     * CreateReplicationGroup with a SnapshotName: a new cluster-mode-disabled group holding the
+     * snapshot's data. The snapshot and its archive are read together, under the lock delete takes,
+     * and checked before the group exists, so a snapshot whose archive is gone is refused rather than
+     * restored as an empty group. The archive is loaded before the group is stored or its proxy
+     * started, and a group it cannot be loaded into is rolled back like any failed create.
+     */
+    public ReplicationGroup createReplicationGroupFromSnapshot(CreateReplicationGroupRequest request,
+                                                               String snapshotName) {
+        String archive;
+        synchronized (lockFor("snapshot:" + snapshotName)) {
+            getSnapshot(snapshotName);
+            archive = snapshotArchives.get(snapshotName).orElse(null);
+            if (archive == null || archive.isEmpty()) {
+                throw new AwsException("InvalidSnapshotState",
+                        "Snapshot " + snapshotName + " has no data to restore.", 400);
+            }
+        }
+        if (resolveClusterEnabled(request)) {
+            throw new AwsException("InvalidParameterCombination", "Snapshot " + snapshotName
+                    + " is of a cluster-mode-disabled replication group and cannot seed the cluster-mode-enabled"
+                    + " group " + request.replicationGroupId() + ".", 400);
+        }
+        return createReplicationGroup(request, new SnapshotSeed(snapshotName, archive));
     }
 
     // ── Cache Clusters (single-node Redis/Valkey) ─────────────────────────────
@@ -1488,7 +1759,7 @@ public class ElastiCacheService implements ResourceProvider {
             BackupWindows.parseMaintenanceWindow(request.preferredMaintenanceWindow());
         }
         requireCacheSubnetGroup(subnetGroups, request.cacheSubnetGroupName());
-        String parameterGroupReservation = reserveParameterGroup(request.cacheParameterGroupName());
+        String parameterGroupReservation = reserveParameterGroup(request.cacheParameterGroupName(), request.region());
         try {
             if (cacheClusterIdTaken(clusterId)) {
                 throw new AwsException("CacheClusterAlreadyExists",
@@ -1866,6 +2137,9 @@ public class ElastiCacheService implements ResourceProvider {
     public List<MemberCacheCluster> listMemberCacheClusters(String filterClusterId) {
         List<MemberCacheCluster> members = new ArrayList<>();
         for (ReplicationGroup group : groups.scan(k -> true)) {
+            if (!regionResolver.inRequestRegion(group.getArn())) {
+                continue;
+            }
             for (MemberCacheCluster member : memberCacheClusters(group)) {
                 if (filterClusterId == null || filterClusterId.isBlank()
                         || filterClusterId.equals(member.cacheClusterId())) {
@@ -1885,12 +2159,135 @@ public class ElastiCacheService implements ResourceProvider {
             }
             return members;
         }
-        for (int i = 1; i <= group.getNumCacheClusters(); i++) {
+        List<Integer> numbers = memberNumbers(group);
+        int primary = primaryMember(group, numbers);
+        for (int number : numbers) {
             members.add(new MemberCacheCluster(group,
-                    group.getReplicationGroupId() + "-" + String.format("%03d", i),
-                    group.getProxyPort(), i == 1));
+                    group.getReplicationGroupId() + "-" + String.format("%03d", number),
+                    group.getProxyPort(), number == primary));
         }
         return members;
+    }
+
+    /** A cluster-mode-disabled group's member numbers, in order: 1 to NumCacheClusters until a count change. */
+    private static List<Integer> memberNumbers(ReplicationGroup group) {
+        if (!group.getMemberNumbers().isEmpty()) {
+            return group.getMemberNumbers();
+        }
+        List<Integer> numbers = new ArrayList<>();
+        for (int number = 1; number <= group.getNumCacheClusters(); number++) {
+            numbers.add(number);
+        }
+        return numbers;
+    }
+
+    /** The member a cluster-mode-disabled group reports as primary: the first, unless TestFailover moved it. */
+    private static int primaryMember(ReplicationGroup group, List<Integer> numbers) {
+        return numbers.contains(group.getPrimaryMemberNumber()) ? group.getPrimaryMemberNumber() : numbers.getFirst();
+    }
+
+    // ── Replicas and failover ─────────────────────────────────────────────────
+
+    /**
+     * IncreaseReplicaCount and DecreaseReplicaCount for a cluster-mode-disabled group. Its members
+     * share one backend, so a replica is a member cache cluster the group reports, added or removed at
+     * once, since {@code ApplyImmediately=False} is not supported. Up to five replicas, and at least one
+     * while Multi-AZ is enabled. New members take the next numbers; a decrease removes the
+     * highest-numbered replicas and never the primary, which AWS does not delete.
+     */
+    public ReplicationGroup changeReplicaCount(String groupId, Integer newReplicaCount, Boolean applyImmediately,
+                                               boolean increase) {
+        requireGroupId(groupId);
+        if (applyImmediately == null) {
+            throw new AwsException("InvalidParameterValue", "The parameter ApplyImmediately must be provided.", 400);
+        }
+        if (!applyImmediately) {
+            throw new AwsException("InvalidParameterValue", "ApplyImmediately=False is not currently supported.", 400);
+        }
+        if (newReplicaCount == null) {
+            throw new AwsException("InvalidParameterValue", "The parameter NewReplicaCount must be provided.", 400);
+        }
+        synchronized (lockFor("rg:" + groupId)) {
+            ReplicationGroup group = requireFailoverCapable(groupId,
+                    increase ? "IncreaseReplicaCount" : "DecreaseReplicaCount");
+            validateRange("NewReplicaCount", newReplicaCount, group.isMultiAzEnabled() ? 1 : 0, 5);
+            List<Integer> numbers = new ArrayList<>(memberNumbers(group));
+            int primary = primaryMember(group, numbers);
+            int current = numbers.size() - 1;
+            if (increase ? newReplicaCount <= current : newReplicaCount >= current) {
+                throw new AwsException("InvalidParameterValue", "NewReplicaCount " + newReplicaCount + " must be "
+                        + (increase ? "greater" : "less") + " than the " + current + " replica(s) replication group "
+                        + groupId + " has.", 400);
+            }
+            if (increase) {
+                int next = numbers.getLast();
+                while (numbers.size() < newReplicaCount + 1) {
+                    numbers.add(++next);
+                }
+            } else {
+                for (int i = numbers.size() - 1; i >= 0 && numbers.size() > newReplicaCount + 1; i--) {
+                    if (numbers.get(i) != primary) {
+                        numbers.remove(i);
+                    }
+                }
+            }
+            group.setMemberNumbers(numbers);
+            group.setNumCacheClusters(numbers.size());
+            group.setPrimaryMemberNumber(primary);
+            groups.put(groupId, group);
+            LOG.infov("Replication group {0} now has {1} replica(s)", groupId, String.valueOf(newReplicaCount));
+            return group;
+        }
+    }
+
+    /**
+     * TestFailover on a cluster-mode-disabled group, whose only node group is 0001: the next member
+     * becomes primary and the old primary a replica. The members share one backend, so the data and
+     * the endpoints stay as they are; the roles every API reports change.
+     */
+    public ReplicationGroup testFailover(String groupId, String nodeGroupId) {
+        requireGroupId(groupId);
+        if (nodeGroupId == null || nodeGroupId.isBlank()) {
+            throw new AwsException("InvalidParameterValue", "The parameter NodeGroupId must be provided.", 400);
+        }
+        synchronized (lockFor("rg:" + groupId)) {
+            ReplicationGroup group = requireFailoverCapable(groupId, "TestFailover");
+            if (!"0001".equals(nodeGroupId)) {
+                throw new AwsException("NodeGroupNotFoundFault", "Node group " + nodeGroupId
+                        + " not found in replication group " + groupId + ".", 404);
+            }
+            List<Integer> numbers = memberNumbers(group);
+            if (!group.isAutomaticFailoverEnabled() || numbers.size() < 2) {
+                throw new AwsException("InvalidReplicationGroupState", "Replication group " + groupId
+                        + " needs automatic failover enabled and at least one replica to fail over.", 400);
+            }
+            int primary = primaryMember(group, numbers);
+            group.setPrimaryMemberNumber(numbers.get((numbers.indexOf(primary) + 1) % numbers.size()));
+            groups.put(groupId, group);
+            LOG.infov("Replication group {0} failed over to member {1}", groupId,
+                    String.valueOf(group.getPrimaryMemberNumber()));
+            return group;
+        }
+    }
+
+    private static void requireGroupId(String groupId) {
+        if (groupId == null || groupId.isBlank()) {
+            throw new AwsException("InvalidParameterValue", "The parameter ReplicationGroupId must be provided.", 400);
+        }
+    }
+
+    /** The group, read under its monitor by the caller: available and cluster-mode disabled. */
+    private ReplicationGroup requireFailoverCapable(String groupId, String operation) {
+        ReplicationGroup group = getReplicationGroup(groupId);
+        if (group.isClusterEnabled()) {
+            throw new AwsException("InvalidParameterValue", "Floci supports " + operation
+                    + " on cluster-mode-disabled replication groups only; " + groupId + " is cluster-mode enabled.", 400);
+        }
+        if (group.getStatus() != ReplicationGroupStatus.AVAILABLE) {
+            throw new AwsException("InvalidReplicationGroupState",
+                    "Replication group " + groupId + " is not available.", 400);
+        }
+        return group;
     }
 
     public ReplicationGroup modifyReplicationGroup(String groupId, List<String> userGroupIdsToAdd,
@@ -2086,6 +2483,97 @@ public class ElastiCacheService implements ResourceProvider {
         return user;
     }
 
+    /**
+     * The tags of the user, user group, replication group, cache cluster, snapshot, subnet group or parameter group the
+     * ARN names, in the caller's account, the ones {@code ListTagsForResource} reads, copied under the lock their tag
+     * changes hold; empty for an ARN of another account, of another kind (a serverless cache is {@link
+     * ElastiCacheServerlessService#storedTags}), or naming no resource this service holds. A resource stored with its
+     * ARN is matched on its kind and id ({@link #sameResource}), as the handlers find it; a subnet group, stored by
+     * name alone, only in the request's Region, where {@code ListTagsForResource} reads it; a parameter group in the
+     * ARN's Region. Read in place: the lookups the handlers make move a pre-multi-account entry into the caller's
+     * account, which a read made before the request is allowed must not do. The resource is found before its lock is
+     * taken, so an ARN naming nothing leaves no lock behind, and found again under it, so a delete in between is seen.
+     */
+    public Map<String, String> storedTags(String arn) {
+        AwsArnUtils.Arn parsed;
+        try {
+            parsed = AwsArnUtils.parse(arn);
+        } catch (IllegalArgumentException expected) {
+            // Not an ARN: it names no resource.
+            return Map.of();
+        }
+        String[] resource = parsed.resource().split(":", 2);
+        if (!"elasticache".equals(parsed.service()) || resource.length != 2
+                || !regionResolver.getAccountId().equals(parsed.accountId())) {
+            return Map.of();
+        }
+        String account = parsed.accountId();
+        String region = parsed.region();
+        String id = resource[1];
+        return switch (resource[0]) {
+            case "user" -> heldTags(arn, () -> readInAccount(users, account, id), ElastiCacheUser::getArn,
+                    ElastiCacheUser::getTags, () -> userGroupLock);
+            case "usergroup" -> heldTags(arn, () -> readInAccount(userGroups, account, id.toLowerCase(Locale.ROOT)),
+                    ElastiCacheUserGroup::getArn, ElastiCacheUserGroup::getTags, () -> userGroupLock);
+            case "replicationgroup" -> heldTags(arn, () -> readInAccount(groups, account, id), ReplicationGroup::getArn,
+                    ReplicationGroup::getTags, () -> lockFor("rg:" + id));
+            case "cluster" -> heldTags(arn, () -> readInAccount(cacheClusters, account, id)
+                            .or(() -> readInAccount(memcachedClusters, account, id))
+                            .filter(cluster -> cluster.getServerlessCacheName() == null),
+                    CacheCluster::getArn, CacheCluster::getTags, () -> lockFor("cc:" + id));
+            case "snapshot" -> heldTags(arn, () -> readInAccount(snapshots, account, id), ElastiCacheSnapshot::getArn,
+                    ElastiCacheSnapshot::getTags, () -> lockFor("snapshot:" + id));
+            case "subnetgroup" -> region.equals(regionResolver.getRegion())
+                    ? heldTags(arn, () -> readInAccount(subnetGroups, account, id), group -> arn,
+                            CacheSubnetGroup::getTags, () -> lockFor("sng:" + id))
+                    : Map.of();
+            case "parametergroup" -> heldTags(arn,
+                    () -> readInAccount(parameterGroups, account, parameterGroupKey(region, id)), group -> arn,
+                    CacheParameterGroup::getTags, () -> lockFor(parameterGroupKey(region, id)));
+            default -> Map.of();
+        };
+    }
+
+    /**
+     * Whether {@code stored}, the ARN a resource is stored with, names the resource {@code arn} does as the handlers
+     * find it: by its kind and id, in any case, whatever Region either names. The handlers that change or delete a
+     * user, a user group, a replication group, a cluster or a snapshot find it by its id alone, whatever Region a
+     * request is signed for, so IAM checks the one they act on with its tags.
+     */
+    private static boolean sameResource(String arn, String stored) {
+        if (stored == null) {
+            return false;
+        }
+        try {
+            return AwsArnUtils.parse(arn).resource().equalsIgnoreCase(AwsArnUtils.parse(stored).resource());
+        } catch (IllegalArgumentException expected) {
+            // A stored ARN that is not one names no resource a request can.
+            return false;
+        }
+    }
+
+    /** The locks this service keeps; tests read this to see that a read of a resource it does not hold leaves none. */
+    int heldLocks() {
+        return parameterGroupLocks.size();
+    }
+
+    /**
+     * A copy of the tags of the resource {@code find} gives when its ARN ({@code arnOf}) names the resource {@code arn}
+     * does ({@link #sameResource}), taken under {@code lock}, which is asked for only once the resource is found.
+     */
+    private static <T> Map<String, String> heldTags(String arn, Supplier<Optional<T>> find, Function<T, String> arnOf,
+                                                    Function<T, Map<String, String>> tagsOf, Supplier<Object> lock) {
+        if (find.get().filter(resource -> sameResource(arn, arnOf.apply(resource))).isEmpty()) {
+            return Map.of();
+        }
+        synchronized (lock.get()) {
+            return find.get().filter(resource -> sameResource(arn, arnOf.apply(resource)))
+                    .map(tagsOf)
+                    .<Map<String, String>>map(LinkedHashMap::new)
+                    .orElse(Map.of());
+        }
+    }
+
     public Map<String, String> addTagsToResource(String resourceArn, Map<String, String> tags,
                                                   String region) {
         TagResourceRef ref = ElastiCacheTagResourceArn.parse(resourceArn, region, regionResolver);
@@ -2096,6 +2584,7 @@ public class ElastiCacheService implements ResourceProvider {
             case "cluster" -> updateCacheClusterTags(ref, tags);
             case "subnetgroup" -> updateCacheSubnetGroupTags(ref, tags);
             case "parametergroup" -> updateCacheParameterGroupTags(ref, tags);
+            case "snapshot" -> updateSnapshotTags(ref, tags, null);
             default -> throw ElastiCacheTagResourceArn.invalid(resourceArn);
         };
     }
@@ -2110,6 +2599,7 @@ public class ElastiCacheService implements ResourceProvider {
             case "cluster" -> removeCacheClusterTags(ref, tagKeys);
             case "subnetgroup" -> removeCacheSubnetGroupTags(ref, tagKeys);
             case "parametergroup" -> removeCacheParameterGroupTags(ref, tagKeys);
+            case "snapshot" -> updateSnapshotTags(ref, Map.of(), tagKeys);
             default -> throw ElastiCacheTagResourceArn.invalid(resourceArn);
         };
     }
@@ -2230,28 +2720,42 @@ public class ElastiCacheService implements ResourceProvider {
         }
     }
 
+    /** Adds {@code tags} to a snapshot and removes {@code tagKeys}, under the lock its create and delete take. */
+    private Map<String, String> updateSnapshotTags(TagResourceRef ref, Map<String, String> tags, List<String> tagKeys) {
+        synchronized (lockFor("snapshot:" + ref.id())) {
+            ElastiCacheSnapshot snapshot = getSnapshot(ref.id());
+            requireResourceArn(snapshot.getArn(), ref.resourceArn(), "SnapshotNotFoundFault", ref.id());
+            snapshot.getTags().putAll(tags);
+            if (tagKeys != null) {
+                tagKeys.forEach(snapshot.getTags()::remove);
+            }
+            snapshots.put(ref.id(), snapshot);
+            return new LinkedHashMap<>(snapshot.getTags());
+        }
+    }
+
     private Map<String, String> updateCacheParameterGroupTags(TagResourceRef ref, Map<String, String> tags) {
-        synchronized (lockFor(ref.id())) {
-            CacheParameterGroup group = parameterGroups.get(ref.id()).orElseThrow(() ->
+        synchronized (parameterGroupLock(ref.id())) {
+            CacheParameterGroup group = parameterGroups.get(parameterGroupKey(ref.id())).orElseThrow(() ->
                     new AwsException("CacheParameterGroupNotFound", "Cache parameter group " + ref.id() + " not found.", 404));
             requireResourceArn(regionResolver.buildArn("elasticache", regionResolver.getRegion(),
                     "parametergroup:" + ref.id()).toString(), ref.resourceArn(),
                     "CacheParameterGroupNotFound", ref.id());
             group.getTags().putAll(tags);
-            parameterGroups.put(ref.id(), group);
+            parameterGroups.put(parameterGroupKey(ref.id()), group);
             return new LinkedHashMap<>(group.getTags());
         }
     }
 
     private Map<String, String> removeCacheParameterGroupTags(TagResourceRef ref, List<String> tagKeys) {
-        synchronized (lockFor(ref.id())) {
-            CacheParameterGroup group = parameterGroups.get(ref.id()).orElseThrow(() ->
+        synchronized (parameterGroupLock(ref.id())) {
+            CacheParameterGroup group = parameterGroups.get(parameterGroupKey(ref.id())).orElseThrow(() ->
                     new AwsException("CacheParameterGroupNotFound", "Cache parameter group " + ref.id() + " not found.", 404));
             requireResourceArn(regionResolver.buildArn("elasticache", regionResolver.getRegion(),
                     "parametergroup:" + ref.id()).toString(), ref.resourceArn(),
                     "CacheParameterGroupNotFound", ref.id());
             tagKeys.forEach(group.getTags()::remove);
-            parameterGroups.put(ref.id(), group);
+            parameterGroups.put(parameterGroupKey(ref.id()), group);
             return new LinkedHashMap<>(group.getTags());
         }
     }
@@ -2310,7 +2814,7 @@ public class ElastiCacheService implements ResourceProvider {
     public Collection<ElastiCacheUser> listUsers(String filterUserId, String filterEngine) {
         // UserId wins when both filters are sent; AWS documents no interaction between them.
         if (filterUserId != null && !filterUserId.isBlank()) {
-            return findUser(filterUserId)
+            return findUser(filterUserId).flatMap(this::inRequestRegion)
                     .map(List::of)
                     .orElseThrow(() -> new AwsException("UserNotFound",
                             "User " + filterUserId + " not found.", 404));
@@ -2318,10 +2822,36 @@ public class ElastiCacheService implements ResourceProvider {
         ensureDefaultUser();
         if (filterEngine != null && !filterEngine.isBlank()) {
             return users.scan(k -> true).stream()
+                    .map(this::inRequestRegion).flatMap(Optional::stream)
                     .filter(u -> filterEngine.equalsIgnoreCase(u.getEngine()))
                     .toList();
         }
-        return users.scan(k -> true);
+        return users.scan(k -> true).stream().map(this::inRequestRegion).flatMap(Optional::stream).toList();
+    }
+
+    /**
+     * Replication groups, cache clusters (including Memcached ones, which DescribeCacheClusters lists too), users and
+     * user groups are stored per account; like AWS, the Describe* listings only show the requesting Region's
+     * ({@link RegionResolver#inRequestRegion}). The getters stay unscoped: credential lookups, restore and validation
+     * run outside a request.
+     *
+     * <p>{@code user} as the request's Region lists it, or empty when it is another Region's. AWS has the built-in
+     * default user in every Region; Floci seeds one per account, so it is listed in every Region, with that
+     * Region's ARN.
+     */
+    private Optional<ElastiCacheUser> inRequestRegion(ElastiCacheUser user) {
+        if (!DEFAULT_USER_ID.equals(user.getUserId())) {
+            return regionResolver.inRequestRegion(user.getArn()) ? Optional.of(user) : Optional.empty();
+        }
+        String arn = regionResolver.buildArn("elasticache", regionResolver.getRegion(), "user:" + DEFAULT_USER_ID);
+        if (arn.equals(user.getArn())) {
+            return Optional.of(user);
+        }
+        ElastiCacheUser regional = new ElastiCacheUser(user.getUserId(), user.getUserName(), user.getAuthMode(),
+                user.getPasswords(), user.getAccessString(), user.getEngine(), user.getStatus(), user.getCreatedAt());
+        regional.setTags(user.getTags());
+        regional.setArn(arn);
+        return Optional.of(regional);
     }
 
     /**
@@ -2349,6 +2879,10 @@ public class ElastiCacheService implements ResourceProvider {
         for (ReplicationGroup group : groups.scan(k -> true)) {
             if (effectiveUserIds(groups.accountId(), group).contains(userId)) {
                 proxyManager.refreshUser(group.getReplicationGroupId(), user.getUserName());
+                // Each node of a cluster-mode group has a proxy and a backend ACL of its own.
+                for (ClusterNode node : group.getClusterNodes()) {
+                    proxyManager.refreshUser(node.getMemberClusterId(), user.getUserName());
+                }
             }
         }
         for (CacheCluster cluster : cacheClusters.scan(k -> true)) {
@@ -2480,9 +3014,13 @@ public class ElastiCacheService implements ResourceProvider {
 
     public Collection<ElastiCacheUserGroup> listUserGroups(String filterUserGroupId) {
         if (filterUserGroupId != null && !filterUserGroupId.isBlank()) {
-            return List.of(getUserGroup(filterUserGroupId));
+            ElastiCacheUserGroup userGroup = getUserGroup(filterUserGroupId);
+            if (!regionResolver.inRequestRegion(userGroup.getArn())) {
+                throw userGroupNotFound(filterUserGroupId);
+            }
+            return List.of(userGroup);
         }
-        return userGroups.scan(k -> true);
+        return userGroups.scan(k -> true).stream().filter(g -> regionResolver.inRequestRegion(g.getArn())).toList();
     }
 
     public ElastiCacheUserGroup modifyUserGroup(String userGroupId, List<String> userIdsToAdd,
@@ -2589,8 +3127,10 @@ public class ElastiCacheService implements ResourceProvider {
                 .toList();
     }
 
+    /** The request Region's user groups the user is a member of, as DescribeUserGroups lists them there. */
     public List<String> userGroupIdsContaining(String userId) {
         return userGroups.scan(k -> true).stream()
+                .filter(g -> regionResolver.inRequestRegion(g.getArn()))
                 .filter(g -> g.getUserIds().contains(userId))
                 .map(ElastiCacheUserGroup::getUserGroupId)
                 .toList();
@@ -2882,10 +3422,37 @@ public class ElastiCacheService implements ResourceProvider {
             }
 
             @Override
+            public void prepareClusterReplication() {
+                secureClusterReplication(accountId, groupId);
+            }
+
+            @Override
             public String ownerAccountId() {
                 return accountId;
             }
         };
+    }
+
+    /**
+     * Gives the nodes of a cluster-mode group their replication credentials the first time one of them
+     * is about to turn its default user off. The nodes' container ids name the running cluster, so a
+     * cluster restored with new containers is secured again.
+     */
+    private void secureClusterReplication(String accountId, String groupId) {
+        ReplicationGroup group = groups.getForAccount(accountId, groupId).orElse(null);
+        if (group == null || group.getClusterNodes().isEmpty()) {
+            return;
+        }
+        List<ClusterNode> nodes = group.getClusterNodes();
+        String running = accountId + "/" + String.join(",", nodes.stream().map(ClusterNode::getContainerId).toList());
+        synchronized (lockFor("rg-replication:" + accountId + "/" + groupId)) {
+            if (securedClusterReplication.contains(running)) {
+                return;
+            }
+            clusterFormation.secureReplication(groupId, nodes.stream()
+                    .map(node -> new Endpoint(node.getContainerHost(), node.getContainerPort())).toList());
+            securedClusterReplication.add(running);
+        }
     }
 
     // AWS allows only redis and valkey.
@@ -3195,6 +3762,65 @@ public class ElastiCacheService implements ResourceProvider {
         return parameterGroupLocks.computeIfAbsent(parameterGroupName, key -> new Object());
     }
 
+    /** {@link #lockFor} for the parameter group by that name in the request's Region: groups are Regional. */
+    private Object parameterGroupLock(String name) {
+        return lockFor(parameterGroupKey(name));
+    }
+
+    /**
+     * A cache parameter group's key. Parameter groups are Regional, so the key holds the request's Region and the
+     * name, and the same name can be used in another Region.
+     */
+    private String parameterGroupKey(String name) {
+        return parameterGroupKey(regionResolver.getRegion(), name);
+    }
+
+    private static String parameterGroupKey(String region, String name) {
+        return region + PARAMETER_GROUP_KEY_SEPARATOR + name;
+    }
+
+    /**
+     * Moves the parameter groups stored before they were keyed by Region from their bare name onto the default
+     * Region's key: they recorded no Region, and every Region saw them. Every other Region where one of the account's
+     * replication groups or cache clusters names one gets a copy of its own, so it still finds it there.
+     */
+    @PostConstruct
+    void migrateLegacyParameterGroups() {
+        // Built only if a group is still stored under its bare name.
+        Supplier<Map<String, Set<String>>> regionsUsing = new MemoizedSupplier<>(this::parameterGroupUses);
+        parameterGroups.migrateLegacyEntriesToRegions(key -> !key.contains(PARAMETER_GROUP_KEY_SEPARATOR),
+                regionResolver.getDefaultRegion(),
+                (accountId, group) -> regionsUsing.get().getOrDefault(accountId + "/" + group.getName(), Set.of()),
+                (region, group) -> group.getName() == null ? null : parameterGroupKey(region, group.getName()),
+                StorageJson::copy);
+    }
+
+    /** The Regions where each account's replication groups and cache clusters name each group, by account and name. */
+    private Map<String, Set<String>> parameterGroupUses() {
+        Map<String, Set<String>> uses = new HashMap<>();
+        for (AccountEntry<ReplicationGroup> group : groups.scanAllAccountEntries(k -> true)) {
+            recordParameterGroupUse(uses, group.accountId(), group.value().getCacheParameterGroupName(),
+                    group.value().getArn());
+        }
+        List<AccountEntry<CacheCluster>> clusters = new ArrayList<>(cacheClusters.scanAllAccountEntries(k -> true));
+        if (memcachedClusters instanceof AccountAwareStorageBackend<CacheCluster> memcached) {
+            clusters.addAll(memcached.scanAllAccountEntries(k -> true));
+        }
+        for (AccountEntry<CacheCluster> cluster : clusters) {
+            recordParameterGroupUse(uses, cluster.accountId(), cluster.value().getCacheParameterGroupName(),
+                    cluster.value().getArn());
+        }
+        return uses;
+    }
+
+    private void recordParameterGroupUse(Map<String, Set<String>> regionsUsing, String accountId, String name,
+                                         String arn) {
+        if (name != null) {
+            regionsUsing.computeIfAbsent(accountId + "/" + name, ignored -> new LinkedHashSet<>())
+                    .add(regionResolver.regionOf(arn));
+        }
+    }
+
     public CacheParameterGroup createCacheParameterGroup(String name, String family,
                                                          String description, Map<String, String> tags) {
         validateParameterGroupName(name);
@@ -3203,8 +3829,8 @@ public class ElastiCacheService implements ResourceProvider {
                     "CacheParameterGroupFamily " + family + " is not a valid parameter group family.", 400);
         }
 
-        synchronized (lockFor(name)) {
-            if (parameterGroups.get(name).isPresent()) {
+        synchronized (parameterGroupLock(name)) {
+            if (parameterGroups.get(parameterGroupKey(name)).isPresent()) {
                 throw new AwsException("CacheParameterGroupAlreadyExists",
                         "Parameter group " + name + " already exists", 400);
             }
@@ -3212,17 +3838,18 @@ public class ElastiCacheService implements ResourceProvider {
             if (tags != null) {
                 group.setTags(new LinkedHashMap<>(tags));
             }
-            parameterGroups.put(name, group);
+            parameterGroups.put(parameterGroupKey(name), group);
             LOG.infov("Created cache parameter group {0} ({1})", name, family);
             return group;
         }
     }
 
-    /** Every group, or the one named. The published defaults are listed, as AWS lists them. */
+    /** Every group of the request's Region, or the one named. The published defaults are listed, as AWS lists them. */
     public List<CacheParameterGroup> describeCacheParameterGroups(String name) {
         if (name == null || name.isBlank()) {
             List<CacheParameterGroup> all = new ArrayList<>(defaultParameterGroups());
-            all.addAll(parameterGroups.scan(key -> true));
+            String prefix = parameterGroupKey("");
+            all.addAll(parameterGroups.scan(key -> key.startsWith(prefix)));
             return all;
         }
         return List.of(requireParameterGroup(name));
@@ -3232,16 +3859,25 @@ public class ElastiCacheService implements ResourceProvider {
         return defaultParameterGroups().stream().anyMatch(group -> group.getName().equals(name));
     }
 
-    /** The group by that name, whether stored or one of the published defaults. */
+    /** The group by that name in the request's Region, whether stored or one of the published defaults. */
     public Optional<CacheParameterGroup> findParameterGroup(String name) {
-        return parameterGroups.get(name)
+        return findParameterGroup(name, regionResolver.getRegion());
+    }
+
+    /** As above; in {@code region}, the Region of the create naming the group. */
+    private Optional<CacheParameterGroup> findParameterGroup(String name, String region) {
+        return parameterGroups.get(parameterGroupKey(region, name))
                 .or(() -> defaultParameterGroups().stream()
                         .filter(group -> group.getName().equals(name))
                         .findFirst());
     }
 
     public CacheParameterGroup requireParameterGroup(String name) {
-        return findParameterGroup(name)
+        return requireParameterGroup(name, regionResolver.getRegion());
+    }
+
+    private CacheParameterGroup requireParameterGroup(String name, String region) {
+        return findParameterGroup(name, region)
                 .orElseThrow(() -> new AwsException("CacheParameterGroupNotFound",
                         "CacheParameterGroup " + name + " not found.", 404));
     }
@@ -3252,10 +3888,10 @@ public class ElastiCacheService implements ResourceProvider {
      * missing from a partial catalogue would refuse configurations AWS accepts.
      */
     public void modifyCacheParameterGroup(String name, Map<String, String> parameters) {
-        synchronized (lockFor(name)) {
+        synchronized (parameterGroupLock(name)) {
             // Read inside the lock: a record resolved before it could have been deleted since, and
             // writing it back would restore the group the delete removed.
-            CacheParameterGroup group = parameterGroups.get(name).orElse(null);
+            CacheParameterGroup group = parameterGroups.get(parameterGroupKey(name)).orElse(null);
             if (group == null) {
                 // Absent from the store means one of two different things, and they do not share
                 // an error: a published default was never stored, whereas anything else is gone.
@@ -3269,15 +3905,15 @@ public class ElastiCacheService implements ResourceProvider {
             Map<String, String> updated = new LinkedHashMap<>(group.getParameters());
             updated.putAll(parameters);
             group.setParameters(updated);
-            parameterGroups.put(name, group);
+            parameterGroups.put(parameterGroupKey(name), group);
         }
         LOG.debugv("Modified {0} parameter(s) on cache parameter group {1}", parameters.size(), name);
     }
 
     public void deleteCacheParameterGroup(String name) {
         validateParameterGroupName(name);
-        synchronized (lockFor(name)) {
-            if (parameterGroups.get(name).isEmpty()) {
+        synchronized (parameterGroupLock(name)) {
+            if (parameterGroups.get(parameterGroupKey(name)).isEmpty()) {
                 // AWS emits this without the space after the type name. Deliberately not
                 // corrected: matching it is the point, and each action words this differently —
                 // describe says "CacheParameterGroup <name> not found." and modify says
@@ -3290,21 +3926,23 @@ public class ElastiCacheService implements ResourceProvider {
                         "One or more cache clusters are still members of this parameter group "
                                 + name + ", so the group cannot be deleted.", 400);
             }
-            parameterGroups.delete(name);
+            parameterGroups.delete(parameterGroupKey(name));
         }
         LOG.infov("Deleted cache parameter group {0}", name);
     }
 
     /**
-     * Whether a stored replication group or cache cluster still references the parameter group by
-     * that name, or a create that named it is still provisioning and about to store one.
+     * Whether a stored replication group or cache cluster of the request's Region still references the parameter
+     * group by that name, or a create that named it is still provisioning and about to store one.
      */
     private boolean isParameterGroupInUse(String name) {
         return reservedParameterGroups.containsKey(parameterGroupReservationKey(name))
                 || groups.scan(key -> true).stream()
-                        .anyMatch(group -> name.equals(group.getCacheParameterGroupName()))
+                        .anyMatch(group -> name.equals(group.getCacheParameterGroupName())
+                                && regionResolver.inRequestRegion(group.getArn()))
                 || cacheClusters.scan(key -> true).stream()
-                        .anyMatch(cluster -> name.equals(cluster.getCacheParameterGroupName()));
+                        .anyMatch(cluster -> name.equals(cluster.getCacheParameterGroupName())
+                                && regionResolver.inRequestRegion(cluster.getArn()));
     }
 
     @Override

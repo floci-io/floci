@@ -215,7 +215,7 @@ class Route53ServiceTest {
         lower.setType("AAAA");
         assertFalse(Route53Service.sameRecord(upper, lower));
         assertFalse(Route53Service.sameRecord(aRecord("Ä.example", 60), aRecord("ä.example", 60)));
-        assertFalse(Route53Service.sameRecord(aRecord("\\127.example", 60), aRecord("w.example", 60)));
+        assertTrue(Route53Service.sameRecord(aRecord("\\127.example", 60), aRecord("w.example", 60)));
     }
 
     @Test
@@ -673,12 +673,12 @@ class Route53ServiceTest {
         service.changeResourceRecordSets(zoneId,
                 List.of(change("CREATE", aRecord("app.corp.internal.", 300, "10.0.0.1"))), null);
 
-        List<ResourceRecordSet> beforeClear = service.findPrivateRecordsForName("app.corp.internal.");
+        List<ResourceRecordSet> beforeClear = service.findPrivateRecordsForName("app.corp.internal.", null);
         assertThat(beforeClear, hasSize(1));
 
         service.clear();
 
-        List<ResourceRecordSet> afterClear = service.findPrivateRecordsForName("app.corp.internal.");
+        List<ResourceRecordSet> afterClear = service.findPrivateRecordsForName("app.corp.internal.", null);
         assertThat(afterClear, empty());
     }
 
@@ -689,12 +689,12 @@ class Route53ServiceTest {
                 new VpcAssociation("vpc-123", "us-east-1"));
         service.createHostedZone("public.com.", "ref-public", null, null);
 
-        assertTrue(service.isCoveredByPrivateZone("corp.internal"));
-        assertTrue(service.isCoveredByPrivateZone("app.corp.internal."));
-        assertTrue(service.isCoveredByPrivateZone("sub.service.corp.internal"));
-        assertFalse(service.isCoveredByPrivateZone("public.com"));
-        assertFalse(service.isCoveredByPrivateZone("othercorp.internal"));
-        assertFalse(service.isCoveredByPrivateZone("example.org"));
+        assertTrue(service.isCoveredByPrivateZone("corp.internal", null));
+        assertTrue(service.isCoveredByPrivateZone("app.corp.internal.", null));
+        assertTrue(service.isCoveredByPrivateZone("sub.service.corp.internal", null));
+        assertFalse(service.isCoveredByPrivateZone("public.com", null));
+        assertFalse(service.isCoveredByPrivateZone("othercorp.internal", null));
+        assertFalse(service.isCoveredByPrivateZone("example.org", null));
     }
 
     private static HealthCheckConfig httpsCheck(String path) {
@@ -719,6 +719,58 @@ class Route53ServiceTest {
 
         assertEquals(first.getId(), retried.getId());
         assertThat(service.listHealthChecks(null, 0), hasSize(1));
+    }
+
+    @Test
+    void wildcardRecordIsListedWithOctalEscapedAsteriskAndMatchesStartRecordName() {
+        Route53Service service = newService();
+        String zone = service.createHostedZone("sandbox.example.com", "wildcard-escape", null, null).zone().getId();
+        service.changeResourceRecordSets(zone, List.of(change("CREATE",
+                aRecord("*.sandbox.example.com", 60, "10.0.0.1"))), null);
+
+        List<ResourceRecordSet> listed = service.listResourceRecordSets(zone, "\\052.sandbox.example.com.", "A", 1);
+        assertEquals(1, listed.size());
+        assertEquals("\\052.sandbox.example.com.", listed.getFirst().getName());
+        assertEquals("A", listed.getFirst().getType());
+
+        // Creating the same record with the escaped spelling must be rejected as a duplicate.
+        AwsException dup = assertThrows(AwsException.class, () -> service.changeResourceRecordSets(zone,
+                List.of(change("CREATE", aRecord("\\052.sandbox.example.com.", 60, "10.0.0.2"))), null));
+        assertEquals("InvalidChangeBatch", dup.getErrorCode());
+
+        // Deleting by either literal or escaped spelling succeeds.
+        service.changeResourceRecordSets(zone, List.of(change("DELETE",
+                aRecord("\\052.sandbox.example.com.", 60, "10.0.0.1"))), null);
+        assertTrue(service.listResourceRecordSets(zone, null, null, 100).stream()
+                .noneMatch(r -> "A".equals(r.getType())));
+    }
+
+    @Test
+    void wildcardRecordSortsBeforeNumericAndAlphaSiblingsAndHonorsStartName() {
+        Route53Service service = newService();
+        String zone = service.createHostedZone("sandbox.example.com", "wildcard-sort", null, null).zone().getId();
+        service.changeResourceRecordSets(zone, List.of(
+                change("CREATE", aRecord("a.sandbox.example.com", 60, "10.0.0.3")),
+                change("CREATE", aRecord("0.sandbox.example.com", 60, "10.0.0.2")),
+                change("CREATE", aRecord("*.sandbox.example.com", 60, "10.0.0.1"))), null);
+
+        List<String> aNames = service.listResourceRecordSets(zone, null, null, 100).stream()
+                .filter(r -> "A".equals(r.getType()))
+                .map(ResourceRecordSet::getName)
+                .toList();
+        assertEquals(List.of("\\052.sandbox.example.com.", "0.sandbox.example.com.", "a.sandbox.example.com."), aNames);
+
+        List<String> fromZero = service.listResourceRecordSets(zone, "0.sandbox.example.com.", "A", 100).stream()
+                .filter(r -> "A".equals(r.getType()))
+                .map(ResourceRecordSet::getName)
+                .toList();
+        assertEquals(List.of("0.sandbox.example.com.", "a.sandbox.example.com."), fromZero);
+
+        List<String> fromWildcard = service.listResourceRecordSets(zone, "*.sandbox.example.com.", "A", 100).stream()
+                .filter(r -> "A".equals(r.getType()))
+                .map(ResourceRecordSet::getName)
+                .toList();
+        assertEquals(List.of("\\052.sandbox.example.com.", "0.sandbox.example.com.", "a.sandbox.example.com."), fromWildcard);
     }
 
     @Test

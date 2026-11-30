@@ -10,6 +10,8 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.dataformat.yaml.YAMLMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.PaginatedResult;
+import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.apigateway.ApiGatewayService.StoredMapping;
@@ -56,6 +58,7 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.UriInfo;
 
 import java.io.IOException;
 import java.time.Instant;
@@ -65,6 +68,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
 
 /**
  * Unified AWS API Gateway management endpoints (v1 REST and v2 HTTP).
@@ -273,15 +277,35 @@ public class ApiGatewayController {
         return Response.ok(toAuthorizerNode(service.getAuthorizer(region, apiId, authorizerId)).toString()).type(MediaType.APPLICATION_JSON).build();
     }
 
-    @GET
-    @Path("/restapis/{apiId}/authorizers")
-    public Response getAuthorizers(@Context HttpHeaders headers, @PathParam("apiId") String apiId) {
-        String region = regionResolver.resolveRegion(headers);
-        List<io.floci.aws.services.apigateway.model.Authorizer> auths = service.getAuthorizers(region, apiId);
+    private static Integer pageLimit(String limit) {
+        return Pagination.parseMaxResults(limit, "limit", "BadRequestException");
+    }
+
+    /** An empty query value binds as null, so an explicitly empty {@code position} is read from the URI. */
+    private static String requestedPosition(String position, UriInfo uriInfo) {
+        return position == null && uriInfo.getQueryParameters().containsKey("position") ? "" : position;
+    }
+
+    private <T> Response pageResponse(PaginatedResult<T> page, Function<T, JsonNode> toNode) {
         ObjectNode root = objectMapper.createObjectNode();
         ArrayNode items = root.putArray("item");
-        auths.forEach(a -> items.add(toAuthorizerNode(a)));
+        page.items().forEach(item -> items.add(toNode.apply(item)));
+        if (page.nextToken() != null) {
+            root.put("position", page.nextToken());
+        }
         return Response.ok(root.toString()).type(MediaType.APPLICATION_JSON).build();
+    }
+
+    @GET
+    @Path("/restapis/{apiId}/authorizers")
+    public Response getAuthorizers(@Context HttpHeaders headers, @PathParam("apiId") String apiId,
+                                   @QueryParam("limit") String limit, @QueryParam("position") String position,
+                                   @Context UriInfo uriInfo) {
+        String region = regionResolver.resolveRegion(headers);
+        // Authorizer clashes with the imported API Gateway v2 model
+        PaginatedResult<io.floci.aws.services.apigateway.model.Authorizer> page =
+                service.getAuthorizerPage(region, apiId, pageLimit(limit), requestedPosition(position, uriInfo));
+        return pageResponse(page, this::toAuthorizerNode);
     }
 
     @GET
@@ -418,13 +442,11 @@ public class ApiGatewayController {
 
     @GET
     @Path("/restapis")
-    public Response getRestApis(@Context HttpHeaders headers) {
+    public Response getRestApis(@Context HttpHeaders headers, @Context UriInfo uriInfo,
+                                @QueryParam("limit") String limit, @QueryParam("position") String position) {
         String region = regionResolver.resolveRegion(headers);
-        List<RestApi> apis = service.getRestApis(region);
-        ObjectNode root = objectMapper.createObjectNode();
-        ArrayNode items = root.putArray("item");
-        apis.forEach(a -> items.add(toApiNode(region, a)));
-        return Response.ok(root.toString()).type(MediaType.APPLICATION_JSON).build();
+        return pageResponse(service.getRestApiPage(region, pageLimit(limit), requestedPosition(position, uriInfo)),
+                api -> toApiNode(region, api));
     }
 
     @GET
@@ -456,14 +478,13 @@ public class ApiGatewayController {
     @GET
     @Path("/restapis/{apiId}/resources")
     public Response getResources(@Context HttpHeaders headers, @PathParam("apiId") String apiId,
-                                 @QueryParam("embed") List<String> embed) {
+                                 @QueryParam("embed") List<String> embed,
+                                 @QueryParam("limit") String limit, @QueryParam("position") String position,
+                                 @Context UriInfo uriInfo) {
         String region = regionResolver.resolveRegion(headers);
-        List<ApiGatewayResource> resources = service.getResources(region, apiId);
-        ObjectNode root = objectMapper.createObjectNode();
-        ArrayNode items = root.putArray("item");
         boolean embedMethods = embed != null && embed.contains("methods");
-        resources.forEach(r -> items.add(toResourceNode(r, embedMethods)));
-        return Response.ok(root.toString()).type(MediaType.APPLICATION_JSON).build();
+        return pageResponse(service.getResourcePage(region, apiId, pageLimit(limit), requestedPosition(position, uriInfo)),
+                resource -> toResourceNode(resource, embedMethods));
     }
 
     @GET
@@ -644,14 +665,11 @@ public class ApiGatewayController {
 
     @GET
     @Path("/restapis/{apiId}/deployments")
-    public Response getDeployments(@Context HttpHeaders headers,
-                                   @PathParam("apiId") String apiId) {
+    public Response getDeployments(@Context HttpHeaders headers, @PathParam("apiId") String apiId,
+                                   @QueryParam("limit") String limit, @QueryParam("position") String position,
+                                   @Context UriInfo uriInfo) {
         String region = regionResolver.resolveRegion(headers);
-        List<io.floci.aws.services.apigateway.model.Deployment> deployments = service.getDeployments(region, apiId);
-        ObjectNode root = objectMapper.createObjectNode();
-        ArrayNode items = root.putArray("item");
-        deployments.forEach(d -> items.add(toDeploymentNode(d)));
-        return Response.ok(root.toString()).type(MediaType.APPLICATION_JSON).build();
+        return pageResponse(service.getDeploymentsPage(region, apiId, limit, requestedPosition(position, uriInfo)), this::toDeploymentNode);
     }
 
     @GET
@@ -807,19 +825,20 @@ public class ApiGatewayController {
     @GET
     @Path("/apikeys")
     public Response getApiKeys(@Context HttpHeaders headers,
-                               @QueryParam("includeValues") boolean includeValues) {
+                               @QueryParam("includeValues") boolean includeValues,
+                               @QueryParam("name") String name, @QueryParam("customerId") String customerId,
+                               @QueryParam("limit") String limit, @QueryParam("position") String position,
+                               @Context UriInfo uriInfo) {
         String region = regionResolver.resolveRegion(headers);
-        List<ApiKey> keys = service.getApiKeys(region);
-        ObjectNode root = objectMapper.createObjectNode();
-        ArrayNode items = root.putArray("item");
-        keys.forEach(k -> {
-            ObjectNode node = toApiKeyNode(k);
+        PaginatedResult<ApiKey> page = service.getApiKeyPage(region, name, customerId, pageLimit(limit),
+                requestedPosition(position, uriInfo));
+        return pageResponse(page, key -> {
+            ObjectNode node = toApiKeyNode(key);
             if (!includeValues) {
                 node.remove("value");
             }
-            items.add(node);
+            return node;
         });
-        return Response.ok(root.toString()).type(MediaType.APPLICATION_JSON).build();
     }
 
     @GET
@@ -895,13 +914,12 @@ public class ApiGatewayController {
 
     @GET
     @Path("/usageplans")
-    public Response getUsagePlans(@Context HttpHeaders headers, @QueryParam("keyId") String keyId) {
+    public Response getUsagePlans(@Context HttpHeaders headers, @QueryParam("keyId") String keyId,
+                                  @QueryParam("limit") String limit, @QueryParam("position") String position,
+                                  @Context UriInfo uriInfo) {
         String region = regionResolver.resolveRegion(headers);
-        List<UsagePlan> plans = service.getUsagePlans(region, keyId);
-        ObjectNode root = objectMapper.createObjectNode();
-        ArrayNode items = root.putArray("item");
-        plans.forEach(p -> items.add(toUsagePlanNode(p, false)));
-        return Response.ok(root.toString()).type(MediaType.APPLICATION_JSON).build();
+        PaginatedResult<UsagePlan> page = service.getUsagePlanPage(region, keyId, pageLimit(limit), requestedPosition(position, uriInfo));
+        return pageResponse(page, p -> toUsagePlanNode(p, false));
     }
 
     @GET
@@ -977,11 +995,8 @@ public class ApiGatewayController {
      *
      * <p>Each pair is {@code [used, remaining]}, not {@code [used, quota]}: measured against real
      * API Gateway, the second element is the quota limit minus the cumulative use so far in the
-     * period. Both elements are {@code 0} here because the emulator does not meter requests per API
-     * key, so there is no use to report or to subtract from a plan's quota. Once the execute path
-     * counts per key, this method is where the count feeds in; until then a caller that sums the
-     * used counts gets the same zero it already gets from an unsupported action, without having to
-     * special-case a missing endpoint.
+     * period. The execute path counts each admitted call per key and UTC day, and a plan without a
+     * quota reports {@code [0, 0]}, as AWS does.
      */
     @GET
     @Path("/usageplans/{usagePlanId}/usage")
@@ -990,11 +1005,12 @@ public class ApiGatewayController {
                              @QueryParam("startDate") String startDate,
                              @QueryParam("endDate") String endDate,
                              @QueryParam("keyId") String keyId,
-                             @QueryParam("limit") Integer limit,
-                             @QueryParam("position") String position) {
+                             @QueryParam("limit") String limit,
+                             @QueryParam("position") String position,
+                             @Context UriInfo uriInfo) {
         String region = regionResolver.resolveRegion(headers);
-        ApiGatewayService.UsageReport report =
-                service.getUsage(region, usagePlanId, startDate, endDate, keyId, limit, position);
+        ApiGatewayService.UsageReport report = service.getUsage(region, usagePlanId, startDate, endDate, keyId,
+                pageLimit(limit), requestedPosition(position, uriInfo));
 
         ObjectNode root = objectMapper.createObjectNode();
         // The wire key is "values", not "items": the Usage shape models this map with
@@ -1021,13 +1037,13 @@ public class ApiGatewayController {
 
     @GET
     @Path("/usageplans/{usagePlanId}/keys")
-    public Response getUsagePlanKeys(@Context HttpHeaders headers, @PathParam("usagePlanId") String usagePlanId) {
+    public Response getUsagePlanKeys(@Context HttpHeaders headers, @PathParam("usagePlanId") String usagePlanId,
+                                     @QueryParam("limit") String limit, @QueryParam("position") String position,
+                                     @Context UriInfo uriInfo) {
         String region = regionResolver.resolveRegion(headers);
-        List<UsagePlanKey> keys = service.getUsagePlanKeys(region, usagePlanId);
-        ObjectNode root = objectMapper.createObjectNode();
-        ArrayNode items = root.putArray("item");
-        keys.forEach(k -> items.add(toUsagePlanKeyNode(k)));
-        return Response.ok(root.toString()).type(MediaType.APPLICATION_JSON).build();
+        PaginatedResult<UsagePlanKey> page =
+                service.getUsagePlanKeyPage(region, usagePlanId, pageLimit(limit), requestedPosition(position, uriInfo));
+        return pageResponse(page, this::toUsagePlanKeyNode);
     }
 
     @GET
@@ -1128,13 +1144,13 @@ public class ApiGatewayController {
 
     @GET
     @Path("/restapis/{apiId}/requestvalidators")
-    public Response getRequestValidators(@Context HttpHeaders headers, @PathParam("apiId") String apiId) {
+    public Response getRequestValidators(@Context HttpHeaders headers, @PathParam("apiId") String apiId,
+                                         @QueryParam("limit") String limit, @QueryParam("position") String position,
+                                         @Context UriInfo uriInfo) {
         String region = regionResolver.resolveRegion(headers);
-        List<RequestValidator> validators = service.getRequestValidators(region, apiId);
-        ObjectNode root = objectMapper.createObjectNode();
-        ArrayNode items = root.putArray("item");
-        validators.forEach(v -> items.add(toRequestValidatorNode(v)));
-        return Response.ok(root.toString()).type(MediaType.APPLICATION_JSON).build();
+        PaginatedResult<RequestValidator> page = service.getRequestValidatorPage(region, apiId, pageLimit(limit),
+                requestedPosition(position, uriInfo));
+        return pageResponse(page, this::toRequestValidatorNode);
     }
 
     @GET
@@ -1186,13 +1202,14 @@ public class ApiGatewayController {
 
     @GET
     @Path("/restapis/{apiId}/models")
-    public Response getModels(@Context HttpHeaders headers, @PathParam("apiId") String apiId) {
+    public Response getModels(@Context HttpHeaders headers, @PathParam("apiId") String apiId,
+                              @QueryParam("limit") String limit, @QueryParam("position") String position,
+                              @Context UriInfo uriInfo) {
         String region = regionResolver.resolveRegion(headers);
-        List<io.floci.aws.services.apigateway.model.Model> models = service.getModels(region, apiId);
-        ObjectNode root = objectMapper.createObjectNode();
-        ArrayNode items = root.putArray("item");
-        models.forEach(m -> items.add(toModelNode(m)));
-        return Response.ok(root.toString()).type(MediaType.APPLICATION_JSON).build();
+        // Model clashes with the imported API Gateway v2 model
+        PaginatedResult<io.floci.aws.services.apigateway.model.Model> page =
+                service.getModelPage(region, apiId, pageLimit(limit), requestedPosition(position, uriInfo));
+        return pageResponse(page, this::toModelNode);
     }
 
     @GET
@@ -1202,6 +1219,16 @@ public class ApiGatewayController {
                              @PathParam("modelName") String modelName) {
         String region = regionResolver.resolveRegion(headers);
         return Response.ok(toModelNode(service.getModel(region, apiId, modelName)).toString()).type(MediaType.APPLICATION_JSON).build();
+    }
+
+    @GET
+    @Path("/restapis/{apiId}/models/{modelName}/default_template")
+    public Response getModelTemplate(@Context HttpHeaders headers, @PathParam("apiId") String apiId,
+                                     @PathParam("modelName") String modelName) {
+        String region = regionResolver.resolveRegion(headers);
+        String value = service.getModelTemplate(region, apiId, modelName);
+        return Response.ok(objectMapper.createObjectNode().put("value", value).toString())
+                .type(MediaType.APPLICATION_JSON).build();
     }
 
     @PATCH
@@ -1247,17 +1274,12 @@ public class ApiGatewayController {
                                           @QueryParam("type") String type, @QueryParam("name") String name,
                                           @QueryParam("path") String path,
                                           @QueryParam("locationStatus") String locationStatus,
-                                          @QueryParam("limit") Integer limit, @QueryParam("position") String position) {
+                                          @QueryParam("limit") String limit, @QueryParam("position") String position,
+                                          @Context UriInfo uriInfo) {
         String region = regionResolver.resolveRegion(headers);
-        ApiGatewayService.DocumentationPartPage page = service.getDocumentationParts(region, apiId, type, name,
-                path, locationStatus, limit, position);
-        ObjectNode root = objectMapper.createObjectNode();
-        ArrayNode items = root.putArray("item");
-        page.items().forEach(part -> items.add(objectMapper.valueToTree(part)));
-        if (page.position() != null) {
-            root.put("position", page.position());
-        }
-        return Response.ok(root.toString()).type(MediaType.APPLICATION_JSON).build();
+        PaginatedResult<DocumentationPart> page = service.getDocumentationParts(region, apiId, type, name,
+                path, locationStatus, pageLimit(limit), requestedPosition(position, uriInfo));
+        return pageResponse(page, part -> objectMapper.valueToTree(part));
     }
 
     @GET
@@ -1306,7 +1328,14 @@ public class ApiGatewayController {
 
     @GET
     @Path("/domainnames")
-    public Response getDomainNames(@Context HttpHeaders headers) {
+    public Response getDomainNames(@Context HttpHeaders headers,
+                                   @Context UriInfo uriInfo) {
+        String resourceOwner = uriInfo.getQueryParameters().getFirst("resourceOwner");
+        List<String> owners = List.of("SELF", "OTHER_ACCOUNTS");
+        if (resourceOwner != null && !owners.contains(resourceOwner)) {
+            throw SmithyValidationErrors.validationException(
+                    SmithyValidationErrors.notInEnum(resourceOwner, "resourceOwner", owners));
+        }
         String region = regionResolver.resolveRegion(headers);
         List<CustomDomain> domains = service.getDomainNames(region);
         ObjectNode root = objectMapper.createObjectNode();
@@ -1357,13 +1386,13 @@ public class ApiGatewayController {
 
     @GET
     @Path("/domainnames/{domainName}/basepathmappings")
-    public Response getBasePathMappings(@Context HttpHeaders headers, @PathParam("domainName") String domainName) {
+    public Response getBasePathMappings(@Context HttpHeaders headers, @PathParam("domainName") String domainName,
+                                        @QueryParam("limit") String limit, @QueryParam("position") String position,
+                                        @Context UriInfo uriInfo) {
         String region = regionResolver.resolveRegion(headers);
-        List<BasePathMapping> mappings = service.getBasePathMappings(region, domainName);
-        ObjectNode root = objectMapper.createObjectNode();
-        ArrayNode items = root.putArray("item");
-        mappings.forEach(m -> items.add(toMappingNode(m)));
-        return Response.ok(root.toString()).type(MediaType.APPLICATION_JSON).build();
+        PaginatedResult<BasePathMapping> page = service.getBasePathMappingsPage(region, domainName, limit,
+                requestedPosition(position, uriInfo));
+        return pageResponse(page, this::toMappingNode);
     }
 
     @GET
@@ -1421,12 +1450,18 @@ public class ApiGatewayController {
 
     @GET
     @Path("/v2/apis")
-    public Response getApis(@Context HttpHeaders headers) {
+    public Response getApis(@Context HttpHeaders headers,
+                            @QueryParam("maxResults") String maxResults,
+                            @QueryParam("nextToken") String nextToken) {
         String region = regionResolver.resolveRegion(headers);
-        List<Api> apis = v2Service.getApis(region);
+        PaginatedResult<Api> page = v2Service.getApis(region,
+                Pagination.parseMaxResults(maxResults, "BadRequestException"), nextToken);
         ObjectNode root = objectMapper.createObjectNode();
         ArrayNode items = root.putArray("items");
-        apis.forEach(a -> items.add(toV2ApiNode(a)));
+        page.items().forEach(a -> items.add(toV2ApiNode(a)));
+        if (page.nextToken() != null) {
+            root.put("nextToken", page.nextToken());
+        }
         return Response.ok(root.toString()).type(MediaType.APPLICATION_JSON).build();
     }
 
@@ -1491,15 +1526,7 @@ public class ApiGatewayController {
         if (payload == null || payload.isBlank()) {
             throw new AwsException("BadRequestException", "Body is required for OpenAPI import", 400);
         }
-        try {
-            JsonNode root = objectMapper.readTree(payload);
-            if (root.isObject() && root.hasNonNull("body") && root.get("body").isTextual()) {
-                return root.get("body").asText();
-            }
-        } catch (IOException e) {
-            // Not JSON at all — a raw YAML/JSON OpenAPI document.
-        }
-        return payload;
+        return ApiGatewayV2OpenApiImporter.restDefinition(objectMapper, payload);
     }
 
     @POST
@@ -1638,12 +1665,14 @@ public class ApiGatewayController {
 
     @GET
     @Path("/vpclinks")
-    public Response getV1VpcLinks(@Context HttpHeaders headers) {
+    public Response getV1VpcLinks(@Context HttpHeaders headers,
+                                  @QueryParam("limit") String limit, @QueryParam("position") String position,
+                                  @Context UriInfo uriInfo) {
         String region = regionResolver.resolveRegion(headers);
-        ObjectNode result = objectMapper.createObjectNode();
-        ArrayNode items = result.putArray("item");
-        service.getVpcLinks(region).forEach(l -> items.add(toV1VpcLinkNode(l)));
-        return Response.ok(result.toString()).type(MediaType.APPLICATION_JSON).build();
+        // VpcLink clashes with the imported API Gateway v2 model
+        PaginatedResult<io.floci.aws.services.apigateway.model.VpcLink> page =
+                service.getVpcLinkPage(region, pageLimit(limit), requestedPosition(position, uriInfo));
+        return pageResponse(page, this::toV1VpcLinkNode);
     }
 
     @GET
@@ -2229,6 +2258,16 @@ public class ApiGatewayController {
         return Response.ok(toV2ModelNode(v2Service.getModel(region, apiId, modelId)).toString()).type(MediaType.APPLICATION_JSON).build();
     }
 
+    @GET
+    @Path("/v2/apis/{apiId}/models/{modelId}/template")
+    public Response getV2ModelTemplate(@Context HttpHeaders headers, @PathParam("apiId") String apiId,
+                                     @PathParam("modelId") String modelId) {
+        String region = regionResolver.resolveRegion(headers);
+        String value = v2Service.getModelTemplate(region, apiId, modelId);
+        return Response.ok(objectMapper.createObjectNode().put("value", value).toString())
+                .type(MediaType.APPLICATION_JSON).build();
+    }
+
     @PATCH
     @Path("/v2/apis/{apiId}/models/{modelId}")
     public Response updateV2Model(@Context HttpHeaders headers,
@@ -2345,6 +2384,10 @@ public class ApiGatewayController {
         }
 
         node.put("apiKeySource", api.getApiKeySource());
+        // Absent while compression is off, as on AWS.
+        if (api.getMinimumCompressionSize() != null) {
+            node.put("minimumCompressionSize", api.getMinimumCompressionSize());
+        }
         // Not settable on a REST API here, so the emulated value is always the AWS default.
         // Report it rather than omitting it, because a client that reads an absent member back
         // as null sees it as a difference from the configuration it just sent and never converges.
@@ -2697,13 +2740,18 @@ public class ApiGatewayController {
         node.putObject("endpointConfiguration").putArray("types").add(d.getEndpointConfigurationType());
         if (d.getCertificateName() != null) node.put("certificateName", d.getCertificateName());
         if (d.getCertificateArn() != null) node.put("certificateArn", d.getCertificateArn());
-        node.put("regionalDomainName", d.getRegionalDomainName());
-        node.put("regionalHostedZoneId", d.getRegionalHostedZoneId());
-        if (d.getRegionalCertificateName() != null) {
-            node.put("regionalCertificateName", d.getRegionalCertificateName());
-        }
-        if (d.getRegionalCertificateArn() != null) {
-            node.put("regionalCertificateArn", d.getRegionalCertificateArn());
+        // An edge-optimized domain reports only its distribution (aws-cli
+        // examples/apigateway/create-domain-name.rst, Example 1). The regional name stays stored,
+        // since the custom domain filter still routes on it.
+        if (!"EDGE".equals(d.getEndpointConfigurationType())) {
+            node.put("regionalDomainName", d.getRegionalDomainName());
+            node.put("regionalHostedZoneId", d.getRegionalHostedZoneId());
+            if (d.getRegionalCertificateName() != null) {
+                node.put("regionalCertificateName", d.getRegionalCertificateName());
+            }
+            if (d.getRegionalCertificateArn() != null) {
+                node.put("regionalCertificateArn", d.getRegionalCertificateArn());
+            }
         }
         if (d.getDistributionDomainName() != null) {
             node.put("distributionDomainName", d.getDistributionDomainName());
@@ -2860,9 +2908,21 @@ public class ApiGatewayController {
     private ObjectNode toV2IntegrationNode(Integration i) {
         ObjectNode node = objectMapper.createObjectNode();
         node.put("integrationId", i.getIntegrationId());
+        if (i.getDescription() != null) {
+            node.put("description", i.getDescription());
+        }
         node.put("integrationType", i.getIntegrationType());
+        if (i.getIntegrationSubtype() != null) {
+            node.put("integrationSubtype", i.getIntegrationSubtype());
+        }
         if (i.getConnectionType() != null) node.put("connectionType", i.getConnectionType());
         if (i.getConnectionId() != null) node.put("connectionId", i.getConnectionId());
+        if (i.getTlsConfig() != null) {
+            ObjectNode tlsConfig = node.putObject("tlsConfig");
+            if (i.getTlsConfig().getServerNameToVerify() != null) {
+                tlsConfig.put("serverNameToVerify", i.getTlsConfig().getServerNameToVerify());
+            }
+        }
         node.put("payloadFormatVersion", i.getPayloadFormatVersion());
         if (i.getCredentialsArn() != null) {
             node.put("credentialsArn", i.getCredentialsArn());
@@ -2879,6 +2939,9 @@ public class ApiGatewayController {
         if (i.getRequestParameters() != null) {
             ObjectNode requestParameters = node.putObject("requestParameters");
             i.getRequestParameters().forEach(requestParameters::put);
+        }
+        if (i.getResponseParameters() != null) {
+            node.set("responseParameters", objectMapper.valueToTree(i.getResponseParameters()));
         }
         if (i.getTemplateSelectionExpression() != null) {
             node.put("templateSelectionExpression", i.getTemplateSelectionExpression());
