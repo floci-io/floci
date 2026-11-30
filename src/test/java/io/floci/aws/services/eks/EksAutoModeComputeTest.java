@@ -111,9 +111,7 @@ class EksAutoModeComputeTest {
         launched.setInstanceId("i-1");
         Reservation reservation = new Reservation();
         reservation.setInstances(List.of(launched));
-        when(ec2.runInstances(anyString(), anyString(), anyString(), anyInt(), anyInt(), any(), anyList(), anyString(),
-                anyString(), anyList(), anyString(), anyString(), any(), any(), anyInt(), any(), any(), any(),
-                anyString(), anyBoolean(), any(), any(), any(), anyBoolean(), any(), any())).thenReturn(reservation);
+        when(runInstancesWithAnyArguments(ec2, null)).thenReturn(reservation);
     }
 
     /**
@@ -127,11 +125,7 @@ class EksAutoModeComputeTest {
 
         compute.reconcile(cluster, REGION);
 
-        ArgumentCaptor<String> userData = ArgumentCaptor.forClass(String.class);
-        verify(ec2).runInstances(eq(REGION), anyString(), anyString(), anyInt(), anyInt(), any(), anyList(),
-                anyString(), anyString(), anyList(), userData.capture(), anyString(), any(), any(), anyInt(), any(),
-                any(), any(), anyString(), anyBoolean(), any(), any(), any(), anyBoolean(), any(), any());
-        assertEquals(List.of("    apiServerEndpoint: https://10.0.1.10:6443"), userData.getValue().lines()
+        assertEquals(List.of("    apiServerEndpoint: https://10.0.1.10:6443"), verifyInstanceLaunched().lines()
                 .filter(line -> line.contains("apiServerEndpoint")).toList());
     }
 
@@ -277,9 +271,7 @@ class EksAutoModeComputeTest {
 
         compute.reconcile(cluster("prod"), REGION);
 
-        verify(ec2, never()).runInstances(anyString(), anyString(), anyString(), anyInt(), anyInt(), any(), anyList(),
-                anyString(), anyString(), anyList(), anyString(), anyString(), any(), any(), anyInt(), any(), any(),
-                any(), anyString(), anyBoolean(), any(), any(), any(), anyBoolean(), any(), any());
+        verifyNoInstanceLaunched();
 
         lists.put("nodeclaims", "{\"items\": []}");
         compute.reconcile(cluster("prod"), REGION);
@@ -347,9 +339,7 @@ class EksAutoModeComputeTest {
                 && cmd[2].contains("\"requests\":{\"cpu\":\"250m\",\"memory\":\"" + (64L << 20)
                 + "\",\"pods\":\"1\"}") && cmd[2].contains("kubectl apply -f -")), anyInt());
         verifyClaimMarkedLaunched(claim);
-        verify(ec2, never()).runInstances(anyString(), anyString(), anyString(), anyInt(), anyInt(), any(), anyList(),
-                anyString(), anyString(), anyList(), anyString(), anyString(), any(), any(), anyInt(), any(), any(),
-                any(), anyString(), anyBoolean(), any(), any(), any(), anyBoolean(), any(), any());
+        verifyNoInstanceLaunched();
     }
 
     /**
@@ -470,9 +460,7 @@ class EksAutoModeComputeTest {
 
         compute.reconcile(cluster, REGION);
 
-        verify(ec2, never()).runInstances(anyString(), anyString(), anyString(), anyInt(), anyInt(), any(), anyList(),
-                anyString(), anyString(), anyList(), anyString(), anyString(), any(), any(), anyInt(), any(), any(),
-                any(), anyString(), anyBoolean(), any(), any(), any(), anyBoolean(), any(), any());
+        verifyNoInstanceLaunched();
         verify(clusterManager).execInContainerForResult("k3s-1", new String[]{"kubectl", "patch", "nodepool",
                 "general-purpose", "--subresource=status", "--type=merge", "-p",
                 "{\"status\":{\"resources\":{\"cpu\":\"2\",\"memory\":\"4194304Ki\",\"pods\":\"110\","
@@ -489,9 +477,7 @@ class EksAutoModeComputeTest {
         unsupported.setVersion("1.0");
         compute.reconcile(unsupported, REGION);
 
-        verify(ec2, never()).runInstances(anyString(), anyString(), anyString(), anyInt(), anyInt(), any(), anyList(),
-                anyString(), anyString(), anyList(), anyString(), anyString(), any(), any(), anyInt(), any(), any(),
-                any(), anyString(), anyBoolean(), any(), any(), any(), anyBoolean(), any(), any());
+        verifyNoInstanceLaunched();
     }
 
     @Test
@@ -525,9 +511,7 @@ class EksAutoModeComputeTest {
         compute.reconcile(cluster("prod"), REGION);
 
         verify(ec2).terminateInstances(REGION, List.of("i-stuck"));
-        verify(ec2).runInstances(anyString(), anyString(), anyString(), anyInt(), anyInt(), any(), anyList(),
-                anyString(), anyString(), anyList(), anyString(), anyString(), any(), any(), anyInt(), any(), any(),
-                any(), anyString(), anyBoolean(), any(), any(), any(), anyBoolean(), any(), any());
+        verifyInstanceLaunched();
     }
 
     /**
@@ -1040,15 +1024,11 @@ class EksAutoModeComputeTest {
 
         lists.put("nodes", node.formatted("1900m"));
         compute.reconcile(cluster, REGION);
-        verify(ec2, never()).runInstances(anyString(), anyString(), anyString(), anyInt(), anyInt(), any(), anyList(),
-                anyString(), anyString(), anyList(), anyString(), anyString(), any(), any(), anyInt(), any(), any(),
-                any(), anyString(), anyBoolean(), any(), any(), any(), anyBoolean(), any(), any());
+        verifyNoInstanceLaunched();
 
         lists.put("nodes", node.formatted("50m"));
         compute.reconcile(cluster, REGION);
-        verify(ec2).runInstances(anyString(), anyString(), anyString(), anyInt(), anyInt(), any(), anyList(),
-                anyString(), anyString(), anyList(), anyString(), anyString(), any(), any(), anyInt(), any(), any(),
-                any(), anyString(), anyBoolean(), any(), any(), any(), anyBoolean(), any(), any());
+        verifyInstanceLaunched();
     }
 
     /**
@@ -1080,16 +1060,12 @@ class EksAutoModeComputeTest {
 
         lists.put("nodes", node.formatted("node.kubernetes.io/not-ready"));
         compute.reconcile(cluster, REGION);
-        verify(ec2, never()).runInstances(anyString(), anyString(), anyString(), anyInt(), anyInt(), any(), anyList(),
-                anyString(), anyString(), anyList(), anyString(), anyString(), any(), any(), anyInt(), any(), any(),
-                any(), anyString(), anyBoolean(), any(), any(), any(), anyBoolean(), any(), any());
+        verifyNoInstanceLaunched();
 
         // Still not ready once the registration wait is over, it has no room.
         joined.setLaunchTime(clock.instant().minus(EksAutoModeCompute.REGISTRATION_WAIT).minusSeconds(1));
         compute.reconcile(cluster, REGION);
-        verify(ec2).runInstances(anyString(), anyString(), anyString(), anyInt(), anyInt(), any(), anyList(),
-                anyString(), anyString(), anyList(), anyString(), anyString(), any(), any(), anyInt(), any(), any(),
-                any(), anyString(), anyBoolean(), any(), any(), any(), anyBoolean(), any(), any());
+        verifyInstanceLaunched();
     }
 
     /**
@@ -1146,6 +1122,29 @@ class EksAutoModeComputeTest {
         subnet.setSubnetId(id);
         subnet.setAvailabilityZone(zone);
         return subnet;
+    }
+
+    /**
+     * The 26-argument {@code runInstances} overload Auto Mode launches with, every argument matched as any; the user
+     * data captured into {@code userData} when one is given.
+     */
+    private static Reservation runInstancesWithAnyArguments(Ec2Service target, ArgumentCaptor<String> userData) {
+        return target.runInstances(anyString(), anyString(), anyString(), anyInt(), anyInt(), any(), anyList(),
+                anyString(), anyString(), anyList(), userData != null ? userData.capture() : anyString(), anyString(),
+                any(), any(), anyInt(), any(), any(), any(), anyString(), anyBoolean(), any(), any(), any(),
+                anyBoolean(), any(), any());
+    }
+
+    /** Verifies that one instance was launched, and returns its user data. */
+    private String verifyInstanceLaunched() {
+        ArgumentCaptor<String> userData = ArgumentCaptor.forClass(String.class);
+        runInstancesWithAnyArguments(verify(ec2), userData);
+        return userData.getValue();
+    }
+
+    /** Verifies that no instance was launched. */
+    private void verifyNoInstanceLaunched() {
+        runInstancesWithAnyArguments(verify(ec2, never()), null);
     }
 
     private static Cluster cluster(String name) {
