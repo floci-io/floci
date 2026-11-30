@@ -133,7 +133,6 @@ class ApiGatewayStackAccessLogTest {
         String id = local.createRestApi(REGION, Map.of("name", "overlap")).getId();
         local.createStage(REGION, id, Map.of("stageName", "prod", "deploymentId", "dep"));
         parking.parkNextWrite();
-        // Use the provisioner so this fixture also compiles against the unmodified base.
         ApiGatewayRestApiCfnProvisioner stack = new ApiGatewayRestApiCfnProvisioner(local, null, mapper);
         ObjectNode desired = props("{\"AccessLogSetting\":{\"Format\":\"$context.requestId\"}}");
         desired.put("RestApiId", id);
