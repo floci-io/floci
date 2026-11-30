@@ -402,6 +402,16 @@ class EksClusterManagerTest {
         assertFalse(args.contains("--disable-kube-proxy"));
     }
 
+    /**
+     * The API server dials kubelets directly, as EKS's does: k3s's agent tunnel only reaches k3s agents, and a node
+     * whose own kubelet registers it opens none.
+     */
+    @Test
+    void serverArgsDialKubeletsDirectly() {
+        assertTrue(EksClusterManager.buildServerArgs(false).contains("--egress-selector-mode=disabled"));
+        assertTrue(EksClusterManager.buildServerArgs(true).contains("--egress-selector-mode=disabled"));
+    }
+
     @Test
     void serverArgsDisableFlannelAndKubeProxyWhenRequested() {
         List<String> args = EksClusterManager.buildServerArgs(true);
