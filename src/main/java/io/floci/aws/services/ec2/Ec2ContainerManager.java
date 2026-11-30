@@ -1136,11 +1136,26 @@ public class Ec2ContainerManager {
         return dockerHostResolver.attachedAddressOn(vpcNetwork).orElse(flociHost);
     }
 
-    /** As above, for an instance started again: its VPC's network, the one it joined at launch. */
-    private String metadataHost(Instance instance) {
+    /**
+     * As above, for an instance started again: its VPC's network when its container is on it, as it is when the
+     * launch joined it. One the launch left on the bridge keeps {@code resolve()}, which it reaches.
+     */
+    private String metadataHost(Instance instance, String containerId) {
         String vpcNetwork = instance.getVpcId() == null ? null : vpcNetworkManager.networkNameFor(
-                instance.getOwnerId(), instance.getRegion(), instance.getVpcId()).orElse(null);
+                        instance.getOwnerId(), instance.getRegion(), instance.getVpcId())
+                .filter(network -> isOnNetwork(containerId, network)).orElse(null);
         return metadataHost(vpcNetwork, dockerHostResolver.resolve());
+    }
+
+    /** Whether the container is attached to {@code network}; false when it can't be inspected. */
+    private boolean isOnNetwork(String containerId, String network) {
+        try {
+            InspectContainerResponse inspect = dockerClient.inspectContainerCmd(containerId).exec();
+            return inspect.getNetworkSettings() != null && inspect.getNetworkSettings().getNetworks() != null
+                    && inspect.getNetworkSettings().getNetworks().containsKey(network);
+        } catch (RuntimeException e) {
+            return false;
+        }
     }
 
     /**
@@ -1406,7 +1421,7 @@ public class Ec2ContainerManager {
         try {
             Thread.ofVirtual().name("ec2-imds-setup-" + instanceId).start(() -> {
                 try {
-                    configureLinkLocalMetadataEndpoint(containerId, instanceId, metadataHost(instance),
+                    configureLinkLocalMetadataEndpoint(containerId, instanceId, metadataHost(instance, containerId),
                             config.services().ec2().imdsPort(), stillRunning);
                 } catch (RuntimeException e) {
                     LOG.warnv("Could not configure link-local IMDS endpoint for EC2 instance {0}: {1}",
