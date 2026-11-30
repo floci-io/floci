@@ -11,7 +11,6 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.function.UnaryOperator;
@@ -139,26 +138,21 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
     }
 
     /**
-     * The top-level properties the previous template declared and {@code props}, the properties
-     * this update applies, no longer has: the ones an update that removes a property has to clear.
-     * A property the stack never declared is not in the set, so a value set outside the stack
-     * survives, and a property whose {@code Fn::If} chose {@code AWS::NoValue} on either template
-     * counts as not declared there, as in {@link #previouslyDeclared}. Empty for a create, and for
-     * a resource whose previous template did not declare it.
-     *
-     * <p>The rule only says which names went; what clearing one means is the service's own. A
-     * provisioner clears each by the call its service offers and leaves out the ones AWS keeps
-     * (a create-only property is a replacement question, not a clear).
-     */
-    public Set<String> droppedProperties(JsonNode props) {
-        return PropertyChanges.between(null, isUpdate(), priorProperties, props).dropped();
-    }
-
-    /**
      * What this update did to each top-level property of the resource: the engine's own statement
      * when it made one, which decides changed against unchanged by the forms CloudFormation
      * compares, otherwise one derived from this context's previous properties and {@code props}.
      * {@code resourceType} only tells which properties are create-only on the derived form.
+     *
+     * <p>{@code changes(...).dropped()} is the set an update that removes a property has to clear:
+     * the properties the previous template declared and {@code props} no longer has. A property the
+     * stack never declared is not in it, so a value set outside the stack survives, and a property
+     * whose {@code Fn::If} chose {@code AWS::NoValue} on either template counts as not declared
+     * there, as in {@link #previouslyDeclared}. It is empty for a create, and for a resource whose
+     * previous template did not declare it.
+     *
+     * <p>The rule only says which names went; what clearing one means is the service's own. A
+     * provisioner clears each by the call its service offers and leaves out the ones AWS keeps
+     * (a create-only property is a replacement question, not a clear).
      */
     public PropertyChanges changes(String resourceType, JsonNode props) {
         if (changes != null) {
