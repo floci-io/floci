@@ -2,8 +2,10 @@ package io.floci.aws.services.eks;
 
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.async.ResultCallback;
+import com.github.dockerjava.api.command.InspectContainerCmd;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.model.Frame;
+import io.floci.aws.core.common.concurrent.SocketDeadline;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.services.ec2.Ec2Service;
@@ -30,7 +32,7 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
-import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
@@ -271,12 +273,16 @@ class EksRegistryHostsDockerNightlyIntegrationTest {
     void logPodDiagnostics(String containerId) {
         boolean running = false;
         try {
-            InspectContainerResponse.ContainerState state = dockerClient.inspectContainerCmd(containerId).exec().getState();
+            InspectContainerResponse.ContainerState state = SocketDeadline.call(2, () -> {
+                try (InspectContainerCmd inspect = dockerClient.inspectContainerCmd(containerId)) {
+                    return inspect.exec().getState();
+                }
+            });
             LOG.warnv("Container {0}: status={1}, running={2}, exitCode={3}, oomKilled={4}, error={5}, "
                             + "startedAt={6}, finishedAt={7}", containerId, state.getStatus(), state.getRunning(),
                     state.getExitCodeLong(), state.getOOMKilled(), state.getError(), state.getStartedAt(), state.getFinishedAt());
             running = Boolean.TRUE.equals(state.getRunning());
-        } catch (RuntimeException e) {
+        } catch (IOException | RuntimeException e) {
             LOG.warnv(e, "Could not inspect container {0} before cleanup", containerId);
         }
         LOG.warnv("k3s log tail\n{0}", k3sLogTail(containerId));
@@ -311,16 +317,14 @@ class EksRegistryHostsDockerNightlyIntegrationTest {
         }
     }
 
-    private String k3sLogTail(String containerId) {
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
+    String k3sLogTail(String containerId) {
+        LogTail tail = new LogTail();
         String problem = "";
         try (ResultCallback.Adapter<Frame> callback = new ResultCallback.Adapter<>() {
             @Override
             public void onNext(Frame frame) {
-                synchronized (out) {
-                    int remaining = 256 * 1024 - out.size();
-                    byte[] payload = frame.getPayload();
-                    out.write(payload, 0, Math.min(remaining, payload.length));
+                if (frame != null && frame.getPayload() != null) {
+                    tail.append(frame.getPayload());
                 }
             }
         }) {
@@ -335,7 +339,29 @@ class EksRegistryHostsDockerNightlyIntegrationTest {
         } catch (Exception e) {
             problem = "(could not read logs: " + e.getMessage() + ")";
         }
-        return out.toString(StandardCharsets.UTF_8) + problem;
+        return tail.content() + problem;
+    }
+
+    private static final class LogTail {
+        private final byte[] bytes = new byte[256 * 1024];
+        private int size;
+        private boolean truncated;
+
+        synchronized void append(byte[] payload) {
+            int incoming = Math.min(payload.length, bytes.length);
+            int retained = Math.min(size, bytes.length - incoming);
+            if (retained < size || incoming < payload.length) {
+                truncated = true;
+            }
+            System.arraycopy(bytes, size - retained, bytes, 0, retained);
+            System.arraycopy(payload, payload.length - incoming, bytes, retained, incoming);
+            size = retained + incoming;
+        }
+
+        synchronized String content() {
+            String note = truncated ? "(older log output truncated; showing newest 256 KiB)\n" : "";
+            return note + new String(bytes, 0, size, StandardCharsets.UTF_8);
+        }
     }
 
     private void waitUntilReady(Cluster cluster) {

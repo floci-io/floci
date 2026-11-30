@@ -5,12 +5,18 @@ import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.command.InspectContainerCmd;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.command.LogContainerCmd;
+import com.github.dockerjava.api.model.Frame;
+import com.github.dockerjava.api.model.StreamType;
 import io.floci.aws.services.eks.model.Cluster;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
 
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -104,5 +110,75 @@ class EksRegistryHostsDiagnosticsTest {
         order.verify(state).getOOMKilled();
         order.verify(fixture.dockerClient).logContainerCmd("stopped");
         verify(fixture.dockerClient, never()).execCreateCmd(anyString());
+    }
+
+    @Test
+    void inspectionTimeoutStillReadsLogsAndSkipsExec() throws Exception {
+        EksRegistryHostsDockerNightlyIntegrationTest fixture = logFixture("stalled", "latest failure\n");
+        InspectContainerCmd inspect = mock(InspectContainerCmd.class);
+        CountDownLatch release = new CountDownLatch(1);
+        CountDownLatch interrupted = new CountDownLatch(1);
+        when(fixture.dockerClient.inspectContainerCmd("stalled")).thenReturn(inspect);
+        when(inspect.exec()).thenAnswer(invocation -> {
+            try {
+                release.await();
+                throw new AssertionError("inspection should have been interrupted");
+            } catch (InterruptedException expected) {
+                interrupted.countDown();
+                throw new IllegalStateException("inspection interrupted", expected);
+            }
+        });
+        try {
+            assertTimeoutPreemptively(Duration.ofSeconds(5), () -> fixture.logPodDiagnostics("stalled"));
+            assertTrue(interrupted.await(5, TimeUnit.SECONDS), "the expired inspection must be interrupted");
+            verify(fixture.dockerClient).logContainerCmd("stalled");
+            verify(fixture.dockerClient, never()).execCreateCmd(anyString());
+        } finally {
+            release.countDown();
+        }
+    }
+
+    @Test
+    void logTailPreservesOutputAtTheByteLimitWithoutTruncationNote() {
+        String output = "a".repeat(256 * 1024 - 4) + "end\n";
+        EksRegistryHostsDockerNightlyIntegrationTest fixture = logFixture("owned", output);
+        assertEquals(output, fixture.k3sLogTail("owned"));
+    }
+
+    @Test
+    void logTailKeepsNewestBytesAcrossFramesAndMarksTruncation() {
+        String first = "a".repeat(200 * 1024);
+        String second = "b".repeat(100 * 1024);
+        String last = "latest failure\n";
+        EksRegistryHostsDockerNightlyIntegrationTest fixture = logFixture("owned", first, second, last);
+        String expected = "a".repeat(156 * 1024 - last.length()) + second + last;
+        assertEquals("(older log output truncated; showing newest 256 KiB)\n" + expected,
+                fixture.k3sLogTail("owned"));
+    }
+
+    @Test
+    void logTailKeepsTheEndOfAnOversizedFrameAndSubsequentOutput() {
+        String large = "discard\n" + "b".repeat(256 * 1024);
+        String last = "latest failure\n";
+        EksRegistryHostsDockerNightlyIntegrationTest fixture = logFixture("owned", large, last);
+        String expected = "b".repeat(256 * 1024 - last.length()) + last;
+        assertEquals("(older log output truncated; showing newest 256 KiB)\n" + expected,
+                fixture.k3sLogTail("owned"));
+    }
+
+    private EksRegistryHostsDockerNightlyIntegrationTest logFixture(String containerId, String... frames) {
+        EksRegistryHostsDockerNightlyIntegrationTest fixture = new EksRegistryHostsDockerNightlyIntegrationTest();
+        fixture.dockerClient = mock(DockerClient.class);
+        LogContainerCmd logs = mock(LogContainerCmd.class, RETURNS_SELF);
+        when(fixture.dockerClient.logContainerCmd(containerId)).thenReturn(logs);
+        when(logs.exec(any())).thenAnswer(invocation -> {
+            ResultCallback<Frame> callback = invocation.getArgument(0);
+            for (String frame : frames) {
+                callback.onNext(new Frame(StreamType.STDOUT, frame.getBytes(StandardCharsets.UTF_8)));
+            }
+            callback.onComplete();
+            return callback;
+        });
+        return fixture;
     }
 }
