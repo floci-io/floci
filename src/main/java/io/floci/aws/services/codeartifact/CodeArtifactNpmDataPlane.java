@@ -139,10 +139,14 @@ public class CodeArtifactNpmDataPlane {
         }
         NpmUse use = new NpmUse(npmRepositoryId);
         AtomicReference<Runnable> cleanupOnClose = new AtomicReference<>(() -> { });
-        context.response().endHandler(ignored -> use.responseDone());
-        context.response().closeHandler(ignored -> {
+        // Through the routing context, never response().endHandler/closeHandler: the first
+        // addEndHandler (the publish path adds one) replaces the response's own handlers, which
+        // would lose this release and pin the repository's Verdaccio container for good.
+        context.addEndHandler(ended -> {
             use.responseDone();
-            cleanupOnClose.get().run();
+            if (ended.failed()) {
+                cleanupOnClose.get().run();
+            }
         });
 
         if (isPublish(context.request().method(), npmRequest.rest())) {
@@ -199,8 +203,8 @@ public class CodeArtifactNpmDataPlane {
      * never both, so at most one of these two ever finds anything, and the other's own no-op is a
      * single cheap in-memory check (see {@code CodeArtifactNpmUpstreamRepositoryImporter}'s own
      * javadoc). Runs on the blocking worker thread {@link #handle}'s own {@code executeBlocking}
-     * call already dispatched to; both calls only ever touch local sidecar state here, never a
-     * real external network call for the upstream one.
+     * call already dispatched to; the upstream one makes a real external network call only through
+     * an upstream's own external connection.
      */
     private ObjectNode mergedPackumentFromEitherSource(AuthorizationTokenScope tokenScope, NpmRequest npmRequest,
             String repoId, PackageIdentity identity, boolean fullMetadata) {
@@ -208,7 +212,7 @@ public class CodeArtifactNpmDataPlane {
                 tokenScope.owner(), npmRequest.repository(), repoId, identity.namespace(), identity.packageName(),
                 fullMetadata).or(() -> upstreamRepositoryImporter.mergedPackument(tokenScope.region(),
                         npmRequest.domain(), tokenScope.owner(), npmRequest.repository(), repoId,
-                        identity.namespace(), identity.packageName())).orElse(null);
+                        identity.namespace(), identity.packageName(), fullMetadata)).orElse(null);
     }
 
     /**

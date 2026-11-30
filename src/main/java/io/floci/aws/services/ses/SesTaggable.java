@@ -12,6 +12,13 @@ interface SesTaggable {
 
     List<Tag> listTags(String name, String region);
 
+    /**
+     * The tags of the resource named {@code name} in {@code region} of {@code accountId}, read in place; empty when
+     * there is none. Unlike {@link #listTags}, whose lookup moves a pre-multi-account entry into the caller's account,
+     * it leaves the store as it is, as a read IAM makes before a request is allowed must.
+     */
+    List<Tag> storedTags(String name, String region, String accountId);
+
     void tag(String name, String region, List<Tag> newTags);
 
     void untag(String name, String region, List<String> tagKeys);

@@ -1,6 +1,6 @@
 """Tests for request_shapes, the generator behind regen_dynamodb_shapes, regen_sesv2_shapes, regen_apigateway_shapes,
-regen_ecs_shapes, regen_organizations_shapes and regen_emr_serverless_shapes, and of the constraints
-regen_resource_groups_shapes, regen_ecr_shapes, regen_iam_shapes and regen_sts_shapes vendor.
+regen_ecs_shapes, regen_eks_shapes, regen_organizations_shapes and regen_emr_serverless_shapes, and of the
+constraints regen_resource_groups_shapes, regen_ecr_shapes, regen_iam_shapes and regen_sts_shapes vendor.
 
 Each generator names a model, an output and, for the constraints flavour, its operations, and hands
 the rest here, so what any one of them does differently is a constant and what they all do is
@@ -26,10 +26,15 @@ import regen_cur_shapes
 import regen_dynamodb_shapes
 import regen_ecr_shapes
 import regen_ecs_shapes
+import regen_eks_shapes
+import regen_emr_containers_shapes
+import regen_eventbridgev2_shapes
 import regen_emr_serverless_shapes
 import regen_iam_shapes
 import regen_cloudfront_keyvaluestore_shapes
+import regen_config_shapes
 import regen_kinesis_shapes
+import regen_kinesisvideo_shapes
 import regen_lambda_microvm_shapes
 import regen_organizations_shapes
 import regen_payment_cryptography_data_shapes
@@ -226,6 +231,7 @@ def test_load_model_without_a_service_model_exits(tmp_path):
     (regen_sesv2_shapes, "sesv2/2019-09-27", "sesv2-request-shapes.json", {}),
     (regen_apigateway_shapes, "apigateway/2015-07-09", "apigateway-request-shapes.json", {}),
     (regen_ecs_shapes, "ecs/2014-11-13", "ecs-request-shapes.json", {}),
+    (regen_eks_shapes, "eks/2017-11-01", "eks-request-shapes.json", {}),
     (regen_organizations_shapes, "organizations/2016-11-28", "organizations-request-shapes.json", {}),
 ])
 def test_each_script_runs_the_shared_main_with_its_model_and_output(script, model, output, options, monkeypatch):
@@ -267,6 +273,7 @@ CONSTRAINED_MODEL = {
 
 @pytest.mark.parametrize("script, model_path", [
     (regen_athena_shapes, "athena/2017-05-18"),
+    (regen_config_shapes, "config/2014-11-12"),
     (regen_kinesis_shapes, "kinesis/2013-12-02"),
     (regen_rekognition_shapes, "rekognition/2016-06-27"),
 ])
@@ -312,6 +319,18 @@ def test_build_constraints_keeps_the_named_operations_with_their_constraints():
     assert doc["shapes"]["RuleList"] == {"type": "list", "min": 0, "max": 25, "member": "Kind"}
     assert doc["shapes"]["Kind"] == {"type": "string", "enum": ["A", "B"]}
     assert doc["shapes"]["TagMap"] == {"type": "map", "key": "Name", "value": "Kind"}
+
+
+def test_build_constraints_keeps_the_sensitive_mark_only_when_asked():
+    model = deepcopy(CONSTRAINED_MODEL)
+    model["shapes"]["Name"]["sensitive"] = True
+
+    asked = r.build_constraints(model, ("Put",), "botocore test", "tools/aws/regen_x_shapes.py", sensitive=True)
+    default = r.build_constraints(model, ("Put",), "botocore test", "tools/aws/regen_x_shapes.py")
+
+    assert asked["shapes"]["Name"] == {"type": "string", "min": 1, "max": 5, "pattern": "[a-z]+", "sensitive": True}
+    assert "sensitive" not in default["shapes"]["Name"]
+    assert "sensitive" not in asked["shapes"]["Kind"]
 
 
 def test_build_constraints_refuses_an_operation_the_model_does_not_name():
@@ -392,8 +411,12 @@ def test_build_constraints_output_is_stable():
      {"prepare": regen_iam_shapes.prepare}),
     (regen_sts_shapes, "sts/2011-06-15", "sts-request-shapes.json", {}),
     (regen_account_shapes, "account/2021-02-01", "account-request-shapes.json", {}),
+    (regen_kinesisvideo_shapes, "kinesisvideo/2017-09-30", "kinesisvideo-request-shapes.json", {}),
     (regen_securityhub_shapes, "securityhub/2018-10-26", "securityhub-request-shapes.json",
      {"prepare": regen_securityhub_shapes.prepare}),
+    (regen_ecr_shapes, "ecr/2015-09-21", "ecr-request-shapes.json", {}),
+    (regen_resource_groups_shapes, "resource-groups/2017-11-27", "resource-groups-request-shapes.json", {}),
+    (regen_logs_delivery_shapes, "logs/2014-03-28", "logs-delivery-request-shapes.json", {}),
 ])
 def test_each_constraints_script_runs_the_shared_main_with_its_operations(script, model, output, extra,
                                                                          monkeypatch):
@@ -447,11 +470,15 @@ def vendored(script) -> tuple[str, ...]:
     regen_resource_groups_shapes, regen_sts_shapes,
     regen_securityhub_shapes,
     regen_kinesis_shapes,
+    regen_config_shapes,
     regen_rekognition_shapes,
     regen_athena_shapes,
     regen_cur_shapes,
+    regen_emr_containers_shapes,
     regen_lambda_microvm_shapes,
     regen_account_shapes,
+    regen_kinesisvideo_shapes,
+    regen_eventbridgev2_shapes,
 ])
 def test_each_vendored_constraints_file_carries_its_operations_and_resolves_its_shapes(script):
     doc = json.loads(script.OUTPUT.read_text(encoding="utf-8"))
@@ -565,6 +592,89 @@ def test_kinesis_shapes_keep_tag_bounds_and_leave_wire_types_to_handlers():
     assert "Data" in shapes["PutRecordInput"]["required"]
     assert "Data" in shapes["PutRecordsRequestEntry"]["required"]
     assert "Timestamp" not in shapes["GetShardIteratorInput"]["members"]
+
+
+def test_eventbridgev2_shapes_keep_the_measured_orders_and_the_sensitive_mark():
+    doc = json.loads(regen_eventbridgev2_shapes.OUTPUT.read_text(encoding="utf-8"))
+    shapes = doc["shapes"]
+
+    assert sorted(doc["operations"]) == ["CreateEventSource", "DeleteEventSource", "DescribeEventSource",
+                                         "ListEventSources", "ListTagsForResource", "RevokeResource",
+                                         "RotateWebhookCredentials", "TagResource", "UntagResource",
+                                         "UpdateEventSource"]
+    assert shapes["WebhookSecretValue"] == {"type": "string", "min": 6, "max": 512, "sensitive": True}
+    assert shapes["WebhookMetadataHttpHeaderList"]["max"] == 20
+    assert shapes["TagMap"]["max"] == 200
+    assert {name: shape["enum"] for name, shape in shapes.items() if "enum" in shape} == {
+        "WebhookHmacAlgorithm": ["SHA1", "SHA256"],
+        "WebhookHmacEncoding": ["BASE64", "HEX"],
+        "WebhookSignedMessageComposition": ["TIMESTAMP_DOT_BODY", "BODY", "MESSAGE_ID_DOT_TIMESTAMP_DOT_BODY"],
+        "WebhookSecretEncoding": ["RAW", "BASE64"],
+        "WebhookDeduplicationType": ["CONTENT_BASED"],
+        "LogLevel": ["ERROR", "INFO", "OFF"],
+        "IncludePayload": ["ON_ERROR_ONLY", "FULL"],
+    }
+
+
+def test_eventbridgev2_shapes_list_members_in_the_order_aws_walks_them():
+    shapes = json.loads(regen_eventbridgev2_shapes.OUTPUT.read_text(encoding="utf-8"))["shapes"]
+
+    assert list(shapes["CreateEventSourceRequest"]["members"]) == [
+        "Configuration", "ClientToken", "Name", "Description", "EventBusArn", "Tags"]
+    assert list(shapes["UpdateEventSourceRequest"]["members"]) == ["Configuration", "EventSourceArn", "Description"]
+    assert list(shapes["ListEventSourcesRequest"]["members"]) == [
+        "MaxResults", "NextToken", "NamePrefix", "EventBusArn"]
+    assert list(shapes["RevokeResourceRequest"]["members"]) == ["Arn"]
+    assert shapes["RevocableResourceArn"]["max"] == 1011
+    assert list(shapes["RotateWebhookCredentialsRequest"]["members"]) == [
+        "Credential", "EventSourceArn", "ClientToken"]
+    assert list(shapes["WebhookCredential"]["members"]) == [
+        "StaticTokenSecretValue", "BasicHttpPassword", "HmacSecretValue"]
+    assert list(shapes["WebhookEventsSourceConfiguration"]["members"]) == [
+        "DeduplicationConfiguration", "KmsKeyIdentifier", "RoleArn", "LogConfiguration", "MetadataHttpHeaders",
+        "AuthConfiguration"]
+    assert list(shapes["WebhookHmacAuthConfiguration"]["members"])[:5] == [
+        "SecretEncoding", "TimestampPrefix", "MessageIdHttpHeader", "SecretValue", "SignaturePrefix"]
+    assert list(shapes["WebhookStaticTokenAuthConfiguration"]["members"]) == ["SecretValue", "TokenHttpHeader"]
+    assert list(shapes["WebhookBasicHttpAuthConfiguration"]["members"]) == ["Password", "Username"]
+
+
+def test_eventbridgev2_hash_order_follows_java_hash_map():
+    assert regen_eventbridgev2_shapes.java_hash("name") == 3373707
+    assert regen_eventbridgev2_shapes.table_size(12) == 16
+    assert regen_eventbridgev2_shapes.table_size(13) == 32
+    assert regen_eventbridgev2_shapes.hash_order(["Name", "ClientToken", "Configuration"]) == [
+        "Configuration", "ClientToken", "Name"]
+
+
+def test_eventbridgev2_prepare_refuses_an_enum_it_has_no_measured_order_for():
+    model = {"operations": {name: {"input": {"shape": "Request"}} for name in regen_eventbridgev2_shapes.OPERATIONS},
+             "shapes": {"Request": {"type": "structure", "members": {"Mode": {"shape": "Mode"}}},
+                        "Mode": {"type": "string", "enum": ["A", "B"]}}}
+
+    with pytest.raises(SystemExit, match="no measured order for the values of Mode"):
+        regen_eventbridgev2_shapes.prepare(model)
+
+
+def test_eventbridgev2_prepare_refuses_an_enum_whose_values_changed():
+    model = {"operations": {name: {"input": {"shape": "Request"}} for name in regen_eventbridgev2_shapes.OPERATIONS},
+             "shapes": {"Request": {"type": "structure", "members": {"Level": {"shape": "LogLevel"}}},
+                        "LogLevel": {"type": "string", "enum": ["OFF", "ERROR", "INFO", "DEBUG"]}}}
+
+    with pytest.raises(SystemExit, match="LogLevel"):
+        regen_eventbridgev2_shapes.prepare(model)
+
+
+def test_config_shapes_keep_arn_bounds_and_leave_timestamps_to_handlers():
+    doc = json.loads(regen_config_shapes.OUTPUT.read_text(encoding="utf-8"))
+    shapes = doc["shapes"]
+
+    assert shapes["DescribeConfigurationRecordersRequest"]["members"]["Arn"] == "AmazonResourceName"
+    assert shapes["ListTagsForResourceRequest"]["members"]["ResourceArn"] == "AmazonResourceName"
+    assert shapes["AmazonResourceName"]["min"] == 1
+    assert shapes["AmazonResourceName"]["max"] == 1000
+    assert "OrderingTimestamp" not in shapes["Evaluation"]["members"]
+    assert "OrderingTimestamp" in shapes["Evaluation"]["required"]
 
 
 def test_securityhub_shapes_keep_required_findings_and_resource_strings():

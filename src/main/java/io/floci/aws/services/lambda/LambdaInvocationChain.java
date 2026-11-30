@@ -17,7 +17,9 @@ import java.util.function.Supplier;
  *
  * <p>The bound therefore holds even when the async pool is saturated and its caller-runs fallback
  * puts the next invocation on the publishing thread's own stack, which is the case that would
- * otherwise recurse until the stack ran out.
+ * otherwise recurse until the stack ran out. A function whose {@code RecursiveLoop} is
+ * {@code Allow} runs past the bound, so the executor starts those invocations off the pool, where
+ * no fallback can put them on the caller's stack.
  *
  * <p>A cycle that leaves the thread is not counted and is not bounded here. An SQS event source
  * mapping is the one that matters: its poller runs on a thread of its own, and AWS closes that gap

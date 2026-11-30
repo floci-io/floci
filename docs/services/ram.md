@@ -86,6 +86,12 @@ aws --endpoint-url http://localhost:4566 ram accept-resource-share-invitation \
 - `resourceOwner` is required on `GetResourceShares`, `ListPrincipals` and `ListResources`: a
   missing or unmodelled value is rejected with `InvalidParameterException` rather than defaulted
   to `SELF`.
+- Consuming services do not treat an `AVAILABLE` entry from `ListResources` as authorization on its
+  own. EC2 transit gateway reads and VPC attachment creation require the receiver to have accepted
+  the account invitation. A pending invitation still exposes the share and its ARNs for discovery,
+  but EC2 answers `InvalidTransitGatewayID.NotFound`. Organization/OU shares have no invitation and
+  are auto-accepted. A share only authorizes an ARN whose owning account matches the share's owner,
+  since RAM stores caller-supplied ARNs without resolving them.
 - `GetResourceShares` applies the `name`, `resourceShareArns` and `resourceShareStatus` filters;
   `maxResults`/`nextToken` page the matching shares. `tagFilters`, `permissionArn` and
   `permissionVersion` are accepted but ignored.

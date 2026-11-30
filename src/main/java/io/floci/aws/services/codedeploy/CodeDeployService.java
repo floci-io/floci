@@ -10,6 +10,7 @@ import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.storage.StorageBackedMap;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.codedeploy.model.Application;
@@ -35,11 +36,11 @@ import org.jboss.logging.Logger;
 
 import java.time.Clock;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -48,6 +49,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 @ApplicationScoped
@@ -98,6 +100,10 @@ public class CodeDeployService {
     }
 
     // ---- Durable (persisted) ----
+    /** CreateApplication's constraints from the CodeDeploy API reference. */
+    private static final Pattern APPLICATION_NAME = Pattern.compile("[A-Za-z0-9+=,.@_-]{1,100}");
+    private static final Set<String> COMPUTE_PLATFORMS = Set.of("Server", "Lambda", "ECS", "Kubernetes");
+
     // key: region -> name -> application
     private Map<String, Map<String, Application>> applications = new ConcurrentHashMap<>();
     // key: region -> appName -> groupName -> group
@@ -110,9 +116,9 @@ public class CodeDeployService {
     private Map<String, Map<String, OnPremisesInstance>> onPremisesInstances = new ConcurrentHashMap<>();
 
     // ---- Transient runtime state (in memory only) ----
-    // key: region -> deploymentId -> Deployment
+    // key: account:region -> deploymentId -> Deployment
     private final ConcurrentHashMap<String, ConcurrentHashMap<String, Deployment>> deployments = new ConcurrentHashMap<>();
-    // key: region -> deploymentId -> targetId -> DeploymentTarget wrapper
+    // key: account:region -> deploymentId -> targetId -> DeploymentTarget wrapper
     private final ConcurrentHashMap<String, ConcurrentHashMap<String, ConcurrentHashMap<String, Map<String, Object>>>> deploymentTargets = new ConcurrentHashMap<>();
     // key: lifecycleEventHookExecutionId -> CompletableFuture<status>
     private final ConcurrentHashMap<String, CompletableFuture<String>> hookFutures = new ConcurrentHashMap<>();
@@ -176,7 +182,7 @@ public class CodeDeployService {
             if (store == null) {
                 continue;
             }
-            double now = EpochSeconds.fromInstant(Instant.now());
+            double now = EpochSeconds.fromInstant(clock.instant());
             boolean changed = false;
             for (String name : BUILT_IN_CONFIG_NAMES) {
                 if (!store.containsKey(name)) {
@@ -266,7 +272,7 @@ public class CodeDeployService {
     private Map<String, DeploymentConfig> deploymentConfigsFor(String region) {
         return deploymentConfigs.computeIfAbsent(region, r -> {
             ConcurrentHashMap<String, DeploymentConfig> store = new ConcurrentHashMap<>();
-            double now = EpochSeconds.fromInstant(Instant.now());
+            double now = EpochSeconds.fromInstant(clock.instant());
             for (String name : BUILT_IN_CONFIG_NAMES) {
                 store.put(name, buildBuiltInConfig(name, now));
             }
@@ -333,6 +339,18 @@ public class CodeDeployService {
 
     public Application createApplication(String region, String name, String computePlatform,
                                           List<Map<String, String>> tags) {
+        if (name == null || name.isEmpty()) {
+            throw new AwsException("ApplicationNameRequiredException",
+                    "The minimum number of required characters for applicationName is 1.", 400);
+        }
+        if (!APPLICATION_NAME.matcher(name).matches()) {
+            throw new AwsException("InvalidApplicationNameException",
+                    "The application name was specified in an invalid format.", 400);
+        }
+        if (computePlatform != null && !COMPUTE_PLATFORMS.contains(computePlatform)) {
+            throw new AwsException("InvalidComputePlatformException",
+                    "The computePlatform is invalid. The computePlatform should be Lambda, Server, or ECS.", 400);
+        }
         Map<String, Application> store = applicationsFor(region);
         if (store.containsKey(name)) {
             throw new AwsException("ApplicationAlreadyExistsException",
@@ -341,7 +359,7 @@ public class CodeDeployService {
         Application app = new Application();
         app.setApplicationId(UUID.randomUUID().toString());
         app.setApplicationName(name);
-        app.setCreateTime(EpochSeconds.fromInstant(Instant.now()));
+        app.setCreateTime(EpochSeconds.fromInstant(clock.instant()));
         app.setLinkedToGitHub(false);
         app.setComputePlatform(computePlatform != null ? computePlatform : "Server");
         store.put(name, app);
@@ -396,6 +414,13 @@ public class CodeDeployService {
                     "Application does not exist: " + name, 400);
         }
         persistRegion(applications, region);
+        tags.remove(applicationArn(region, name));
+        // As on AWS, the application's deployment groups go with it.
+        Map<String, DeploymentGroup> groups = deploymentGroupsFor(region).remove(name);
+        if (groups != null) {
+            groups.keySet().forEach(group -> tags.remove(deploymentGroupArn(region, name, group)));
+            persistRegion(deploymentGroups, region);
+        }
     }
 
     public List<String> listApplications(String region) {
@@ -546,7 +571,7 @@ public class CodeDeployService {
         cfg.setDeploymentConfigId(UUID.randomUUID().toString());
         cfg.setDeploymentConfigName(name);
         cfg.setMinimumHealthyHosts(minimumHealthyHosts);
-        cfg.setCreateTime(EpochSeconds.fromInstant(Instant.now()));
+        cfg.setCreateTime(EpochSeconds.fromInstant(clock.instant()));
         cfg.setComputePlatform(computePlatform != null ? computePlatform : "Server");
         cfg.setTrafficRoutingConfig(trafficRoutingConfig);
         cfg.setZonalConfig(zonalConfig);
@@ -583,11 +608,25 @@ public class CodeDeployService {
     // ---- Deployments ----
 
     private Map<String, Deployment> deploymentsFor(String region) {
-        return deployments.computeIfAbsent(region, r -> new ConcurrentHashMap<>());
+        return deployments.computeIfAbsent(deploymentScope(region), r -> new ConcurrentHashMap<>());
     }
 
     private Map<String, ConcurrentHashMap<String, Map<String, Object>>> deploymentTargetsFor(String region) {
-        return deploymentTargets.computeIfAbsent(region, r -> new ConcurrentHashMap<>());
+        return deploymentTargets.computeIfAbsent(deploymentScope(region), r -> new ConcurrentHashMap<>());
+    }
+
+    /** Deployments live in memory, so they are keyed by the caller's account as well as the region. */
+    private String deploymentScope(String region) {
+        return regionResolver.getAccountId() + ":" + region;
+    }
+
+    /**
+     * Runs a deployment's state machine on its own virtual thread as the account that created it,
+     * in its region, so the Lambda, ECS, EC2 and SSM calls it makes act on that account's resources.
+     */
+    private void startDeploymentThread(String name, String region, Runnable stateMachine) {
+        String accountId = regionResolver.getAccountId();
+        Thread.ofVirtual().name(name).start(() -> RequestScopes.runAs(accountId, region, stateMachine));
     }
 
     private Map<String, OnPremisesInstance> onPremisesFor(String region) {
@@ -616,7 +655,7 @@ public class CodeDeployService {
         String effectiveConfig = configName != null ? configName : group.getDeploymentConfigName();
 
         String deploymentId = generateDeploymentId();
-        double now = EpochSeconds.fromInstant(Instant.now());
+        double now = EpochSeconds.fromInstant(clock.instant());
 
         Deployment deployment = new Deployment();
         deployment.setDeploymentId(deploymentId);
@@ -653,7 +692,7 @@ public class CodeDeployService {
         stopFlags.put(deploymentId, stopFlag);
 
         String finalEffectiveConfig = effectiveConfig;
-        Thread.ofVirtual().name("codedeploy-" + deploymentId).start(
+        startDeploymentThread("codedeploy-" + deploymentId, region,
                 () -> runStateMachine(region, deployment, appSpec, lambdaTargetMap, stopFlag, finalEffectiveConfig));
 
         return deploymentId;
@@ -749,7 +788,7 @@ public class CodeDeployService {
                 "instance/" + instanceName).toString());
         inst.setIamSessionArn(iamSessionArn);
         inst.setIamUserArn(iamUserArn);
-        inst.setRegisterTime(EpochSeconds.fromInstant(Instant.now()));
+        inst.setRegisterTime(EpochSeconds.fromInstant(clock.instant()));
         inst.setRegistrationStatus("Registered");
         store.put(instanceName, inst);
         persistRegion(onPremisesInstances, region);
@@ -758,7 +797,7 @@ public class CodeDeployService {
 
     public void deregisterOnPremisesInstance(String region, String instanceName) {
         OnPremisesInstance inst = requireOnPremisesInstance(region, instanceName);
-        inst.setDeregisterTime(EpochSeconds.fromInstant(Instant.now()));
+        inst.setDeregisterTime(EpochSeconds.fromInstant(clock.instant()));
         inst.setRegistrationStatus("Deregistered");
         persistRegion(onPremisesInstances, region);
     }
@@ -820,7 +859,7 @@ public class CodeDeployService {
         String effectiveConfig = configName != null ? configName : group.getDeploymentConfigName();
 
         String deploymentId = generateDeploymentId();
-        double now = EpochSeconds.fromInstant(Instant.now());
+        double now = EpochSeconds.fromInstant(clock.instant());
 
         Deployment deployment = new Deployment();
         deployment.setDeploymentId(deploymentId);
@@ -867,7 +906,7 @@ public class CodeDeployService {
         AtomicBoolean stopFlag = new AtomicBoolean(false);
         stopFlags.put(deploymentId, stopFlag);
 
-        Thread.ofVirtual().name("codedeploy-server-" + deploymentId).start(
+        startDeploymentThread("codedeploy-server-" + deploymentId, region,
                 () -> runServerStateMachine(region, deployment, appSpec, instanceIds,
                         instanceTargetMaps, stopFlag));
         return deploymentId;
@@ -880,7 +919,7 @@ public class CodeDeployService {
         String deploymentId = deployment.getDeploymentId();
         try {
             deployment.setStatus("InProgress");
-            deployment.setStartTime(EpochSeconds.fromInstant(Instant.now()));
+            deployment.setStartTime(EpochSeconds.fromInstant(clock.instant()));
             instanceTargetMaps.forEach(m -> updateTargetStatus(m, "InProgress"));
 
             boolean anyFailed = false;
@@ -888,7 +927,7 @@ public class CodeDeployService {
                 if (stopFlag.get()) {
                     instanceTargetMaps.forEach(m -> updateTargetStatus(m, "Skipped"));
                     deployment.setStatus("Stopped");
-                    deployment.setCompleteTime(EpochSeconds.fromInstant(Instant.now()));
+                    deployment.setCompleteTime(EpochSeconds.fromInstant(clock.instant()));
                     return;
                 }
                 String instanceId = instanceIds.get(i);
@@ -908,18 +947,18 @@ public class CodeDeployService {
             } else {
                 deployment.setStatus("Succeeded");
             }
-            deployment.setCompleteTime(EpochSeconds.fromInstant(Instant.now()));
+            deployment.setCompleteTime(EpochSeconds.fromInstant(clock.instant()));
 
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             instanceTargetMaps.forEach(m -> updateTargetStatus(m, "Skipped"));
             deployment.setStatus("Stopped");
-            deployment.setCompleteTime(EpochSeconds.fromInstant(Instant.now()));
+            deployment.setCompleteTime(EpochSeconds.fromInstant(clock.instant()));
         } catch (Exception e) {
             LOG.warnv("Server deployment {0} failed: {1}", deploymentId, e.getMessage());
             instanceTargetMaps.forEach(m -> updateTargetStatus(m, "Failed"));
             deployment.setStatus("Failed");
-            deployment.setCompleteTime(EpochSeconds.fromInstant(Instant.now()));
+            deployment.setCompleteTime(EpochSeconds.fromInstant(clock.instant()));
             deployment.setErrorInformation(Map.of("code", "DeploymentFailed",
                     "message", e.getMessage() != null ? e.getMessage() : "Unknown error"));
         } finally {
@@ -1287,7 +1326,7 @@ public class CodeDeployService {
         String effectiveConfig = configName != null ? configName : group.getDeploymentConfigName();
 
         String deploymentId = generateDeploymentId();
-        double now = EpochSeconds.fromInstant(Instant.now());
+        double now = EpochSeconds.fromInstant(clock.instant());
 
         Deployment deployment = new Deployment();
         deployment.setDeploymentId(deploymentId);
@@ -1369,7 +1408,7 @@ public class CodeDeployService {
         final String finalBlueTgArn = blueTgArn;
         final String finalGreenTgArn = greenTgArn;
         final List<String> finalListenerArns = listenerArns;
-        Thread.ofVirtual().name("codedeploy-ecs-" + deploymentId).start(
+        startDeploymentThread("codedeploy-ecs-" + deploymentId, region,
                 () -> runEcsStateMachine(region, deployment, appSpec, ecsTargetMap, stopFlag,
                         effectiveConfig, finalCluster, finalService,
                         finalBlueTgArn, finalGreenTgArn, finalListenerArns));
@@ -1387,7 +1426,7 @@ public class CodeDeployService {
         TaskSet blueTaskSet = null;
         try {
             deployment.setStatus("InProgress");
-            deployment.setStartTime(EpochSeconds.fromInstant(Instant.now()));
+            deployment.setStartTime(EpochSeconds.fromInstant(clock.instant()));
             updateEcsTargetStatus(ecsTargetMap, "InProgress");
 
             if (stopFlag.get()) { finishEcsStopped(deployment, ecsTargetMap); return; }
@@ -1504,7 +1543,7 @@ public class CodeDeployService {
 
             updateEcsTargetStatus(ecsTargetMap, "Succeeded");
             deployment.setStatus("Succeeded");
-            deployment.setCompleteTime(EpochSeconds.fromInstant(Instant.now()));
+            deployment.setCompleteTime(EpochSeconds.fromInstant(clock.instant()));
 
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -1595,20 +1634,20 @@ public class CodeDeployService {
 
     private void updateEcsTargetStatus(Map<String, Object> ecsTargetMap, String status) {
         ecsTargetMap.put("status", status);
-        ecsTargetMap.put("lastUpdatedAt", EpochSeconds.fromInstant(Instant.now()));
+        ecsTargetMap.put("lastUpdatedAt", EpochSeconds.fromInstant(clock.instant()));
     }
 
     private void finishEcsStopped(Deployment deployment, Map<String, Object> ecsTargetMap) {
         updateEcsTargetStatus(ecsTargetMap, "Skipped");
         deployment.setStatus("Stopped");
-        deployment.setCompleteTime(EpochSeconds.fromInstant(Instant.now()));
+        deployment.setCompleteTime(EpochSeconds.fromInstant(clock.instant()));
     }
 
     private void finishEcsFailed(Deployment deployment, Map<String, Object> ecsTargetMap,
                                   String errorCode, String message) {
         updateEcsTargetStatus(ecsTargetMap, "Failed");
         deployment.setStatus("Failed");
-        deployment.setCompleteTime(EpochSeconds.fromInstant(Instant.now()));
+        deployment.setCompleteTime(EpochSeconds.fromInstant(clock.instant()));
         deployment.setErrorInformation(Map.of("code", errorCode, "message", message != null ? message : ""));
     }
 
@@ -1647,7 +1686,7 @@ public class CodeDeployService {
         String deploymentId = deployment.getDeploymentId();
         try {
             deployment.setStatus("InProgress");
-            deployment.setStartTime(EpochSeconds.fromInstant(Instant.now()));
+            deployment.setStartTime(EpochSeconds.fromInstant(clock.instant()));
             updateTargetStatus(lambdaTargetMap, "InProgress");
 
             if (stopFlag.get()) { finishStopped(deployment, lambdaTargetMap); return; }
@@ -1676,7 +1715,7 @@ public class CodeDeployService {
 
             updateTargetStatus(lambdaTargetMap, "Succeeded");
             deployment.setStatus("Succeeded");
-            deployment.setCompleteTime(EpochSeconds.fromInstant(Instant.now()));
+            deployment.setCompleteTime(EpochSeconds.fromInstant(clock.instant()));
 
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -1822,18 +1861,18 @@ public class CodeDeployService {
     private Map<String, Object> addLifecycleEvent(Map<String, Object> lambdaTargetMap, String name) {
         Map<String, Object> event = new ConcurrentHashMap<>();
         event.put("lifecycleEventName", name);
-        event.put("startTime", EpochSeconds.fromInstant(Instant.now()));
+        event.put("startTime", EpochSeconds.fromInstant(clock.instant()));
         event.put("status", "InProgress");
         List<Map<String, Object>> events = (List<Map<String, Object>>) lambdaTargetMap.get("lifecycleEvents");
         if (events != null) {
             events.add(event);
         }
-        lambdaTargetMap.put("lastUpdatedAt", EpochSeconds.fromInstant(Instant.now()));
+        lambdaTargetMap.put("lastUpdatedAt", EpochSeconds.fromInstant(clock.instant()));
         return event;
     }
 
     private void finishLifecycleEvent(Map<String, Object> event, String status) {
-        event.put("endTime", EpochSeconds.fromInstant(Instant.now()));
+        event.put("endTime", EpochSeconds.fromInstant(clock.instant()));
         event.put("status", status);
     }
 
@@ -1845,20 +1884,20 @@ public class CodeDeployService {
 
     private void updateTargetStatus(Map<String, Object> lambdaTargetMap, String status) {
         lambdaTargetMap.put("status", status);
-        lambdaTargetMap.put("lastUpdatedAt", EpochSeconds.fromInstant(Instant.now()));
+        lambdaTargetMap.put("lastUpdatedAt", EpochSeconds.fromInstant(clock.instant()));
     }
 
     private void finishStopped(Deployment deployment, Map<String, Object> lambdaTargetMap) {
         updateTargetStatus(lambdaTargetMap, "Skipped");
         deployment.setStatus("Stopped");
-        deployment.setCompleteTime(EpochSeconds.fromInstant(Instant.now()));
+        deployment.setCompleteTime(EpochSeconds.fromInstant(clock.instant()));
     }
 
     private void finishFailed(Deployment deployment, Map<String, Object> lambdaTargetMap,
                                String errorCode, String message) {
         updateTargetStatus(lambdaTargetMap, "Failed");
         deployment.setStatus("Failed");
-        deployment.setCompleteTime(EpochSeconds.fromInstant(Instant.now()));
+        deployment.setCompleteTime(EpochSeconds.fromInstant(clock.instant()));
         deployment.setErrorInformation(Map.of("code", errorCode, "message", message != null ? message : ""));
     }
 

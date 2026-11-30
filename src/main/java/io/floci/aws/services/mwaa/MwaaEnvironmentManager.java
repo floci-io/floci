@@ -6,6 +6,7 @@ import com.github.dockerjava.api.model.ContainerNetwork;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.ContainerExec;
@@ -15,7 +16,10 @@ import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.LaunchedContainerAwsEnv;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
+import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.VpcContainerLeases;
 import io.floci.aws.services.mwaa.model.Environment;
+import io.floci.aws.services.mwaa.model.NetworkConfiguration;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -29,6 +33,9 @@ import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -56,11 +63,23 @@ public class MwaaEnvironmentManager {
 
     private static final int POSTGRES_PORT = 5432;
     private static final int AIRFLOW_WEBSERVER_PORT = 8080;
+    private static final String SQL_ALCHEMY_CONN_PREFIX = "postgresql+psycopg2://airflow:";
     private static final String DAGS_MOUNT = "/opt/airflow/dags";
     private static final String LOGS_MOUNT = "/opt/airflow/logs";
     /** The OS user the stock apache/airflow image runs its process as (uid 50000) — distinct from
      *  the Airflow web-UI admin login username configured via {@code _AIRFLOW_WWW_USER_USERNAME}. */
     private static final String CONTAINER_OS_USER = "airflow";
+    private static final String REQUIREMENTS_DIR = "/tmp";
+    private static final String REQUIREMENTS_FILE = "mwaa-requirements.txt";
+    private static final String REQUIREMENTS_PATH = REQUIREMENTS_DIR + "/" + REQUIREMENTS_FILE;
+    private static final String INSTALL_SCRIPT_FILE = "mwaa-install-requirements.sh";
+    private static final String INSTALL_SCRIPT_PATH = REQUIREMENTS_DIR + "/" + INSTALL_SCRIPT_FILE;
+    private static final String INSTALL_EXIT_CODE_PATH = REQUIREMENTS_DIR + "/mwaa-requirements.exit";
+    private static final String STARTUP_ENV_PATH = REQUIREMENTS_DIR + "/mwaa-startup.env";
+    /** A first {@code pip install} of a real requirements file can take minutes. */
+    private static final int REQUIREMENTS_INSTALL_TIMEOUT_SECONDS = 900;
+    /** The Airflow web UI admin Floci creates, and the identity a web login token signs in as. */
+    static final String AIRFLOW_ADMIN_USER = "admin";
     private static final Set<String> MWAA_CLI_COMMANDS = Set.of("cheat-sheet", "version");
     private static final Map<String, Set<String>> MWAA_CLI_SUBCOMMANDS = Map.of(
             "connections", Set.of("add", "delete"),
@@ -79,39 +98,118 @@ public class MwaaEnvironmentManager {
     private final ContainerLifecycleManager lifecycleManager;
     private final ContainerDetector containerDetector;
     private final EmulatorConfig config;
+    private final RegionResolver regionResolver;
     private final LaunchedContainerAwsEnv awsEnv;
+    private final Ec2Service ec2Service;
+    /** The VPC address each Airflow container holds, returned once the container is gone. */
+    private final VpcContainerLeases vpcLeases;
+    /** Set once Floci starts shutting down: nothing starts or is taken over after it; a start it overtakes stops. */
+    private boolean shuttingDown;
+
+    /** A start or a takeover overtaken by Floci shutting down; whatever the start had started is removed. */
+    public static final class ShuttingDownException extends IllegalStateException {
+        public ShuttingDownException(String message) {
+            super(message);
+        }
+    }
 
     @Inject
     public MwaaEnvironmentManager(ContainerBuilder containerBuilder,
                                   ContainerLifecycleManager lifecycleManager,
                                   ContainerDetector containerDetector,
                                   EmulatorConfig config,
-                                  LaunchedContainerAwsEnv awsEnv) {
+                                  RegionResolver regionResolver,
+                                  LaunchedContainerAwsEnv awsEnv,
+                                  Ec2Service ec2Service) {
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
         this.containerDetector = containerDetector;
         this.config = config;
+        this.regionResolver = regionResolver;
         this.awsEnv = awsEnv;
+        this.ec2Service = ec2Service;
+        this.vpcLeases = new VpcContainerLeases(ec2Service, "MWAA environment",
+                () -> lifecycleManager.getDockerClient());
     }
 
     /**
-     * Starts the Postgres metadata database, waits for it to accept connections, then starts the
-     * Airflow container (LocalExecutor) wired to it. Updates {@code environment} with the resolved
-     * container ids and the Airflow container's Floci-reachable host/port. Throws on failure; the
-     * caller (MwaaService) is responsible for catching and marking the environment CREATE_FAILED.
+     * Starts a new environment: the Postgres metadata database, once it accepts connections the Airflow container
+     * (LocalExecutor) wired to it, both on empty volumes and with secrets of their own, which are kept on
+     * {@code environment} with the containers' IDs and the Airflow container's Floci-reachable host and port. Whatever
+     * an earlier environment of this name left behind is removed first: a database set up with other secrets would
+     * refuse this one's. Throws on failure; the caller (MwaaService) is responsible for catching and marking the
+     * environment CREATE_FAILED.
      *
      * @param startupScriptContent the {@code StartupScriptS3Path} object's bytes (already fetched
      *                              from S3 by the caller), or {@code null}/empty if the environment
      *                              has none configured
+     * @param requirementsContent   the {@code RequirementsS3Path} object's bytes, installed after the
+     *                              startup script and before Airflow starts, or {@code null}/empty
      */
-    public void startEnvironment(Environment environment, String airflowVersion, byte[] startupScriptContent) {
-        String name = environment.getName();
-        String dbPassword = generateSecret(24);
-        environment.setDbPassword(dbPassword);
+    public void startEnvironment(Environment environment, String airflowVersion, byte[] startupScriptContent,
+                                 byte[] requirementsContent) {
+        requireNotShuttingDown(environment);
+        newSecrets(environment);
+        removeSurvivingContainers(environment);
+        for (String volume : allVolumeNames(environment)) {
+            lifecycleManager.removeVolumeStrict(volume);
+        }
+        launch(environment, currentVolumes(environment), airflowVersion, startupScriptContent, requirementsContent);
+    }
 
-        String dbContainerName = dbContainerName(config, environment);
-        String dbVolume = dbContainerName;
-        lifecycleManager.removeIfExists(dbContainerName);
+    /**
+     * Gives an environment stored before Floci kept its secrets new ones, for its database to be set up with when its
+     * containers start again: with no container left to read them back from, its volumes went with its containers at
+     * the shutdown then, and it starts on empty ones. One whose volumes are still there is refused, as they hold a
+     * database set up with secrets Floci does not have, which new ones would not open; so is one Docker cannot list
+     * the volumes of.
+     */
+    public void giveNewSecrets(Environment environment) {
+        Set<String> existing = existingVolumes();
+        List<String> kept = allVolumeNames(environment).stream().filter(existing::contains).toList();
+        if (!kept.isEmpty()) {
+            throw new IllegalStateException("MWAA environment " + environment.getName() + " is left as it is: "
+                    + kept + " hold its metadata database, whose secrets Floci does not have");
+        }
+        newSecrets(environment);
+    }
+
+    private static void newSecrets(Environment environment) {
+        environment.setDbPassword(generateSecret(24));
+        environment.setFernetKey(generateFernetKey());
+        environment.setAirflowAdminPassword(generateSecret(24));
+    }
+
+    /**
+     * Starts an environment's containers again after Floci restarts, as {@link #startEnvironment} does, but on the
+     * volumes they kept, under either naming scheme, and with the secrets {@code environment} carries, those its
+     * database was set up with: Airflow finds its metadata as it left it, and decrypts the connections and variables it
+     * holds. Containers left under its names go first, so none holds the volumes. A Docker that cannot say which
+     * containers or volumes are left fails the start, with nothing removed.
+     */
+    public void restartEnvironment(Environment environment, String airflowVersion, byte[] startupScriptContent,
+                                   byte[] requirementsContent) {
+        if (!hasSecrets(environment)) {
+            throw new IllegalStateException("MWAA environment " + environment.getName()
+                    + " has no saved secrets to start its metadata database with");
+        }
+        requireNotShuttingDown(environment);
+        removeSurvivingContainers(environment);
+        launch(environment, keptVolumes(environment), airflowVersion, startupScriptContent, requirementsContent);
+    }
+
+    /** Whether the environment carries the secrets its metadata database was set up with. */
+    static boolean hasSecrets(Environment environment) {
+        return environment.getDbPassword() != null && environment.getFernetKey() != null
+                && environment.getAirflowAdminPassword() != null;
+    }
+
+    private void launch(Environment environment, Volumes volumes, String airflowVersion, byte[] startupScriptContent,
+                        byte[] requirementsContent) {
+        String name = environment.getName();
+        String dbPassword = environment.getDbPassword();
+        String dbContainerName = dbContainerName(environment);
+        String dbVolume = volumes.db();
         lifecycleManager.ensureVolume(dbVolume);
 
         ContainerSpec dbSpec = containerBuilder.newContainer(config.services().mwaa().defaultPostgresImage())
@@ -129,35 +227,187 @@ public class MwaaEnvironmentManager {
                 .build();
 
         String dbContainerId = lifecycleManager.create(dbSpec);
-        lifecycleManager.startCreated(dbContainerId, dbSpec);
         environment.setDbContainerId(dbContainerId);
+        lifecycleManager.startCreated(dbContainerId, dbSpec);
+        stopIfOvertaken(environment);
         waitForPostgresReady(dbContainerId);
         String dbIp = resolveContainerIp(dbContainerId, dbSpec.networkMode());
 
         LOG.infov("MWAA Postgres container {0} ready for environment {1} at {2}:{3}",
                 dbContainerId, name, dbIp, String.valueOf(POSTGRES_PORT));
 
-        startAirflowContainer(environment, airflowVersion, dbIp, dbPassword, startupScriptContent);
+        startAirflowContainer(environment, airflowVersion, dbIp, dbPassword, startupScriptContent,
+                requirementsContent, volumes);
+        stopIfOvertaken(environment);
+    }
+
+    /**
+     * Takes over the environment's containers when both outlived Floci running, under either naming scheme: kept by
+     * {@code keep-running-on-shutdown}, or left by a Floci that was killed. The secrets are read back from the Airflow
+     * container, which was started with them, so an environment stored before Floci kept them is taken over too.
+     * False, with nothing taken over, when either container is not running or the Airflow container does not name
+     * them; a Docker that cannot say throws, rather than reading as nothing being left.
+     */
+    public boolean adoptRunningEnvironment(Environment environment) {
+        requireNotShuttingDown(environment);
+        Optional<InspectContainerResponse> airflow = runningContainer(airflowContainerName(environment));
+        Optional<InspectContainerResponse> db = runningContainer(dbContainerName(environment));
+        if (airflow.isEmpty() || db.isEmpty()) {
+            return false;
+        }
+        Map<String, String> airflowEnv = envVariables(airflow.get());
+        if (!hasSecrets(airflowEnv)) {
+            return false;
+        }
+        ContainerInfo info = lifecycleManager.adopt(airflow.get().getId(), List.of(AIRFLOW_WEBSERVER_PORT),
+                containerBuilder.resolveDockerNetwork(config.services().mwaa().dockerNetwork()));
+        applySecrets(environment, airflowEnv);
+        environment.setDbContainerId(db.get().getId());
+        environment.setAirflowContainerId(info.containerId());
+        applyAirflowEndpoint(environment, info);
+        LOG.infov("Took over the running containers of MWAA environment {0}", environment.getName());
+        return true;
+    }
+
+    /**
+     * Reads back the secrets the environment's metadata database was set up with from a container left under its
+     * Airflow name, running or not, for an environment stored before Floci kept them. False when none is left or it
+     * does not name them; a Docker that cannot say throws, rather than reading as none being left.
+     */
+    public boolean recoverSecrets(Environment environment) {
+        for (String name : namesOf(airflowContainerName(environment))) {
+            Optional<InspectContainerResponse> airflow = inspectNamed(name);
+            if (airflow.isPresent() && hasSecrets(envVariables(airflow.get()))) {
+                applySecrets(environment, envVariables(airflow.get()));
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private Optional<InspectContainerResponse> runningContainer(String name) {
+        for (String candidate : namesOf(name)) {
+            Optional<InspectContainerResponse> container = inspectNamed(candidate).filter(inspect ->
+                    inspect.getState() != null && Boolean.TRUE.equals(inspect.getState().getRunning()));
+            if (container.isPresent()) {
+                return container;
+            }
+        }
+        return Optional.empty();
+    }
+
+    /** The container of that name, or empty when Docker has none; a Docker that cannot say throws. */
+    private Optional<InspectContainerResponse> inspectNamed(String name) {
+        try {
+            return Optional.of(lifecycleManager.getDockerClient().inspectContainerCmd(name).exec());
+        } catch (NotFoundException expected) {
+            // No container of that name, which is what the caller asks.
+            return Optional.empty();
+        }
+    }
+
+    /** A container's name, current and from before the {@code floci-aws-} prefix, which may have left one. */
+    private List<String> namesOf(String name) {
+        String legacy = ContainerStorageHelper.legacyDockerName(config, name);
+        return legacy.equals(name) ? List.of(name) : List.of(name, legacy);
+    }
+
+    private static Map<String, String> envVariables(InspectContainerResponse container) {
+        Map<String, String> variables = new HashMap<>();
+        String[] entries = container.getConfig() == null ? null : container.getConfig().getEnv();
+        for (String entry : entries == null ? new String[0] : entries) {
+            int equals = entry.indexOf('=');
+            if (equals > 0) {
+                variables.put(entry.substring(0, equals), entry.substring(equals + 1));
+            }
+        }
+        return variables;
+    }
+
+    private static boolean hasSecrets(Map<String, String> airflowEnv) {
+        return dbPasswordOf(airflowEnv.get("AIRFLOW__DATABASE__SQL_ALCHEMY_CONN")) != null
+                && airflowEnv.get("AIRFLOW__CORE__FERNET_KEY") != null
+                && airflowEnv.get("_AIRFLOW_WWW_USER_PASSWORD") != null;
+    }
+
+    private static void applySecrets(Environment environment, Map<String, String> airflowEnv) {
+        environment.setDbPassword(dbPasswordOf(airflowEnv.get("AIRFLOW__DATABASE__SQL_ALCHEMY_CONN")));
+        environment.setFernetKey(airflowEnv.get("AIRFLOW__CORE__FERNET_KEY"));
+        environment.setAirflowAdminPassword(airflowEnv.get("_AIRFLOW_WWW_USER_PASSWORD"));
+    }
+
+    /** The password of the Postgres URL {@link #startAirflowContainer} gives Airflow, or null for any other. */
+    static String dbPasswordOf(String sqlAlchemyConn) {
+        if (sqlAlchemyConn == null || !sqlAlchemyConn.startsWith(SQL_ALCHEMY_CONN_PREFIX)) {
+            return null;
+        }
+        int at = sqlAlchemyConn.lastIndexOf('@');
+        return at > SQL_ALCHEMY_CONN_PREFIX.length()
+                ? sqlAlchemyConn.substring(SQL_ALCHEMY_CONN_PREFIX.length(), at) : null;
+    }
+
+    /** Stops Floci from starting or taking over environments, so none outlives the shutdown it overtakes. */
+    public synchronized void markShuttingDown() {
+        shuttingDown = true;
+    }
+
+    public synchronized boolean isShuttingDown() {
+        return shuttingDown;
+    }
+
+    private synchronized void requireNotShuttingDown(Environment environment) {
+        if (shuttingDown) {
+            throw new ShuttingDownException("Floci is shutting down; MWAA environment " + environment.getName()
+                    + " was not started");
+        }
+    }
+
+    /**
+     * Removes the containers this start started once Floci began shutting down meanwhile: the shutdown stops the
+     * environments' containers by the IDs they hold, and may have done so before this start recorded its own.
+     */
+    private void stopIfOvertaken(Environment environment) {
+        boolean overtaken;
+        synchronized (this) {
+            overtaken = shuttingDown;
+        }
+        if (overtaken) {
+            stopOwnContainers(environment);
+            throw new ShuttingDownException("Floci is shutting down; MWAA environment " + environment.getName()
+                    + " was not started");
+        }
     }
 
     // Package-private (not private) so MwaaEnvironmentManagerTest can exercise container-spec
     // construction directly with a mocked ContainerLifecycleManager, without needing to also mock
     // the exec-based Postgres readiness wait that startEnvironment() performs first.
     void startAirflowContainer(Environment environment, String airflowVersion, String dbIp, String dbPassword,
-                               byte[] startupScriptContent) {
+                               byte[] startupScriptContent, byte[] requirementsContent) {
+        startAirflowContainer(environment, airflowVersion, dbIp, dbPassword, startupScriptContent, requirementsContent,
+                currentVolumes(environment));
+    }
+
+    private void startAirflowContainer(Environment environment, String airflowVersion, String dbIp, String dbPassword,
+                                       byte[] startupScriptContent, byte[] requirementsContent, Volumes volumes) {
         String name = environment.getName();
-        String airflowContainerName = airflowContainerName(config, environment);
-        String dagsVolume = airflowContainerName + "-dags";
-        String logsVolume = airflowContainerName + "-logs";
+        String airflowContainerName = airflowContainerName(environment);
+        String dagsVolume = volumes.dags();
+        String logsVolume = volumes.logs();
 
         lifecycleManager.removeIfExists(airflowContainerName);
         lifecycleManager.ensureVolume(dagsVolume);
         lifecycleManager.ensureVolume(logsVolume);
 
         String image = "apache/airflow:%s-%s".formatted(airflowVersion, pythonTagFor(airflowVersion));
-        String adminUser = "admin";
-        String adminPassword = generateSecret(24);
-        String sqlAlchemyConn = "postgresql+psycopg2://airflow:" + dbPassword + "@" + dbIp + ":" + POSTGRES_PORT + "/airflow";
+        // The environment's own, generated the first time it starts.
+        if (environment.getAirflowAdminPassword() == null) {
+            environment.setAirflowAdminPassword(generateSecret(24));
+        }
+        if (environment.getFernetKey() == null) {
+            environment.setFernetKey(generateFernetKey());
+        }
+        String adminPassword = environment.getAirflowAdminPassword();
+        String sqlAlchemyConn = SQL_ALCHEMY_CONN_PREFIX + dbPassword + "@" + dbIp + ":" + POSTGRES_PORT + "/airflow";
 
         // Points DAG code's own AWS SDK calls (boto3, botocore) at Floci itself, the same way
         // Lambda/ECS containers already do via LaunchedContainerAwsEnv — otherwise a real DAG's
@@ -167,12 +417,13 @@ public class MwaaEnvironmentManager {
                 "AIRFLOW__CORE__EXECUTOR=LocalExecutor",
                 "AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=" + sqlAlchemyConn,
                 "AIRFLOW__CORE__SQL_ALCHEMY_CONN=" + sqlAlchemyConn,
-                "AIRFLOW__CORE__FERNET_KEY=" + generateFernetKey(),
+                "AIRFLOW__CORE__FERNET_KEY=" + environment.getFernetKey(),
                 "AIRFLOW__WEBSERVER__SECRET_KEY=" + generateSecret(32),
                 "AIRFLOW__CORE__LOAD_EXAMPLES=false",
-                "_AIRFLOW_WWW_USER_USERNAME=" + adminUser,
+                "_AIRFLOW_WWW_USER_USERNAME=" + AIRFLOW_ADMIN_USER,
                 "_AIRFLOW_WWW_USER_PASSWORD=" + adminPassword));
         env.addAll(airflowConfigurationOptionsEnv(environment.getAirflowConfigurationOptions()));
+        env.addAll(signInRateLimitEnv(airflowVersion, environment.getAirflowConfigurationOptions()));
 
         ContainerBuilder.Builder specBuilder = containerBuilder.newContainer(image)
                 .withName(airflowContainerName)
@@ -180,8 +431,8 @@ public class MwaaEnvironmentManager {
                 // Overrides the stock apache/airflow entrypoint, which is designed to run a single
                 // role per container. This runs migrations, the admin bootstrap (using the stock
                 // _AIRFLOW_WWW_USER_* var names, since the stock entrypoint's own auto-creation
-                // logic is bypassed along with the rest of it), then backgrounds the scheduler and
-                // execs the webserver as PID 1 so container signals reach it directly.
+                // logic is bypassed along with the rest of it), then backgrounds the triggerer and the
+                // scheduler and execs the webserver as PID 1 so container signals reach it directly.
                 .withEntrypoint(List.of("sh", "-c"))
                 .withCmd(List.of(airflowBootstrapScript()))
                 .withNamedVolume(dagsVolume, DAGS_MOUNT)
@@ -198,12 +449,13 @@ public class MwaaEnvironmentManager {
         }
 
         ContainerSpec spec = specBuilder.build();
-        // create -> inject startup.sh (if configured) + the sudoers grant -> start, so both exist
-        // before the entrypoint runs — same sequencing EksClusterManager uses to inject
+        // create -> inject startup.sh and requirements.txt (if configured) + the sudoers grant -> start,
+        // so they exist before the entrypoint runs: the same sequencing EksClusterManager uses to inject
         // registries.yaml/the webhook kubeconfig before the k3s container's entrypoint boots.
         String containerId = lifecycleManager.create(spec);
         ContainerInfo info;
         try {
+            joinVpcNetwork(environment, containerId);
             // Real MWAA documents startup scripts using "sudo yum install ..." as the baseline way
             // to install OS packages — sudo is assumed to just work for the airflow user. The stock
             // apache/airflow image ships sudo but requires a password, so without this grant every
@@ -227,13 +479,28 @@ public class MwaaEnvironmentManager {
                                     + containerId + " for environment " + environment.getName());
                 }
             }
+            if (requirementsContent != null && requirementsContent.length > 0
+                    && !copyRequirementsIntoContainer(containerId, requirementsContent)) {
+                throw new IllegalStateException(
+                        "Could not inject the configured requirements.txt into MWAA container "
+                                + containerId + " for environment " + environment.getName());
+            }
             info = lifecycleManager.startCreated(containerId, spec);
         } catch (Exception e) {
             lifecycleManager.removeIfExists(containerId);
+            releaseVpcLeaseIfGone(containerId);
             throw e;
         }
         environment.setAirflowContainerId(info.containerId());
+        applyAirflowEndpoint(environment, info);
 
+        LOG.infov("Started Airflow container {0} for MWAA environment {1} (image {2}), reachable at {3}:{4}",
+                info.containerId(), name, image, environment.getAirflowInternalHost(),
+                String.valueOf(environment.getAirflowInternalPort()));
+    }
+
+    /** Where Floci reaches the Airflow container's webserver, as the container's start or takeover reports it. */
+    private static void applyAirflowEndpoint(Environment environment, ContainerInfo info) {
         ContainerLifecycleManager.EndpointInfo endpoint = info.getEndpoint(AIRFLOW_WEBSERVER_PORT);
         if (endpoint != null) {
             environment.setAirflowInternalHost(endpoint.host());
@@ -242,15 +509,11 @@ public class MwaaEnvironmentManager {
             environment.setAirflowInternalHost("localhost");
             environment.setAirflowInternalPort(AIRFLOW_WEBSERVER_PORT);
         }
-
-        LOG.infov("Started Airflow container {0} for MWAA environment {1} (image {2}), reachable at {3}:{4}",
-                info.containerId(), name, image, environment.getAirflowInternalHost(),
-                String.valueOf(environment.getAirflowInternalPort()));
     }
 
     /**
-     * Polls the Airflow container's unauthenticated {@code /health} endpoint and requires both
-     * {@code metadatabase.status} and {@code scheduler.status} to be {@code "healthy"}.
+     * Polls the Airflow container's unauthenticated {@code /health} endpoint until
+     * {@link #isHealthy} accepts it.
      */
     public boolean isReady(Environment environment) {
         String host = environment.getAirflowInternalHost();
@@ -270,11 +533,20 @@ public class MwaaEnvironmentManager {
             try (InputStream in = conn.getInputStream()) {
                 body = new String(in.readAllBytes(), StandardCharsets.UTF_8);
             }
-            return body.contains("\"metadatabase\"") && body.contains("\"scheduler\"")
-                    && healthySection(body, "metadatabase") && healthySection(body, "scheduler");
+            return isHealthy(body);
         } catch (Exception e) {
             return false;
         }
+    }
+
+    /**
+     * Requires {@code metadatabase}, {@code scheduler} and {@code triggerer} to report
+     * {@code "healthy"}, so an environment is never AVAILABLE without the triggerer its deferrable
+     * tasks need.
+     */
+    static boolean isHealthy(String body) {
+        return healthySection(body, "metadatabase") && healthySection(body, "scheduler")
+                && healthySection(body, "triggerer");
     }
 
     /**
@@ -329,25 +601,197 @@ public class MwaaEnvironmentManager {
         return healthyIdx >= 0 && (nextSectionCommaIdx < 0 || healthyIdx < nextSectionCommaIdx + 2);
     }
 
-    /** Stops and removes both containers and all three named volumes for the given environment. */
+    /**
+     * Stops and removes both containers and all three named volumes for the given environment, under either naming
+     * scheme: the containers by the IDs it holds, and any left under its names, which a restart may not have taken
+     * over. A container Docker will not remove is logged, and the delete goes on, as it always has.
+     */
     public void stopEnvironment(Environment environment) {
-        String name = environment.getName();
+        stopContainers(environment);
+        for (String volume : allVolumeNames(environment)) {
+            lifecycleManager.removeVolume(volume);
+        }
+        LOG.infov("Stopped MWAA containers for environment {0}", environment.getName());
+    }
+
+    /**
+     * Stops and removes the environment's containers, by the IDs it holds and under its names, and keeps its
+     * volumes, so its metadata database and DAGs are there when its containers start again. By name too, since an
+     * environment the startup restore has not reached yet holds no IDs. A container Docker will not remove is logged.
+     */
+    public void stopContainers(Environment environment) {
+        stopOwnContainers(environment);
+        try {
+            removeSurvivingContainers(environment);
+        } catch (RuntimeException e) {
+            LOG.warnv("Could not remove the containers left under MWAA environment {0}''s names: {1}",
+                    environment.getName(), e.getMessage());
+        }
+    }
+
+    /**
+     * Stops and removes the containers the environment holds the IDs of, and nothing else: another environment created
+     * under its name since has containers of the same names.
+     */
+    public void stopOwnContainers(Environment environment) {
         if (environment.getAirflowContainerId() != null) {
             lifecycleManager.stopAndRemove(environment.getAirflowContainerId(), null);
+            releaseVpcLeaseIfGone(environment.getAirflowContainerId());
         }
         if (environment.getDbContainerId() != null) {
             lifecycleManager.stopAndRemove(environment.getDbContainerId(), null);
         }
-        String airflowContainerName = airflowContainerName(config, environment);
-        lifecycleManager.removeVolume(dbContainerName(config, environment));
-        lifecycleManager.removeVolume(airflowContainerName + "-dags");
-        lifecycleManager.removeVolume(airflowContainerName + "-logs");
-        LOG.infov("Stopped MWAA containers for environment {0}", name);
+    }
+
+    /**
+     * Removes the containers under the environment's names, current and from before the {@code floci-aws-} prefix:
+     * ones a Floci that stopped without removing them left behind. Throws when Docker cannot say which are left or
+     * will not remove one, so nothing starts beside it on the same volumes.
+     */
+    private void removeSurvivingContainers(Environment environment) {
+        for (String current : List.of(airflowContainerName(environment), dbContainerName(environment))) {
+            for (String name : namesOf(current)) {
+                Optional<InspectContainerResponse> survivor = inspectNamed(name);
+                if (survivor.isPresent()) {
+                    lifecycleManager.removeIfExistsStrict(survivor.get().getId());
+                    releaseVpcLeaseIfGone(survivor.get().getId());
+                }
+            }
+        }
+    }
+
+    /** The volumes an environment's containers mount: its database, its DAGs and its logs. */
+    private record Volumes(String db, String dags, String logs) {
+        List<String> all() {
+            return List.of(db, dags, logs);
+        }
+    }
+
+    private Volumes currentVolumes(Environment environment) {
+        String airflowContainerName = airflowContainerName(environment);
+        return new Volumes(dbContainerName(environment), airflowContainerName + "-dags",
+                airflowContainerName + "-logs");
+    }
+
+    /**
+     * The volumes the environment's data is on: each under its current name, or under its name from before the
+     * {@code floci-aws-} prefix when only that one is left.
+     */
+    private Volumes keptVolumes(Environment environment) {
+        Set<String> existing = existingVolumes();
+        Volumes current = currentVolumes(environment);
+        return new Volumes(kept(current.db(), existing), kept(current.dags(), existing),
+                kept(current.logs(), existing));
+    }
+
+    private String kept(String volume, Set<String> existing) {
+        String legacy = ContainerStorageHelper.legacyDockerName(config, volume);
+        return !existing.contains(volume) && existing.contains(legacy) ? legacy : volume;
+    }
+
+    /** Every volume name the environment may have, current and from before the {@code floci-aws-} prefix. */
+    private List<String> allVolumeNames(Environment environment) {
+        Set<String> names = new LinkedHashSet<>();
+        for (String volume : currentVolumes(environment).all()) {
+            names.addAll(namesOf(volume));
+        }
+        return List.copyOf(names);
+    }
+
+    private Set<String> existingVolumes() {
+        return lifecycleManager.tryListVolumeNames().orElseThrow(() -> new IllegalStateException(
+                "Docker could not list its volumes, so the MWAA environment's data could not be found"));
+    }
+
+    /**
+     * Puts the Airflow container on the VPC network of the environment's {@code NetworkConfiguration}, at an
+     * address leased from its first subnet, before the container starts: Amazon MWAA runs the environment's
+     * workers in those subnets, so its DAGs reach what the VPC holds (an EC2 instance, a database) by private
+     * address. The container keeps the network it was created on, which holds its metadata database. Without
+     * Docker-backed VPC networks, or for subnets EC2 does not know, it stays there alone. The subnet is checked and
+     * the lease recorded while EC2 holds its subnet references, so a DeleteSubnet cannot pass its dependency check
+     * between the two ({@link #holdsSubnet}).
+     */
+    void joinVpcNetwork(Environment environment, String containerId) {
+        // Provisioning can run outside the CreateEnvironment request, so the environment's account is named.
+        vpcLeases.join(environmentAccount(environment), regionOf(environment), null, firstSubnet(environment),
+                containerId, environment.getName());
+    }
+
+    /**
+     * Re-claims the VPC address an environment's Airflow container still holds after Floci restarts, when it was
+     * kept running ({@code keep-running-on-shutdown}): the address leases are in memory, so without this EC2 could
+     * hand the same address to an instance and Docker would refuse it. The container is found by its name, current or
+     * from before the {@code floci-aws-} prefix; none of either name means none outlived the restart. A Docker that
+     * cannot say throws.
+     */
+    void reclaimVpcAddress(Environment environment) {
+        String subnetId = firstSubnet(environment);
+        if (ec2Service == null || subnetId == null) {
+            return;
+        }
+        for (String name : namesOf(airflowContainerName(environment))) {
+            Optional<InspectContainerResponse> kept = inspectNamed(name);
+            if (kept.isPresent()) {
+                InspectContainerResponse inspect = kept.get();
+                Collection<ContainerNetwork> networks = inspect.getNetworkSettings() == null
+                        || inspect.getNetworkSettings().getNetworks() == null
+                        ? List.of() : inspect.getNetworkSettings().getNetworks().values();
+                vpcLeases.reclaim(environmentAccount(environment), regionOf(environment), subnetId, inspect.getId(),
+                        networks.stream().map(ContainerNetwork::getIpAddress).toList(), environment.getName());
+                return;
+            }
+        }
+    }
+
+    /** Whether a live Airflow container of the account holds an address in the subnet. */
+    boolean holdsSubnet(String accountId, String region, String subnetId) {
+        return vpcLeases.holdsSubnet(accountId, region, subnetId);
+    }
+
+    /** Whether a live Airflow container of the account is on the VPC's network. */
+    boolean holdsVpc(String accountId, String region, String vpcId) {
+        return vpcLeases.holdsVpc(accountId, region, vpcId);
+    }
+
+    private static String firstSubnet(Environment environment) {
+        NetworkConfiguration network = environment.getNetworkConfiguration();
+        List<String> subnetIds = network == null ? null : network.getSubnetIds();
+        return subnetIds == null || subnetIds.isEmpty() ? null : subnetIds.getFirst();
+    }
+
+    /** Gives the container's VPC address back once Docker no longer has the container. */
+    private void releaseVpcLeaseIfGone(String containerId) {
+        vpcLeases.releaseIfGone(containerId);
     }
 
     /** Writes {@code content} to {@code DAGS_MOUNT/relativePath} inside the Airflow container. */
     public void copyDagFile(Environment environment, String relativePath, byte[] content) {
         copyFileIntoContainer(environment.getAirflowContainerId(), DAGS_MOUNT, relativePath, content);
+    }
+
+    /**
+     * The files under {@code DAGS_MOUNT} in the Airflow container, relative to it, leaving out the {@code __pycache__}
+     * Python writes there: what the DAG volume holds, which after a restart may include DAGs removed from S3 while
+     * Floci was stopped. A listing that fails throws, rather than reading as an empty folder.
+     */
+    public List<String> listDagFiles(Environment environment) {
+        ContainerExec.Result result;
+        try {
+            result = execInContainer(environment.getAirflowContainerId(),
+                    new String[]{"find", DAGS_MOUNT, "-type", "f"});
+        } catch (Exception e) {
+            throw new IllegalStateException("Could not list the DAGs of MWAA environment " + environment.getName(), e);
+        }
+        if (result.exitCode() != 0) {
+            throw new IllegalStateException("Could not list the DAGs of MWAA environment " + environment.getName()
+                    + ": " + result.stderr());
+        }
+        return result.stdout().lines()
+                .filter(line -> line.startsWith(DAGS_MOUNT + "/"))
+                .map(line -> line.substring(DAGS_MOUNT.length() + 1))
+                .filter(relative -> !relative.contains("__pycache__/"))
+                .toList();
     }
 
     /** Removes {@code DAGS_MOUNT/relativePath} from the Airflow container (best-effort). */
@@ -360,16 +804,20 @@ public class MwaaEnvironmentManager {
         }
     }
 
-    /** Writes requirements.txt into the container and runs {@code pip install -r} against it. */
+    /**
+     * Writes requirements.txt into the running container and installs it with
+     * {@link #requirementsInstallScript}, for a requirements file whose content changed after the
+     * environment started. The script's own time limit stops pip before this exec gives up waiting,
+     * so a timed-out install never keeps running beside the next one.
+     */
     public void installRequirements(Environment environment, byte[] requirementsContent) {
         String containerId = environment.getAirflowContainerId();
-        if (containerId == null) {
+        if (containerId == null || !copyRequirementsIntoContainer(containerId, requirementsContent)) {
             return;
         }
-        copyFileIntoContainer(containerId, "/tmp", "mwaa-requirements.txt", requirementsContent);
         try {
-            ContainerExec.Result result = execInContainer(containerId,
-                    new String[]{"pip", "install", "--no-cache-dir", "-r", "/tmp/mwaa-requirements.txt"});
+            ContainerExec.Result result = execInContainer(containerId, new String[]{"sh", INSTALL_SCRIPT_PATH},
+                    REQUIREMENTS_INSTALL_TIMEOUT_SECONDS + 60);
             if (result.exitCode() != 0) {
                 LOG.warnv("pip install -r requirements.txt exited {0} for environment {1}: {2}",
                         String.valueOf(result.exitCode()), environment.getName(), result.stderr());
@@ -386,9 +834,10 @@ public class MwaaEnvironmentManager {
      * arguments with POSIX quoting rules and executed without a shell, so shell syntax such as
      * {@code ;}, {@code |} or {@code $(...)} reaches Airflow as plain arguments.
      */
-    public ContainerExec.Result runAirflowCli(String airflowContainerId, String cliCommand) throws Exception {
+    public ContainerExec.Result runAirflowCli(String airflowContainerId, String airflowVersion, String cliCommand)
+            throws Exception {
         List<String> arguments = splitCliArguments(cliCommand);
-        if (!isSupportedCliCommand(arguments)) {
+        if (!isSupportedCliCommand(arguments, airflowVersion)) {
             return new ContainerExec.Result(1, "", "Command is not supported by Amazon MWAA\n", false);
         }
         List<String> argv = new ArrayList<>();
@@ -397,7 +846,7 @@ public class MwaaEnvironmentManager {
         return execInContainer(airflowContainerId, argv.toArray(new String[0]));
     }
 
-    static boolean isSupportedCliCommand(List<String> arguments) {
+    static boolean isSupportedCliCommand(List<String> arguments, String airflowVersion) {
         if (arguments.isEmpty()) {
             return false;
         }
@@ -405,7 +854,14 @@ public class MwaaEnvironmentManager {
             return true;
         }
         Set<String> subcommands = MWAA_CLI_SUBCOMMANDS.get(arguments.getFirst());
-        return arguments.size() >= 2 && subcommands != null && subcommands.contains(arguments.get(1));
+        if (arguments.size() < 2 || subcommands == null || !subcommands.contains(arguments.get(1))) {
+            return false;
+        }
+        // Amazon MWAA's CLI reference lists "providers notifications" from v2.8 on. It is the one
+        // command above whose minimum is newer than v2.7.2, the oldest version MWAA still offers.
+        boolean providersNotifications = "providers".equals(arguments.getFirst())
+                && "notifications".equals(arguments.get(1));
+        return !providersNotifications || isAtLeast(airflowVersion, 2, 8);
     }
 
     /**
@@ -483,21 +939,17 @@ public class MwaaEnvironmentManager {
 
     /** Routed through {@link ContainerStorageHelper} so multiple Floci instances sharing one Docker
      *  daemon (via {@code FLOCI_DOCKER_RESOURCE_NAMESPACE}) don't collide, same as every other
-     *  Docker-backed service (EKS, RDS, ...). {@code config} may be {@code null} — the helper treats
-     *  that as "no namespace configured" and applies only the {@code floci-aws-} prefix. */
-    static String dbContainerName(EmulatorConfig config, Environment environment) {
-        return ContainerStorageHelper.dockerName(config, "mwaa-" + environmentIdentity(config, environment) + "-db");
+     *  Docker-backed service (EKS, RDS, ...). */
+    String dbContainerName(Environment environment) {
+        return ContainerStorageHelper.dockerName(config, "mwaa-" + environmentIdentity(environment) + "-db");
     }
 
-    static String airflowContainerName(EmulatorConfig config, Environment environment) {
-        return ContainerStorageHelper.dockerName(config,
-                "mwaa-" + environmentIdentity(config, environment) + "-airflow");
+    String airflowContainerName(Environment environment) {
+        return ContainerStorageHelper.dockerName(config, "mwaa-" + environmentIdentity(environment) + "-airflow");
     }
 
-    private static String environmentIdentity(EmulatorConfig config, Environment environment) {
-        String defaultRegion = config != null ? config.defaultRegion() : null;
-        return environmentAccount(environment) + "." + environmentRegion(environment, defaultRegion) + "."
-                + environment.getName();
+    private String environmentIdentity(Environment environment) {
+        return environmentAccount(environment) + "." + regionOf(environment) + "." + environment.getName();
     }
 
     static String environmentAccount(Environment environment) {
@@ -506,13 +958,9 @@ public class MwaaEnvironmentManager {
                 : AwsArnUtils.accountOrDefault(environment.getArn(), "000000000000");
     }
 
+    /** The Region the environment's ARN names, and the default Region for one without an ARN. */
     private String regionOf(Environment environment) {
-        return environmentRegion(environment, config.defaultRegion());
-    }
-
-    /** The region the environment's ARN names; {@code defaultRegion} answers for one without an ARN. */
-    static String environmentRegion(Environment environment, String defaultRegion) {
-        return AwsArnUtils.regionOrDefault(environment.getArn(), defaultRegion);
+        return regionResolver.regionOf(environment.getArn());
     }
 
     /**
@@ -523,10 +971,30 @@ public class MwaaEnvironmentManager {
      * every 3.x release) runs Python 3.12.
      */
     static String pythonTagFor(String airflowVersion) {
+        return isAtLeast(airflowVersion, 2, 11) ? "python3.12" : "python3.11";
+    }
+
+    /**
+     * Turns off Airflow's sign-in rate limit, which counts sign-ins by client address (5 per 40 seconds by default):
+     * every sign-in reaches Airflow from the web proxy's one address, each {@code /aws_mwaa/login} and each UI login
+     * it forwards, so the limit would count every client of the environment together. The option moved from
+     * {@code webserver} to {@code fab} in Airflow 2.9. An {@code AirflowConfigurationOptions} entry setting it in
+     * either section is kept.
+     */
+    static List<String> signInRateLimitEnv(String airflowVersion, Map<String, String> options) {
+        if (options != null && (options.containsKey("webserver.auth_rate_limited")
+                || options.containsKey("fab.auth_rate_limited"))) {
+            return List.of();
+        }
+        return List.of((isAtLeast(airflowVersion, 2, 9) ? "AIRFLOW__FAB__" : "AIRFLOW__WEBSERVER__")
+                + "AUTH_RATE_LIMITED=False");
+    }
+
+    static boolean isAtLeast(String airflowVersion, int major, int minor) {
         String[] parts = airflowVersion.split("\\.", 3);
-        int major = Integer.parseInt(parts[0]);
-        int minor = parts.length > 1 ? Integer.parseInt(parts[1]) : 0;
-        return (major > 2 || (major == 2 && minor >= 11)) ? "python3.12" : "python3.11";
+        int actualMajor = Integer.parseInt(parts[0]);
+        int actualMinor = parts.length > 1 ? Integer.parseInt(parts[1]) : 0;
+        return actualMajor > major || (actualMajor == major && actualMinor >= minor);
     }
 
     /**
@@ -625,15 +1093,66 @@ public class MwaaEnvironmentManager {
                 .map(v -> "export " + v + "=\"$_FLOCI_ORIG_" + v + "\"")
                 .collect(Collectors.joining("\n", "", "\n"));
 
+        // Same order as real MWAA: the startup script, then requirements.txt, then Airflow. The
+        // exported environment is saved for the DAG-sync reinstall. A failing install is logged and
+        // Airflow still starts; the first DAG-sync pass reads its exit code and installs again.
+        // The triggerer is restarted if it exits, since nothing else would bring it back.
         return snapshot
                 + "if [ -f /startup.sh ]; then . /startup.sh || exit 1; fi\n"
                 + restore
+                + "(umask 077; export -p > " + STARTUP_ENV_PATH + ")\n"
+                + "if [ -f " + REQUIREMENTS_PATH + " ]; then sh " + INSTALL_SCRIPT_PATH
+                + " || echo 'pip install -r requirements.txt failed' >&2; fi\n"
                 + "airflow db migrate && "
                 + "(airflow users create --username \"$_AIRFLOW_WWW_USER_USERNAME\" "
                 + "--password \"$_AIRFLOW_WWW_USER_PASSWORD\" --firstname Admin --lastname User "
                 + "--role Admin --email admin@example.com || true); "
+                + "(while true; do airflow triggerer; echo 'airflow triggerer exited; restarting it' >&2; "
+                + "sleep 5; done) & "
                 + "airflow scheduler & "
                 + "exec airflow webserver";
+    }
+
+    /**
+     * The exit code {@link #requirementsInstallScript} recorded for the container's last install, or
+     * {@code null} when there is none to read.
+     */
+    public Integer lastRequirementsInstallExitCode(Environment environment) {
+        String containerId = environment.getAirflowContainerId();
+        if (containerId == null) {
+            return null;
+        }
+        try {
+            ContainerExec.Result result = execInContainer(containerId, new String[]{"cat", INSTALL_EXIT_CODE_PATH});
+            return result.exitCode() == 0 ? Integer.valueOf(result.stdout().trim()) : null;
+        } catch (Exception e) {
+            LOG.warnv("Could not read the requirements.txt install result for environment {0}: {1}",
+                    environment.getName(), e.getMessage());
+            return null;
+        }
+    }
+
+    private boolean copyRequirementsIntoContainer(String containerId, byte[] requirementsContent) {
+        return copyFileIntoContainer(containerId, REQUIREMENTS_DIR, REQUIREMENTS_FILE, requirementsContent)
+                && copyFileIntoContainer(containerId, REQUIREMENTS_DIR, INSTALL_SCRIPT_FILE,
+                        requirementsInstallScript().getBytes(StandardCharsets.UTF_8));
+    }
+
+    /**
+     * Installs requirements.txt for both the bootstrap and the DAG-sync reinstall: with the
+     * variables the startup script exported (saved by the bootstrap, since a {@code docker exec}
+     * does not inherit them), under a time limit, and with pip's exit code recorded for
+     * {@link #lastRequirementsInstallExitCode}. Runs pip as {@code python -m pip}: the image's
+     * {@code PATH} starts with {@code /root/bin}, which the {@code airflow} user cannot read, so a
+     * bare {@code pip} exec fails with "Permission denied".
+     */
+    static String requirementsInstallScript() {
+        return "if [ -f " + STARTUP_ENV_PATH + " ]; then . " + STARTUP_ENV_PATH + "; fi\n"
+                + "timeout " + REQUIREMENTS_INSTALL_TIMEOUT_SECONDS + " python -m pip install --no-cache-dir -r "
+                + REQUIREMENTS_PATH + "\n"
+                + "code=$?\n"
+                + "echo \"$code\" > " + INSTALL_EXIT_CODE_PATH + "\n"
+                + "exit \"$code\"\n";
     }
 
     /**
@@ -703,7 +1222,13 @@ public class MwaaEnvironmentManager {
     }
 
     ContainerExec.Result execInContainer(String containerId, String[] cmd) throws Exception {
-        return ContainerExec.run(lifecycleManager.getDockerClient(), containerId, cmd, 30).throwIfTimedOut(containerId);
+        return execInContainer(containerId, cmd, 30);
+    }
+
+    private ContainerExec.Result execInContainer(String containerId, String[] cmd, int timeoutSeconds)
+            throws Exception {
+        return ContainerExec.run(lifecycleManager.getDockerClient(), containerId, cmd, timeoutSeconds)
+                .throwIfTimedOut(containerId);
     }
 
     private static String generateSecret(int bytes) {

@@ -2,8 +2,11 @@ package io.floci.aws.services.transcribe;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsErrorResponse;
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.transcribe.model.TranscriptionJob;
 import io.floci.aws.services.transcribe.model.VocabularyInfo;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -11,6 +14,9 @@ import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
 
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -41,7 +47,8 @@ public class TranscribeJsonHandler {
                         getStringField(request, "TranscriptionJobName"),
                         getMediaFileUri(request),
                         getStringField(request, "LanguageCode"),
-                        getStringField(request, "MediaFormat"));
+                        getStringField(request, "MediaFormat"),
+                        getTags(request));
                 yield Response.ok(Map.of("TranscriptionJob", job)).build();
             }
             case "GetTranscriptionJob" -> {
@@ -74,7 +81,8 @@ public class TranscribeJsonHandler {
             case "CreateVocabulary" -> {
                 VocabularyInfo vocab = transcribeService.createVocabulary(
                         getStringField(request, "VocabularyName"),
-                        getStringField(request, "LanguageCode"));
+                        getStringField(request, "LanguageCode"),
+                        getTags(request));
                 yield Response.ok(vocab).build();
             }
             case "GetVocabulary" -> {
@@ -103,6 +111,23 @@ public class TranscribeJsonHandler {
                         getStringField(request, "VocabularyName"));
                 yield Response.ok(objectMapper.createObjectNode()).build();
             }
+            case "TagResource" -> {
+                transcribeService.tagResource(getStringField(request, "ResourceArn"), getTags(request));
+                yield Response.ok(objectMapper.createObjectNode()).build();
+            }
+            case "UntagResource" -> {
+                transcribeService.untagResource(getStringField(request, "ResourceArn"), getTagKeys(request));
+                yield Response.ok(objectMapper.createObjectNode()).build();
+            }
+            case "ListTagsForResource" -> {
+                String resourceArn = getStringField(request, "ResourceArn");
+                Map<String, String> tags = transcribeService.listTagsForResource(resourceArn);
+                ObjectNode root = objectMapper.createObjectNode();
+                root.put("ResourceArn", resourceArn);
+                ArrayNode tagList = root.putArray("Tags");
+                tags.forEach((key, value) -> tagList.addObject().put("Key", key).put("Value", value));
+                yield Response.ok(root).build();
+            }
             default -> Response.status(400)
                     .entity(new AwsErrorResponse("UnknownOperationException",
                             "Unknown operation: Transcribe." + action))
@@ -113,6 +138,49 @@ public class TranscribeJsonHandler {
     private String getStringField(JsonNode node, String field) {
         JsonNode value = node == null ? null : node.get(field);
         return (value != null && !value.isNull()) ? value.asText() : null;
+    }
+
+    private Map<String, String> getTags(JsonNode request) {
+        Map<String, String> tags = new LinkedHashMap<>();
+        JsonNode tagList = request == null ? null : request.get("Tags");
+        if (tagList == null || tagList.isNull()) {
+            return tags;
+        }
+        if (!tagList.isArray()) {
+            throw new AwsException("BadRequestException", "Tags must be a list of Key and Value pairs.", 400);
+        }
+        for (int index = 0; index < tagList.size(); index++) {
+            JsonNode tag = tagList.get(index);
+            String path = "Tags." + (index + 1) + ".member.";
+            if (!tag.path("Key").isTextual() || tag.path("Key").asText().isEmpty()) {
+                throw SmithyValidationErrors.badRequest(SmithyValidationErrors.notNull(path + "Key"));
+            }
+            if (!tag.path("Value").isTextual()) {
+                throw SmithyValidationErrors.badRequest(SmithyValidationErrors.notNull(path + "Value"));
+            }
+            tags.put(tag.get("Key").asText(), tag.get("Value").asText());
+        }
+        return tags;
+    }
+
+    private List<String> getTagKeys(JsonNode request) {
+        List<String> tagKeys = new ArrayList<>();
+        JsonNode keyList = request == null ? null : request.get("TagKeys");
+        if (keyList == null || keyList.isNull()) {
+            return tagKeys;
+        }
+        if (!keyList.isArray()) {
+            throw new AwsException("BadRequestException", "TagKeys must be a list of tag keys.", 400);
+        }
+        for (int index = 0; index < keyList.size(); index++) {
+            JsonNode key = keyList.get(index);
+            if (!key.isTextual() || key.asText().isEmpty()) {
+                throw SmithyValidationErrors.badRequest(
+                        SmithyValidationErrors.notNull("TagKeys." + (index + 1) + ".member"));
+            }
+            tagKeys.add(key.asText());
+        }
+        return tagKeys;
     }
 
     private String getMediaFileUri(JsonNode request) {

@@ -141,8 +141,8 @@ public class CodePipelineEventPublisher {
     /**
      * The CodePipeline console page on the console host of the pipeline's partition, derived
      * from the execution's region because this runs with no request context. The user guides
-     * state the host for the commercial, China and GovCloud partitions; the ISO and EUSC
-     * partitions have no published one and keep the commercial host. The path is the commercial
+     * state the host for the commercial, China, GovCloud and EUSC partitions; the ISO partitions
+     * have no published one and keep the commercial host. The path is the commercial
      * console's in every partition: no source gives the per-service path per partition.
      */
     private static String consoleUrl(String region) {

@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.route53.Route53Service;
@@ -524,6 +525,14 @@ public class SesIdentityService implements SesTaggable {
         }
         LOG.infov("Updated headers-in-notifications for {0}: {1}={2}",
                 identityValue, notificationType, enabled);
+    }
+
+    @Override
+    public List<Tag> storedTags(String identityValue, String region, String accountId) {
+        return AccountAwareStorageBackend.readInAccount(identityStore, accountId, identityKey(region, identityValue))
+                .map(Identity::getTags)
+                .<List<Tag>>map(ArrayList::new)
+                .orElse(List.of());
     }
 
     @Override

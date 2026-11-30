@@ -6,6 +6,7 @@ import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ResourcePolicyProvider;
 import io.floci.aws.services.iam.ResourcePolicyProvider.ResourcePolicy;
+import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.ScpProvider;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
@@ -88,8 +89,10 @@ class LambdaTaskAuthorizerTest {
         when(providers.iterator()).thenAnswer(call -> List.of(functionPolicies, bucketPolicies).iterator());
         ObjectMapper mapper = new ObjectMapper();
         IamPolicyEvaluator evaluator = new IamPolicyEvaluator(mapper);
+        RoleResourceAccessAuthorizer access = new RoleResourceAccessAuthorizer(
+                iamService, evaluator, providers, scpProvider);
         authorizer = new LambdaTaskAuthorizer(iamService, evaluator, new AssumeRolePolicyEvaluator(mapper, evaluator),
-                providers, scpProvider);
+                providers, access);
     }
 
     @Test
@@ -583,6 +586,40 @@ class LambdaTaskAuthorizerTest {
         role.setArn(ROLE);
         role.setAssumeRolePolicyDocument(trustPolicy);
         when(iamService.findRole(SFN_ACCOUNT, "sfn-exec")).thenReturn(Optional.of(role));
+    }
+
+    /** A refusal fails with the error it is given, and the message says what was refused, on what. */
+    @Test
+    void aMapRefusalFailsWithTheErrorItIsGiven() {
+        roleWithPolicies(READ_OBJECTS);
+        executionRole(STATES_TRUST);
+
+        AslExecutor.FailStateException refused = assertThrows(AslExecutor.FailStateException.class,
+                () -> authorizer.authorizeMapS3(machine(), "States.ResultWriterFailed",
+                        List.of(new Permission("s3:PutObject", BUCKET))));
+
+        assertEquals("States.ResultWriterFailed", refused.error);
+        assertTrue(refused.cause.contains("s3:PutObject"), refused.cause);
+        assertTrue(refused.cause.contains(BUCKET), refused.cause);
+    }
+
+    @Test
+    void aMapAllowedEveryPermissionPasses() {
+        roleWithPolicies(READ_OBJECTS);
+        executionRole(STATES_TRUST);
+
+        authorizer.authorizeMapS3(machine(), "States.ItemReaderFailed", List.of(new Permission("s3:GetObject", BUCKET)));
+    }
+
+    @Test
+    void aMapsExecutionRoleHasToTrustStepFunctionsWhateverItAsksFor() {
+        roleWithPolicies(READ_OBJECTS);
+        executionRole(trust("{\"Service\":\"lambda.amazonaws.com\"}"));
+
+        AslExecutor.FailStateException refused = assertThrows(AslExecutor.FailStateException.class,
+                () -> authorizer.authorizeMapS3(machine(), "States.ItemReaderFailed", List.of()));
+
+        assertEquals("States.Permissions", refused.error);
     }
 
     private static StateMachine machine() {

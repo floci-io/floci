@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ses.model.Tag;
@@ -31,7 +32,6 @@ import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.UnaryOperator;
-import java.util.regex.Pattern;
 
 /**
  * SES v2 tenants (multi-tenancy), owning the {@code tenantStore}. The domain owns id/ARN generation,
@@ -52,9 +52,6 @@ import java.util.regex.Pattern;
 public class SesTenantService implements SesTaggable {
 
     private static final Logger LOG = Logger.getLogger(SesTenantService.class);
-
-    private static final int TENANT_NAME_MAX = 64;
-    private static final Pattern TENANT_NAME_CHARS = Pattern.compile("[A-Za-z0-9_-]+");
 
     // The wire values for ResourceType — the ARN segment, not the SDK enum spelling. Real AWS both
     // returns these and requires them as Filter values; the SDK's EMAIL_IDENTITY-style enum constants
@@ -224,6 +221,16 @@ public class SesTenantService implements SesTaggable {
         LOG.infov("Deleted SES tenant {0} in region {1}", tenantName, region);
     }
 
+    /**
+     * The ARN of the tenant named {@code tenantName} in {@code region} of {@code accountId}, read in place; empty when
+     * there is none. A tenant's ARN ends in the id this service mints, which a request naming the tenant by its name
+     * leaves out, so IAM reads it here, before the request is allowed, and must leave the store as it is.
+     */
+    public Optional<String> storedArn(String tenantName, String region, String accountId) {
+        return AccountAwareStorageBackend.readInAccount(tenantStore, accountId, tenantKey(region, tenantName))
+                .map(Tenant::tenantArn);
+    }
+
     /** Reads a tenant without throwing, so later phases (associations, tenant-scoped send) can check
      * existence through the facade without duplicating the key derivation. */
     public Optional<Tenant> find(String tenantName, String region) {
@@ -280,6 +287,17 @@ public class SesTenantService implements SesTaggable {
             return new TenantTagArn(slash < 0 ? null : resourceRemainder.substring(0, slash),
                     slash < 0 ? resourceRemainder : resourceRemainder.substring(slash + 1));
         }
+    }
+
+    /**
+     * {@inheritDoc}
+     *
+     * <p>A tenant is found by a scan of the caller's own entries, as {@link #listTags} finds it, which moves nothing;
+     * the caller is the account the ARN names, which {@link SesService#storedTags} checks before asking.
+     */
+    @Override
+    public List<Tag> storedTags(String resourceRemainder, String region, String accountId) {
+        return listTags(resourceRemainder, region);
     }
 
     /** The ARN-dispatched tag operations; {@code resourceRemainder} is the ARN's {@code <name>/<tenantId>} part. */
@@ -692,15 +710,8 @@ public class SesTenantService implements SesTaggable {
         if (name.isBlank()) {
             throw new AwsException("BadRequestException", "TenantName cannot be empty", 400);
         }
-        if (name.length() > TENANT_NAME_MAX) {
-            throw new AwsException("BadRequestException",
-                    "TenantName cannot exceed " + TENANT_NAME_MAX + " characters.", 400);
-        }
-        if (!TENANT_NAME_CHARS.matcher(name).matches()) {
-            throw new AwsException("BadRequestException",
-                    "Invalid tenant name <" + name + ">: only alphanumeric ASCII characters, '_', and "
-                            + "'-' are allowed.", 400);
-        }
+        SesNames.requireMaxLength(name, "BadRequestException", "TenantName");
+        SesNames.requireAllowedCharacters(name, "BadRequestException", "Invalid tenant name");
     }
 
     private static AwsException tenantNotFound(String tenantName) {

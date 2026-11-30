@@ -113,6 +113,24 @@ class DelegationRequestServiceTest {
                 null, null, null, null)).request();
     }
 
+    @Test
+    void theOwnerIsAnsweredOnlyOnceARequestIsClaimedAndOnlyToItsOwner() {
+        String unclaimed = created("workflow-1", null).getDelegationRequestId();
+
+        // Nothing owns a request until it is claimed, so there is no value for the condition key to
+        // match and the caller is told so rather than given a stand-in.
+        assertTrue(service.ownerArnOf(CUSTOMER, unclaimed).isEmpty());
+        assertTrue(service.ownerArnOf(CUSTOMER, "delegation-request-that-is-not-held").isEmpty());
+
+        String claimed = assigned("workflow-2").getDelegationRequestId();
+
+        // The claim is a write, so an answer read before it must not survive it.
+        assertEquals(CUSTOMER_ARN, service.ownerArnOf(CUSTOMER, claimed).orElse(null));
+        // And it is the owner's own account that is answered, never another reading the same id.
+        assertTrue(service.ownerArnOf(PARTNER, claimed).isEmpty());
+        assertTrue(service.ownerArnOf(CUSTOMER, unclaimed).isEmpty());
+    }
+
     private DelegationRequest created(String workflowId, String ownerAccountId) {
         return createdIn(REGION, workflowId, ownerAccountId).request();
     }
@@ -134,16 +152,16 @@ class DelegationRequestServiceTest {
 
     /**
      * The deep link lands on the console host of the request's own partition, so a partner in
-     * China or GovCloud redirects the customer to a console that exists there. The China and
-     * GovCloud user guides state a host; the EUSC and ISO partitions publish none and keep the
-     * commercial one.
+     * China or GovCloud redirects the customer to a console that exists there. The China, GovCloud
+     * and EUSC user guides state a host; the ISO partitions publish none and keep the commercial
+     * one.
      */
     @ParameterizedTest
     @CsvSource({
             "us-east-1,       console.aws.amazon.com",
             "cn-north-1,      console.amazonaws.cn",
             "us-gov-west-1,   console.amazonaws-us-gov.com",
-            "eusc-de-east-1,  console.aws.amazon.com",
+            "eusc-de-east-1,  eusc-de-east-1.console.amazonaws-eusc.eu",
             "us-iso-east-1,   console.aws.amazon.com"})
     void theDeepLinkPointsAtTheConsoleHostOfTheRequestsPartition(String region, String host) {
         DelegationRequestService.Created created = createdIn(region, "workflow-1", null);

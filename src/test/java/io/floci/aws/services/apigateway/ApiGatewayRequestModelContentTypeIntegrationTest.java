@@ -1,14 +1,18 @@
 package io.floci.aws.services.apigateway;
 
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.RestAssured;
+import io.restassured.config.EncoderConfig;
 import io.restassured.http.ContentType;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.nio.charset.StandardCharsets;
 import java.util.Map;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.equalTo;
 
 @QuarkusTest
 class ApiGatewayRequestModelContentTypeIntegrationTest {
@@ -65,6 +69,16 @@ class ApiGatewayRequestModelContentTypeIntegrationTest {
         invoke("application/json", "{\"fallback\":\"present\"}", 400);
         invoke("text/plain", "{\"name\":\"present\"}", 400);
         invoke("text/plain", "{\"fallback\":\"present\"}", 200);
+    }
+
+    @Test
+    void blankContentTypeUsesTheJsonModel() {
+        deploy(Map.of("application/json", "Named"));
+        given().config(RestAssured.config().encoderConfig(EncoderConfig.encoderConfig()
+                        .appendDefaultContentCharsetToContentTypeIfUndefined(false)))
+                .header("Content-Type", "").body("{\"unexpected\":true}".getBytes(StandardCharsets.UTF_8))
+                .post("/execute-api/" + apiId + "/test/").then().statusCode(400)
+                .body("message", equalTo("Invalid request body"));
     }
 
     @Test

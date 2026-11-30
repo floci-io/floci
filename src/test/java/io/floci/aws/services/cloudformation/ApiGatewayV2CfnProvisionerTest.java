@@ -941,7 +941,7 @@ class ApiGatewayV2CfnProvisionerTest {
                 """);
 
         assertTrue(integration.getStatus().endsWith("_COMPLETE"), integration.getStatus());
-        verify(apiGatewayV2Service).replaceIntegrationSettings(REGION, API_ID, "int-1", null, null, 0, null, null);
+        verify(apiGatewayV2Service).replaceIntegrationSettings(REGION, API_ID, "int-1", null, null, 0, null, null, null);
     }
 
     @Test
@@ -952,8 +952,27 @@ class ApiGatewayV2CfnProvisionerTest {
 
         verify(apiGatewayV2Service).replaceIntegrationSettings(REGION, API_ID, "int-1", "ANY",
                 "${request.method}", 15000, Map.of("append:header.x-request-id", "$context.requestId",
-                        "overwrite:header.x-example", "static-value"),
+                        "overwrite:header.x-example", "static-value"), null,
                 Map.of("application/json", "{\"a\":1}"));
+    }
+
+    @Test
+    void integrationResponseParametersBecomeAMapOfDestinationToSource() throws Exception {
+        Integration integration = new Integration();
+        integration.setIntegrationId("int-1");
+        when(apiGatewayV2Service.createIntegration(eq(REGION), eq(API_ID), anyMap())).thenReturn(integration);
+
+        provisioner.provision("Integration", "AWS::ApiGatewayV2::Integration", mapper.readTree("""
+                        {"ApiId":"api-123","IntegrationType":"HTTP_PROXY","IntegrationUri":"http://backend",
+                         "ResponseParameters":{"500":{"ResponseParameters":[
+                           {"Destination":"overwrite:statuscode","Source":"403"},
+                           {"Destination":"append:header.x-stack","Source":{"Ref":"AWS::StackName"}}]}}}
+                        """),
+                engine(), REGION, "000000000000", "test-stack", null, Map.of());
+
+        verify(apiGatewayV2Service).createIntegration(eq(REGION), eq(API_ID), argThat(req ->
+                Map.of("500", Map.of("overwrite:statuscode", "403", "append:header.x-stack", "test-stack"))
+                        .equals(req.get("responseParameters"))));
     }
 
     @Test
@@ -980,22 +999,26 @@ class ApiGatewayV2CfnProvisionerTest {
         prior.setTemplateSelectionExpression("${request.method}");
         prior.setTimeoutInMillis(15000);
         prior.setRequestParameters(Map.of("overwrite:header.x-example", "old"));
+        prior.setResponseParameters(Map.of("500", Map.of("overwrite:statuscode", "200")));
         prior.setRequestTemplates(Map.of("application/json", "{}"));
         stubIntegrationUpdate(prior);
         StackResource integration = provisionIntegration("""
                 {"ApiId":"api-123","IntegrationType":"HTTP_PROXY","IntegrationUri":"http://backend",
                  "ConnectionType":"VPC_LINK","ConnectionId":"vl-1","IntegrationMethod":"POST",
-                 "TimeoutInMillis":"3000","RequestParameters":{"overwrite:header.x-example":"new"}}
+                 "TimeoutInMillis":"3000","RequestParameters":{"overwrite:header.x-example":"new"},
+                 "ResponseParameters":{"404":{"ResponseParameters":[
+                   {"Destination":"overwrite:statuscode","Source":"200"}]}}}
                 """);
 
         assertTrue(provisioner.rollbackUpdate(integration));
 
         InOrder order = inOrder(apiGatewayV2Service);
         order.verify(apiGatewayV2Service).replaceIntegrationSettings(REGION, API_ID, "int-1", "POST", null, 3000,
-                Map.of("overwrite:header.x-example", "new"), null);
+                Map.of("overwrite:header.x-example", "new"), Map.of("404", Map.of("overwrite:statuscode", "200")),
+                null);
         order.verify(apiGatewayV2Service).replaceIntegrationSettings(REGION, API_ID, "int-1", "GET",
                 "${request.method}", 15000, Map.of("overwrite:header.x-example", "old"),
-                Map.of("application/json", "{}"));
+                Map.of("500", Map.of("overwrite:statuscode", "200")), Map.of("application/json", "{}"));
     }
 
     @Test
@@ -1012,9 +1035,9 @@ class ApiGatewayV2CfnProvisionerTest {
                 """);
 
         assertTrue(integration.getStatus().endsWith("_FAILED"), integration.getStatus());
-        verify(apiGatewayV2Service).replaceIntegrationSettings(REGION, API_ID, "int-1", null, null, 0, null, null);
+        verify(apiGatewayV2Service).replaceIntegrationSettings(REGION, API_ID, "int-1", null, null, 0, null, null, null);
         verify(apiGatewayV2Service).replaceIntegrationSettings(REGION, API_ID, "int-1", null, null, 0,
-                Map.of("overwrite:header.x-example", "old"), null);
+                Map.of("overwrite:header.x-example", "old"), null, null);
     }
 
     private static final String NO_VALUE_SETTINGS = """
@@ -1049,7 +1072,7 @@ class ApiGatewayV2CfnProvisionerTest {
                 "test-stack", "int-1", Map.of("IntegrationId", "int-1"));
 
         assertTrue(resource.getStatus().endsWith("_COMPLETE"), resource.getStatus());
-        verify(apiGatewayV2Service).replaceIntegrationSettings(REGION, API_ID, "int-1", null, null, 0, null, null);
+        verify(apiGatewayV2Service).replaceIntegrationSettings(REGION, API_ID, "int-1", null, null, 0, null, null, null);
     }
 
     @Test
@@ -1061,7 +1084,7 @@ class ApiGatewayV2CfnProvisionerTest {
                 "test-stack", "int-1", Map.of("IntegrationId", "int-1"));
 
         verify(apiGatewayV2Service).replaceIntegrationSettings(REGION, API_ID, "int-1", "ANY", null, 15000,
-                null, null);
+                null, null, null);
     }
 
     @Test
@@ -1145,6 +1168,58 @@ class ApiGatewayV2CfnProvisionerTest {
                 && Map.of("append:header.x-request-id", "$context.requestId",
                         "overwrite:header.x-example", "static-value").equals(req.get("requestParameters"))
                 && Map.of("application/json", "{\"a\":1}").equals(req.get("requestTemplates"));
+    }
+
+    @Test
+    void integrationCredentialsAreForwardedAndRestoredOnRollback() throws Exception {
+        Integration prior = priorVpcLinkIntegration();
+        prior.setCredentialsArn("arn:aws:iam::000000000000:role/old");
+        stubIntegrationUpdate(prior);
+        StackResource integration = provisionIntegration("""
+                {"ApiId":"api-123","IntegrationType":"HTTP_PROXY","IntegrationUri":"http://backend",
+                 "CredentialsArn":"arn:aws:iam::000000000000:role/new"}
+                """);
+        verify(apiGatewayV2Service).updateIntegration(eq(REGION), eq(API_ID), eq("int-1"),
+                argThat(req -> "arn:aws:iam::000000000000:role/new".equals(req.get("credentialsArn"))));
+        assertTrue(provisioner.rollbackUpdate(integration));
+        verify(apiGatewayV2Service).replaceIntegrationCredentials(REGION, API_ID, "int-1",
+                "arn:aws:iam::000000000000:role/old");
+    }
+
+    @Test
+    void removedIntegrationCredentialsAreExplicitlyCleared() throws Exception {
+        stubIntegrationUpdate(priorVpcLinkIntegration());
+        provisioner.provision("Integration", "AWS::ApiGatewayV2::Integration",
+                mapper.readTree("""
+                        {"ApiId":"api-123","IntegrationType":"HTTP_PROXY","IntegrationUri":"http://backend"}
+                        """), engine(), REGION, "000000000000", "test-stack", "int-1", Map.of(),
+                event -> { }, mapper.readTree("""
+                        {"ApiId":"api-123","IntegrationType":"HTTP_PROXY","IntegrationUri":"http://backend",
+                         "CredentialsArn":"arn:aws:iam::000000000000:role/old"}
+                        """));
+        verify(apiGatewayV2Service).replaceIntegrationCredentials(REGION, API_ID, "int-1", null);
+    }
+
+    @Test
+    void removedAuthorizerCredentialsAndTtlAreClearedTogether() throws Exception {
+        Authorizer auth = new Authorizer();
+        auth.setAuthorizerId("auth-1");
+        auth.setAuthorizerCredentialsArn("arn:aws:iam::000000000000:role/old");
+        auth.setAuthorizerResultTtlInSeconds(60);
+        auth.setAuthorizerPayloadFormatVersion("2.0");
+        when(apiGatewayV2Service.getAuthorizer(REGION, API_ID, "auth-1")).thenReturn(auth);
+        when(apiGatewayV2Service.updateAuthorizer(eq(REGION), eq(API_ID), eq("auth-1"), anyMap())).thenReturn(auth);
+        StackResource resource = provisioner.provision("Auth", "AWS::ApiGatewayV2::Authorizer",
+                mapper.readTree("{\"ApiId\":\"api-123\",\"Name\":\"auth\",\"AuthorizerType\":\"REQUEST\"}"),
+                engine(), REGION, "000000000000", "test-stack", "auth-1", Map.of(),
+                event -> { }, mapper.readTree("""
+                        {"ApiId":"api-123","Name":"auth","AuthorizerType":"REQUEST",
+                         "AuthorizerCredentialsArn":"arn:aws:iam::000000000000:role/old","AuthorizerResultTtlInSeconds":60}
+                        """));
+        assertEquals("auth-1", resource.getPhysicalId());
+        assertEquals("auth-1", resource.getAttributes().get("AuthorizerId"));
+        verify(apiGatewayV2Service).replaceAuthorizerSettings(REGION, API_ID, "auth-1",
+                null, "2.0", null, null, null, null);
     }
 
     private static Integration priorVpcLinkIntegration() {

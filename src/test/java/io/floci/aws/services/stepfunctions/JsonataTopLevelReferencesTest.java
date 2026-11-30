@@ -61,6 +61,7 @@ class JsonataTopLevelReferencesTest {
             "$states.input.items[phone > 3]",
             "$states.input.a^(phone)",
             "$states.input.a{'k': phone}",
+            "$states.input.a{$string(phone): $max(id)}",
             "$states.input.a.(phone)",
             "$states.input.a.$phone",
             "$phone",
@@ -78,6 +79,23 @@ class JsonataTopLevelReferencesTest {
     @DisplayName("AWS accepts a name that is not read from the top-level context")
     void namesNothingWhenTheReferenceIsAnchored(String expression) {
         assertEquals(List.of(), references(expression));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "$ids{$string($): true}",
+            "$ids[0]{$string($): true}",
+            "$ids{$string($): true}.x"})
+    void namesTheContextItemInAGroupByOnAVariable(String expression) {
+        assertEquals(List.of("$"), references(expression));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "$p{$string(user_id): $max(id)}",
+            "($p := $states.input; $p{$string(user_id): $max(id)})"})
+    void namesTheReferencesInAGroupByOnAVariable(String expression) {
+        assertEquals(List.of("user_id", "id"), references(expression));
     }
 
     @ParameterizedTest

@@ -2,13 +2,23 @@ package io.floci.aws.services.iam;
 
 import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.path.xml.XmlPath;
+import io.restassured.path.xml.element.Node;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
+
+import static io.floci.aws.testing.IamSimulationRequests.answer;
+import static io.floci.aws.testing.IamSimulationRequests.level;
+import static io.floci.aws.testing.IamSimulationRequests.strings;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
@@ -34,14 +44,28 @@ class IamSimulatePrincipalInputDocumentsIntegrationTest {
     private static final String CODE = "ErrorResponse.Error.Code";
     private static final String MESSAGE = "ErrorResponse.Error.Message";
 
-    private static final String DECISION = "SimulatePrincipalPolicyResponse"
-            + ".SimulatePrincipalPolicyResult.EvaluationResults.member.EvalDecision";
+    private static final String RESULT = "SimulatePrincipalPolicyResponse"
+            + ".SimulatePrincipalPolicyResult.EvaluationResults.member";
+    private static final String DECISION = RESULT + ".EvalDecision";
+    private static final String DECISION_DETAILS = ".EvalDecisionDetails";
 
     private static final String CUSTOM_DECISION = "SimulateCustomPolicyResponse"
             + ".SimulateCustomPolicyResult.EvaluationResults.member.EvalDecision";
 
     private static final String INPUT = "PolicyInputList.member.";
     private static final String BOUNDARY = "PermissionsBoundaryPolicyInputList.member.";
+
+    private static final String RESOURCE_POLICY = """
+            {
+              "Version": "2012-10-17",
+              "Statement": [{
+                "Effect": "%s",
+                "Principal": {"AWS": "%s"},
+                "Action": "%s",
+                "Resource": "%s"
+              }]
+            }
+            """;
 
     /** One character past the 131072 a policy document is declared with. */
     private static final int PAST_THE_MAXIMUM = 131073;
@@ -123,10 +147,14 @@ class IamSimulatePrincipalInputDocumentsIntegrationTest {
     }
 
     private static RequestSpecification simulate(String userName, String action) {
+        return simulate(userName, action, "*");
+    }
+
+    private static RequestSpecification simulate(String userName, String action, String resource) {
         return iam("SimulatePrincipalPolicy")
                 .formParam("PolicySourceArn", userArn(userName))
                 .formParam("ActionNames.member.1", action)
-                .formParam("ResourceArns.member.1", "*");
+                .formParam("ResourceArns.member.1", resource);
     }
 
     /** The same simulation with every part a {@code PolicyType} can name left out. */
@@ -143,6 +171,12 @@ class IamSimulatePrincipalInputDocumentsIntegrationTest {
                 .extract().xmlPath().getString(DECISION);
     }
 
+    private static Map<String, String> decisionDetails(XmlPath result, String path) {
+        return result.getList(path + DECISION_DETAILS + ".entry", Node.class).stream()
+                .collect(Collectors.toMap(entry -> entry.getNode("key").value(),
+                        entry -> entry.getNode("value").value()));
+    }
+
     /**
      * AWS's own example for this operation: a user whose policies do not allow the action is
      * allowed it on the strength of an input document alone.
@@ -151,7 +185,9 @@ class IamSimulatePrincipalInputDocumentsIntegrationTest {
     void anInputDocumentAllowsWhatThePrincipalHasNoPolicyFor() {
         String user = createUser("input-allow");
 
-        assertEquals("implicitDeny", decision(simulate(user, "s3:PutObject")));
+        XmlPath wildcard = answer(simulate(user, "s3:PutObject"));
+        assertEquals("implicitDeny", wildcard.getString(DECISION));
+        assertEquals(List.of(), strings(wildcard, RESULT + DECISION_DETAILS));
         assertEquals("allowed", decision(simulate(user, "s3:PutObject")
                 .formParam(INPUT + "1", allow("s3:PutObject"))));
     }
@@ -177,6 +213,175 @@ class IamSimulatePrincipalInputDocumentsIntegrationTest {
         assertEquals("allowed", decision(simulate(user, "s3:GetObject")));
         assertEquals("explicitDeny", decision(simulate(user, "s3:GetObject")
                 .formParam(INPUT + "1", deny("s3:GetObject"))));
+    }
+
+    @Test
+    void aResourcePolicyGrantsAndDeniesAccessForAnIamUser() {
+        String user = createUser("input-resource-policy");
+        String arn = userArn(user);
+        String action = "s3:GetObject";
+        String resource = "arn:aws:s3:::input-resource-policy/k";
+        String allowPolicy = RESOURCE_POLICY.formatted("Allow", arn, action, resource);
+        String denyPolicy = RESOURCE_POLICY.formatted("Deny", arn, action, resource);
+
+        String resourceAllow = decision(simulate(user, action, resource)
+                .formParam("ResourcePolicy", allowPolicy));
+
+        attachNewPolicy(user, "input-reader", action);
+        String resourceDeny = decision(simulate(user, action, resource)
+                .formParam("ResourcePolicy", denyPolicy));
+
+        putBoundary(user, "ec2:RunInstances");
+        String resourceAllowWithBoundary = decision(simulate(user, action, resource)
+                .formParam("ResourcePolicy", allowPolicy));
+
+        String boundedUser = createUser("input-resource-not-principal");
+        String boundedUserArn = userArn(boundedUser);
+        attachNewPolicy(boundedUser, "input-reader", action);
+        putBoundary(boundedUser, action);
+        String notPrincipalDenyPolicy = """
+                {
+                  "Version": "2012-10-17",
+                  "Statement": [{
+                    "Effect": "Deny",
+                    "NotPrincipal": {"AWS": ["arn:aws:iam::%s:root", "%s"]},
+                    "Action": "%s",
+                    "Resource": "%s"
+                  }]
+                }
+                """.formatted(ACCOUNT, boundedUserArn, action, resource);
+        String notPrincipalDenyWithBoundary = decision(simulate(boundedUser, action, resource)
+                .formParam("ResourcePolicy", notPrincipalDenyPolicy));
+
+        String conditionalUser = createUser("input-resource-missing-context");
+        String conditionalPolicy = """
+                {"Version":"2012-10-17","Statement":[{
+                  "Effect":"Allow","Principal":{"AWS":"%s"},"Action":"%s","Resource":"%s",
+                  "Condition":{"StringEquals":{"aws:SourceVpce":"vpce-1a2b3c4d"}}
+                }]}
+                """.formatted(userArn(conditionalUser), action, resource);
+        XmlPath conditionalResult = answer(simulate(conditionalUser, action, resource)
+                .formParam("ResourcePolicy", conditionalPolicy));
+
+        assertAll(
+                () -> assertEquals("allowed", resourceAllow, "Resource allow without an identity policy"),
+                () -> assertEquals("explicitDeny", resourceDeny, "Resource deny with an identity allow"),
+                () -> assertEquals("allowed", resourceAllowWithBoundary, "Resource allow with a boundary implicit deny"),
+                () -> assertEquals("explicitDeny", notPrincipalDenyWithBoundary,
+                        "NotPrincipal deny for a listed user with a permissions boundary"),
+                () -> assertEquals("implicitDeny", conditionalResult.getString(DECISION)),
+                () -> assertEquals(List.of("aws:SourceVpce"), strings(conditionalResult,
+                        "SimulatePrincipalPolicyResponse.SimulatePrincipalPolicyResult"
+                                + ".EvaluationResults.member.MissingContextValues.member")));
+    }
+
+    @Test
+    void callerAndResourceOwnerDetermineHowResourcePolicyGrantsApply() {
+        String david = createUser("David");
+        String bobArn = userArn(createUser("Bob"));
+        String davidArn = userArn(david);
+        String object = "arn:aws:s3:::bucket/k";
+        String getObject = "s3:GetObject";
+        String queue = "arn:aws:sqs:us-east-1:222222222222:q";
+        String otherQueue = "arn:aws:sqs:us-east-1:222222222222:other-q";
+        String sendMessage = "sqs:SendMessage";
+        String otherOwner = "arn:aws:iam::222222222222:root";
+        String objectAllowForDavid = RESOURCE_POLICY.formatted("Allow", davidArn, getObject, object);
+        String objectAllowForBob = RESOURCE_POLICY.formatted("Allow", bobArn, getObject, object);
+        String queueAllowForDavid = RESOURCE_POLICY.formatted("Allow", davidArn, sendMessage, queue);
+
+        String bobWithDavidsGrant = decision(simulate(david, getObject, object)
+                .formParam("CallerArn", bobArn)
+                .formParam("ResourcePolicy", objectAllowForDavid));
+        String bobWithBobsGrant = decision(simulate(david, getObject, object)
+                .formParam("CallerArn", bobArn)
+                .formParam("ResourcePolicy", objectAllowForBob));
+        XmlPath queueWithResourceAllow = answer(simulate(david, sendMessage, queue)
+                .formParam("ResourcePolicy", queueAllowForDavid));
+        XmlPath queuesWithOneResourceAllow = answer(simulate(david, sendMessage, queue)
+                .formParam("ResourceArns.member.2", otherQueue)
+                .formParam("ResourcePolicy", queueAllowForDavid));
+        XmlPath objectWithOtherOwner = answer(simulate(david, getObject, object)
+                .formParam("ResourceOwner", otherOwner)
+                .formParam("ResourcePolicy", objectAllowForDavid));
+        XmlPath objectWithDefaultOwner = answer(simulate(david, getObject, object)
+                .formParam("ResourcePolicy", objectAllowForDavid));
+
+        attachNewPolicy(david, "input-sqs-sender", sendMessage);
+        XmlPath queueWithBothAllows = answer(simulate(david, sendMessage, queue)
+                .formParam("ResourcePolicy", queueAllowForDavid));
+        XmlPath queueWithScpDeny = answer(simulate(david, sendMessage, queue)
+                .formParam("ResourcePolicy", queueAllowForDavid)
+                .formParam(level(1), deny(sendMessage)));
+        String queueWithIdentityAllow = decision(simulate(david, sendMessage, queue));
+
+        XmlPath queueWithIdentityDeny = answer(simulate(david, sendMessage, queue)
+                .formParam(INPUT + "1", deny(sendMessage))
+                .formParam("ResourcePolicy", queueAllowForDavid));
+        XmlPath queueWithResourceDeny = answer(simulate(david, sendMessage, queue)
+                .formParam("ResourcePolicy", RESOURCE_POLICY.formatted("Deny", davidArn, sendMessage, queue)));
+        String putObject = "s3:PutObject";
+        XmlPath objectWithBoundary = answer(simulate(david, putObject, object)
+                .formParam("ResourceOwner", otherOwner)
+                .formParam("ResourcePolicy", RESOURCE_POLICY.formatted("Allow", davidArn, putObject, object))
+                .formParam(BOUNDARY + "1", allow("iam:*")));
+
+        record CrossAccountCase(String description, XmlPath result, String decision, Map<String, String> details) {}
+        List<CrossAccountCase> crossAccountCases = List.of(
+                new CrossAccountCase("SQS resource allow without an identity policy", queueWithResourceAllow,
+                        "implicitDeny", Map.of("IAM Policy", "implicitDeny", "Resource Policy", "allowed")),
+                new CrossAccountCase("SQS identity and resource allow", queueWithBothAllows,
+                        "allowed", Map.of("IAM Policy", "allowed", "Resource Policy", "allowed")),
+                new CrossAccountCase("S3 resource allow with a cross-account ResourceOwner", objectWithOtherOwner,
+                        "implicitDeny", Map.of("IAM Policy", "implicitDeny", "Resource Policy", "allowed")),
+                new CrossAccountCase("SQS identity deny with a resource allow", queueWithIdentityDeny,
+                        "explicitDeny", Map.of("IAM Policy", "explicitDeny", "Resource Policy", "allowed")),
+                new CrossAccountCase("SQS resource deny with an identity allow", queueWithResourceDeny,
+                        "explicitDeny", Map.of("IAM Policy", "allowed", "Resource Policy", "explicitDeny")),
+                new CrossAccountCase("S3 PutObject resource allow with a boundary", objectWithBoundary,
+                        "implicitDeny", Map.of("IAM Policy", "implicitDeny", "Resource Policy", "allowed",
+                                "Permissions Boundary Policy", "implicitDeny")));
+
+        String resources = RESULT + ".ResourceSpecificResults.member";
+        assertAll(
+                () -> assertEquals("implicitDeny", bobWithDavidsGrant,
+                        "CallerArn Bob with a resource policy that grants access to David"),
+                () -> assertEquals("allowed", bobWithBobsGrant,
+                        "CallerArn Bob with a resource policy that grants access to Bob"),
+                () -> assertEquals("allowed", objectWithDefaultOwner.getString(DECISION),
+                        "S3 object with a resource allow and the default ResourceOwner"),
+                () -> assertEquals(List.of(""), strings(objectWithDefaultOwner, RESULT + DECISION_DETAILS),
+                        "Same-account named resource has empty decision details"),
+                () -> assertEquals("allowed", queueWithIdentityAllow,
+                        "Cross-account SQS ARN with an identity allow and no ResourcePolicy"),
+                () -> assertAll("Two cross-account queues with one resource policy grant",
+                        () -> assertEquals(List.of("implicitDeny"), strings(queuesWithOneResourceAllow, DECISION)),
+                        () -> assertEquals(Map.of("IAM Policy", "implicitDeny", "Resource Policy", "implicitDeny"),
+                                decisionDetails(queuesWithOneResourceAllow, RESULT), "top-level details"),
+                        () -> assertEquals("allowed", decisionDetails(queuesWithOneResourceAllow,
+                                resources + ".find { it.EvalResourceName == '" + queue + "' }")
+                                .get("Resource Policy"), "resource policy decision for the granted queue"),
+                        () -> assertEquals("implicitDeny", decisionDetails(queuesWithOneResourceAllow,
+                                resources + ".find { it.EvalResourceName == '" + otherQueue + "' }")
+                                .get("Resource Policy"), "resource policy decision for the other queue")),
+                () -> assertAll("Cross-account queue denied by an SCP",
+                        () -> assertEquals(List.of("explicitDeny"), strings(queueWithScpDeny, DECISION)),
+                        () -> assertEquals(List.of(), strings(queueWithScpDeny, RESULT + DECISION_DETAILS),
+                                "top-level details element is absent"),
+                        () -> assertEquals(List.of(), strings(queueWithScpDeny, resources + DECISION_DETAILS),
+                                "per-resource details element is absent")),
+                () -> assertAll(crossAccountCases.stream().map(row -> () -> assertAll(row.description(),
+                        () -> assertEquals(row.decision(), row.result().getString(DECISION), "overall decision"),
+                        () -> assertEquals(row.details(), decisionDetails(row.result(), RESULT), "top-level details"),
+                        () -> assertEquals(row.details(),
+                                decisionDetails(row.result(), RESULT + ".ResourceSpecificResults.member"),
+                                "per-resource details")))),
+                () -> simulate(david, getObject)
+                        .formParam("CallerArn", "")
+                    .when().post("/").then().statusCode(400)
+                        .body(CODE, equalTo("ValidationError"))
+                        .body(MESSAGE, equalTo("1 validation error detected: Value at 'callerArn' failed to satisfy"
+                                + " constraint: Member must have length greater than or equal to 1")));
     }
 
     /** Every index the request numbers is read, the bare spelling and a gap among them. */

@@ -5,6 +5,7 @@ import jakarta.ws.rs.container.ContainerRequestContext;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -88,7 +89,29 @@ final class TagOnCreate {
             return Optional.empty();
         }
         Map<String, String> form = IamConditionContextResolver.formParameters(ctx);
-        JsonNode body = form.isEmpty() ? PassedRoles.jsonBody(ctx) : null;
+        return of(operation, entry, form, form.isEmpty() ? PassedRoles.jsonBody(ctx) : null);
+    }
+
+    /**
+     * As {@link #of(String, ContainerRequestContext)}, for a JSON request that is not an HTTP request of its own (a
+     * state machine's task to its integrated service).
+     */
+    static Optional<Tagging> ofBody(String operation, JsonNode body) {
+        TagOnCreateMembers.Entry entry = TagOnCreateMembers.of(operation);
+        return entry == null ? Optional.empty() : of(operation, entry, Map.of(), body);
+    }
+
+    /**
+     * As {@link #of(String, ContainerRequestContext)}, for a Query request an operation reads itself from its form (an
+     * AssumeRole whose role's trust policy STS evaluates).
+     */
+    static Optional<Tagging> ofForm(String operation, Map<String, String> form) {
+        TagOnCreateMembers.Entry entry = TagOnCreateMembers.of(operation);
+        return entry == null ? Optional.empty() : of(operation, entry, form, null);
+    }
+
+    private static Optional<Tagging> of(String operation, TagOnCreateMembers.Entry entry, Map<String, String> form,
+                                        JsonNode body) {
         Set<TagSet> sets = new LinkedHashSet<>();
         Set<TagSet> otherSpellings = new LinkedHashSet<>();
         for (TagOnCreateMembers.Member member : entry.members()) {
@@ -304,9 +327,10 @@ final class TagOnCreate {
      */
     private static List<Reading> readings(String operation, TagOnCreateMembers.Member member, boolean ec2) {
         PassedRoleMembers.Step first = member.querySteps().getFirst();
-        // IamQueryHandler reads every list it serves through AwsQueryLists, so this reads the member the table
-        // names by that same rule rather than restating it: nothing here to keep in step with that handler.
-        if (operation.startsWith("iam:")) {
+        // IamQueryHandler reads every list it serves through AwsQueryLists, and StsQueryHandler its tags, so this
+        // reads the member the table names by that same rule rather than restating it: nothing here to keep in step
+        // with either handler.
+        if (operation.startsWith("iam:") || operation.startsWith("sts:")) {
             return List.of(sharedReader(member, first.name()));
         }
         return switch (operation.substring(0, operation.indexOf(':') + 1) + first.name()) {
@@ -383,20 +407,19 @@ final class TagOnCreate {
                 }
             }
             // The members AwsQueryLists reads, so a handler that reads a list through it needs nothing modelled
-            // here: the spellings it accepts and the indices it takes are read from the one rule both follow.
+            // here: the spellings it accepts and the indices it takes are read from the one rule both follow, in the
+            // order of their indices as it gives them, so a key sent twice keeps the value the handler keeps.
             case AS_THE_SHARED_READER -> {
                 for (String prefix : reading.prefixes()) {
                     Pattern members = AwsQueryLists.memberKeys(prefix, null);
                     String suffix = "." + reading.key();
-                    form.forEach((parameter, key) -> {
-                        if (key == null || !parameter.endsWith(suffix)) {
-                            return;
-                        }
-                        String numbered = parameter.substring(0, parameter.length() - suffix.length());
-                        if (members.matcher(numbered).matches()) {
-                            tags.put(key, form.getOrDefault(numbered + "." + reading.value(), ""));
-                        }
-                    });
+                    form.keySet().stream()
+                            .filter(parameter -> parameter.endsWith(suffix) && form.get(parameter) != null)
+                            .map(parameter -> parameter.substring(0, parameter.length() - suffix.length()))
+                            .filter(numbered -> members.matcher(numbered).matches())
+                            .sorted(Comparator.comparingInt(AwsQueryLists::memberIndex))
+                            .forEach(numbered -> tags.put(form.get(numbered + suffix),
+                                    form.getOrDefault(numbered + "." + reading.value(), "")));
                 }
             }
             case EITHER_AT_EACH -> {
@@ -500,6 +523,13 @@ final class TagOnCreate {
             contexts.add(requestTagContext(set));
         }
         return contexts;
+    }
+
+    /**
+     * {@code tags} as the keys a request passing them carries, {@code aws:RequestTag/<key>} and {@code aws:TagKeys}.
+     */
+    static Map<String, List<String>> requestTagContext(Map<String, String> tags) {
+        return requestTagContext(new TagSet(null, tags));
     }
 
     private static Map<String, List<String>> requestTagContext(TagSet set) {

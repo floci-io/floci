@@ -11,6 +11,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.kinesis.model.KinesisShard;
 import io.floci.aws.services.kinesis.model.KinesisStream;
+import io.floci.aws.testing.MutableClock;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -23,6 +24,7 @@ import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.nio.ByteBuffer;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
@@ -114,6 +116,29 @@ class KinesisJsonHandlerTest {
         assertEquals("99", event.path("ChildShards").get(0).path("HashKeyRange").path("EndingHashKey").asText());
     }
 
+    @Test
+    void deleteStream_missingStream_returnsResourceNotFound() {
+        ObjectNode request = MAPPER.createObjectNode().put("StreamName", "nope");
+
+        AwsException e = assertThrows(AwsException.class, () -> handler.handle("DeleteStream", request, REGION));
+
+        assertEquals("ResourceNotFoundException", e.getErrorCode());
+    }
+
+    @Test
+    void deleteStream_withConsumers_honoursEnforceConsumerDeletion() {
+        createStream("test-stream");
+        service.registerStreamConsumer(STREAM_ARN, "c1", REGION);
+        ObjectNode request = MAPPER.createObjectNode().put("StreamName", "test-stream");
+
+        AwsException e = assertThrows(AwsException.class, () -> handler.handle("DeleteStream", request, REGION));
+        assertEquals("ResourceInUseException", e.getErrorCode());
+
+        request.put("EnforceConsumerDeletion", true);
+        assertThat(handler.handle("DeleteStream", request, REGION).getStatus(), is(200));
+        assertTrue(service.listStreamConsumers(STREAM_ARN, REGION).isEmpty());
+    }
+
     // Retention is measured against the service clock, so a test that plants a fixed arrival
     // timestamp pins the clock just after it instead of relying on the wall clock.
     private void useClockFixedAt(Instant now) {
@@ -199,6 +224,25 @@ class KinesisJsonHandlerTest {
                 .path("Tags").size());
         assertEquals(0, responseEntity(handler.handle("ListTagsForResource", consumerArnOnly, REGION))
                 .path("Tags").size());
+    }
+
+    @Test
+    void getShardIteratorSequenceTypesWithoutStartingSequenceNumberReturnInvalidArgument() {
+        createStream("test-stream");
+        String shardId = firstShardId("test-stream");
+        for (String type : new String[] {"AT_SEQUENCE_NUMBER", "AFTER_SEQUENCE_NUMBER"}) {
+            ObjectNode iterReq = MAPPER.createObjectNode();
+            iterReq.put("StreamName", "test-stream");
+            iterReq.put("ShardId", shardId);
+            iterReq.put("ShardIteratorType", type);
+            AwsException ex = assertThrows(AwsException.class,
+                    () -> handler.handle("GetShardIterator", iterReq, REGION));
+            assertEquals("InvalidArgumentException", ex.getErrorCode(), type);
+            assertEquals(400, ex.getHttpStatus(), type);
+            assertEquals("Must either specify (1) AT_SEQUENCE_NUMBER or AFTER_SEQUENCE_NUMBER and "
+                    + "StartingSequenceNumber or (2) TRIM_HORIZON or LATEST and no StartingSequenceNumber. "
+                    + "Request specified " + type + " and no StartingSequenceNumber.", ex.getMessage());
+        }
     }
 
     @Test
@@ -406,6 +450,13 @@ class KinesisJsonHandlerTest {
         return (ObjectNode) response.getEntity();
     }
 
+    private String firstShardId(String streamName) {
+        ObjectNode descReq = MAPPER.createObjectNode();
+        descReq.put("StreamName", streamName);
+        return responseEntity(handler.handle("DescribeStream", descReq, REGION))
+                .get("StreamDescription").get("Shards").get(0).get("ShardId").asText();
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"PutRecord", "PutRecords"})
     void writesReportTheOpenHashRangeAfterRepeatedSplits(String action) {
@@ -468,6 +519,91 @@ class KinesisJsonHandlerTest {
         assertThat(resp.getStatus(), is(200));
         ObjectNode desc = (ObjectNode) responseEntity(resp).get("StreamDescription");
         assertEquals("test-stream", desc.get("StreamName").asText());
+    }
+
+    @Test
+    void statusResponsesUseTheServiceClock() {
+        MutableClock clock = new MutableClock();
+        RegionResolver resolver = new RegionResolver(REGION, ACCOUNT);
+        service = new KinesisService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                resolver, clock, 60_000, 60_000);
+        handler = new KinesisJsonHandler(service, MAPPER, 300_000);
+        KinesisInspectionController inspection = new KinesisInspectionController(service, MAPPER, resolver);
+        service.createStream("test-stream", 1, REGION);
+        ObjectNode request = MAPPER.createObjectNode().put("StreamName", "test-stream");
+
+        assertEquals("CREATING", responseEntity(handler.handle("DescribeStream", request, REGION))
+                .path("StreamDescription").path("StreamStatus").asText());
+        assertEquals("CREATING", responseEntity(handler.handle("DescribeStreamSummary", request, REGION))
+                .path("StreamDescriptionSummary").path("StreamStatus").asText());
+        assertEquals("CREATING", responseEntity(handler.handle("ListStreams", MAPPER.createObjectNode(), REGION))
+                .path("StreamSummaries").get(0).path("StreamStatus").asText());
+        assertEquals("CREATING", responseEntity(inspection.getStreams(null))
+                .path("streams").get(0).path("StreamStatus").asText());
+
+        clock.advance(Duration.ofSeconds(60));
+        service.updateStreamMode("test-stream", "ON_DEMAND", REGION);
+        assertEquals("UPDATING", responseEntity(handler.handle("DescribeStreamSummary", request, REGION))
+                .path("StreamDescriptionSummary").path("StreamStatus").asText());
+        assertEquals("UPDATING", responseEntity(inspection.getStreams(null))
+                .path("streams").get(0).path("StreamStatus").asText());
+    }
+
+    @Test
+    void createStreamAcceptsInitialTagsDuringCreatingWindow() {
+        MutableClock clock = new MutableClock();
+        service = new KinesisService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new RegionResolver(REGION, ACCOUNT), clock, 60_000, 0);
+        handler = new KinesisJsonHandler(service, MAPPER, 300_000);
+        ObjectNode request = MAPPER.createObjectNode().put("StreamName", "test-stream").put("ShardCount", 1);
+        request.putObject("Tags").put("env", "dev");
+
+        assertEquals(200, handler.handle("CreateStream", request, REGION).getStatus());
+        KinesisStream stream = service.describeStream("test-stream", REGION);
+        assertEquals("CREATING", stream.getStreamStatus(clock.instant()));
+        assertEquals(Map.of("env", "dev"), stream.getTags());
+    }
+
+    @Test
+    void createStreamRejectsExcessInitialTagsWithoutLeavingAStream() {
+        ObjectNode request = MAPPER.createObjectNode().put("StreamName", "too-many-tags").put("ShardCount", 1);
+        ObjectNode tags = request.putObject("Tags");
+        for (int i = 0; i < 51; i++) {
+            tags.put("tag-" + i, "value");
+        }
+
+        AwsException error = assertThrows(AwsException.class,
+                () -> handler.handle("CreateStream", request, REGION));
+        assertEquals("LimitExceededException", error.getErrorCode());
+        assertEquals(400, error.getHttpStatus());
+        assertTrue(service.listStreamDetails(REGION).isEmpty());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"PutRecord", "PutRecords"})
+    void recordsRequireCreatedStreamToBecomeActiveButCanWriteWhileUpdating(String action) {
+        MutableClock clock = new MutableClock();
+        service = new KinesisService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new RegionResolver(REGION, ACCOUNT), clock, 60_000, 60_000);
+        handler = new KinesisJsonHandler(service, MAPPER, 300_000);
+        KinesisStream stream = service.createStream("test-stream", 1, REGION);
+        ObjectNode request = MAPPER.createObjectNode().put("StreamName", "test-stream");
+        ObjectNode record = "PutRecords".equals(action) ? request.putArray("Records").addObject() : request;
+        record.put("PartitionKey", "pk").put("Data", "AQ==");
+
+        AwsException creating = assertThrows(AwsException.class, () -> handler.handle(action, request, REGION));
+        assertEquals("ResourceNotFoundException", creating.getErrorCode());
+        assertEquals(400, creating.getHttpStatus());
+        assertEquals(0, stream.getShards().getFirst().recordCount());
+
+        clock.advance(Duration.ofSeconds(60));
+        service.updateStreamMode("test-stream", "ON_DEMAND", REGION);
+        assertEquals("UPDATING", stream.getStreamStatus(clock.instant()));
+        ObjectNode response = responseEntity(handler.handle(action, request, REGION));
+        if ("PutRecords".equals(action)) {
+            assertEquals(0, response.path("FailedRecordCount").asInt());
+        }
+        assertEquals(1, stream.getShards().getFirst().recordCount());
     }
 
     @Test
@@ -1128,10 +1264,7 @@ class KinesisJsonHandlerTest {
         assertEquals("InvalidArgumentException", ex.getErrorCode());
 
         // The valid first record must not have landed either
-        ObjectNode descReq = MAPPER.createObjectNode();
-        descReq.put("StreamName", "test-stream");
-        String shardId = responseEntity(handler.handle("DescribeStream", descReq, REGION))
-                .get("StreamDescription").get("Shards").get(0).get("ShardId").asText();
+        String shardId = firstShardId("test-stream");
 
         ObjectNode iterReq = MAPPER.createObjectNode();
         iterReq.put("StreamName", "test-stream");
@@ -1379,10 +1512,7 @@ class KinesisJsonHandlerTest {
         putReq.put("PartitionKey", "pk1");
         handler.handle("PutRecord", putReq, REGION);
 
-        ObjectNode descReq = MAPPER.createObjectNode();
-        descReq.put("StreamName", "test-stream");
-        String shardId = responseEntity(handler.handle("DescribeStream", descReq, REGION))
-                .get("StreamDescription").get("Shards").get(0).get("ShardId").asText();
+        String shardId = firstShardId("test-stream");
 
         // A fixed, realistic (2020s-era) arrival timestamp - Instant.now() would also trigger
         // the bug, but a fixed value makes the expected serialized decimal assertable exactly.
@@ -1421,10 +1551,7 @@ class KinesisJsonHandlerTest {
         putReq.put("PartitionKey", "pk1");
         handler.handle("PutRecord", putReq, REGION);
 
-        ObjectNode descReq = MAPPER.createObjectNode();
-        descReq.put("StreamName", "test-stream");
-        String shardId = responseEntity(handler.handle("DescribeStream", descReq, REGION))
-                .get("StreamDescription").get("Shards").get(0).get("ShardId").asText();
+        String shardId = firstShardId("test-stream");
 
         service.describeStream("test-stream", REGION).getShards().get(0).getRecords().get(0)
                 .setApproximateArrivalTimestamp(Instant.ofEpochMilli(1_786_959_659_000L));
@@ -1460,10 +1587,7 @@ class KinesisJsonHandlerTest {
         putReq.put("PartitionKey", "pk1");
         handler.handle("PutRecord", putReq, REGION);
 
-        ObjectNode descReq = MAPPER.createObjectNode();
-        descReq.put("StreamName", "test-stream");
-        String shardId = responseEntity(handler.handle("DescribeStream", descReq, REGION))
-                .get("StreamDescription").get("Shards").get(0).get("ShardId").asText();
+        String shardId = firstShardId("test-stream");
 
         service.describeStream("test-stream", REGION).getShards().get(0).getRecords().get(0)
                 .setApproximateArrivalTimestamp(null);
@@ -1486,10 +1610,7 @@ class KinesisJsonHandlerTest {
     }
 
     private ArrayNode readAllRecords(String streamName) {
-        ObjectNode descReq = MAPPER.createObjectNode();
-        descReq.put("StreamName", streamName);
-        String shardId = responseEntity(handler.handle("DescribeStream", descReq, REGION))
-                .get("StreamDescription").get("Shards").get(0).get("ShardId").asText();
+        String shardId = firstShardId(streamName);
 
         ObjectNode iterReq = MAPPER.createObjectNode();
         iterReq.put("StreamName", streamName);
@@ -2216,6 +2337,27 @@ class KinesisJsonHandlerTest {
         for (JsonNode shard : secondPage.get("Shards")) {
             assertFalse(shard.get("ShardId").asText().equals(firstShardId));
         }
+    }
+
+    @Test
+    void listShardsCapsPageAt1000EvenWhenMaxResultsIsLarger() {
+        createStream("test-stream", 1001);
+
+        ObjectNode first = MAPPER.createObjectNode();
+        first.put("StreamName", "test-stream");
+        first.put("MaxResults", 10000);
+        ObjectNode firstPage = responseEntity(handler.handle("ListShards", first, REGION));
+
+        assertEquals(1000, firstPage.get("Shards").size());
+        assertTrue(firstPage.hasNonNull("NextToken"), "a token is returned for the remaining shard");
+
+        ObjectNode second = MAPPER.createObjectNode();
+        second.put("NextToken", firstPage.get("NextToken").asText());
+        second.put("MaxResults", 10000);
+        ObjectNode secondPage = responseEntity(handler.handle("ListShards", second, REGION));
+
+        assertEquals(1, secondPage.get("Shards").size());
+        assertFalse(secondPage.hasNonNull("NextToken"));
     }
 
     @Test

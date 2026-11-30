@@ -4,6 +4,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestResources;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.services.eventbridge.EventBridgeService;
@@ -18,6 +20,8 @@ import io.floci.aws.services.ssm.model.SsmAssociation;
 import io.floci.aws.services.ssm.model.SsmDocument;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -77,6 +81,22 @@ class SsmServiceTest {
                 new InMemoryStorage<>(),
                 5
         );
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"mi-0123456789abcdef0", "ecs:cluster_container_runtime", "i-*",
+            "i-0123456789abcdef0/suffix", "arn:aws:ec2:us-east-1:111122223333:instance/i-0123456789abcdef0"})
+    void resolvesNoSessionResourceForAnUnsupportedTarget(String target) {
+        assertEquals(List.of(), ssmService.through("Target", target, "us-east-1"));
+    }
+
+    @Test
+    void updateAssociationWithoutANameDoesNotSelectTheSessionDocument() throws Exception {
+        String id = "d50f951e-8dff-4640-9a67-143a0e039b30";
+        assertEquals(List.of("arn:aws:ssm:us-east-1:000000000000:association/" + id),
+                RequestResources.ofBody("ssm:UpdateAssociation",
+                        MAPPER.readTree("{\"AssociationId\":\"" + id + "\"}"),
+                        "aws", "us-east-1", "000000000000", ssmService));
     }
 
     @Test
@@ -1116,13 +1136,14 @@ class SsmServiceTest {
         ssmService.createDocument("Doc3", "{}", "Command", "us-west-2");
 
         List<SsmDocument> eastDocs = ssmService.listDocuments("us-east-1", null);
-        assertEquals(2, eastDocs.size());
+        assertEquals(5, eastDocs.size());
         assertTrue(eastDocs.stream().anyMatch(d -> "Doc1".equals(d.getName())));
         assertTrue(eastDocs.stream().anyMatch(d -> "Doc2".equals(d.getName())));
 
         List<SsmDocument> westDocs = ssmService.listDocuments("us-west-2", Map.of());
-        assertEquals(1, westDocs.size());
-        assertEquals("Doc3", westDocs.get(0).getName());
+        assertEquals(4, westDocs.size());
+        assertTrue(westDocs.stream().anyMatch(d -> "Doc3".equals(d.getName())));
+        assertFalse(westDocs.stream().anyMatch(d -> "Doc1".equals(d.getName()) || "Doc2".equals(d.getName())));
 
         // Filter by DocumentType
         List<SsmDocument> commandDocs = ssmService.listDocuments("us-east-1", Map.of("DocumentType", List.of("Command")));
@@ -1138,21 +1159,34 @@ class SsmServiceTest {
         List<SsmDocument> blankNameDocs = ssmService.listDocuments("us-east-1", Map.of("Name", List.of("")));
         assertTrue(blankNameDocs.isEmpty());
 
-        // Owner=Self/All/the caller's account id match every visible document (all are self-owned)
+        // Self excludes AWS-owned documents; All includes them.
         List<SsmDocument> selfDocs = ssmService.listDocuments("us-east-1", Map.of("Owner", List.of("Self")));
         assertEquals(2, selfDocs.size());
         List<SsmDocument> allDocs = ssmService.listDocuments("us-east-1", Map.of("Owner", List.of("All")));
-        assertEquals(2, allDocs.size());
+        assertEquals(5, allDocs.size());
 
-        // Owner=Amazon/Public/another account id match none: no AWS-owned or cross-account documents
+        // Amazon selects the built-in documents.
         List<SsmDocument> amazonDocs = ssmService.listDocuments("us-east-1", Map.of("Owner", List.of("Amazon")));
-        assertTrue(amazonDocs.isEmpty());
+        assertEquals(3, amazonDocs.size());
+        assertTrue(amazonDocs.stream().allMatch(d -> "Amazon".equals(d.getOwner())));
 
         // Filter by PlatformTypes (all documents default to Windows/Linux/MacOS)
         List<SsmDocument> windowsDocs = ssmService.listDocuments("us-east-1", Map.of("PlatformTypes", List.of("Windows")));
-        assertEquals(2, windowsDocs.size());
+        assertEquals(5, windowsDocs.size());
         List<SsmDocument> aixDocs = ssmService.listDocuments("us-east-1", Map.of("PlatformTypes", List.of("AIX")));
         assertTrue(aixDocs.isEmpty());
+    }
+
+    @Test
+    void unfilteredListIncludesBuiltinDocumentsAndRegionalAccountDocuments() {
+        ssmService.createDocument("EastDoc", "{}", "Command", "us-east-1");
+        ssmService.createDocument("WestDoc", "{}", "Command", "us-west-2");
+
+        List<SsmDocument> documents = ssmService.listDocuments("us-west-2", null);
+
+        assertEquals(List.of("AWS-StartPortForwardingSession", "AWS-StartPortForwardingSessionToRemoteHost",
+                        "AWS-StartSSHSession", "WestDoc"),
+                documents.stream().map(SsmDocument::getName).sorted().toList());
     }
 
     @Test
@@ -1175,8 +1209,9 @@ class SsmServiceTest {
         assertEquals("123456789012", accountDocs.get(0).getOwner());
 
         List<SsmDocument> unfilteredDocs = service.listDocuments("us-east-1", null);
-        assertEquals(1, unfilteredDocs.size());
-        assertEquals("123456789012", unfilteredDocs.get(0).getOwner());
+        assertEquals(4, unfilteredDocs.size());
+        assertEquals("123456789012", unfilteredDocs.stream()
+                .filter(d -> "LegacyDoc".equals(d.getName())).findFirst().orElseThrow().getOwner());
 
         assertTrue(service.listDocuments("us-east-1", Map.of("Owner", List.of("999999999999"))).isEmpty());
     }
@@ -1660,6 +1695,54 @@ class SsmServiceTest {
     }
 
     @Test
+    void storedTagsAreTheTagsOfTheParameterDocumentOrAssociationTheWholeArnNamesAndTaggingPutsANewMap() {
+        String region = "us-east-1";
+        String arns = "arn:aws:ssm:us-east-1:000000000000:";
+        ssmService.putParameter("/app/db", "v", "String", null, false, Map.of("team", "data"), region);
+        ssmService.putParameter("plain", "v", "String", null, false, Map.of("team", "web"), region);
+        ssmService.createDocument("RunIt", "{}", "Command", region);
+        ssmService.addTagsToResource("Document", "RunIt", Map.of("owner", "ops"), region);
+        String associationId = ssmService.createAssociation("RunIt", "nightly", null, "i-123", null, null, null, region)
+                .getAssociationId();
+        ssmService.addTagsToResource("Association", associationId, Map.of("cadence", "daily"), region);
+
+        assertEquals(Map.of("team", "data"), ssmService.storedTags(arns + "parameter/app/db"));
+        assertEquals(Map.of("team", "web"), ssmService.storedTags(arns + "parameter/plain"));
+        assertEquals(Map.of("owner", "ops"), ssmService.storedTags(arns + "document/RunIt"));
+        assertEquals(Map.of("cadence", "daily"), ssmService.storedTags(arns + "association/" + associationId));
+        // Another Region, another account's parameter of that name, an ARN whose partition is not its Region's and a
+        // type Floci keeps no record of hold none.
+        assertEquals(Map.of(), ssmService.storedTags("arn:aws:ssm:us-west-2:000000000000:parameter/app/db"));
+        assertEquals(Map.of(), ssmService.storedTags("arn:aws:ssm:us-east-1:111122223333:parameter/app/db"));
+        assertEquals(Map.of(), ssmService.storedTags("arn:aws-us-gov:ssm:us-east-1:000000000000:parameter/app/db"));
+        assertEquals(Map.of(), ssmService.storedTags(arns + "maintenancewindow/mw-0123456789abcdef0"));
+
+        Map<String, String> heldParameterTags = ssmService.listTagsForResource("/app/db", region);
+        Map<String, String> heldDocumentTags = ssmService.listTagsForResource("Document", "RunIt", region);
+        ssmService.addTagsToResource("/app/db", Map.of("env", "prod"), region);
+        ssmService.removeTagsFromResource("Document", "RunIt", List.of("owner"), region);
+
+        assertEquals(Map.of("team", "data"), heldParameterTags);
+        assertEquals(Map.of("owner", "ops"), heldDocumentTags);
+        assertEquals(Map.of("team", "data", "env", "prod"), ssmService.storedTags(arns + "parameter/app/db"));
+        assertEquals(Map.of(), ssmService.storedTags(arns + "document/RunIt"));
+    }
+
+    /**
+     * A top-level name stored both with and without its leading slash has one ARN, which AWS's format gives both; it
+     * names the slashed parameter, as the tagging operations read that ARN.
+     */
+    @Test
+    void storedTagsOfATopLevelArnAreTheSlashedParametersWhenBothFormsAreStored() {
+        ssmService.putParameter("twin", "v", "String", null, false, Map.of("form", "bare"), "us-east-1");
+        ssmService.putParameter("/twin", "v", "String", null, false, Map.of("form", "slashed"), "us-east-1");
+        String arn = "arn:aws:ssm:us-east-1:000000000000:parameter/twin";
+
+        assertEquals(Map.of("form", "slashed"), ssmService.storedTags(arn));
+        assertEquals(Map.of("form", "slashed"), ssmService.listTagsForResource(arn, "us-east-1"));
+    }
+
+    @Test
     void putParameterOverwriteClearsDescriptionWhenOmitted() {
         String region = "eu-west-1";
         ssmService.putParameter("/app/desc-test", "val1", "String", "Initial description", false, null, region);
@@ -1964,5 +2047,64 @@ class SsmServiceTest {
         AwsException ex = assertThrows(AwsException.class, () ->
                 ssmService.describeParameters(List.of(filter), "us-east-1"));
         assertEquals(errorCode, ex.getErrorCode());
+    }
+
+    private static final String CALLER = "000000000000";
+    private static final String OWNER = "100000008364";
+
+    @Test
+    void anAssociationOnASharedDocumentGivenByItsArnTakesANewDocumentVersion() {
+        AccountAwareStorageBackend<List<String>> permissions = AccountAwareStorageBackend.inMemory(CALLER);
+        AccountAwareStorageBackend<SsmDocument> documents = AccountAwareStorageBackend.inMemory(CALLER);
+        documents.putForAccount(OWNER, "us-east-1::shared", ownerDocument("shared"));
+        permissions.putForAccount(OWNER, "us-east-1::shared", List.of(CALLER));
+        SsmService service = sharingService(permissions, documents);
+        SsmAssociation association = service.createAssociation("arn:aws:ssm:us-east-1:" + OWNER + ":document/shared",
+                null, null, "i-0123456789abcdef0", null, null, null, "us-east-1");
+
+        SsmAssociation updated = service.updateAssociation(association.getAssociationId(), null, "1", null, null,
+                null, null, null, null, "us-east-1");
+
+        assertEquals("1", updated.getDocumentVersion());
+    }
+
+    @Test
+    void aSharedDocumentGivenByAnArnOfAnotherPartitionDoesNotExist() {
+        AccountAwareStorageBackend<List<String>> permissions = AccountAwareStorageBackend.inMemory(CALLER);
+        AccountAwareStorageBackend<SsmDocument> documents = AccountAwareStorageBackend.inMemory(CALLER);
+        documents.putForAccount(OWNER, "us-east-1::shared", ownerDocument("shared"));
+        permissions.putForAccount(OWNER, "us-east-1::shared", List.of(CALLER));
+        SsmService service = sharingService(permissions, documents);
+        String otherPartition = "arn:aws-cn:ssm:us-east-1:" + OWNER + ":document/shared";
+
+        AwsException e = assertThrows(AwsException.class, () -> service.createAssociation(otherPartition,
+                null, null, "i-0123456789abcdef0", null, null, null, "us-east-1"));
+        assertEquals("InvalidDocument", e.getErrorCode());
+        assertFalse(service.reachedInItsAccount(otherPartition, CALLER));
+    }
+
+    @Test
+    void aDocumentSharedBeforeStorageWasScopedByAccountIsStillShared() {
+        InMemoryStorage<String, List<String>> permissions = new InMemoryStorage<>();
+        InMemoryStorage<String, SsmDocument> documents = new InMemoryStorage<>();
+        permissions.put("us-east-1::legacy", List.of(OWNER));
+        documents.put("us-east-1::legacy", ownerDocument("legacy"));
+        SsmService service = sharingService(new AccountAwareStorageBackend<>(permissions, null, CALLER),
+                new AccountAwareStorageBackend<>(documents, null, CALLER));
+
+        assertEquals(List.of(OWNER), service.documentSharedWith(CALLER, "legacy", "us-east-1"));
+    }
+
+    private static SsmService sharingService(StorageBackend<String, List<String>> permissions,
+                                             StorageBackend<String, SsmDocument> documents) {
+        return new SsmService(new InMemoryStorage<>(), new InMemoryStorage<>(), permissions, documents,
+                new InMemoryStorage<>(), new InMemoryStorage<>(), 5, new RegionResolver("us-east-1", CALLER));
+    }
+
+    private static SsmDocument ownerDocument(String name) {
+        SsmDocument document = new SsmDocument(name, "{}", "Command");
+        document.setDocumentVersion(1);
+        document.setVersions(new LinkedHashMap<>(Map.of("1", "{}")));
+        return document;
     }
 }
