@@ -146,4 +146,29 @@ class ApiGatewayUpdateMethodIntegrationTest {
                 .statusCode(400);
         given().get(url).then().statusCode(200).body("apiKeyRequired", equalTo(false));
     }
+
+    @Test
+    void testBareScopeAddWithoutValueRefusedAndNothingApplied() {
+        String url = newMethod();
+        patch(url, "{\"op\":\"replace\",\"path\":\"/apiKeyRequired\",\"value\":\"true\"},"
+                + "{\"op\":\"add\",\"path\":\"/authorizationScopes\"}")
+                .statusCode(400);
+        given().get(url).then().body("apiKeyRequired", equalTo(false))
+                .body("authorizationScopes", anyOf(nullValue(), empty()));
+    }
+
+    @Test
+    void testBareScopeAddWithBlankValueRefused() {
+        String url = newMethod();
+        patch(url, "{\"op\":\"add\",\"path\":\"/authorizationScopes\",\"value\":\"\"}").statusCode(400);
+        given().get(url).then().body("authorizationScopes", anyOf(nullValue(), empty()));
+    }
+
+    @Test
+    void testDuplicateBareScopeAddKeepsOneEntry() {
+        String url = newMethod();
+        patch(url, "{\"op\":\"add\",\"path\":\"/authorizationScopes\",\"value\":\"x\"},"
+                + "{\"op\":\"add\",\"path\":\"/authorizationScopes\",\"value\":\"x\"}").statusCode(200);
+        given().get(url).then().body("authorizationScopes", contains("x"));
+    }
 }

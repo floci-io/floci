@@ -4072,6 +4072,11 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                                 "Invalid patch operation specified. Must be 'add'|'remove'|'replace'", 400);
                     }
                 }
+                if ("/authorizationScopes".equals(path) && ("add".equals(opType) || "remove".equals(opType))
+                        && (value == null || value.isBlank())) {
+                    throw new AwsException("BadRequestException",
+                            "a " + opType + " of " + path + " requires a value", 400);
+                }
                 if ("/apiKeyRequired".equals(path)) {
                     if (!"replace".equals(opType)) {
                         throw new AwsException("BadRequestException", "Invalid patch operation '" + opType + "' for path '" + path + "'. Supported operation is: replace", 400);
