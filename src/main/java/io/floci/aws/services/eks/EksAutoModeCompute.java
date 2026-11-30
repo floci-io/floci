@@ -186,6 +186,9 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
         }
         Map<String, JsonNode> nodesByName = nodesByName(cluster);
         removeStrayNodes(cluster, region, nodesByName);
+        if (!launched.isEmpty()) {
+            approveServingCertificates(cluster, region, launched);
+        }
         ClaimSync claims = syncNodeClaims(cluster, region, nodesByName, podList);
         removeStoppedOfDeletedClaims(cluster, region, claims.deletedInstances());
         // Read before the pass may stop, so a pool whose last node went shows none.
@@ -454,7 +457,8 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
         String profileArn = instanceProfile(cluster, region, launch.pool().nodeClass(), role).getArn();
         // The instance joins over the cluster's VPC, where the endpoint published on the host isn't reachable.
         String userData = nodeConfig(cluster, launch,
-                clusterManager.vpcApiServerEndpoint(cluster).orElse(cluster.getEndpoint()));
+                clusterManager.vpcApiServerEndpoint(cluster).orElse(cluster.getEndpoint()),
+                certificateAuthorities(cluster, clusterManager.kubeletClientCertificateAuthority(cluster).orElse(null)));
         Reservation reservation = ec2.runInstances(region, imageId, launch.instanceType().instanceType, 1, 1, null,
                 ids(nodeClass.path("securityGroupSelectorTerms")), subnet, UUID.randomUUID().toString(),
                 tags(cluster, launch.pool()), userData, profileArn, null, null, 0, null, null, null,
@@ -709,6 +713,41 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
                 EksAutoModeNodeClaims.withoutFinalizer(claim)), "patch nodeclaim " + name);
         exec(cluster, List.of("kubectl", "delete", "nodeclaim", name, "--ignore-not-found=true", "--wait=false"),
                 "delete nodeclaim " + name);
+    }
+
+    /**
+     * Approves the serving certificate requests of the cluster's Auto Mode nodes that name only their own instance, as
+     * EKS does, so the API server reaches their kubelets for logs, exec and port-forward. A request that can't be
+     * read or approved is logged and left for the next pass, the rest of this one going on.
+     */
+    private void approveServingCertificates(Cluster cluster, String region, List<Instance> launched) {
+        Map<String, EksAutoModeServingCertificates.Node> nodes = new HashMap<>();
+        for (Instance instance : launched) {
+            String name = clusterManager.deriveInstanceNodeName(instance, region);
+            Set<String> dnsNames = new HashSet<>(Set.of(name));
+            if (instance.getPrivateDnsName() != null && !instance.getPrivateDnsName().isBlank()) {
+                dnsNames.add(instance.getPrivateDnsName());
+            }
+            Set<String> addresses = instance.getPrivateIpAddress() == null ? Set.of()
+                    : Set.of(instance.getPrivateIpAddress());
+            nodes.put(name, new EksAutoModeServingCertificates.Node(name, dnsNames, addresses));
+        }
+        List<String> approvable;
+        try {
+            approvable = EksAutoModeServingCertificates.approvable(read(cluster, "csr"), nodes);
+        } catch (RuntimeException e) {
+            LOG.warnv("EKS Auto Mode couldn''t read the certificate requests of cluster {0}: {1}", cluster.getName(),
+                    e.getMessage());
+            return;
+        }
+        for (String request : approvable) {
+            try {
+                exec(cluster, List.of("kubectl", "certificate", "approve", request), "certificate approve " + request);
+            } catch (RuntimeException e) {
+                LOG.warnv("EKS Auto Mode couldn''t approve certificate request {0} of cluster {1}: {2}", request,
+                        cluster.getName(), e.getMessage());
+            }
+        }
     }
 
     private void apply(Cluster cluster, String json, String what) {
@@ -1005,12 +1044,31 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
     }
 
     /**
+     * The CAs an Auto Mode node trusts, base64 encoded as {@code certificateAuthority} takes them: the cluster's, and
+     * the client CA that signs the API server's certificate for kubelets, which EKS's one CA also signs. Null when the
+     * cluster has no CA yet; the cluster's alone when {@code kubeletClientCa} is null.
+     */
+    static String certificateAuthorities(Cluster cluster, String kubeletClientCa) {
+        if (cluster.getCertificateAuthority() == null || cluster.getCertificateAuthority().getData() == null) {
+            return null;
+        }
+        String data = cluster.getCertificateAuthority().getData();
+        if (kubeletClientCa == null) {
+            return data;
+        }
+        String clusterCa = new String(Base64.getDecoder().decode(data), StandardCharsets.UTF_8);
+        String bundle = (clusterCa.endsWith("\n") ? clusterCa : clusterCa + "\n") + kubeletClientCa;
+        return Base64.getEncoder().encodeToString(bundle.getBytes(StandardCharsets.UTF_8));
+    }
+
+    /**
      * nodeadm's {@code NodeConfig} for the cluster, the user data an instance joins it with, its kubelet registering
      * the node under the instance ID with its pool's labels and taints, so a pod the pool's taints keep off never
      * lands there first. Its {@code apiServerEndpoint} is the one given, the API server's address in the cluster's
-     * VPC when it has one.
+     * VPC when it has one, and its {@code certificateAuthority} the base64 encoded PEM given, which the kubelet trusts
+     * for the API server and for the clients it serves.
      */
-    static String nodeConfig(Cluster cluster, Launch launch, String apiServerEndpoint) {
+    static String nodeConfig(Cluster cluster, Launch launch, String apiServerEndpoint, String certificateAuthority) {
         StringBuilder yaml = new StringBuilder("""
                 apiVersion: node.eks.aws/v1alpha1
                 kind: NodeConfig
@@ -1021,8 +1079,8 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
         if (apiServerEndpoint != null) {
             yaml.append("    apiServerEndpoint: ").append(apiServerEndpoint).append('\n');
         }
-        if (cluster.getCertificateAuthority() != null && cluster.getCertificateAuthority().getData() != null) {
-            yaml.append("    certificateAuthority: ").append(cluster.getCertificateAuthority().getData()).append('\n');
+        if (certificateAuthority != null) {
+            yaml.append("    certificateAuthority: ").append(certificateAuthority).append('\n');
         }
         if (cluster.getKubernetesNetworkConfig() != null && cluster.getKubernetesNetworkConfig().getServiceIpv4Cidr() != null) {
             yaml.append("    cidr: ").append(cluster.getKubernetesNetworkConfig().getServiceIpv4Cidr()).append('\n');
@@ -1115,7 +1173,7 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
 
     private JsonNode read(Cluster cluster, String kind) {
         List<String> command = "nodes".equals(kind) || "nodepools".equals(kind) || "nodeclasses".equals(kind)
-                || "nodeclaims".equals(kind)
+                || "nodeclaims".equals(kind) || "csr".equals(kind)
                 ? List.of("kubectl", "get", kind, "-o", "json") : List.of("kubectl", "get", kind, "-A", "-o", "json");
         return readJson(cluster, command, "get " + kind);
     }

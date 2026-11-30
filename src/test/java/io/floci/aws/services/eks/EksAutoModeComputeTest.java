@@ -22,9 +22,11 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -80,7 +82,7 @@ class EksAutoModeComputeTest {
             iam, instanceTypes, mock(EmulatorConfig.class), clock);
     private final Map<String, String> lists = new HashMap<>(Map.of("pods", PENDING_POD,
             "nodepools", POOLS, "nodeclasses", NODE_CLASSES, "nodes", "{\"items\": []}", "daemonsets",
-            "{\"items\": []}", "nodeclaims", "{\"items\": []}"));
+            "{\"items\": []}", "nodeclaims", "{\"items\": []}", "csr", "{\"items\": []}"));
 
     @BeforeEach
     void cluster() {
@@ -127,6 +129,74 @@ class EksAutoModeComputeTest {
 
         assertEquals(List.of("    apiServerEndpoint: https://10.0.1.10:6443"), verifyInstanceLaunched().lines()
                 .filter(line -> line.contains("apiServerEndpoint")).toList());
+    }
+
+    /**
+     * The instance's kubelet trusts the API server's client certificate for logs, exec and port-forward: k3s signs it
+     * with a client CA of its own, where EKS's one CA signs everything, so the node gets both.
+     */
+    @Test
+    void anInstanceTrustsTheClusterCaAndTheApiServersClientCa() {
+        Cluster cluster = cluster("prod");
+        when(clusterManager.kubeletClientCertificateAuthority(cluster)).thenReturn(Optional.of("CLIENT CA\n"));
+
+        compute.reconcile(cluster, REGION);
+
+        assertEquals(List.of("    certificateAuthority: " + Base64.getEncoder().encodeToString(
+                "CA\nCLIENT CA\n".getBytes(StandardCharsets.UTF_8))), verifyInstanceLaunched().lines()
+                .filter(line -> line.contains("certificateAuthority")).toList());
+    }
+
+    /**
+     * A node's request for its kubelet serving certificate is approved when it names only its own instance, as EKS
+     * approves it; one naming another address stays pending.
+     */
+    @Test
+    void aNodesServingCertificateRequestForItsOwnInstanceIsApproved() {
+        Cluster cluster = cluster("prod");
+        joinedNode("i-1", "i-1").setPrivateIpAddress("10.0.1.21");
+        lists.put("pods", "{\"items\": []}");
+        String subject = "CN=system:node:i-1, O=system:nodes";
+        lists.put("csr", EksAutoModeServingCertificatesTest.list(
+                EksAutoModeServingCertificatesTest.request("csr-own", "system:node:i-1",
+                        EksAutoModeServingCertificates.SIGNER, List.of("digital signature", "server auth"), subject,
+                        EksAutoModeServingCertificatesTest.dns("i-1"), EksAutoModeServingCertificatesTest.ip("10.0.1.21")),
+                EksAutoModeServingCertificatesTest.request("csr-foreign", "system:node:i-1",
+                        EksAutoModeServingCertificates.SIGNER, List.of("digital signature", "server auth"), subject,
+                        EksAutoModeServingCertificatesTest.dns("i-1"), EksAutoModeServingCertificatesTest.ip("10.0.1.99")))
+                .toString());
+
+        compute.reconcile(cluster, REGION);
+
+        verify(clusterManager).execInContainerForResult(eq("k3s-1"),
+                eq(new String[]{"kubectl", "certificate", "approve", "csr-own"}), anyInt());
+        verify(clusterManager, never()).execInContainerForResult(eq("k3s-1"),
+                argThat(cmd -> List.of(cmd).contains("csr-foreign")), anyInt());
+    }
+
+    /** A request that fails to be approved is left for the next pass, and the others are still approved. */
+    @Test
+    void aFailedApprovalLeavesTheOtherRequestsApproved() {
+        Cluster cluster = cluster("prod");
+        joinedNode("i-1", "i-1").setPrivateIpAddress("10.0.1.21");
+        lists.put("pods", "{\"items\": []}");
+        String subject = "CN=system:node:i-1, O=system:nodes";
+        lists.put("csr", EksAutoModeServingCertificatesTest.list(
+                EksAutoModeServingCertificatesTest.request("csr-gone", "system:node:i-1",
+                        EksAutoModeServingCertificates.SIGNER, List.of("digital signature", "server auth"), subject,
+                        EksAutoModeServingCertificatesTest.dns("i-1")),
+                EksAutoModeServingCertificatesTest.request("csr-own", "system:node:i-1",
+                        EksAutoModeServingCertificates.SIGNER, List.of("digital signature", "server auth"), subject,
+                        EksAutoModeServingCertificatesTest.dns("i-1")))
+                .toString());
+        when(clusterManager.execInContainerForResult(eq("k3s-1"),
+                eq(new String[]{"kubectl", "certificate", "approve", "csr-gone"}), anyInt()))
+                .thenReturn(new ContainerExec.Result(1, "NotFound", "", false));
+
+        compute.reconcile(cluster, REGION);
+
+        verify(clusterManager).execInContainerForResult(eq("k3s-1"),
+                eq(new String[]{"kubectl", "certificate", "approve", "csr-own"}), anyInt());
     }
 
     @Test

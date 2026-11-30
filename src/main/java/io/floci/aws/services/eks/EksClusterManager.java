@@ -145,6 +145,7 @@ public class EksClusterManager
     /** A kubelet's node Lease duration, its {@code nodeLeaseDurationSeconds} default. */
     static final int NODE_LEASE_DURATION_SECONDS = 40;
     private static final int K3S_API_SERVER_PORT = 6443;
+    private static final String K3S_CLIENT_CA_PATH = "/var/lib/rancher/k3s/server/tls/client-ca.crt";
     static final String DEFAULT_NODE_INSTANCE_TYPE = "m5.large";
     /** The tag naming the cluster, on the cluster's node and on its node groups' Auto Scaling groups. */
     static final String CLUSTER_NAME_TAG = "eks:cluster-name";
@@ -2097,13 +2098,17 @@ public class EksClusterManager
      * k3s's bundled local-path provisioner is disabled so clusters match AWS EKS by starting with
      * no default StorageClass. When {@code disableCni} is true, flannel, k3s's default network
      * policy controller, and kube-proxy are all disabled up front: see the {@code disableCni}
-     * config javadoc for why this must happen at startup, not after the fact.
+     * config javadoc for why this must happen at startup, not after the fact. The API server dials each kubelet
+     * directly, as EKS's does, not through k3s's agent tunnel, which only a k3s agent opens: a node whose own kubelet
+     * registers it (an image with {@code kubeletRegistersNode}) has none, and its pods' logs, exec and port-forward
+     * would fail.
      */
     static List<String> buildServerArgs(boolean disableCni, boolean defaultStorageClass,
             String serviceCidr, String clusterCidr, String nodeIp) {
         List<String> serverArgs = new ArrayList<>(List.of("server",
                 "--disable=traefik",
-                "--tls-san=localhost"));
+                "--tls-san=localhost",
+                "--egress-selector-mode=disabled"));
         if (!defaultStorageClass) {
             serverArgs.add("--disable=local-storage");
         }
@@ -4461,6 +4466,23 @@ public class EksClusterManager
             return Optional.empty();
         }
         return Optional.of("https://" + address + ":" + K3S_API_SERVER_PORT);
+    }
+
+    /**
+     * k3s's client CA, PEM encoded: it signs the certificate the API server presents to kubelets, where EKS signs
+     * everything with the cluster's one CA. Empty for a cluster without a node, or when the CA can't be read.
+     */
+    Optional<String> kubeletClientCertificateAuthority(Cluster cluster) {
+        if (cluster.getContainerId() == null) {
+            return Optional.empty();
+        }
+        ContainerExec.Result result = execInContainerForResult(cluster.getContainerId(),
+                new String[]{"cat", K3S_CLIENT_CA_PATH}, 10);
+        if (result.exitCode() != 0 || !result.stdout().contains("BEGIN CERTIFICATE")) {
+            LOG.warnv("Couldn''t read the client CA of EKS cluster {0}: {1}", cluster.getName(), result.summary());
+            return Optional.empty();
+        }
+        return Optional.of(result.stdout());
     }
 
     String deriveInstanceNodeProviderId(Instance instance, String region) {
