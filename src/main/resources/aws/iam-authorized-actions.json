@@ -1912,5 +1912,15 @@
         }
       ]
     }
+  },
+  "returnedOnlyIf": {
+    "lambda": {
+      "GetFunction": [
+        {
+          "member": "Tags",
+          "action": "lambda:ListTags"
+        }
+      ]
+    }
   }
 }

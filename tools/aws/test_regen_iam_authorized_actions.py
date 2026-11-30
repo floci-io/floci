@@ -843,6 +843,29 @@ def test_an_each_clause_naming_no_type_of_its_action_or_an_action_not_authorizin
     assert r.per_entry_actions([unlisted], REQUIRED) == {}
 
 
+RETURNED = {"returnedOnlyIf": [{"operation": "GetFunction", "element": "Tags", "action": "lambda:ListTags",
+                                "sentence": "Lambda returns tag data only if you have explicit allow permissions for "
+                                            "lambda:ListTags."}]}
+LAMBDA = service("lambda", {"GetFunction": ["lambda:GetFunction", "lambda:ListTags"]}, ["GetFunction", "ListTags"])
+LAMBDA_RESPONSES = {"lambda": {"GetFunction": {"Code", "Concurrency", "Configuration", "Tags", "TagsError"}}}
+
+
+def test_a_response_element_returned_only_with_a_permission_gates_the_member_of_its_name():
+    assert r.returned_only_if([LAMBDA], RETURNED, LAMBDA_RESPONSES) == {"lambda": {
+        "GetFunction": [{"member": "Tags", "action": "lambda:ListTags"}]}}
+    document = r.build([SECRETS, *ANCHOR_SERVICES], "a test", [], requests=SECRET_REQUESTS)
+    document["returnedOnlyIf"] = r.returned_only_if([LAMBDA], RETURNED, LAMBDA_RESPONSES)
+    assert r.validate(document, []) == []
+    document["returnedOnlyIf"] = {"lambda": {"GetFunction": [{"member": "Tags", "action": "s3:ListTags"}]}}
+    assert any("returnedOnlyIf lambda:GetFunction" in problem for problem in r.validate(document, []))
+
+
+def test_an_element_botocore_does_not_return_or_an_action_not_authorizing_the_operation_gates_nothing():
+    assert r.returned_only_if([LAMBDA], RETURNED, {"lambda": {"GetFunction": {"Configuration"}}}) == {}
+    unlisted = service("lambda", {"GetFunction": ["lambda:GetFunction"]}, ["GetFunction", "ListTags"])
+    assert r.returned_only_if([unlisted], RETURNED, LAMBDA_RESPONSES) == {}
+
+
 def test_an_action_the_reference_does_not_list_the_operation_as_authorized_by_is_no_companion():
     unlisted = service("secretsmanager", {"BatchGetSecretValue": ["secretsmanager:BatchGetSecretValue"]},
                        ["BatchGetSecretValue", "ListSecrets"])

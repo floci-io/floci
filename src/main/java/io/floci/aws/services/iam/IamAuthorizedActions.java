@@ -83,7 +83,16 @@ public final class IamAuthorizedActions {
      */
     record Table(Map<String, String> actions, Set<String> withoutResourceTypes, Set<String> byMethod,
                  Map<String, String> byModel, Map<String, Versioned> versioned, Map<String, String> spellings,
-                 Map<String, List<Companion>> companions, Map<String, List<PerEntry>> perEntry) {
+                 Map<String, List<Companion>> companions, Map<String, List<PerEntry>> perEntry,
+                 Map<String, List<ReturnedOnlyIf>> returnedOnlyIf) {
+    }
+
+    /**
+     * A member an operation's response carries only when its caller is allowed {@code action} on what the operation
+     * reads, which its handler leaves out otherwise: "Lambda returns tag data only if you have explicit allow
+     * permissions for lambda:ListTags" (GetFunction's {@code Tags}).
+     */
+    public record ReturnedOnlyIf(String member, String action) {
     }
 
     /**
@@ -220,6 +229,14 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * The members {@code operation}, as {@code <namespace>:<Operation>}, returns only to a caller allowed an action
+     * beside its own; none for an operation the file gives none.
+     */
+    public static List<ReturnedOnlyIf> returnedOnlyIf(String operation) {
+        return Holder.TABLE.returnedOnlyIf().getOrDefault(operation, List.of());
+    }
+
+    /**
      * The companion of {@code operation} reading the session tags an identity provider passes: the SAML attribute or
      * token claim carrying them and the action a trust policy has to allow for them. Empty for an operation the file
      * gives none.
@@ -257,7 +274,27 @@ public final class IamAuthorizedActions {
         return new Table(Map.copyOf(actions), withoutResourceTypes(document.path("actionsWithoutResourceTypes")),
                 byMethod(document.path("authorizedByMethod")), byModel(document.path("authorizedByModel")),
                 versioned(document.path("versioned")), spellings(document.path("spellings")),
-                companions(document.path("companions")), perEntry(document.path("perEntry")));
+                companions(document.path("companions")), perEntry(document.path("perEntry")),
+                returnedOnlyIf(document.path("returnedOnlyIf")));
+    }
+
+    /** Each namespace's operations' members returned only with an action, keyed {@code <namespace>:<Operation>}. */
+    private static Map<String, List<ReturnedOnlyIf>> returnedOnlyIf(JsonNode namespaces) {
+        Map<String, List<ReturnedOnlyIf>> found = new LinkedHashMap<>();
+        namespaces.properties().forEach(namespace -> namespace.getValue().properties().forEach(operation -> {
+            List<ReturnedOnlyIf> gated = new ArrayList<>();
+            for (JsonNode gate : operation.getValue()) {
+                String member = gate.path("member").asText("");
+                if (member.isEmpty()) {
+                    throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
+                            + operation.getKey() + " a response member returned only with an action naming none");
+                }
+                gated.add(new ReturnedOnlyIf(member, actionOf(namespace.getKey(), operation.getKey(),
+                        gate.path("action"))));
+            }
+            found.put(namespace.getKey() + ":" + operation.getKey(), List.copyOf(gated));
+        }));
+        return Map.copyOf(found);
     }
 
     /** Each namespace's operations' actions on each entry they read, keyed {@code <namespace>:<Operation>}. */

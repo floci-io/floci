@@ -652,6 +652,12 @@ that layer. A request giving no `Layers` is not checked as it. Another account's
 checked on its own ARN alone, against its owner's policy, never as a same-named layer of the
 caller's, as Lambda never substitutes one.
 
+**GetFunction's tags under IAM enforcement:** `GetFunction` returns `Tags` only to a caller allowed
+`lambda:ListTags` on the function, as the API reference says ("Lambda returns tag data only if you
+have explicit allow permissions for lambda:ListTags"); a caller allowed `GetFunction` alone, or
+denied `lambda:ListTags`, reads the function without them. `TagsError` is not set, as no recording
+of AWS's error for that case gives its code and message.
+
 ## Provisioned concurrency
 
 Published versions with `SnapStart.ApplyOn=PublishedVersions` reject provisioned concurrency
