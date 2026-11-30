@@ -3,6 +3,7 @@ package io.floci.aws.services.iam;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
+import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.redshift.model.Endpoint;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessRuntime;
@@ -33,6 +34,7 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 
@@ -3508,9 +3510,9 @@ class IamRequestResourceEnforcementIntegrationTest {
     }
 
     /**
-     * A DMS subnet group is checked on the ARN format the Service Reference gives it,
-     * {@code arn:aws:dms:<region>:<account>:subgrp:*}, so a grant on that pattern lets the request reach DMS, which
-     * answers that the group does not exist, and a grant on another type's refuses it.
+     * A DMS subnet group a request names by its identifier is checked on the ARN that identifier gives,
+     * {@code arn:aws:dms:<region>:<account>:subgrp:<identifier>}, so a grant on the subnet groups' pattern lets the
+     * request reach DMS, which answers that the group does not exist, and a grant on another type's refuses it.
      */
     @Test
     void aDmsSubnetGroupIsCheckedOnTheFormatTheReferenceGivesIt() {
@@ -3522,6 +3524,161 @@ class IamRequestResourceEnforcementIntegrationTest {
         user.policy(allowOn("dms:DeleteReplicationSubnetGroup", "arn:aws:dms:" + REGION + ":" + ACCOUNT + ":rep:*"));
         refusedJson(send(user, "dms", "AmazonDMSv20160101.DeleteReplicationSubnetGroup", "1.1", body),
                 "dms:DeleteReplicationSubnetGroup");
+    }
+
+    /**
+     * A DMS endpoint a request names by its ARN is checked on that ARN, the format the DMS User Guide gives it: a grant
+     * on one endpoint's ARN lets the caller delete that endpoint and not another.
+     */
+    @Test
+    void aDmsEndpointIsCheckedOnTheArnItsRequestNames() {
+        String[] arns = new String[2];
+        for (int i = 0; i < 2; i++) {
+            String body = "{\"EndpointIdentifier\":\"res-dms-" + i + "-" + suffix()
+                    + "\",\"EndpointType\":\"source\",\"EngineName\":\"mysql\"}";
+            String arn = adminJson("dms", "AmazonDMSv20160101.CreateEndpoint").body(body).post("/").then()
+                    .statusCode(200).extract().path("Endpoint.EndpointArn");
+            cleanup.register(() -> adminJson("dms", "AmazonDMSv20160101.DeleteEndpoint")
+                    .body("{\"EndpointArn\":\"" + arn + "\"}").post("/"));
+            arns[i] = arn;
+        }
+        User user = user("res-dms-endpoint");
+        user.policy(allowOn("dms:DeleteEndpoint", arns[0]));
+        refusedJson(send(user, "dms", "AmazonDMSv20160101.DeleteEndpoint", "1.1",
+                "{\"EndpointArn\":\"" + arns[1] + "\"}"), "dms:DeleteEndpoint");
+        send(user, "dms", "AmazonDMSv20160101.DeleteEndpoint", "1.1", "{\"EndpointArn\":\"" + arns[0] + "\"}")
+                .statusCode(200);
+    }
+
+    /**
+     * DMS stores a subnet group's identifier in lower case, the identifier its ARN ends in, so a create naming the
+     * group in another case is checked on that lower-case ARN: a grant on it lets the caller create the group.
+     */
+    @Test
+    void aDmsSubnetGroupCreatedInAnotherCaseIsCheckedOnItsStoredArn() {
+        String id = "res-dms-group-" + suffix();
+        cleanup.register(() -> adminJson("dms", "AmazonDMSv20160101.DeleteReplicationSubnetGroup")
+                .body("{\"ReplicationSubnetGroupIdentifier\":\"" + id + "\"}").post("/"));
+        User user = user("res-dms-group");
+        user.policy(allowOn("dms:CreateReplicationSubnetGroup",
+                "arn:aws:dms:" + REGION + ":" + ACCOUNT + ":subgrp:" + id));
+        send(user, "dms", "AmazonDMSv20160101.CreateReplicationSubnetGroup", "1.1",
+                "{\"ReplicationSubnetGroupIdentifier\":\"" + id.toUpperCase(Locale.ROOT)
+                        + "\",\"ReplicationSubnetGroupDescription\":\"case\",\"SubnetIds\":[\""
+                        + Ec2Service.defaultSubnetId(REGION, "a", ACCOUNT) + "\",\""
+                        + Ec2Service.defaultSubnetId(REGION, "b", ACCOUNT) + "\"]}")
+                .statusCode(200);
+    }
+
+    /**
+     * AWS answers a DMS create with an ARN ending in an id DMS mints, not in the identifier the request gives it, so
+     * the instance a create makes is checked with that id open ({@code rep:*}): a grant naming the identifier does
+     * not cover the create, and a grant on the instances' pattern does.
+     */
+    @Test
+    void aDmsCreateIsCheckedOnTheInstanceWithItsMintedIdOpen() {
+        String id = "res-dms-made-" + suffix();
+        String body = "{\"ReplicationInstanceIdentifier\":\"" + id
+                + "\",\"ReplicationInstanceClass\":\"dms.t3.micro\"}";
+        String prefix = "arn:aws:dms:" + REGION + ":" + ACCOUNT + ":";
+        // The instance goes into the default subnet group, which the create is checked on too.
+        String group = allowOn("dms:CreateReplicationInstance", prefix + "subgrp:default");
+        User user = user("res-dms-made");
+        user.policy(allowOn("dms:CreateReplicationInstance", prefix + "rep:" + id) + "," + group);
+        refusedJson(send(user, "dms", "AmazonDMSv20160101.CreateReplicationInstance", "1.1", body),
+                "dms:CreateReplicationInstance");
+        user.policy(allowOn("dms:CreateReplicationInstance", prefix + "rep:*") + "," + group);
+        String arn = send(user, "dms", "AmazonDMSv20160101.CreateReplicationInstance", "1.1", body).statusCode(200)
+                .extract().path("ReplicationInstance.ReplicationInstanceArn");
+        cleanup.register(() -> adminJson("dms", "AmazonDMSv20160101.DeleteReplicationInstance")
+                .body("{\"ReplicationInstanceArn\":\"" + arn + "\"}").post("/"));
+    }
+
+    /**
+     * AWS answers a {@code CreateReplicationTask} with a task ARN ending in an id DMS mints, so the tags it carries are
+     * checked for tagging on the task with that id open ({@code task:*}): a grant to tag the task its identifier names
+     * does not cover them, and a grant on the tasks' pattern does.
+     */
+    @Test
+    void aDmsTaskCreatedWithTagsIsTaggedWithItsMintedIdOpen() {
+        String suffix = suffix();
+        String[] endpoints = new String[2];
+        for (int i = 0; i < 2; i++) {
+            String type = i == 0 ? "source" : "target";
+            String arn = adminJson("dms", "AmazonDMSv20160101.CreateEndpoint")
+                    .body("{\"EndpointIdentifier\":\"res-dms-" + type + "-" + suffix + "\",\"EndpointType\":\"" + type
+                            + "\",\"EngineName\":\"mysql\"}")
+                    .post("/").then().statusCode(200).extract().path("Endpoint.EndpointArn");
+            cleanup.register(() -> adminJson("dms", "AmazonDMSv20160101.DeleteEndpoint")
+                    .body("{\"EndpointArn\":\"" + arn + "\"}").post("/"));
+            endpoints[i] = arn;
+        }
+        String instance = adminJson("dms", "AmazonDMSv20160101.CreateReplicationInstance")
+                .body("{\"ReplicationInstanceIdentifier\":\"res-dms-task-rep-" + suffix
+                        + "\",\"ReplicationInstanceClass\":\"dms.t3.micro\"}")
+                .post("/").then().statusCode(200).extract().path("ReplicationInstance.ReplicationInstanceArn");
+        cleanup.register(() -> adminJson("dms", "AmazonDMSv20160101.DeleteReplicationInstance")
+                .body("{\"ReplicationInstanceArn\":\"" + instance + "\"}").post("/"));
+        String id = "res-dms-task-" + suffix;
+        String mappings = "{\"rules\":[{\"rule-type\":\"selection\",\"rule-id\":\"1\",\"rule-name\":\"1\","
+                + "\"object-locator\":{\"schema-name\":\"%\",\"table-name\":\"%\"},\"rule-action\":\"include\"}]}";
+        String body = "{\"ReplicationTaskIdentifier\":\"" + id + "\",\"SourceEndpointArn\":\"" + endpoints[0]
+                + "\",\"TargetEndpointArn\":\"" + endpoints[1] + "\",\"ReplicationInstanceArn\":\"" + instance
+                + "\",\"MigrationType\":\"full-load\",\"TableMappings\":\"" + mappings.replace("\"", "\\\"")
+                + "\",\"Tags\":[{\"Key\":\"k\",\"Value\":\"v\"}]}";
+        String tasks = "arn:aws:dms:" + REGION + ":" + ACCOUNT + ":task:";
+        User user = user("res-dms-task");
+        user.policy(allowOn("dms:CreateReplicationTask", "*") + "," + allowOn("dms:AddTagsToResource", tasks + id));
+        refusedJson(send(user, "dms", "AmazonDMSv20160101.CreateReplicationTask", "1.1", body),
+                "dms:AddTagsToResource");
+        user.policy(allowOn("dms:CreateReplicationTask", "*") + "," + allowOn("dms:AddTagsToResource", tasks + "*"));
+        String task = send(user, "dms", "AmazonDMSv20160101.CreateReplicationTask", "1.1", body).statusCode(200)
+                .extract().path("ReplicationTask.ReplicationTaskArn");
+        cleanup.register(() -> adminJson("dms", "AmazonDMSv20160101.DeleteReplicationTask")
+                .body("{\"ReplicationTaskArn\":\"" + task + "\"}").post("/"));
+    }
+
+    /**
+     * A replication instance whose create names no subnet group goes into the account's {@code default} one, so the
+     * create is checked on that group: a grant on the instances alone refuses it, and one on the default group too
+     * lets it through.
+     */
+    @Test
+    void aDmsCreateNamingNoSubnetGroupIsCheckedOnTheDefaultOne() {
+        String body = "{\"ReplicationInstanceIdentifier\":\"res-dms-default-" + suffix()
+                + "\",\"ReplicationInstanceClass\":\"dms.t3.micro\"}";
+        String prefix = "arn:aws:dms:" + REGION + ":" + ACCOUNT + ":";
+        User user = user("res-dms-default");
+        user.policy(allowOn("dms:CreateReplicationInstance", prefix + "rep:*"));
+        refusedJson(send(user, "dms", "AmazonDMSv20160101.CreateReplicationInstance", "1.1", body),
+                "dms:CreateReplicationInstance");
+        user.policy(allowOn("dms:CreateReplicationInstance", prefix + "rep:*") + ","
+                + allowOn("dms:CreateReplicationInstance", prefix + "subgrp:default"));
+        String arn = send(user, "dms", "AmazonDMSv20160101.CreateReplicationInstance", "1.1", body).statusCode(200)
+                .extract().path("ReplicationInstance.ReplicationInstanceArn");
+        cleanup.register(() -> adminJson("dms", "AmazonDMSv20160101.DeleteReplicationInstance")
+                .body("{\"ReplicationInstanceArn\":\"" + arn + "\"}").post("/"));
+    }
+
+    /**
+     * A replication instance a modify names by its ARN and by its identifier, unchanged, is checked on that ARN: DMS
+     * finds the instance under the identifier, whose ARN ends in the id DMS minted, so a grant on the instance's ARN
+     * lets the caller modify it.
+     */
+    @Test
+    void aDmsReplicationInstanceNamedByItsIdentifierIsCheckedOnItsArn() {
+        String id = "res-dms-rep-" + suffix();
+        String arn = adminJson("dms", "AmazonDMSv20160101.CreateReplicationInstance")
+                .body("{\"ReplicationInstanceIdentifier\":\"" + id
+                        + "\",\"ReplicationInstanceClass\":\"dms.t3.micro\"}")
+                .post("/").then().statusCode(200).extract().path("ReplicationInstance.ReplicationInstanceArn");
+        cleanup.register(() -> adminJson("dms", "AmazonDMSv20160101.DeleteReplicationInstance")
+                .body("{\"ReplicationInstanceArn\":\"" + arn + "\"}").post("/"));
+        User user = user("res-dms-rep");
+        user.policy(allowOn("dms:ModifyReplicationInstance", arn));
+        send(user, "dms", "AmazonDMSv20160101.ModifyReplicationInstance", "1.1", "{\"ReplicationInstanceArn\":\""
+                + arn + "\",\"ReplicationInstanceIdentifier\":\"" + id + "\",\"ApplyImmediately\":true}")
+                .statusCode(200);
     }
 
     /**

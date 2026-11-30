@@ -1940,17 +1940,18 @@ class ResourceArnBuilderTest {
     // ── AWS DMS ─────────────────────────────────────────────────────────────────
 
     /**
-     * The Service Reference gives each DMS type an ARN format ending in a literal {@code *}, which the reader matches
-     * as written, so a request naming an endpoint by its ARN matches no format and is checked on {@code *}, and one
-     * naming a subnet group by its identifier is checked on the format itself.
+     * Each DMS type's ARN is {@code arn:aws:dms:<region>:<account>:<resourcetype>:<resourcename>}, as the DMS User
+     * Guide gives it where the Service Reference ends the format in a wildcard, so a request naming an endpoint by its
+     * ARN is checked on that ARN, and one naming a subnet group by its identifier on the ARN that identifier gives,
+     * with no service to find it in.
      */
     @Test
-    void dmsChecksASubnetGroupOnTheFormatTheReferenceGivesIt() {
+    void dmsChecksAResourceOnTheArnItsRequestNames() {
         setJsonBody("{\"EndpointArn\":\"arn:aws:dms:us-east-1:000000000000:endpoint:ABCDEFGHIJKLMNOP\"}");
-        assertEquals(List.of("*"),
+        assertEquals(List.of("arn:aws:dms:us-east-1:000000000000:endpoint:ABCDEFGHIJKLMNOP"),
                 builder.buildResources("dms", "dms:DeleteEndpoint", ctx, "us-east-1", ACCOUNT, "aws"));
         setJsonBody("{\"ReplicationSubnetGroupIdentifier\":\"default\"}");
-        assertEquals(List.of("arn:aws:dms:us-east-1:000000000000:subgrp:*"),
+        assertEquals(List.of("arn:aws:dms:us-east-1:000000000000:subgrp:default"),
                 builder.buildResources("dms", "dms:DeleteReplicationSubnetGroup", ctx, "us-east-1", ACCOUNT, "aws"));
         setJsonBody("{}");
         assertEquals(List.of("*"),
