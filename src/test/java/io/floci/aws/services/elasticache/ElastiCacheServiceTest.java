@@ -40,6 +40,7 @@ import java.lang.management.ThreadInfo;
 import java.lang.reflect.Field;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -184,6 +185,64 @@ class ElastiCacheServiceTest {
         service.addTagsToResource(taggedGroup.getArn(), Map.of("environment", "test"), "us-east-1");
         assertEquals(Map.of("team", "cache", "environment", "test"),
                 service.getUserGroup("tagged-group").getTags());
+    }
+
+    /**
+     * IAM reads the tags ElastiCache keeps on a resource by its ARN, as a copy, from the resource the handlers act on:
+     * a user by its id whatever Region the ARN names, a parameter group in the ARN's Region. An ARN of another account,
+     * or naming nothing it holds, has none, and reading one leaves no lock.
+     */
+    @Test
+    void storedTagsReadTheResourceTheArnNames() {
+        ElastiCacheUser user = service.createUser("iam-user", "iam", AuthMode.PASSWORD,
+                List.of("password"), "on ~* +@all", "redis", Map.of("team", "blue"));
+        service.createCacheParameterGroup("iam-params", "redis7", "tags", Map.of("team", "red"));
+        String group = "arn:aws:elasticache:us-east-1:000000000000:parametergroup:iam-params";
+
+        assertEquals(Map.of("team", "blue"), service.storedTags(user.getArn()));
+        assertEquals(Map.of("team", "red"), service.storedTags(group));
+        service.storedTags(user.getArn()).put("forged", "yes");
+        assertEquals(Map.of("team", "blue"), service.storedTags(user.getArn()));
+
+        // The handlers find a user by its id whatever Region a request names, so IAM reads the one they act on.
+        assertEquals(Map.of("team", "blue"), service.storedTags(user.getArn().replace(":us-east-1:", ":eu-west-1:")));
+
+        int locks = service.heldLocks();
+        assertEquals(Map.of(), service.storedTags(user.getArn().replace(":000000000000:", ":111122223333:")));
+        assertEquals(Map.of(), service.storedTags(group.replace(":us-east-1:", ":eu-west-1:")));
+        for (String kind : List.of("replicationgroup", "cluster", "snapshot", "subnetgroup", "parametergroup",
+                "usergroup", "user", "reserved-instance")) {
+            assertEquals(Map.of(), service.storedTags("arn:aws:elasticache:us-east-1:000000000000:" + kind + ":none"));
+        }
+        assertEquals(Map.of(), service.storedTags("not-an-arn"));
+        assertEquals(locks, service.heldLocks());
+    }
+
+    /**
+     * A user stored before keys carried the account is the default account's: IAM reads its tags in place, for that
+     * account alone, so a request naming it, allowed or not, leaves it under its key.
+     */
+    @Test
+    void storedTagsReadALegacyUserInPlace() {
+        InMemoryStorage<String, ElastiCacheUser> raw = new InMemoryStorage<>();
+        ElastiCacheUser legacy = new ElastiCacheUser("legacy-user", "legacy", AuthMode.PASSWORD, List.of("password"),
+                "on ~* +@all", "redis", "active", Instant.now());
+        legacy.setArn("arn:aws:elasticache:us-east-1:000000000000:user:legacy-user");
+        legacy.setTags(new LinkedHashMap<>(Map.of("team", "blue")));
+        raw.put("legacy-user", legacy);
+        StorageFactory legacyStorage = mock(StorageFactory.class);
+        when(legacyStorage.create(anyString(), anyString(), any()))
+                .thenAnswer(inv -> AccountAwareStorageBackend.inMemory("000000000000"));
+        AccountAwareStorageBackend<ElastiCacheUser> legacyUsers = new AccountAwareStorageBackend<>(raw, null,
+                "000000000000");
+        when(legacyStorage.create(anyString(), eq("elasticache-users.json"), any()))
+                .thenAnswer(inv -> legacyUsers);
+        ElastiCacheService withLegacy = new ElastiCacheService(containerManager, proxyManager, clusterFormation,
+                legacyStorage, config, ec2Service, new RegionResolver("us-east-1", "000000000000"),
+                kmsService, mock(CloudWatchLogsService.class), provisioningIds);
+
+        assertEquals(Map.of("team", "blue"), withLegacy.storedTags(legacy.getArn()));
+        assertEquals(Set.of("legacy-user"), raw.keys());
     }
 
     @Test
