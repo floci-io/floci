@@ -508,6 +508,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
                 if (def.getWorkingDirectory() != null) {
                     specBuilder.withWorkingDir(def.getWorkingDirectory());
                 }
+                specBuilder.withHealthCheck(EcsHealthCheck.toDocker(def.getHealthCheck()));
                 if (Boolean.TRUE.equals(def.getReadonlyRootFilesystem())) {
                     specBuilder.withReadonlyRootfs();
                 }

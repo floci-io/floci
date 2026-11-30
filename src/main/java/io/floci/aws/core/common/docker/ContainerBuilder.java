@@ -4,6 +4,7 @@ import com.github.dockerjava.api.model.AccessMode;
 import com.github.dockerjava.api.model.Bind;
 import com.github.dockerjava.api.model.Device;
 import com.github.dockerjava.api.model.DeviceRequest;
+import com.github.dockerjava.api.model.HealthCheck;
 import com.github.dockerjava.api.model.LogConfig;
 import com.github.dockerjava.api.model.Mount;
 import com.github.dockerjava.api.model.MountType;
@@ -266,6 +267,7 @@ public class ContainerBuilder {
         private boolean javaTrustStore;
         private String dnsName;
         private final List<String> joinedNetworks = new ArrayList<>();
+        private HealthCheck healthCheck;
         private GelfLogListener logDriver;
         private boolean pushedLogs;
 
@@ -499,6 +501,15 @@ public class ContainerBuilder {
             if (network != null && !network.isBlank() && !joinedNetworks.contains(network)) {
                 joinedNetworks.add(network);
             }
+            return this;
+        }
+
+        /**
+         * Replaces the image's HEALTHCHECK. Docker takes a member left unset from the image's, and a test of
+         * {@code NONE} turns the image's check off.
+         */
+        public Builder withHealthCheck(HealthCheck healthCheck) {
+            this.healthCheck = healthCheck;
             return this;
         }
 
@@ -940,7 +951,8 @@ public class ContainerBuilder {
                             shmSizeBytes, Map.copyOf(tmpfs), memorySwapBytes, memorySwappiness),
                     javaTrustStore,
                     dnsName,
-                    List.copyOf(joinedNetworks)
+                    List.copyOf(joinedNetworks),
+                    healthCheck
             );
         }
     }
