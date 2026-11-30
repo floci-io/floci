@@ -167,7 +167,7 @@ class MavenExternalConnectionClientTest {
         List<String> warnings = warnings(() -> assertFalse(
                 client.exists("fake", "com/example/widget-1.0.jar\r\nWARN forged\u2028line")));
 
-        assertEquals(List.of("External connection fake answered 429 for com/example/widget-1.0.jar??WARN forged?line,"
+        assertEquals(List.of("External connection fake answered 429 for com/example/widget-1.0.jarWARN forgedline,"
                 + " treating it as not found"), warnings);
     }
 
@@ -178,7 +178,7 @@ class MavenExternalConnectionClientTest {
         List<String> warnings = warnings(() -> assertFalse(
                 client.exists("fake", "com/example/\u202Eraj.tegdiw\u202C")));
 
-        assertEquals(List.of("External connection fake answered 429 for com/example/?raj.tegdiw?,"
+        assertEquals(List.of("External connection fake answered 429 for com/example/raj.tegdiw,"
                 + " treating it as not found"), warnings);
     }
 

@@ -1,12 +1,14 @@
 package io.floci.aws.services.elasticache.proxy;
 
+import io.floci.aws.core.common.auth.SigV4RequestValidator;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.testutil.IamServiceTestHelper;
+import io.floci.aws.testutil.LogCapture;
 import io.floci.aws.testutil.SigV4TokenTestHelper;
 import org.junit.jupiter.api.Test;
 
-import java.lang.reflect.Method;
 import java.time.Instant;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -403,16 +405,23 @@ class SigV4ValidatorTest {
                 "The well-known \"test\"/\"test\" local-dev credential pair must still validate");
     }
 
+    /**
+     * The access key ID comes straight from the token's credential scope and is logged when no
+     * such key is registered, so one carrying line breaks or a bidi override must not be able to
+     * forge or reorder the debug log this validation writes.
+     */
     @Test
-    void sanitizeForLogStripsControlCharacters() throws Exception {
-        // A forged accessKeyId containing CR/LF must not be able to inject fake log lines into
-        // the debug logs this validator writes.
-        Method sanitizeForLog = SigV4Validator.class.getDeclaredMethod("sanitizeForLog", String.class);
-        sanitizeForLog.setAccessible(true);
+    void unknownAccessKeyLogStripsLineBreaksAndFormatCharacters() throws Exception {
+        IamService iamService = IamServiceTestHelper.iamServiceWithAccessKey("AKIDCACHE", "secret-cache");
+        SigV4Validator validator = new SigV4Validator(iamService);
+        String token = SigV4TokenTestHelper.createElastiCacheToken(
+                "cache-cluster-01", "default", "AKID\r\nINJECTED\u2028\u202ELINE", "wrong-secret",
+                Instant.now().minusSeconds(60), 900);
 
-        String malicious = "AKID\r\nINJECTEDLINE\r\n";
-        String sanitized = (String) sanitizeForLog.invoke(null, malicious);
+        List<String> messages = LogCapture.capture(SigV4RequestValidator.class,
+                        () -> assertFalse(validator.validate(token, "cache-cluster-01", "default")))
+                .stream().map(LogCapture::formatted).toList();
 
-        assertEquals("AKIDINJECTEDLINE", sanitized);
+        assertEquals(List.of("IAM token references unregistered access key=AKIDINJECTEDLINE"), messages);
     }
 }

@@ -8,7 +8,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
-import java.lang.reflect.Method;
 import java.time.Instant;
 import java.util.List;
 import java.util.logging.LogRecord;
@@ -714,16 +713,28 @@ class RdsSigV4ValidatorTest {
                 "control characters must be stripped from the warning: " + refusals.get(0));
     }
 
+    /** A bidi override or a Unicode line separator in the database user goes the same way. */
     @Test
-    void sanitizeForLogStripsControlCharacters() throws Exception {
-        // A forged accessKeyId containing CR/LF must not be able to inject fake log lines into
-        // the debug logs this validator writes.
-        Method sanitizeForLog = RdsSigV4Validator.class.getDeclaredMethod("sanitizeForLog", String.class);
-        sanitizeForLog.setAccessible(true);
+    void refusedConnectWarningStripsFormatCharactersAndLineSeparatorsFromTheDbUser() throws Exception {
+        IamService iamService = IamServiceTestHelper.iamServiceWithUserPolicy(
+                "AKIDRDS", "secret-rds", "jane", S3_ONLY_POLICY);
+        RdsSigV4Validator validator = new RdsSigV4Validator(iamService, () -> true);
+        String dbUser = "jane\u2028\u202EINJECTED\u202C";
+        String token = SigV4TokenTestHelper.createRdsToken(
+                "db.example.local", 3307, dbUser, "AKIDRDS", "secret-rds",
+                Instant.now().minusSeconds(60), 900);
 
-        String malicious = "AKID\r\nINJECTEDLINE\r\n";
-        String sanitized = (String) sanitizeForLog.invoke(null, malicious);
+        List<LogRecord> records = LogCapture.capture(RdsSigV4Validator.class,
+                () -> assertFalse(validator.validate(token, dbUser, exampleBinding())));
 
-        assertEquals("AKIDINJECTEDLINE", sanitized);
+        List<String> refusals = records.stream()
+                .map(LogCapture::formatted)
+                .filter(message -> message.contains("rds-db:connect"))
+                .toList();
+        assertEquals(1, refusals.size(), "expected one refusal warning, got: " + records);
+        assertTrue(refusals.get(0).contains("for user janeINJECTED because"),
+                "format characters and line separators must be stripped from the warning: " + refusals.get(0));
+        assertFalse(refusals.get(0).matches("(?s).*[\\p{Cf}\\p{Zl}\\p{Zp}].*"),
+                "no format character or line separator may remain in the warning: " + refusals.get(0));
     }
 }

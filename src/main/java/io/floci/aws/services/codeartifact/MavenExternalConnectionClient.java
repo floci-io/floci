@@ -1,6 +1,7 @@
 package io.floci.aws.services.codeartifact;
 
 import io.floci.aws.core.common.StreamingResponses;
+import io.floci.aws.core.common.auth.SigV4RequestValidator;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -18,7 +19,6 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Map;
 import java.util.Optional;
-import java.util.regex.Pattern;
 
 /**
  * A real outbound client for the five public Maven repositories CodeArtifact's {@code
@@ -56,8 +56,6 @@ public class MavenExternalConnectionClient {
             "public:maven-commonsware", "https://s3.amazonaws.com/repo.commonsware.com", // partition-literal: CommonsWare's real repo is a commercial-partition S3 bucket, same for every partition Floci emulates
             "public:maven-googleandroid", "https://dl.google.com/dl/android/maven2",
             "public:maven-gradleplugins", "https://plugins.gradle.org/m2");
-
-    private static final Pattern UNPRINTABLE = Pattern.compile("[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]");
 
     private final HttpClient httpClient;
     private final Map<String, String> baseUrls;
@@ -142,7 +140,7 @@ public class MavenExternalConnectionClient {
             Thread.currentThread().interrupt();
             return false;
         } catch (IOException e) {
-            LOG.warnv("Could not fetch {0} from external connection {1}: {2}", loggable(gav), externalConnectionName,
+            LOG.warnv("Could not fetch {0} from external connection {1}: {2}", SigV4RequestValidator.sanitizeForLog(gav), externalConnectionName,
                     e.getMessage());
             return false;
         }
@@ -155,7 +153,7 @@ public class MavenExternalConnectionClient {
             consumer.accept(body);
             return true;
         } catch (IOException e) {
-            LOG.warnv("Could not read {0} from external connection {1}: {2}", loggable(gav), externalConnectionName,
+            LOG.warnv("Could not read {0} from external connection {1}: {2}", SigV4RequestValidator.sanitizeForLog(gav), externalConnectionName,
                     e.getMessage());
             return false;
         }
@@ -181,7 +179,7 @@ public class MavenExternalConnectionClient {
             Thread.currentThread().interrupt();
             return false;
         } catch (IOException e) {
-            LOG.warnv("Could not check {0} in external connection {1}: {2}", loggable(gav), externalConnectionName,
+            LOG.warnv("Could not check {0} in external connection {1}: {2}", SigV4RequestValidator.sanitizeForLog(gav), externalConnectionName,
                     e.getMessage());
             return false;
         }
@@ -195,17 +193,8 @@ public class MavenExternalConnectionClient {
     private static void warnUnlessMissing(int status, String gav, String externalConnectionName) {
         if (status != 404) {
             LOG.warnv("External connection {0} answered {1} for {2}, treating it as not found",
-                    externalConnectionName, status, loggable(gav));
+                    externalConnectionName, status, SigV4RequestValidator.sanitizeForLog(gav));
         }
-    }
-
-    /**
-     * {@code gav} reaches the log from the request path, where a percent-encoded line break decodes
-     * to a real one: left in, a caller could end this log line and start one of their own. A format
-     * character such as a bidi override goes too, since it changes how the rest of the line reads.
-     */
-    private static String loggable(String gav) {
-        return UNPRINTABLE.matcher(gav).replaceAll("?");
     }
 
     /**
