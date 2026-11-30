@@ -528,7 +528,7 @@ public class NetworkFirewallService {
     }
 
     private static void checkCreateTags(JsonNode request) {
-        if (request.has("Tags")) {
+        if (request.hasNonNull("Tags")) {
             checkTags(request.get("Tags"));
         }
     }

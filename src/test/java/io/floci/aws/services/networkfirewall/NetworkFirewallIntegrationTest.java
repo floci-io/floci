@@ -1214,6 +1214,15 @@ class NetworkFirewallIntegrationTest {
     }
 
     @Test
+    void createWithNullTags_isTreatedAsNoTags_andTagResourceRefusesALineBreak() {
+        String arn = call("CreateFirewallPolicy", "{\"FirewallPolicyName\":\"nulltags-fp\",\"Tags\":null,\"FirewallPolicy\":{}}")
+            .statusCode(200).extract().path("FirewallPolicyResponse.FirewallPolicyArn");
+        call("TagResource", "{\"ResourceArn\":\"" + arn + "\",\"Tags\":[{\"Key\":\"k\",\"Value\":\"a\\nb\"}]}")
+            .statusCode(400).body("__type", equalTo("InvalidRequestException"));
+        call("DeleteFirewallPolicy", "{\"FirewallPolicyName\":\"nulltags-fp\"}").statusCode(200);
+    }
+
+    @Test
     void tagOperations_onArnOfUntaggableKind_areInvalidRequests() {
         String arn = "arn:aws:network-firewall:us-east-1:723679240095:widget/nope";
         call("TagResource", "{\"ResourceArn\":\"" + arn + "\",\"Tags\":[{\"Key\":\"k\",\"Value\":\"v\"}]}")
