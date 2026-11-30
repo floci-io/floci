@@ -146,21 +146,21 @@ class VpcNetworkTeardownDockerIntegrationTest {
             when(resolver.resolveContainerId()).thenReturn(Optional.of(self.substring(0, 12)));
             String before = defaultRoute(self);
 
-            manager.declareVpc(REGION, "vpc-0", cidr.toString());
-            manager.declareSubnet(REGION, "vpc-0", "subnet-0", cidr.toString());
-            String address = manager.allocatePrivateIp(REGION, "subnet-0").orElseThrow();
+            manager.declareVpc("000000000000", REGION, "vpc-0", cidr.toString());
+            manager.declareSubnet("000000000000", REGION, "vpc-0", "subnet-0", cidr.toString());
+            String address = manager.allocatePrivateIp("000000000000", REGION, "subnet-0").orElseThrow();
             String guest = startContainer(namespace + "-guest");
             containers.add(guest);
-            assertTrue(manager.attach(REGION, "vpc-0", "subnet-0", guest, address).isPresent());
+            assertTrue(manager.attach("000000000000", REGION, "vpc-0", "subnet-0", guest, address).isPresent());
             assertTrue(docker.inspectContainerCmd(self).exec().getNetworkSettings().getNetworks()
-                    .containsKey(manager.networkName(REGION, "vpc-0")));
+                    .containsKey(manager.networkName("000000000000", REGION, "vpc-0")));
 
             assertEquals(before, defaultRoute(self));
         } finally {
             for (String containerId : containers) {
                 docker.removeContainerCmd(containerId).withForce(true).exec();
             }
-            manager.deleteVpcNetwork(REGION, "vpc-0");
+            manager.deleteVpcNetwork("000000000000", REGION, "vpc-0");
             manager.shutdown();
             try {
                 docker.removeNetworkCmd(primary).exec();
