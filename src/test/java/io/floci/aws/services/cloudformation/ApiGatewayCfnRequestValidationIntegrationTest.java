@@ -1,25 +1,30 @@
 package io.floci.aws.services.cloudformation;
 
-import io.floci.aws.core.common.XmlParser;
-import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.CfnTestStack;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import software.amazon.awssdk.services.apigateway.ApiGatewayClient;
+import software.amazon.awssdk.services.apigateway.model.ConflictException;
+import software.amazon.awssdk.services.cloudformation.model.Stack;
 
-import java.util.Map;
-
+import static io.floci.aws.testing.CfnStackWaits.output;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasSize;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
-/** A stack's Model and RequestValidator are created, and the Method that names them stores both. */
+/**
+ * A stack's Model and RequestValidator are created, and the Method that names them stores both. A model
+ * name the API already has is refused.
+ */
 @QuarkusTest
 class ApiGatewayCfnRequestValidationIntegrationTest {
 
-    private static final String STACK = "apigw-cfn-request-validation-it";
     private static final String TEMPLATE = """
             {
               "Resources": {
@@ -44,6 +49,9 @@ class ApiGatewayCfnRequestValidationIntegrationTest {
             }
             """;
 
+    @RegisterExtension
+    final CfnTestStack stack = new CfnTestStack("apigw-cfn-request-validation-it");
+
     @BeforeAll
     static void configureRestAssured() {
         RestAssuredJsonUtils.configureAwsContentTypes();
@@ -51,44 +59,33 @@ class ApiGatewayCfnRequestValidationIntegrationTest {
 
     @Test
     void methodStoresTheValidatorAndModelTheStackCreated() {
-        given().contentType("application/x-www-form-urlencoded")
-                .formParam("Action", "CreateStack")
-                .formParam("StackName", STACK)
-                .formParam("TemplateBody", TEMPLATE)
-                .when().post("/").then().statusCode(200);
-        try {
-            CfnStackWaits.awaitStatus(STACK, "CREATE_COMPLETE");
-            String xml = given().contentType("application/x-www-form-urlencoded")
-                    .formParam("Action", "DescribeStacks")
-                    .formParam("StackName", STACK)
-                    .when().post("/").then().statusCode(200)
-                    .extract().asString();
-            Map<String, String> outputs = XmlParser.extractPairs(xml, "Outputs", "OutputKey", "OutputValue");
-            String apiId = outputs.get("ApiId");
-            String validatorId = outputs.get("ValidatorRef");
+        Stack created = stack.create(TEMPLATE);
+        String apiId = output(created, "ApiId");
+        String validatorId = output(created, "ValidatorRef");
 
-            given().when().get("/restapis/" + apiId + "/models")
-                    .then().statusCode(200)
-                    .body("item.name", hasItem("Item"));
-            given().when().get("/restapis/" + apiId + "/requestvalidators")
-                    .then().statusCode(200)
-                    .body("item", hasSize(1))
-                    .body("item[0].id", equalTo(validatorId))
-                    .body("item[0].name", equalTo("body-only"))
-                    .body("item[0].validateRequestBody", equalTo(true));
-            given().when().get("/restapis/" + apiId + "/resources/" + outputs.get("RootId") + "/methods/PUT")
-                    .then().statusCode(200)
-                    .body("requestValidatorId", equalTo(validatorId))
-                    .body("requestModels.'application/json'", equalTo("Item"));
+        given().when().get("/restapis/" + apiId + "/models")
+                .then().statusCode(200)
+                .body("item.name", hasItem("Item"));
+        given().when().get("/restapis/" + apiId + "/requestvalidators")
+                .then().statusCode(200)
+                .body("item", hasSize(1))
+                .body("item[0].id", equalTo(validatorId))
+                .body("item[0].name", equalTo("body-only"))
+                .body("item[0].validateRequestBody", equalTo(true));
+        given().when().get("/restapis/" + apiId + "/resources/" + output(created, "RootId") + "/methods/PUT")
+                .then().statusCode(200)
+                .body("requestValidatorId", equalTo(validatorId))
+                .body("requestModels.'application/json'", equalTo("Item"));
 
-            assertThat(outputs.get("ModelRef"), equalTo("Item"));
-            assertThat(outputs.get("ValidatorAttr"), equalTo(validatorId));
-        } finally {
-            given().contentType("application/x-www-form-urlencoded")
-                    .formParam("Action", "DeleteStack")
-                    .formParam("StackName", STACK)
-                    .when().post("/").then().statusCode(200);
-            CfnStackWaits.awaitStackDeleted(STACK);
-        }
+        assertThat(output(created, "ModelRef"), equalTo("Item"));
+        assertThat(output(created, "ValidatorAttr"), equalTo(validatorId));
+    }
+
+    @Test
+    void aModelNameTheApiAlreadyHasIsRefused() {
+        String apiId = output(stack.create(TEMPLATE), "ApiId");
+
+        assertThrows(ConflictException.class, () -> stack.client(ApiGatewayClient.builder())
+                .createModel(request -> request.restApiId(apiId).name("Item").contentType("application/json")));
     }
 }

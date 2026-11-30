@@ -759,6 +759,59 @@ class ApiGatewayRestApiCfnProvisionerTest {
     }
 
     @Test
+    void failedUpdateRestoresTheModelDescriptionAndSchema() throws Exception {
+        Model live = new Model();
+        live.setDescription("old");
+        live.setSchema("{\"type\":\"object\"}");
+        when(api.getModel("us-east-1", "api-1", "Item")).thenReturn(live);
+        StackResource r = resource("AWS::ApiGateway::Model", "Item");
+        provisioner.provision(r, props("""
+                {"RestApiId": "api-1", "Name": "Item", "Description": "new", "Schema": {"type": "string"}}
+                """), ctx("Item", props("""
+                {"RestApiId": "api-1", "Name": "Item", "Description": "old", "Schema": {"type": "object"}}
+                """)));
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(api).restoreModel("us-east-1", "api-1", "Item", "old", "{\"type\":\"object\"}");
+        assertFalse(r.getAttributes().containsKey(CfnRollback.APIGW_MODEL_UPDATE_SNAPSHOT_ATTR));
+    }
+
+    @Test
+    void failedUpdateRestoresTheRequestValidatorFlags() throws Exception {
+        RequestValidator live = new RequestValidator();
+        live.setId("val-1");
+        live.setValidateRequestBody(true);
+        when(api.getRequestValidator("us-east-1", "api-1", "val-1")).thenReturn(live);
+        StackResource r = resource("AWS::ApiGateway::RequestValidator", "Check");
+        provisioner.provision(r, props("""
+                {"RestApiId": "api-1", "Name": "body-only", "ValidateRequestParameters": true}
+                """), ctx("val-1", props("""
+                {"RestApiId": "api-1", "Name": "body-only", "ValidateRequestBody": true}
+                """)));
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(api).updateRequestValidator("us-east-1", "api-1", "val-1", List.of(
+                Map.of("op", "replace", "path", "/validateRequestBody", "value", "true"),
+                Map.of("op", "replace", "path", "/validateRequestParameters", "value", "false")));
+        assertFalse(r.getAttributes().containsKey(CfnRollback.APIGW_VALIDATOR_UPDATE_SNAPSHOT_ATTR));
+    }
+
+    @Test
+    void methodWithAKindNamedVerbIsDeletedAsAMethod() throws Exception {
+        StackResource r = resource("AWS::ApiGateway::Method", "Custom");
+        provisioner.provision(r, props("""
+                {"RestApiId":"api-1","ResourceId":"res-1","HttpMethod":"MODEL","AuthorizationType":"NONE"}
+                """), ctx());
+
+        provisioner.delete(r, "us-east-1");
+
+        verify(api).deleteMethod("us-east-1", "api-1", "res-1", "MODEL");
+        verify(api, never()).deleteModel(anyString(), anyString(), anyString());
+    }
+
+    @Test
     void requestValidatorWithABooleanThatIsNotOneIsRefused() throws Exception {
         StackResource r = resource("AWS::ApiGateway::RequestValidator", "Check");
 
