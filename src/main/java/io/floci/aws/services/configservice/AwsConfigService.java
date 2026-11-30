@@ -980,40 +980,18 @@ public class AwsConfigService {
 
     // --- Configuration Aggregators ---
 
-    private static final Pattern AGGREGATOR_NAME_PATTERN = Pattern.compile("[\\w\\-]{1,256}");
-
     /** Put is an upsert: a second Put with the same name keeps the ARN and CreationTime and moves
      *  LastUpdatedTime. Tags apply at creation only, like the other taggable Config resources.
-     *  Validation follows config/2014-11-12: name {@code [\w\-]+} (1-256), at most one
-     *  AccountAggregationSource, each with at least one 12 digit AccountId, and exactly one of
-     *  AccountAggregationSources and OrganizationAggregationSource (the model's operation
-     *  documentation says to specify one or the other). */
+     *  ConfigRequestShapes has checked the model's name, account id and RoleArn constraints; what is
+     *  left is that exactly one of AccountAggregationSources and OrganizationAggregationSource is
+     *  given (the model's operation documentation says to specify one or the other). */
     public ConfigurationAggregator putConfigurationAggregator(String region, String name,
             List<AccountAggregationSource> accountSources, OrganizationAggregationSource orgSource,
             List<Map<String, String>> tagList) {
-        if (name == null || !AGGREGATOR_NAME_PATTERN.matcher(name).matches()) {
-            throw new AwsException("InvalidParameterValueException",
-                    "ConfigurationAggregatorName must be 1-256 characters of letters, digits, '_' or '-'.", 400);
-        }
         boolean hasAccounts = accountSources != null && !accountSources.isEmpty();
         if (hasAccounts == (orgSource != null)) {
             throw new AwsException("InvalidParameterValueException",
                     "Specify exactly one of AccountAggregationSources or OrganizationAggregationSource.", 400);
-        }
-        if (hasAccounts) {
-            if (accountSources.size() > 1) {
-                throw new AwsException("InvalidParameterValueException",
-                        "AccountAggregationSources must contain at most 1 item.", 400);
-            }
-            List<String> ids = accountSources.get(0).accountIds();
-            if (ids == null || ids.isEmpty() || !ids.stream()
-                    .allMatch(id -> id != null && AUTHORIZED_ACCOUNT_ID_PATTERN.matcher(id).matches())) {
-                throw new AwsException("InvalidParameterValueException",
-                        "AccountIds must contain at least one 12 digit AWS account ID.", 400);
-            }
-        } else if (isBlank(orgSource.roleArn())) {
-            throw new AwsException("InvalidParameterValueException",
-                    "OrganizationAggregationSource requires a RoleArn.", 400);
         }
         synchronized (lockFor(aggregatorLockKey(region, name))) {
             Map<String, ConfigurationAggregator> store = aggregatorsFor(region);
@@ -1037,10 +1015,6 @@ public class AwsConfigService {
 
     public Paged<ConfigurationAggregator> describeConfigurationAggregators(String region, List<String> names,
             Integer limit, String nextToken) {
-        if (names != null && names.size() > 10) {
-            throw new AwsException("InvalidParameterValueException",
-                    "ConfigurationAggregatorNames must contain at most 10 items.", 400);
-        }
         Map<String, ConfigurationAggregator> store = aggregatorsFor(region);
         List<ConfigurationAggregator> result = new ArrayList<>();
         if (names == null || names.isEmpty()) {
@@ -1055,7 +1029,7 @@ public class AwsConfigService {
             }
         }
         result.sort(Comparator.comparing(ConfigurationAggregator::configurationAggregatorName));
-        return paginate(result, limit, nextToken, 10, 100, "InvalidLimitException");
+        return paginate(result, limit, nextToken, 10);
     }
 
     public void deleteConfigurationAggregator(String region, String name) {

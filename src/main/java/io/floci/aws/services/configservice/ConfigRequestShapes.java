@@ -16,7 +16,8 @@ import java.util.Set;
 public final class ConfigRequestShapes {
 
     private static final Set<String> MODELED_LIMITS = Set.of(
-            "DescribeAggregationAuthorizations.Limit", "DescribeConformancePacks.Limit",
+            "DescribeAggregationAuthorizations.Limit", "DescribeConfigurationAggregators.Limit",
+            "DescribeConformancePacks.Limit",
             "DescribeConformancePackStatus.Limit", "ListTagsForResource.Limit");
     private static final RequestConstraintCheck.Messages VALIDATION =
             RequestConstraintCheck.standardMessages("ValidationException");

@@ -50,7 +50,7 @@ class ConfigStoredResourceArnsTest {
     void onlyAResourceConfigHoldsAnswersItsTags() {
         ConfigFixtures.Stored arns = ConfigFixtures.stored(config, REGION);
         config.tagResource(REGION, arns.rule(), List.of(Map.of("Key", "team", "Value", "blue")));
-        String aggregator = "arn:aws:config:" + REGION + ":000000000000:config-aggregator/config-aggregator-x";
+        String aggregator = "arn:aws:config:" + REGION + ":000000000000:stored-query/q-x";
         config.tagResource(REGION, aggregator, List.of(Map.of("Key", "team", "Value", "blue")));
 
         assertEquals(Map.of("team", "blue"), stored.storedTags(arns.rule()));

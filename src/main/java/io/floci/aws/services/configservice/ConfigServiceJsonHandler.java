@@ -354,7 +354,7 @@ public class ConfigServiceJsonHandler {
                 req.path("ConfigurationAggregatorName").asText(null),
                 accounts.isArray() ? Arrays.asList(mapper.treeToValue(accounts, AccountAggregationSource[].class)) : null,
                 org.isObject() ? mapper.treeToValue(org, OrganizationAggregationSource.class) : null,
-                extractCreationTags(req));
+                extractCreationTags(req, "InvalidParameterValueException"));
         ObjectNode resp = mapper.createObjectNode();
         resp.set("ConfigurationAggregator", mapper.valueToTree(aggregator));
         return Response.ok(resp).build();

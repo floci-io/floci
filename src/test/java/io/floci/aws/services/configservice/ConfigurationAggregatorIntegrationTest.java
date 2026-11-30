@@ -92,19 +92,32 @@ class ConfigurationAggregatorIntegrationTest {
     @Test
     void rejectsInvalidSources() {
         String org = "{\"RoleArn\": \"arn:aws:iam::000000000000:role/r\"}";
-        String[] bad = {
+        String[] notOneSource = {
             "{\"ConfigurationAggregatorName\": \"v1\"}",
             "{\"ConfigurationAggregatorName\": \"v2\", \"AccountAggregationSources\": " + ACCOUNTS
                     + ", \"OrganizationAggregationSource\": " + org + "}",
+        };
+        for (String body : notOneSource) {
+            call("PutConfigurationAggregator", body).then().statusCode(400)
+                .body("__type", equalTo("InvalidParameterValueException"));
+        }
+        // Constraints the Config model states on the shapes are ConfigRequestShapes' ValidationException.
+        String[] badShape = {
             "{\"ConfigurationAggregatorName\": \"v3\", \"AccountAggregationSources\": [{\"AccountIds\": [\"12\"]}]}",
             "{\"ConfigurationAggregatorName\": \"bad name!\", \"AccountAggregationSources\": " + ACCOUNTS + "}",
             "{\"ConfigurationAggregatorName\": \"v5\", \"OrganizationAggregationSource\": {}}",
         };
-        for (String body : bad) {
+        for (String body : badShape) {
             call("PutConfigurationAggregator", body).then().statusCode(400)
-                .body("__type", equalTo("InvalidParameterValueException"));
+                .body("__type", equalTo("ValidationException"));
         }
         call("DescribeConfigurationAggregators", "{}")
             .then().body("ConfigurationAggregators.ConfigurationAggregatorName", not(hasItem("v1")));
+    }
+
+    @Test
+    void describeLimitOutOfRangeIsInvalidLimit() {
+        call("DescribeConfigurationAggregators", "{\"Limit\": 101}").then().statusCode(400)
+            .body("__type", equalTo("InvalidLimitException"));
     }
 }
