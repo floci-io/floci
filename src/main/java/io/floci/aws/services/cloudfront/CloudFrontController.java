@@ -1758,10 +1758,10 @@ public class CloudFrontController {
     @Path("/realtime-log-config")
     public Response createRealtimeLogConfig(String body) {
         try {
-            // Create is addressed by Name alone; the ARN fallback in the parser is for Get/Update/Delete.
+            // Create is addressed by Name alone; the parser's ARN fallback serves Update.
             if (XmlParser.extractFirst(body, "Name", "").isEmpty()) {
-                throw new AwsException("InvalidArgument", "a real-time log configuration is identified by its "
-                        + "Name, so the Name must not be empty", 400);
+                throw new AwsException("InvalidArgument", "An argument is invalid: a real-time log configuration "
+                        + "is identified by its Name, so the Name must not be empty", 400);
             }
             RealtimeLogConfig cfg = parseRealtimeLogConfig(body);
             cfg = service.createRealtimeLogConfig(cfg);

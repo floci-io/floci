@@ -242,7 +242,7 @@ class CloudFrontManagementProtocolTest {
                 .statusCode(400)
                 .body(hasXPath("//*[local-name()='Code']/text()", equalTo("InvalidArgument")))
                 .body(hasXPath("//*[local-name()='Message']/text()", equalTo(
-                        "a real-time log configuration is identified by its Name, so the Name must not be empty")));
+                        "An argument is invalid: a real-time log configuration is identified by its Name, so the Name must not be empty")));
         }
     }
 
