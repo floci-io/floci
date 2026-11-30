@@ -317,8 +317,8 @@ final class CognitoAuthFlowHandler {
     }
 
     /**
-     * Refresh has to be listed explicitly via {@code ALLOW_REFRESH_TOKEN_AUTH}, except on clients that
-     * only use legacy (non {@code ALLOW_}) values, where refresh was never gated.
+     * True when refresh has to be listed explicitly via {@code ALLOW_REFRESH_TOKEN_AUTH}: the client
+     * uses any {@code ALLOW_} value. Clients with only legacy values were never gated for refresh.
      */
     private static boolean refreshGated(UserPoolClient client) {
         return enabledAuthFlows(client).stream().anyMatch(flow -> flow.startsWith("ALLOW_"));

@@ -520,6 +520,22 @@ class CognitoServiceTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
+    void refreshTokenAuthIsNotGatedOnClientsWithOnlyLegacyValues() {
+        UserPool pool = createPoolAndUser();
+        UserPoolClient client = clientWithFlows(pool, "USER_PASSWORD_AUTH");
+        Map<String, Object> login = service.initiateAuth(client.getClientId(), "USER_PASSWORD_AUTH",
+                Map.of("USERNAME", "alice", "PASSWORD", "Perm1234!"));
+        String refreshToken = (String) ((Map<String, Object>) login.get("AuthenticationResult")).get("RefreshToken");
+        Map<String, String> params = Map.of("REFRESH_TOKEN", refreshToken);
+
+        assertTrue(service.initiateAuth(client.getClientId(), "REFRESH_TOKEN_AUTH", params)
+                .containsKey("AuthenticationResult"));
+        assertTrue(service.adminInitiateAuth(pool.getId(), client.getClientId(), "REFRESH_TOKEN_AUTH", params)
+                .containsKey("AuthenticationResult"));
+    }
+
+    @Test
     void refreshTokenAuthRequiresAllowRefreshTokenAuthWhenClientUsesAllowValues() {
         UserPool pool = createPoolAndUser();
         UserPoolClient client = clientWithFlows(pool, "ALLOW_USER_PASSWORD_AUTH");
