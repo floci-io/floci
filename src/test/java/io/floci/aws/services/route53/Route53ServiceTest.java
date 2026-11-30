@@ -784,4 +784,35 @@ class Route53ServiceTest {
         assertEquals("HealthCheckAlreadyExists", e.getErrorCode());
         assertEquals(409, e.getHttpStatus());
     }
+
+    /**
+     * IAM reads the tags Route 53 keeps on a hosted zone or a health check it holds, by the ARN's {@code <type>/<id>},
+     * as a copy. Tags {@code ChangeTagsForResource} kept under a type it holds no resource of (a health check source,
+     * until it holds one) or an id naming nothing count for no condition.
+     */
+    @Test
+    void heldTagsReadTheTagsOfAResourceItHolds() {
+        Route53Service service = newService();
+        String zone = service.createHostedZone("tags.example.com.", "tags-zone", null, null).zone().getId();
+        String check = service.createHealthCheck("tags-check", httpsCheck("/health"), "ResourcePath=/health").getId();
+        service.changeTagsForResource("hostedzone", zone, List.of(Map.of("Key", "team", "Value", "blue")), null);
+        service.changeTagsForResource("healthcheck", check, List.of(Map.of("Key", "team", "Value", "red")), null);
+        service.changeTagsForResource("healthchecksource", "src-1", List.of(Map.of("Key", "team", "Value", "x")), null);
+        service.changeTagsForResource("hostedzone", "ZNONE", List.of(Map.of("Key", "team", "Value", "x")), null);
+
+        assertEquals(Map.of("team", "blue"), service.heldTags("hostedzone", zone, ACCOUNT));
+        assertEquals(Map.of("team", "red"), service.heldTags("healthcheck", check, ACCOUNT));
+        service.heldTags("hostedzone", zone, ACCOUNT).put("forged", "yes");
+        assertEquals(Map.of("team", "blue"), service.heldTags("hostedzone", zone, ACCOUNT));
+        assertEquals(Map.of(), service.heldTags("healthchecksource", "src-1", ACCOUNT));
+        assertEquals(Map.of(), service.heldTags("hostedzone", "ZNONE", ACCOUNT));
+        assertEquals(Map.of(), service.heldTags("hostedzone", zone, "111122223333"));
+
+        Route53StoredResourceArns stored =
+                new Route53StoredResourceArns(service, new RegionResolver("us-east-1", ACCOUNT));
+        assertEquals(Map.of("team", "blue"), stored.storedTags("arn:aws:route53:::hostedzone/" + zone));
+        assertEquals(Map.of(), stored.storedTags("arn:aws:route53:::healthchecksource/src-1"));
+        assertEquals(Map.of(), stored.storedTags("arn:aws:route53:::hostedzone/"));
+        assertEquals(Map.of(), stored.storedTags("arn:aws:s3:::hostedzone/" + zone));
+    }
 }

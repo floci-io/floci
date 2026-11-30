@@ -761,6 +761,27 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
         tagStore.put(key, tags);
     }
 
+    /**
+     * The tags Route 53 keeps on the resource of {@code accountId} an ARN names as {@code <type>/<id>}, the key
+     * {@code ChangeTagsForResource} keeps them under, read in place; empty for a type Route 53 holds no resource of, or
+     * an id naming none. {@code ChangeTagsForResource} keeps tags under any type and id, a resource behind them or
+     * not, so they count only for a resource this service holds: a hosted zone or a health check. A health check
+     * source, a type the tag operations already take, has its tags read here once this service holds one.
+     */
+    public Map<String, String> heldTags(String type, String id, String accountId) {
+        boolean held = switch (type) {
+            case "hostedzone" -> AccountAwareStorageBackend.readInAccount(zoneStore, accountId, id).isPresent();
+            case "healthcheck" -> AccountAwareStorageBackend.readInAccount(healthCheckStore, accountId, id).isPresent();
+            default -> false;
+        };
+        if (!held) {
+            return Map.of();
+        }
+        return AccountAwareStorageBackend.readInAccount(tagStore, accountId, type + "/" + id)
+                .<Map<String, String>>map(LinkedHashMap::new)
+                .orElse(Map.of());
+    }
+
     // ── Helpers ───────────────────────────────────────────────────────────────
 
     public List<String> getNameServers() {
