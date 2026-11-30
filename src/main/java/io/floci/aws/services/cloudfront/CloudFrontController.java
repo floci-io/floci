@@ -1797,11 +1797,7 @@ public class CloudFrontController {
     public Response updateRealtimeLogConfig(String body) {
         try {
             RealtimeLogConfig cfg = parseRealtimeLogConfig(body);
-            if (XmlParser.extractFirst(body, "SamplingRate", null) == null) {
-                // SamplingRate is optional on update; an omitted value keeps the saved one.
-                cfg.setSamplingRate(service.getRealtimeLogConfig(cfg.getName()).getSamplingRate());
-            }
-            cfg = service.updateRealtimeLogConfig(cfg);
+            cfg = service.updateRealtimeLogConfig(cfg, XmlParser.extractFirst(body, "SamplingRate", null) == null);
             String xml = new XmlBuilder()
                     .start("UpdateRealtimeLogConfigResult", NS)
                     .raw(xmlRealtimeLogConfigBody(cfg))
@@ -4423,8 +4419,8 @@ public class CloudFrontController {
         RealtimeLogConfig cfg = new RealtimeLogConfig();
         String name = XmlParser.extractFirst(body, "Name", null);
         String arn = XmlParser.extractFirst(body, "ARN", null);
-        // UpdateRealtimeLogConfig identifies the config by Name or ARN.
-        cfg.setName(name == null && arn != null ? arn.substring(arn.lastIndexOf('/') + 1) : name);
+        // Name wins; otherwise the full ARN goes to the service, which matches it against the stored ARN.
+        cfg.setName(name != null ? name : arn);
         String sr = XmlParser.extractFirst(body, "SamplingRate", "100");
         try {
             cfg.setSamplingRate(Long.parseLong(sr));
@@ -4432,20 +4428,17 @@ public class CloudFrontController {
             cfg.setSamplingRate(100);
         }
         cfg.setFields(XmlParser.extractAll(body, "Field"));
-        // ponytail: zips by index; Kinesis is the only StreamType and KinesisStreamConfig is
-        // required in practice. Handle a config-less endpoint if AWS ever adds another type.
-        List<String> types = XmlParser.extractAll(body, "StreamType");
-        List<String> roles = XmlParser.extractAll(body, "RoleARN");
-        List<String> streams = XmlParser.extractAll(body, "StreamARN");
         List<Map<String, Object>> endPoints = new ArrayList<>();
-        for (int i = 0; i < types.size(); i++) {
+        XmlParser.XmlElement eps = XmlParser.extractElementTree(body, "EndPoints");
+        for (XmlParser.XmlElement member : eps == null ? List.<XmlParser.XmlElement>of() : eps.children()) {
             Map<String, Object> ep = new LinkedHashMap<>();
-            ep.put("StreamType", types.get(i));
-            if (i < roles.size() && i < streams.size()) {
-                Map<String, Object> k = new LinkedHashMap<>();
-                k.put("RoleARN", roles.get(i));
-                k.put("StreamARN", streams.get(i));
-                ep.put("KinesisStreamConfig", k);
+            ep.put("StreamType", directChildText(member, "StreamType"));
+            XmlParser.XmlElement k = member.child("KinesisStreamConfig");
+            if (k != null) {
+                Map<String, Object> kin = new LinkedHashMap<>();
+                kin.put("RoleARN", directChildText(k, "RoleARN"));
+                kin.put("StreamARN", directChildText(k, "StreamARN"));
+                ep.put("KinesisStreamConfig", kin);
             }
             endPoints.add(ep);
         }

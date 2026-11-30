@@ -246,6 +246,54 @@ class CloudFrontManagementProtocolTest {
     }
 
     @Test
+    void realtimeLogConfigUpdateByForeignArnWithSameNameChangesNothing() {
+        String name = "rtlc-" + UUID.randomUUID();
+        given().contentType("application/xml").body(rtlcCreate(name))
+            .when().post(API + "realtime-log-config").then().statusCode(201);
+        given().contentType("application/xml")
+            .body("<UpdateRealtimeLogConfigRequest xmlns=\"" + AwsNamespaces.CLOUDFRONT
+                    + "\"><ARN>arn:aws:cloudfront::999999999999:realtime-log-config/" + name
+                    + "</ARN><SamplingRate>7</SamplingRate></UpdateRealtimeLogConfigRequest>")
+            .when().put(API + "realtime-log-config").then()
+            .statusCode(404)
+            .body(hasXPath("//*[local-name()='Code']/text()", equalTo("NoSuchRealtimeLogConfig")));
+        given().contentType("application/xml")
+            .body("<GetRealtimeLogConfigRequest xmlns=\"" + AwsNamespaces.CLOUDFRONT
+                    + "\"><ARN>arn:aws:cloudfront::999999999999:realtime-log-config/" + name
+                    + "</ARN></GetRealtimeLogConfigRequest>")
+            .when().post(API + "get-realtime-log-config").then().statusCode(404);
+        given().contentType("application/xml").body(rtlcGet(name))
+            .when().post(API + "get-realtime-log-config").then()
+            .body(hasXPath("//*[local-name()='SamplingRate']/text()", equalTo("50")));
+    }
+
+    @Test
+    void realtimeLogConfigEndpointWithoutKinesisConfigKeepsMembersAligned() {
+        String name = "rtlc-" + UUID.randomUUID();
+        given().contentType("application/xml")
+            .body("""
+                <CreateRealtimeLogConfigRequest xmlns="%s">
+                  <Name>%s</Name><SamplingRate>50</SamplingRate>
+                  <Fields><Field>timestamp</Field></Fields>
+                  <EndPoints>
+                    <member><StreamType>Other</StreamType></member>
+                    <member><StreamType>Kinesis</StreamType><KinesisStreamConfig>
+                      <RoleARN>arn:aws:iam::000000000000:role/r</RoleARN>
+                      <StreamARN>arn:aws:kinesis:us-east-1:000000000000:stream/s</StreamARN>
+                    </KinesisStreamConfig></member>
+                  </EndPoints>
+                </CreateRealtimeLogConfigRequest>""".formatted(AwsNamespaces.CLOUDFRONT, name))
+            .when().post(API + "realtime-log-config").then().statusCode(201);
+        given().contentType("application/xml").body(rtlcGet(name))
+            .when().post(API + "get-realtime-log-config").then()
+            .body(hasXPath("count(//*[local-name()='EndPoints']/*[local-name()='member'][1]"
+                    + "/*[local-name()='KinesisStreamConfig'])", equalTo("0")))
+            .body(hasXPath("//*[local-name()='EndPoints']/*[local-name()='member'][2]"
+                    + "/*[local-name()='KinesisStreamConfig']/*[local-name()='RoleARN']/text()",
+                    equalTo("arn:aws:iam::000000000000:role/r")));
+    }
+
+    @Test
     void realtimeLogConfigMissingIdentifierAndMissingConfigMessages() {
         String ns = " xmlns=\"" + AwsNamespaces.CLOUDFRONT + "\"";
         String[][] calls = {

@@ -3176,8 +3176,9 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
             throw new AwsException("InvalidArgument", "The parameter Name/ARN must be provided.", 400);
         }
         if (AwsArnUtils.looksLikeArn(nameOrArn)) {
+            // The ARN must equal the stored one, so another account's ARN ending in the same name misses.
             String name = nameOrArn.substring(nameOrArn.lastIndexOf('/') + 1);
-            return realtimeLogConfigStore.get(name).orElseThrow(() ->
+            return realtimeLogConfigStore.get(name).filter(c -> nameOrArn.equals(c.getArn())).orElseThrow(() ->
                     new AwsException("NoSuchRealtimeLogConfig",
                             "The specified real-time log configuration does not exist.", 404));
         }
@@ -3186,9 +3187,13 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
                         "The specified real-time log configuration does not exist.", 404));
     }
 
-    public synchronized RealtimeLogConfig updateRealtimeLogConfig(RealtimeLogConfig updated) {
+    public synchronized RealtimeLogConfig updateRealtimeLogConfig(RealtimeLogConfig updated, boolean keepSamplingRate) {
         RealtimeLogConfig existing = getRealtimeLogConfig(updated.getName());
-        // EndPoints and Fields are optional on update; an omitted list keeps the saved value.
+        updated.setName(existing.getName());
+        if (keepSamplingRate) {
+            updated.setSamplingRate(existing.getSamplingRate());
+        }
+        // EndPoints, Fields and SamplingRate are optional on update; an omitted list keeps the saved value.
         if (updated.getEndPoints() == null || updated.getEndPoints().isEmpty()) {
             updated.setEndPoints(existing.getEndPoints());
         }
