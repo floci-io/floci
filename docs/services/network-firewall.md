@@ -42,7 +42,7 @@ subnets. Floci does not run a packet-inspection data plane.
 | `AssociateFirewallPolicy` | Sets Firewall.FirewallPolicyArn on the stored firewall. |
 | `TagResource` | Adds or replaces tags on a rule group, firewall policy or firewall. |
 | `UntagResource` | Removes tags by key from a rule group, firewall policy or firewall. |
-| `ListTagsForResource` | Lists a resource's tags; pagination is not implemented. |
+| `ListTagsForResource` | Lists a resource's tags; MaxResults and NextToken are ignored (the full list is returned). |
 <!-- floci:actions:end -->
 
 ## Limitations
