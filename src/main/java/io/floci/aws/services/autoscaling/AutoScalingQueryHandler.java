@@ -623,19 +623,9 @@ public class AutoScalingQueryHandler {
 
     // ── Instances ─────────────────────────────────────────────────────────────
 
-    // Floci issues no token for these two operations, so any NextToken is one it never gave out.
-    // AWS words it "is invalid" on DescribeAutoScalingInstances and "was invalid" on DescribeScalingActivities.
-    private static void rejectNextToken(MultivaluedMap<String, String> p, String verb) {
-        String token = p.getFirst("NextToken");
-        if (token != null) {
-            throw new AwsException("InvalidNextToken", "The token '" + token + "' " + verb + " invalid", 400);
-        }
-    }
-
     private Response handleDescribeAutoScalingInstances(MultivaluedMap<String, String> p, String region) {
-        rejectNextToken(p, "is");
         List<AutoScalingService.AutoScalingInstanceDetails> instances = service.describeAutoScalingInstances(
-                region, memberList(p, "InstanceIds"));
+                region, memberList(p, "InstanceIds"), p.getFirst("NextToken"));
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeAutoScalingInstancesResponse", NS)
                   .start("DescribeAutoScalingInstancesResult")
@@ -1439,9 +1429,9 @@ public class AutoScalingQueryHandler {
     // ── Activities ────────────────────────────────────────────────────────────
 
     private Response handleDescribeScalingActivities(MultivaluedMap<String, String> p, String region) {
-        rejectNextToken(p, "was");
         List<ScalingActivity> activities = service.describeScalingActivities(
-                region, p.getFirst("AutoScalingGroupName"), indexedMembers(p, "ActivityIds"));
+                region, p.getFirst("AutoScalingGroupName"), indexedMembers(p, "ActivityIds"),
+                p.getFirst("NextToken"));
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeScalingActivitiesResponse", NS)
                   .start("DescribeScalingActivitiesResult")
