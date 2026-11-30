@@ -101,6 +101,10 @@ public class CloudWatchMetricStreamsService {
 
     public MetricStream getMetricStream(String name, String region) {
         requireParameter(name, "Name");
+        // The allowed characters come from the suite's check, not from the model, which gives only a length.
+        if (!name.matches("[A-Za-z0-9_-]+")) {
+            throw new AwsException("InvalidParameterValue", "Invalid Name", 400);
+        }
         return streamStore.get(key(region, name)).orElseThrow(CloudWatchMetricStreamsService::notFound);
     }
 

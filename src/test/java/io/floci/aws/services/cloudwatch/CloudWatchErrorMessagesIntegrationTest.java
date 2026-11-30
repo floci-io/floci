@@ -246,4 +246,25 @@ class CloudWatchErrorMessagesIntegrationTest {
         assertRefusal("GetMetricStream", form("Name", unique("no-such-stream-")),
                 404, "ResourceNotFoundException", null);
     }
+
+    /** GetMetricStream refuses a name outside A-Z, a-z, 0-9, dash and underscore; a well-formed unknown one is not found. */
+    @Test
+    void getMetricStreamRefusesANameOutsideThePattern() throws Exception {
+        assertRefusal("GetMetricStream", form("Name", "bad name!"), 400, "InvalidParameterValue", "Invalid Name");
+    }
+
+    /** DeleteDashboards on a missing name succeeds, and deletes the existing names in the same batch. */
+    @Test
+    void deleteDashboardsIgnoresAMissingName() throws Exception {
+        String present = unique("delete-partial-");
+        String missing = unique("delete-missing-");
+        cw("PutDashboard", "DashboardName", present, "DashboardBody", "{\"widgets\":[]}")
+                .when().post("/").then().statusCode(200);
+        cw("DeleteDashboards", "DashboardNames.member.1", missing).when().post("/").then().statusCode(200);
+        cw("GetDashboard", "DashboardName", present).when().post("/").then().statusCode(200);
+        cw("DeleteDashboards", "DashboardNames.member.1", present, "DashboardNames.member.2", missing)
+                .when().post("/").then().statusCode(200);
+        assertRefusal("GetDashboard", form("DashboardName", present), 404, "ResourceNotFound",
+                "Dashboard " + present + " does not exist");
+    }
 }

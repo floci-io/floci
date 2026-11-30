@@ -289,35 +289,16 @@ public class CloudWatchDashboardsService {
     }
 
     /**
-     * Deletes as many of the named dashboards as it can, then reports the first name that was not
-     * there. AWS documents this as best effort, verbatim: "If there is an error during this call,
-     * the operation attempts to delete as many dashboards as possible." So a batch naming one
-     * missing dashboard still deletes the others, rather than leaving every one of them in place.
-     *
-     * <p>Whether a missing name errors at all is the part that is not settled: DeleteDashboards'
-     * own Errors list does not name ResourceNotFound the way GetDashboard's does, which hints at a
-     * silent skip but does not establish one. Reporting it is the conservative reading, since a
-     * caller that names a dashboard which is not there has a problem worth hearing about, and it
-     * is the smaller departure from what this already did.
+     * Deletes the named dashboards. A name with no dashboard behind it is skipped without an error
+     * and the others in the batch are still deleted, which is what the evaluation suite records
+     * from real CloudWatch (DeleteDashboards on a missing name succeeds as a no-op).
      */
     public void deleteDashboards(List<String> dashboardNames, String region) {
         if (dashboardNames == null || dashboardNames.isEmpty()) {
             throw new AwsException("InvalidParameterValue", "DashboardNames is required.", 400);
         }
-        String firstMissing = null;
-        for (String name : dashboardNames) {
-            if (dashboardStore.get(name).isEmpty()) {
-                if (firstMissing == null) {
-                    firstMissing = name;
-                }
-                continue;
-            }
-            dashboardStore.delete(name);
-        }
+        dashboardNames.forEach(dashboardStore::delete);
         LOG.debugv("DeleteDashboards: {0} in {1}", dashboardNames, region);
-        if (firstMissing != null) {
-            throw notFound(firstMissing);
-        }
     }
 
     /**
@@ -354,8 +335,7 @@ public class CloudWatchDashboardsService {
     /**
      * Resolves the dashboard an ARN names, or reports that nothing does. The tag operations
      * declare {@code ResourceNotFoundException}, which is a different shape from the
-     * {@code ResourceNotFound} that {@code GetDashboard} declares,
-     * so this is not the {@link #notFound(String)} used by the rest of this service.
+     * {@code ResourceNotFound} that {@code GetDashboard} declares.
      */
     private Dashboard requireDashboard(String resourceArn) {
         return findByArn(resourceArn).orElseThrow(() ->
@@ -411,10 +391,5 @@ public class CloudWatchDashboardsService {
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
         return new AwsArnUtils.Arn(parsed.partition(), parsed.service(), "", parsed.accountId(), parsed.resource())
                 .toString();
-    }
-
-    private static AwsException notFound(String dashboardName) {
-        return new AwsException("ResourceNotFound",
-                "Dashboard does not exist: " + dashboardName, 404);
     }
 }

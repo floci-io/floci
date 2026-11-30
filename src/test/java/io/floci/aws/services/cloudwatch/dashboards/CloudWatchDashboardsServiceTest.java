@@ -373,15 +373,12 @@ class CloudWatchDashboardsServiceTest {
     }
 
     @Test
-    void deleteDashboardsIsBestEffortWhenOneNameIsMissing() {
+    void deleteDashboardsSkipsAMissingNameAndDeletesTheRest() {
         service.putDashboard("a", BODY, REGION);
         service.putDashboard("b", BODY, REGION);
 
-        AwsException e = assertThrows(AwsException.class,
-                () -> service.deleteDashboards(List.of("a", "missing", "b"), REGION));
-        assertEquals("ResourceNotFound", e.getErrorCode());
-        // AWS attempts to delete as many dashboards as possible, so the two that existed are
-        // gone even though the batch errored, and a name after the missing one is still tried.
+        service.deleteDashboards(List.of("a", "missing", "b"), REGION);
+
         assertEquals(0, service.listDashboards(null, REGION).size());
     }
 }
