@@ -748,13 +748,24 @@ class RdsSigV4ValidatorTest {
                 "AKIDRDS", "secret-rds", "jane", S3_ONLY_POLICY);
         RdsSigV4Validator validator = new RdsSigV4Validator(iamService, () -> true);
 
-        List<String> messages = LogCapture.capture(RdsSigV4Validator.class,
-                        () -> assertFalse(validator.validate("db.example.local\r\nFORGED:3307/?Action=connect",
-                                "jane", exampleBinding())))
-                .stream().map(LogCapture::formatted).toList();
+        List<String> messages = logged(RdsSigV4Validator.class,
+                () -> assertFalse(validator.validate("db.example.local\r\nFORGED:3307/?Action=connect",
+                        "jane", exampleBinding())));
 
         assertEquals(1, messages.size(), "expected one validation error, got: " + messages);
         assertTrue(messages.get(0).startsWith("RDS IAM token validation error: "), messages.get(0));
         assertTrue(messages.get(0).contains("db.example.localFORGED:3307/?Action=connect"), messages.get(0));
+    }
+
+    /**
+     * What this thread logged to {@code source}: plain test classes run side by side, and another
+     * one validating a token would otherwise land its own lines in the capture.
+     */
+    private static List<String> logged(Class<?> source, Runnable action) {
+        long thread = Thread.currentThread().threadId();
+        return LogCapture.capture(source, action).stream()
+                .filter(record -> record.getLongThreadID() == thread)
+                .map(LogCapture::formatted)
+                .toList();
     }
 }

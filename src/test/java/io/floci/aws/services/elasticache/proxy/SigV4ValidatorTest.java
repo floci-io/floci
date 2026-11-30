@@ -418,9 +418,8 @@ class SigV4ValidatorTest {
                 "cache-cluster-01", "default", "AKID\r\nINJECTED\u2028\u202ELINE", "wrong-secret",
                 Instant.now().minusSeconds(60), 900);
 
-        List<String> messages = LogCapture.capture(SigV4RequestValidator.class,
-                        () -> assertFalse(validator.validate(token, "cache-cluster-01", "default")))
-                .stream().map(LogCapture::formatted).toList();
+        List<String> messages = logged(SigV4RequestValidator.class,
+                () -> assertFalse(validator.validate(token, "cache-cluster-01", "default")));
 
         assertEquals(List.of("IAM token references unregistered access key=AKIDINJECTEDLINE"), messages);
     }
@@ -434,10 +433,9 @@ class SigV4ValidatorTest {
         SigV4Validator validator = new SigV4Validator(
                 IamServiceTestHelper.iamServiceWithAccessKey("AKIDCACHE", "secret-cache"));
 
-        List<String> messages = LogCapture.capture(SigV4Validator.class,
-                        () -> assertFalse(validator.validate("cache-cluster-01\r\nFORGED/?Action=connect",
-                                "cache-cluster-01", "default")))
-                .stream().map(LogCapture::formatted).toList();
+        List<String> messages = logged(SigV4Validator.class,
+                () -> assertFalse(validator.validate("cache-cluster-01\r\nFORGED/?Action=connect",
+                        "cache-cluster-01", "default")));
 
         assertEquals(1, messages.size(), "expected one validation error, got: " + messages);
         assertTrue(messages.get(0).startsWith("IAM token validation error: "), messages.get(0));
@@ -453,10 +451,21 @@ class SigV4ValidatorTest {
                 "cache-cluster-01", "alice\r\nFORGED\u202E", "AKIDCACHE", "secret-cache",
                 Instant.now().minusSeconds(60), 900);
 
-        List<String> messages = LogCapture.capture(SigV4RequestValidator.class,
-                        () -> assertFalse(validator.validate(token, "cache-cluster-01", "default")))
-                .stream().map(LogCapture::formatted).toList();
+        List<String> messages = logged(SigV4RequestValidator.class,
+                () -> assertFalse(validator.validate(token, "cache-cluster-01", "default")));
 
         assertEquals(List.of("IAM token User mismatch: expected=default, got=aliceFORGED"), messages);
+    }
+
+    /**
+     * What this thread logged to {@code source}: plain test classes run side by side, and another
+     * one validating a token would otherwise land its own lines in the capture.
+     */
+    private static List<String> logged(Class<?> source, Runnable action) {
+        long thread = Thread.currentThread().threadId();
+        return LogCapture.capture(source, action).stream()
+                .filter(record -> record.getLongThreadID() == thread)
+                .map(LogCapture::formatted)
+                .toList();
     }
 }

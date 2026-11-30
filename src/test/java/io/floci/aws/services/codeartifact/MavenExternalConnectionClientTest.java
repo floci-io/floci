@@ -235,8 +235,14 @@ class MavenExternalConnectionClientTest {
         assertTrue(client.exists("fake", "com/example/widget/1.0/widget-1.0.jar"));
     }
 
+    /**
+     * The warnings this thread logged: plain test classes run side by side, and another one using
+     * the client would otherwise land its own lines in the capture.
+     */
     private static List<String> warnings(Runnable action) {
+        long thread = Thread.currentThread().threadId();
         return LogCapture.capture(MavenExternalConnectionClient.class, action).stream()
+                .filter(record -> record.getLongThreadID() == thread)
                 .filter(record -> record.getLevel().intValue() >= Level.WARNING.intValue())
                 .map(LogCapture::formatted)
                 .toList();
