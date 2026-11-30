@@ -2989,6 +2989,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             throw new AwsException("MissingParameter",
                     "The request must contain the parameter TransitGatewayId.", 400);
         }
+        requireWellFormedTransitGatewayId(transitGatewayId);
         return visibleTransitGateways(region).stream()
                 .filter(gateway -> transitGatewayId.equals(gateway.getTransitGatewayId()))
                 .findFirst()
@@ -3222,7 +3223,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         synchronized (lockFor(key(region, transitGatewayId))) {
             TransitGateway gateway = getRequiredTransitGateway(region, transitGatewayId);
             // AWS refuses while anything is still attached, naming the attachments in the message.
-            List<String> attached = transitGatewayVpcAttachments.scan(k -> true).stream()
+            List<String> attached = allTransitGatewayVpcAttachments().stream()
                     .filter(attachment -> region.equals(attachment.getRegion()))
                     .filter(attachment -> transitGatewayId.equals(attachment.getTransitGatewayId()))
                     .map(TransitGatewayVpcAttachment::getTransitGatewayAttachmentId)
@@ -3277,11 +3278,22 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
     }
 
+    private List<TransitGatewayVpcAttachment> allTransitGatewayVpcAttachments() {
+        if (transitGatewayVpcAttachments instanceof AccountAwareStorageBackend<?> rawAccountAware) {
+            @SuppressWarnings("unchecked")
+            AccountAwareStorageBackend<TransitGatewayVpcAttachment> byAccount =
+                    (AccountAwareStorageBackend<TransitGatewayVpcAttachment>) rawAccountAware;
+            return byAccount.scanAllAccounts();
+        }
+        return transitGatewayVpcAttachments.scan(k -> true);
+    }
+
     private TransitGateway getRequiredTransitGateway(String region, String transitGatewayId) {
         if (transitGatewayId == null || transitGatewayId.isBlank()) {
             throw new AwsException("MissingParameter",
                     "The request must contain the parameter TransitGatewayId.", 400);
         }
+        requireWellFormedTransitGatewayId(transitGatewayId);
         // Deliberately caller-scoped: modify, delete, route tables and tagging must keep treating a
         // gateway owned by another account as absent, even when it is shared for reads.
         return ownedTransitGateways(region).stream()

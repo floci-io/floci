@@ -834,7 +834,8 @@ share: the consumer supplies its own VPC and subnets, and the attachment is stor
 account. A pending share still reports `InvalidTransitGatewayID.NotFound`. Attachment acceptance is
 unchanged: new attachments are `available`, `AutoAcceptSharedAttachments` is not acted on, and
 `AcceptTransitGatewayVpcAttachment` is not implemented. The owner likewise does not see a consumer's
-attachment through its own caller-scoped describes.
+attachment through its own caller-scoped describes, but `DeleteTransitGateway` counts attachments
+from every account so it cannot delete a gateway that still has a consumer's attachment.
 
 Subnets must belong to the VPC being attached and no two may share an availability zone; one from
 another VPC is reported as `InvalidSubnetID.NotFound` rather than as a mismatch. A VPC can be

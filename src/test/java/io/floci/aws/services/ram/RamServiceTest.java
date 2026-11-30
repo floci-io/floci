@@ -773,6 +773,22 @@ class RamServiceTest {
     }
 
     @Test
+    void aShareCannotGrantAnArnItsOwnerDoesNotOwn() {
+        String attacker = "333333333333";
+        service.createResourceShare("forged", List.of(ACCEPTER), List.of(TGW_ARN), false, "us-east-1", attacker);
+        String invitationArn = service.getResourceShareInvitations(ACCEPTER, List.of(), List.of(), "us-east-1")
+                .getFirst().resourceShareInvitationArn();
+        service.acceptResourceShareInvitation(invitationArn, ACCEPTER, "us-east-1");
+
+        assertFalse(service.isResourceSharedWithAccount(TGW_ARN, ACCEPTER, "us-east-1"));
+
+        // Organization sharing auto-accepts without an invitation, but it cannot turn a forged
+        // ARN into a resource the attacker owns either.
+        service.enableSharingWithAwsOrganization(attacker);
+        assertFalse(service.isResourceSharedWithAccount(TGW_ARN, ACCEPTER, "us-east-1"));
+    }
+
+    @Test
     void rejectResourceShareInvitationTransitionsToRejectedAndIsThenTerminal() {
         service.createResourceShare(
                 "direct-share", List.of(ACCEPTER), List.of(TGW_ARN), false, "us-east-1", OWNER);

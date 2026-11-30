@@ -429,9 +429,22 @@ public class RamService implements StoredResourceArns {
      * auto-accept without an invitation, so they are accepted as soon as they are visible.
      */
     public boolean isResourceSharedWithAccount(String resourceArn, String accountId, String region) {
+        String resourceOwnerAccount;
+        try {
+            resourceOwnerAccount = AwsArnUtils.parse(resourceArn).accountId();
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+        if (resourceOwnerAccount.isBlank()) {
+            return false;
+        }
         for (ResourceShare share : sharesIn(region)) {
             if ("DELETED".equals(share.getStatus())
                     || !share.getResourceArns().contains(resourceArn)
+                    // A share can only grant access to a resource its owner actually owns. RAM
+                    // accepts caller-supplied ARNs without resolving them, so this is the check
+                    // that stops a forged share from authorizing another account's resource.
+                    || !share.getOwningAccountId().equals(resourceOwnerAccount)
                     || share.getOwningAccountId().equals(accountId)
                     || !isVisible(share, accountId, "OTHER-ACCOUNTS")) {
                 continue;

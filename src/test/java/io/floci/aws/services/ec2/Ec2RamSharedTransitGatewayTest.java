@@ -109,6 +109,16 @@ class Ec2RamSharedTransitGatewayTest {
     }
 
     @Test
+    void malformedIdIsRejectedByBothLookups() {
+        assertEquals("InvalidTransitGatewayID.Malformed", assertThrows(AwsException.class,
+                () -> service.findTransitGatewayForRead(REGION, "tgw-nope")).getErrorCode());
+        assertEquals("InvalidTransitGatewayID.Malformed", assertThrows(AwsException.class,
+                () -> service.modifyTransitGateway(REGION, "tgw-nope", null, null, List.of(), List.of()))
+                .getErrorCode());
+        verify(ramService, never()).isResourceSharedWithAccount(anyString(), anyString(), anyString());
+    }
+
+    @Test
     void sharedGatewayStaysImmutableToConsumer() {
         when(ramService.isResourceSharedWithAccount(TGW_ARN, CONSUMER, REGION)).thenReturn(true);
 

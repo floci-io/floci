@@ -94,6 +94,10 @@ class Ec2RamSharedTransitGatewayIntegrationTest {
             assertEquals(vpcId, attachment.vpcId());
             assertEquals("available", attachment.stateAsString());
             assertEquals(CONSUMER, attachment.vpcOwnerId());
+
+            Ec2Exception stillAttached = assertThrows(Ec2Exception.class, () -> ownerEc2.deleteTransitGateway(
+                    request -> request.transitGatewayId(transitGatewayId)));
+            assertEquals("IncorrectState", stillAttached.awsErrorDetails().errorCode());
         }
     }
 
