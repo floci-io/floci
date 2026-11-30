@@ -97,6 +97,11 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
     static final String MANAGED_BY = ServicePrincipals.of("eks");
     /** How long a launched node may take to register before its pool may get another. */
     static final Duration REGISTRATION_WAIT = Duration.ofMinutes(3);
+    /**
+     * How long an underutilized node's replacement may take to be Ready before the replacement is called off, as
+     * Karpenter's disruption queue gives a replacement 10 minutes to initialize.
+     */
+    static final Duration REPLACEMENT_WAIT = Duration.ofMinutes(10);
     /** How long a deleted cluster waits for its Auto Mode instances to finish terminating, which EC2 does after. */
     static final Duration TERMINATION_WAIT = Duration.ofMinutes(1);
 
@@ -618,10 +623,16 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
         poolNodes.forEach(node -> nodesById.put(node.instanceId(), node));
         List<EksAutoModeNodes.PodTerm> blocking = null;
         for (Map.Entry<String, String> entry : List.copyOf(replacing.entrySet())) {
+            Instance old = byId.get(entry.getKey());
             if (!readyIds.contains(entry.getValue())) {
+                // One registered but never Ready would keep the old node tainted, and its pool from consolidating.
+                Instant launchTime = byId.get(entry.getValue()).getLaunchTime();
+                if (launchTime != null && launchTime.plus(REPLACEMENT_WAIT).isBefore(clock.instant())) {
+                    callOff(cluster, region, old, entry.getValue(), nodesByName,
+                            "the replacement wasn't Ready within " + REPLACEMENT_WAIT);
+                }
                 continue;
             }
-            Instance old = byId.get(entry.getKey());
             String nodeName = clusterManager.deriveInstanceNodeName(old, region);
             NodePool pool = pools.get(tag(old, POOL_TAG));
             try {
@@ -657,8 +668,9 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
     }
 
     /**
-     * Calls off the replacement of {@code old} by {@code replacement}: the node stays, its taint lifted (or, when that
-     * fails, by the next pass's empty-node removal), and waits from the start again.
+     * Calls off the replacement of {@code old} by {@code replacement}: the node stays, uncordoned when a drain that
+     * failed left it cordoned and then its taint lifted, as the empty-node removal recovers a node (which, the taint
+     * still on when either fails, does it on the next pass), and waits from the start again.
      */
     private void callOff(Cluster cluster, String region, Instance old, String replacement,
                          Map<String, JsonNode> nodesByName, String reason) {
@@ -672,6 +684,10 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
             return;
         }
         try {
+            // The taint comes off last, so it marks the node until both are undone.
+            if (node.path("spec").path("unschedulable").asBoolean(false)) {
+                exec(cluster, List.of("kubectl", "uncordon", nodeName), "uncordon node " + nodeName);
+            }
             exec(cluster, List.of("kubectl", "taint", "node", nodeName, DISRUPTED_TAINT + "-"),
                     "untaint node " + nodeName);
         } catch (RuntimeException e) {

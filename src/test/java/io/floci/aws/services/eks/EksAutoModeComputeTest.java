@@ -1450,6 +1450,47 @@ class EksAutoModeComputeTest {
     }
 
     /**
+     * A replacement registered but not Ready within the replacement wait is called off, so the old node isn't kept
+     * tainted for good: not before 10 minutes, then its taint is lifted.
+     */
+    @Test
+    void aReplacementNeverReadyIsCalledOffAfterTheReplacementWait() {
+        Instance big = startReplacingAnOversizedNode();
+        Instance replacement = autoModeInstance("i-1", "node-new", "c7a.large");
+        instancesByState(List.of(big, replacement), List.of(), List.of());
+        lists.put("nodes", "{\"items\": [" + disruptedNode("node-big") + ", " + readyNode("node-new")
+                .replace("\"status\": \"True\"", "\"status\": \"False\"") + "]}");
+        String[] untaint = {"kubectl", "taint", "node", "node-big", "karpenter.sh/disrupted:NoSchedule-"};
+
+        clock.advance(EksAutoModeCompute.REPLACEMENT_WAIT.minusSeconds(1));
+        compute.reconcile(cluster("prod"), REGION);
+        verify(clusterManager, never()).execInContainerForResult("k3s-1", untaint, 15);
+
+        clock.advance(Duration.ofSeconds(2));
+        compute.reconcile(cluster("prod"), REGION);
+        verify(clusterManager).execInContainerForResult("k3s-1", untaint, 15);
+        verify(ec2, never()).terminateInstances(REGION, List.of("i-big"));
+    }
+
+    /** A replacement called off uncordons the old node a drain that failed left cordoned, before lifting its taint. */
+    @Test
+    void aReplacementCalledOffUncordonsTheOldNodeFirst() {
+        Instance big = startReplacingAnOversizedNode();
+        lists.put("nodes", "{\"items\": [" + disruptedNode("node-big").replace("\"spec\": {",
+                "\"spec\": {\"unschedulable\": true, ") + "]}");
+        instancesByState(List.of(big), List.of(), List.of());
+
+        clock.advance(Duration.ofSeconds(10));
+        compute.reconcile(cluster("prod"), REGION);
+
+        InOrder order = inOrder(clusterManager);
+        order.verify(clusterManager).execInContainerForResult("k3s-1", new String[]{"kubectl", "uncordon",
+                "node-big"}, 15);
+        order.verify(clusterManager).execInContainerForResult("k3s-1", new String[]{"kubectl", "taint", "node",
+                "node-big", "karpenter.sh/disrupted:NoSchedule-"}, 15);
+    }
+
+    /**
      * A pool replaces one node at a time: while a replacement joins, another oversized node of the pool, due as well,
      * gets none, though the node being replaced, tainted, is no candidate any more.
      */
