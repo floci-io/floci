@@ -283,6 +283,49 @@ class CloudFrontManagementProtocolTest {
     }
 
     @Test
+    void realtimeLogConfigNameAndArnNamingDifferentConfigsChangesNothing() {
+        String a = "rtlc-" + UUID.randomUUID();
+        String b = "rtlc-" + UUID.randomUUID();
+        for (String n : new String[] {a, b}) {
+            given().contentType("application/xml").body(rtlcCreate(n))
+                .when().post(API + "realtime-log-config").then().statusCode(201);
+        }
+        String arnB = "arn:aws:cloudfront::000000000000:realtime-log-config/" + b;
+        String arnA = "arn:aws:cloudfront::000000000000:realtime-log-config/" + a;
+        String ns = " xmlns=\"" + AwsNamespaces.CLOUDFRONT + "\"";
+
+        given().contentType("application/xml")
+            .body("<UpdateRealtimeLogConfigRequest" + ns + "><Name>" + a + "</Name><ARN>" + arnB
+                    + "</ARN><SamplingRate>7</SamplingRate></UpdateRealtimeLogConfigRequest>")
+            .when().put(API + "realtime-log-config").then()
+            .statusCode(400)
+            .body(hasXPath("//*[local-name()='Code']/text()", equalTo("InvalidArgument")))
+            .body(hasXPath("//*[local-name()='Message']/text()", equalTo("Invalid parameter received. Name/ARN")));
+        given().contentType("application/xml")
+            .body("<DeleteRealtimeLogConfigRequest" + ns + "><Name>" + a + "</Name><ARN>" + arnB
+                    + "</ARN></DeleteRealtimeLogConfigRequest>")
+            .when().post(API + "delete-realtime-log-config").then()
+            .statusCode(400)
+            .body(hasXPath("//*[local-name()='Message']/text()",
+                    equalTo("The parameter Name/ARN must refer to the same realtime log config.")));
+        for (String n : new String[] {a, b}) {
+            given().contentType("application/xml").body(rtlcGet(n))
+                .when().post(API + "get-realtime-log-config").then()
+                .statusCode(200)
+                .body(hasXPath("//*[local-name()='SamplingRate']/text()", equalTo("50")));
+        }
+
+        given().contentType("application/xml")
+            .body("<UpdateRealtimeLogConfigRequest" + ns + "><Name>" + a + "</Name><ARN>" + arnA
+                    + "</ARN><SamplingRate>7</SamplingRate></UpdateRealtimeLogConfigRequest>")
+            .when().put(API + "realtime-log-config").then().statusCode(200);
+        given().contentType("application/xml")
+            .body("<DeleteRealtimeLogConfigRequest" + ns + "><Name>" + a + "</Name><ARN>" + arnA
+                    + "</ARN></DeleteRealtimeLogConfigRequest>")
+            .when().post(API + "delete-realtime-log-config").then().statusCode(204);
+    }
+
+    @Test
     void realtimeLogConfigEndpointsKeepMembersAligned() {
         String name = "rtlc-" + UUID.randomUUID();
         given().contentType("application/xml")
@@ -354,17 +397,19 @@ class CloudFrontManagementProtocolTest {
     void realtimeLogConfigMissingIdentifierAndMissingConfigMessages() {
         String ns = " xmlns=\"" + AwsNamespaces.CLOUDFRONT + "\"";
         String[][] calls = {
-            {"post", "get-realtime-log-config", "<GetRealtimeLogConfigRequest" + ns + "/>"},
-            {"post", "delete-realtime-log-config", "<DeleteRealtimeLogConfigRequest" + ns + "/>"},
-            {"put", "realtime-log-config", "<UpdateRealtimeLogConfigRequest" + ns + "/>"},
+            {"post", "get-realtime-log-config", "<GetRealtimeLogConfigRequest" + ns + "/>",
+                "The parameter Name/ARN must be provided."},
+            {"post", "delete-realtime-log-config", "<DeleteRealtimeLogConfigRequest" + ns + "/>",
+                "The parameter Name/ARN must be provided."},
+            {"put", "realtime-log-config", "<UpdateRealtimeLogConfigRequest" + ns + "/>",
+                "Invalid parameter received. Name/ARN"},
         };
         for (String[] c : calls) {
             RequestSpecification req = given().contentType("application/xml").body(c[2]);
             (c[0].equals("put") ? req.when().put(API + c[1]) : req.when().post(API + c[1])).then()
                 .statusCode(400)
                 .body(hasXPath("//*[local-name()='Code']/text()", equalTo("InvalidArgument")))
-                .body(hasXPath("//*[local-name()='Message']/text()",
-                        equalTo("The parameter Name/ARN must be provided.")));
+                .body(hasXPath("//*[local-name()='Message']/text()", equalTo(c[3])));
         }
         given().contentType("application/xml").body(rtlcGet("nope-" + UUID.randomUUID()))
             .when().post(API + "get-realtime-log-config").then()

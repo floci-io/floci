@@ -1802,7 +1802,9 @@ public class CloudFrontController {
     public Response updateRealtimeLogConfig(String body) {
         try {
             RealtimeLogConfig cfg = parseRealtimeLogConfig(body);
-            cfg = service.updateRealtimeLogConfig(cfg, XmlParser.extractFirst(body, "SamplingRate", null) == null);
+            cfg = service.updateRealtimeLogConfig(cfg, XmlParser.extractFirst(body, "Name", null),
+                    XmlParser.extractFirst(body, "ARN", null),
+                    XmlParser.extractFirst(body, "SamplingRate", null) == null);
             String xml = new XmlBuilder()
                     .start("UpdateRealtimeLogConfigResult", NS)
                     .raw(xmlRealtimeLogConfigBody(cfg))
@@ -1820,7 +1822,7 @@ public class CloudFrontController {
         try {
             String name = XmlParser.extractFirst(body, "Name", null);
             String arn = XmlParser.extractFirst(body, "ARN", null);
-            service.deleteRealtimeLogConfig(name != null ? name : arn);
+            service.deleteRealtimeLogConfig(name, arn);
             return Response.noContent().build();
         } catch (AwsException e) {
             return xmlErrorResponse(e);
