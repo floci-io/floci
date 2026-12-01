@@ -757,14 +757,8 @@ class RdsSigV4ValidatorTest {
         assertTrue(messages.get(0).contains("db.example.localFORGED:3307/?Action=connect"), messages.get(0));
     }
 
-    /**
-     * What this thread logged to {@code source}: plain test classes run side by side, and another
-     * one validating a token would otherwise land its own lines in the capture.
-     */
     private static List<String> logged(Class<?> source, Runnable action) {
-        long thread = Thread.currentThread().threadId();
-        return LogCapture.capture(source, action).stream()
-                .filter(record -> record.getLongThreadID() == thread)
+        return LogCapture.captureFromThisThread(source, action).stream()
                 .map(LogCapture::formatted)
                 .toList();
     }

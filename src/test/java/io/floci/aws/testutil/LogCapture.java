@@ -37,6 +37,24 @@ public final class LogCapture {
     }
 
     /**
+     * Like {@link #capture}, keeping only what the calling thread logged: plain test classes run side
+     * by side, and another one using {@code source} would otherwise land its own lines in the capture.
+     */
+    public static List<LogRecord> captureFromThisThread(Class<?> source, Runnable action) {
+        Thread caller = Thread.currentThread();
+        List<LogRecord> records = new ArrayList<>();
+        withHandler(source, record -> {
+            if (Thread.currentThread() == caller) {
+                records.add(record);
+            }
+        }, () -> {
+            action.run();
+            return null;
+        });
+        return records;
+    }
+
+    /**
      * The record's text as a reader sees it, formatted the way its logging backend formats it: a JBoss
      * LogManager record, which the tests' {@code java.util.logging.manager} hands out, in its own
      * format style ({@code printf} for {@code infof}, {@code MessageFormat} for {@code infov}), and any
