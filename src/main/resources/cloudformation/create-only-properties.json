@@ -245,11 +245,11 @@
     "ComputePlatform"
   ],
   "AWS::CodeDeploy::DeploymentConfig": [
-    "ComputePlatform",
     "DeploymentConfigName",
     "MinimumHealthyHosts",
-    "TrafficRoutingConfig",
-    "ZonalConfig"
+    "ComputePlatform",
+    "ZonalConfig",
+    "TrafficRoutingConfig"
   ],
   "AWS::CodePipeline::CustomActionType": [
     "Category",
