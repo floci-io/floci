@@ -51,11 +51,11 @@ class PartitionCrossServiceSmokeIntegrationTest {
             "aps", "autoscaling", "backup", "batch", "bcmdataexports", "bedrock", "bedrockagentcorecontrol", "ce",
             "cloudfront", "cloudmap", "cloudwatch", "codebuild", "codedeploy", "codepipeline", "cognito",
             "configservice", "connect", "controlcatalog", "controltower", "datasync", "dlm", "dms", "dsql", "dynamodb", "ec2",
-            "ec2instanceconnect", "ecr", "ecs", "efs", "eks", "elasticache", "elasticbeanstalk", "elb", "elbv2", "emr", "emrserverless",
-            "eventbridge", "eventbridgev2", "firehose", "fis", "glue", "guardduty", "iot", "kinesis", "kinesisanalytics", "lambda",
+            "ec2instanceconnect", "ecr", "ecs", "efs", "eks", "elasticache", "elasticbeanstalk", "elb", "elbv2", "emr", "emrcontainers", "emrserverless",
+            "eventbridge", "eventbridgev2", "firehose", "fis", "glue", "guardduty", "iot", "kinesis", "kinesisanalytics", "kinesisvideo", "lambda",
             "lambdamicrovms", "lambdaweb", "memorydb", "msk", "mwaa", "networkfirewall", "oam", "opensearch", "organizations",
             "paymentcryptography", "pipes", "quicksight", "ram", "rds", "redshift", "redshiftserverless",
-            "resourceexplorer2", "resourcegroups", "route53resolver",
+            "rekognition", "resourceexplorer2", "resourcegroups", "route53resolver",
             "s3tables", "s3vectors", "sagemaker", "scheduler", "secretsmanager", "servicequotas", "ses", "signer", "sns", "sqs",
             "stepfunctions", "timestreaminfluxdb", "transfer", "verifiedpermissions", "wafv2",
             "xray");
@@ -70,6 +70,20 @@ class PartitionCrossServiceSmokeIntegrationTest {
     @BeforeAll
     static void configureRestAssured() {
         RestAssuredJsonUtils.configureAwsContentTypes();
+    }
+
+    @ParameterizedTest
+    @MethodSource(PartitionMatrix.NON_COMMERCIAL_CASES)
+    void rekognitionCollectionArn(PartitionCase partitionCase) {
+        String region = offered(partitionCase, "rekognition");
+        String id = unique("smoke-collection", partitionCase);
+        String body = "{\"CollectionId\":\"" + id + "\"}";
+        String arn = signed(region, "rekognition").contentType(JSON_1_1)
+                .header("X-Amz-Target", "RekognitionService.CreateCollection").body(body)
+                .post("/").then().statusCode(200).extract().path("CollectionArn");
+        cleanup.register(() -> signed(region, "rekognition").contentType(JSON_1_1)
+                .header("X-Amz-Target", "RekognitionService.DeleteCollection").body(body).post("/"));
+        PartitionMatrix.assertArnIn(partitionCase, arn);
     }
 
     @ParameterizedTest
@@ -99,6 +113,23 @@ class PartitionCrossServiceSmokeIntegrationTest {
         cleanup.register(() -> signed(region, "resource-groups").contentType(JSON)
                 .body("{\"Group\":\"" + arn + "\"}").when().post("/delete-group"));
         PartitionMatrix.assertArnIn(partitionCase, arn);
+    }
+
+    @ParameterizedTest
+    @MethodSource(PartitionMatrix.NON_COMMERCIAL_CASES)
+    void kinesisVideoStreamArn(PartitionCase partitionCase) {
+        String region = offered(partitionCase, "kinesisvideo");
+        String name = unique("smoke-video", partitionCase);
+        String arn = signed(region, "kinesisvideo").contentType(JSON)
+                .body("{\"StreamName\":\"" + name + "\"}")
+                .when().post("/createStream").then().statusCode(200).extract().path("StreamARN");
+        cleanup.register(() -> signed(region, "kinesisvideo").contentType(JSON)
+                .body("{\"StreamARN\":\"" + arn + "\"}").when().post("/deleteStream"));
+        PartitionMatrix.assertArnIn(partitionCase, arn);
+        String kmsKeyId = signed(region, "kinesisvideo").contentType(JSON)
+                .body("{\"StreamARN\":\"" + arn + "\"}")
+                .when().post("/describeStream").then().statusCode(200).extract().path("StreamInfo.KmsKeyId");
+        PartitionMatrix.assertArnIn(partitionCase, kmsKeyId);
     }
 
     @ParameterizedTest
@@ -842,6 +873,27 @@ class PartitionCrossServiceSmokeIntegrationTest {
 
     @ParameterizedTest
     @MethodSource(PartitionMatrix.NON_COMMERCIAL_CASES)
+    void cloudFrontKeyValueStoreArn(PartitionCase partitionCase) {
+        String region = offered(partitionCase, "cloudfront");
+        String name = unique("smoke-kvs", partitionCase);
+        String body = """
+                <CreateKeyValueStoreRequest xmlns="http://cloudfront.amazonaws.com/doc/2020-05-31/">
+                  <Name>%s</Name>
+                </CreateKeyValueStoreRequest>
+                """.formatted(name);
+        Response created = signed(region, "cloudfront")
+            .contentType("application/xml")
+            .body(body)
+        .when().post("/2020-05-31/key-value-store").then().statusCode(201).extract().response();
+        String etag = created.header("ETag");
+        cleanup.register(() -> signed(region, "cloudfront")
+            .header("If-Match", etag)
+        .when().delete("/2020-05-31/key-value-store/" + name));
+        PartitionMatrix.assertGlobalArnIn(partitionCase, created.xmlPath().getString("KeyValueStore.ARN"));
+    }
+
+    @ParameterizedTest
+    @MethodSource(PartitionMatrix.NON_COMMERCIAL_CASES)
     void ramResourceShareArn(PartitionCase partitionCase) {
         String region = offered(partitionCase, "ram");
         String arn = signed(region, "ram")
@@ -1299,6 +1351,22 @@ class PartitionCrossServiceSmokeIntegrationTest {
         .when().post("/applications").then().statusCode(200).extract().response();
         String applicationId = created.jsonPath().getString("applicationId");
         cleanup.register(() -> signed(region, "emr-serverless").when().delete("/applications/" + applicationId));
+        PartitionMatrix.assertArnIn(partitionCase, created.jsonPath().getString("arn"));
+    }
+
+    @ParameterizedTest
+    @MethodSource(PartitionMatrix.NON_COMMERCIAL_CASES)
+    void emrContainersVirtualClusterArn(PartitionCase partitionCase) {
+        String region = offered(partitionCase, "emr-containers");
+        String body = """
+                {"name": "%s", "clientToken": "%s", "containerProvider": {"type": "EKS", "id": "smoke-eks"}}
+                """.formatted(unique("smoke-vc", partitionCase), unique("token", partitionCase));
+        Response created = signed(region, "emr-containers")
+            .contentType(JSON)
+            .body(body)
+        .when().post("/virtualclusters").then().statusCode(200).extract().response();
+        String virtualClusterId = created.jsonPath().getString("id");
+        cleanup.register(() -> signed(region, "emr-containers").when().delete("/virtualclusters/" + virtualClusterId));
         PartitionMatrix.assertArnIn(partitionCase, created.jsonPath().getString("arn"));
     }
 

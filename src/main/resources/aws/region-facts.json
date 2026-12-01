@@ -4,7 +4,7 @@
     "rds": "https://docs.aws.amazon.com/cli/v1/reference/rds/describe-db-instances.html",
     "terraform": "terraform-provider-aws internal/service/elb/hosted_zone_id_data_source.go, internal/service/elbv2/hosted_zone_id_data_source.go, internal/service/s3/hosted_zones.go, internal/conns/awsclient.go",
     "cdk": "aws-cdk packages/aws-cdk-lib/region-info/build-tools/fact-tables.ts, packages/aws-cdk-lib/aws-route53-targets/lib/cloudfront-target.ts, packages/aws-cdk-lib/aws-ec2/lib/vpc-endpoint.ts",
-    "docs": "aws-docs/partition-guides (snapshots of AWS guides and CLI examples) cn/cloudfront.md, cn/console.md, gov/configure-account.md, gov/govcloud-abp.md, gov/govcloud-organizations.md, rds/describe-db-instances.txt",
+    "docs": "aws-docs/partition-guides (snapshots of AWS guides and CLI examples) aws/id_roles_providers_create_saml_assertions.md, aws/id_roles_providers_enable-console-saml.md, cn/cloudfront.md, cn/console.md, eusc/id_roles_providers_create_saml_assertions.md, eusc/id_roles_providers_enable-console-saml.md, eusc/id_users_sign-in.md, gov/configure-account.md, gov/govcloud-abp.md, gov/govcloud-organizations.md, rds/describe-db-instances.txt",
     "apiGatewayRegionalHostedZones": "https://docs.aws.amazon.com/general/latest/gr/apigateway.html (data plane table, snapshot aws-docs/gr-apigateway.md)",
     "botocore": "botocore cloudfront/2020-05-31/service-2.json (Distribution$DomainName, DistributionSummary$DomainName)",
     "s3WebsiteConflicts": "terraform wins over the CDK where they disagree (it cites the S3 website-endpoint table)"
@@ -14,6 +14,8 @@
       "vpcEndpointServiceNamePrefix": "com.amazonaws.vpce",
       "cloudfrontHostedZoneId": "Z2FDTNDATAQYW2",
       "samlSignOnUrl": "https://signin.aws.amazon.com/saml",
+      "samlRegionalAcsUrl": "https://{region}.signin.aws.amazon.com/saml/acs/{id}",
+      "samlRegionalSignInUrl": "https://{region}.signin.aws.amazon.com/saml",
       "consoleHost": "console.aws.amazon.com",
       "cloudfrontDomainSuffix": "cloudfront.net"
     },
@@ -25,7 +27,10 @@
       "cloudfrontDomainSuffix": "cloudfront.cn"
     },
     "aws-eusc": {
-      "vpcEndpointServiceNamePrefix": "eu.amazonaws.vpce"
+      "vpcEndpointServiceNamePrefix": "eu.amazonaws.vpce",
+      "samlRegionalAcsUrl": "https://{region}.signin.amazonaws-eusc.eu/saml/acs/{id}",
+      "samlRegionalSignInUrl": "https://{region}.signin.amazonaws-eusc.eu/saml",
+      "consoleHost": "eusc-de-east-1.console.amazonaws-eusc.eu"
     },
     "aws-iso": {
       "vpcEndpointServiceNamePrefix": "gov.ic.c2s.vpce",

@@ -14,6 +14,7 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.core.common.docker.PortAllocator;
+import io.floci.aws.services.ec2.Ec2ImageCatalog;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.eks.model.ClusterIdentity;
@@ -126,7 +127,7 @@ class EksClusterManagerArchiveRetryTest {
         manager = new EksClusterManager(containerBuilder, lifecycleManager,
                 mock(ContainerDetector.class), mock(PortAllocator.class), dockerHostResolver,
                 mock(EcrRegistryManager.class), config, regionResolver, null, oidcService, certificateAuthority,
-                null, null, 0L);
+                null, null, 0L, new Ec2ImageCatalog(), EksTestEndpoints.dockerHostEndpoint());
     }
 
     @Test
@@ -213,7 +214,7 @@ class EksClusterManagerArchiveRetryTest {
     void podIdentityManifestRetriesWithItsFullContentAndMode() {
         failFirstUploadOf("server/manifests/floci-eks-pod-identity.yaml");
         byte[] expected = EksClusterManager.buildPodIdentityWebhookConfiguration(
-                "https://host.docker.internal:4566/_floci/eks/clusters/demo/pod-identity-webhook/scope/000000000000",
+                "https://host.docker.internal:4566/_floci/eks/clusters/demo/pod-identity-webhook/scope/000000000000/us-east-1",
                 CA_PEM).getBytes(StandardCharsets.UTF_8);
 
         manager.registerPodIdentityWebhook(CONTAINER_ID, cluster());
@@ -245,7 +246,7 @@ class EksClusterManagerArchiveRetryTest {
         Cluster cluster = cluster();
         cluster.setLogging(new Logging(List.of(new LogSetup(List.of("audit"), true))));
         ClusterOidcKey key = new ClusterOidcKey("https://test.invalid/issuer", "fixture", "public", "private");
-        when(oidcService.ensureKeyForAccount("000000000000", "demo", key.getIssuer())).thenReturn(key);
+        when(oidcService.ensureKeyForAccount("000000000000", "us-east-1::demo", key.getIssuer())).thenReturn(key);
         when(oidcService.exportSigningKeyPem(key)).thenReturn(new String(PRIVATE_KEY, StandardCharsets.UTF_8));
         when(oidcService.exportPublicKeyPem(key)).thenReturn(new String(PUBLIC_KEY, StandardCharsets.UTF_8));
 

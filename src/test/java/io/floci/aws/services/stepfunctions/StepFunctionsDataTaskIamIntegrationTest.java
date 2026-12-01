@@ -4,7 +4,6 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.services.rdsdata.RdsDataService;
 import io.floci.aws.services.redshiftdata.RedshiftDataService;
-import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
@@ -37,6 +36,7 @@ import java.util.stream.Stream;
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.floci.aws.testing.StepFunctionsTestClient.LAMBDA_TRUST;
 import static io.floci.aws.testing.StepFunctionsTestClient.STATES_TRUST;
+import static io.floci.aws.testing.StepFunctionsTestClient.policy;
 import static io.floci.aws.testing.StepFunctionsTestClient.trusting;
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -240,13 +240,21 @@ class StepFunctionsDataTaskIamIntegrationTest {
         assertEquals("SUCCEEDED", completed.jsonPath().getString("status"), completed.asString());
     }
 
+    /**
+     * A refusal is caught under its own error name for every integration. The Retry path in front of
+     * the Catch is the same for all of them and costs a real one-second interval, so one integration
+     * proves it.
+     */
     @ParameterizedTest
     @MethodSource("integrations")
     void aRefusalCanBeRetriedAndCaught(String integration) throws Exception {
         Target target = target(integration);
         Map<String, Object> task = new LinkedHashMap<>(jsonPathTask(target, null));
-        task.put("Retry", List.of(Map.of("ErrorEquals", List.of(target.error()), "IntervalSeconds", 1,
-                "BackoffRate", 1.0, "MaxAttempts", 1)));
+        boolean retried = integrations().findFirst().orElseThrow().equals(integration);
+        if (retried) {
+            task.put("Retry", List.of(Map.of("ErrorEquals", List.of(target.error()), "IntervalSeconds", 1,
+                    "BackoffRate", 1.0, "MaxAttempts", 1)));
+        }
         task.put("Catch", List.of(Map.of("ErrorEquals", List.of(target.error()), "Next", "Recovered")));
         String definition = MAPPER.writeValueAsString(Map.of("StartAt", "Send", "States", Map.of("Send", task,
                 "Recovered", Map.of("Type", "Pass", "End", true))));
@@ -255,7 +263,7 @@ class StepFunctionsDataTaskIamIntegrationTest {
         Response completed = terminal(execution);
 
         assertEquals("SUCCEEDED", completed.jsonPath().getString("status"), completed.asString());
-        assertEquals(2, eventsOfType(execution, "TaskFailed").size());
+        assertEquals(retried ? 2 : 1, eventsOfType(execution, "TaskFailed").size());
         assertEquals(target.error(), eventsOfType(execution, "TaskFailed").getLast()
                 .path("taskFailedEventDetails").path("error").asText());
     }
@@ -404,6 +412,34 @@ class StepFunctionsDataTaskIamIntegrationTest {
         Response allowed = terminal(start(machine(task, role(STATES_TRUST, policy)), "{}"));
 
         assertEquals("SUCCEEDED", allowed.jsonPath().getString("status"), allowed.asString());
+    }
+
+    /**
+     * {@code dynamodb:LeadingKeys} reaches the policy, as it does for a direct request: a role allowed {@code GetItem}
+     * only on its own partition key reads that item and is refused another, in both forms of the task.
+     */
+    @ParameterizedTest
+    @CsvSource({"dynamodb:getItem,DynamoDB.AccessDeniedException", "aws-sdk:dynamodb:getItem,DynamoDb.AccessDeniedException"})
+    void aPolicyOnTheLeadingKeysReachesTheItemsItNames(String integration, String error) throws Exception {
+        String table = table();
+        putItem(table, "mine");
+        putItem(table, "theirs");
+        String policy = MAPPER.writeValueAsString(Map.of("Version", "2012-10-17", "Statement", List.of(
+                Map.of("Effect", "Allow", "Action", "dynamodb:GetItem", "Resource", tableArn(table), "Condition",
+                        Map.of("ForAllValues:StringEquals", Map.of("dynamodb:LeadingKeys", List.of("mine")),
+                                "Null", Map.of("dynamodb:LeadingKeys", "false"))))));
+        String role = role(STATES_TRUST, policy);
+
+        Response allowed = terminal(start(machine(getItemTask(integration, table, "mine"), role), "{}"));
+        Response refused = terminal(start(machine(getItemTask(integration, table, "theirs"), role), "{}"));
+
+        assertEquals("SUCCEEDED", allowed.jsonPath().getString("status"), allowed.asString());
+        assertFailed(refused, error);
+    }
+
+    private static Map<String, Object> getItemTask(String integration, String table, String key) {
+        return Map.of("Type", "Task", "Resource", "arn:aws:states:::" + integration,
+                "Parameters", Map.of("TableName", table, "Key", Map.of("pk", Map.of("S", key))), "End", true);
     }
 
     @Test
@@ -653,15 +689,6 @@ class StepFunctionsDataTaskIamIntegrationTest {
         return allow("*", "dynamodb:*", "s3:*", "rds-data:*", "redshift-data:*", "secretsmanager:*", "sts:AssumeRole");
     }
 
-    private static String policy(List<Map<String, Object>> statements) {
-        try {
-            return MAPPER.writeValueAsString(Map.of("Version", "2012-10-17", "Statement", statements));
-        } catch (Exception e) {
-            throw new IllegalStateException(e);
-        }
-    }
-
-
     private static String bucketStatement(String effect, String principal, String bucket) {
         return """
                 {"Version":"2012-10-17","Statement":[{"Effect":"%s","Principal":{"AWS":"%s"},
@@ -800,19 +827,11 @@ class StepFunctionsDataTaskIamIntegrationTest {
     }
 
     private String bucket(String account, String region) {
-        String name = "sfn-iam-" + UUID.randomUUID();
-        String authorization = auth(account, region, "s3");
-        given().port(baseUri.getPort()).header("Authorization", authorization)
-                .body(REGION.equals(region) ? "" : "<CreateBucketConfiguration><LocationConstraint>" + region
-                        + "</LocationConstraint></CreateBucketConfiguration>")
-                .put("/" + name).then().statusCode(200);
-        cleanup.register(() -> EnforcementFixtures.removeBucket(baseUri.getPort(), authorization, name));
-        return name;
+        return sfn().bucket(account, region, "sfn-iam-");
     }
 
     private void setBucketPolicy(String bucket, String policy) {
-        given().port(baseUri.getPort()).header("Authorization", auth(ACCOUNT, "s3")).body(policy)
-                .queryParam("policy", "").put("/" + bucket).then().statusCode(200);
+        sfn().setBucketPolicy(ACCOUNT, bucket, policy);
     }
 
     private Response object(String bucket, String key) {

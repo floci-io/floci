@@ -9,6 +9,8 @@ import io.floci.aws.services.apigateway.model.Authorizer;
 import io.floci.aws.services.apigateway.model.Deployment;
 import io.floci.aws.services.apigateway.model.EndpointConfiguration;
 import io.floci.aws.services.apigateway.model.EndpointType;
+import io.floci.aws.services.apigateway.model.Model;
+import io.floci.aws.services.apigateway.model.RequestValidator;
 import io.floci.aws.services.apigateway.model.RestApi;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -563,7 +565,7 @@ class ApiGatewayRestApiCfnProvisionerTest {
                 """), ctx());
 
         assertEquals("api-1-res-1-GET", r.getPhysicalId());
-        verify(api).putMethod(eq("us-east-1"), eq("api-1"), eq("res-1"), eq("GET"), anyMap());
+        verify(api).putMethodReplacing(eq("us-east-1"), eq("api-1"), eq("res-1"), eq("GET"), anyMap());
         verify(api).putIntegration(eq("us-east-1"), eq("api-1"), eq("res-1"), eq("GET"), anyMap());
     }
 
@@ -594,7 +596,7 @@ class ApiGatewayRestApiCfnProvisionerTest {
                 """), ctx("a1b2c3-d4e5f6-get"));
 
         assertEquals("a1b2c3-d4e5f6-get", r.getPhysicalId());
-        verify(api).putMethod(eq("us-east-1"), eq("a1b2c3"), eq("d4e5f6"), eq("GET"), anyMap());
+        verify(api).putMethodReplacing(eq("us-east-1"), eq("a1b2c3"), eq("d4e5f6"), eq("GET"), anyMap());
         assertFalse(provisioner.hasReplacementUpdate(r));
     }
 
@@ -608,6 +610,261 @@ class ApiGatewayRestApiCfnProvisionerTest {
         provisioner.delete(r, "us-east-1");
 
         verify(api).deleteMethod("us-east-1", "my-api", "d4e5f6", "X-CUSTOM");
+    }
+
+    @Test
+    void methodPassesItsRequestValidatorAndRequestModels() throws Exception {
+        StackResource r = resource("AWS::ApiGateway::Method", "Put");
+        provisioner.provision(r, props("""
+                {"RestApiId": "api-1", "ResourceId": "res-1", "HttpMethod": "PUT",
+                 "RequestValidatorId": "val-1", "RequestModels": {"application/json": "Item"}}
+                """), ctx());
+
+        ArgumentCaptor<Map<String, Object>> request = ArgumentCaptor.forClass(Map.class);
+        verify(api).putMethodReplacing(eq("us-east-1"), eq("api-1"), eq("res-1"), eq("PUT"), request.capture());
+        assertEquals("val-1", request.getValue().get("requestValidatorId"));
+        assertEquals(Map.of("application/json", "Item"), request.getValue().get("requestModels"));
+    }
+
+    @Test
+    void methodPassesItsOperationName() throws Exception {
+        StackResource r = resource("AWS::ApiGateway::Method", "Get");
+        provisioner.provision(r, props("""
+                {"RestApiId": "api-1", "ResourceId": "res-1", "HttpMethod": "GET", "OperationName": "listPets"}
+                """), ctx());
+
+        ArgumentCaptor<Map<String, Object>> request = ArgumentCaptor.forClass(Map.class);
+        verify(api).putMethodReplacing(eq("us-east-1"), eq("api-1"), eq("res-1"), eq("GET"), request.capture());
+        assertEquals("listPets", request.getValue().get("operationName"));
+    }
+
+    @Test
+    void modelPublishesItsNameAndIsDeletedByName() throws Exception {
+        StackResource r = resource("AWS::ApiGateway::Model", "Item");
+        provisioner.provision(r, props("""
+                {"RestApiId": "api-1", "Name": "Item", "ContentType": "application/json",
+                 "Description": "an item", "Schema": {"type": "object"}}
+                """), ctx());
+
+        assertEquals("Item", r.getPhysicalId());
+        ArgumentCaptor<Map<String, Object>> request = ArgumentCaptor.forClass(Map.class);
+        verify(api).createModel(eq("us-east-1"), eq("api-1"), request.capture());
+        assertEquals("Item", request.getValue().get("name"));
+        assertEquals("application/json", request.getValue().get("contentType"));
+        assertEquals("{\"type\":\"object\"}", request.getValue().get("schema"));
+
+        provisioner.delete(r, "us-east-1");
+
+        verify(api).deleteModel("us-east-1", "api-1", "Item");
+    }
+
+    @Test
+    void modelWithoutANameGetsAnAlphanumericOne() throws Exception {
+        StackResource r = resource("AWS::ApiGateway::Model", "Item");
+        provisioner.provision(r, props("{\"RestApiId\": \"api-1\"}"), ctx());
+
+        assertTrue(r.getPhysicalId().matches("[A-Za-z0-9]+Item[0-9a-f]{12}"), r.getPhysicalId());
+        verify(api).createModel(eq("us-east-1"), eq("api-1"), anyMap());
+    }
+
+    @Test
+    void modelWithANameThatIsNotAlphanumericIsRefused() throws Exception {
+        StackResource r = resource("AWS::ApiGateway::Model", "Item");
+
+        assertThrows(AwsException.class, () -> provisioner.provision(r,
+                props("{\"RestApiId\": \"api-1\", \"Name\": \"bad-name\"}"), ctx()));
+
+        verify(api, never()).createModel(anyString(), anyString(), anyMap());
+    }
+
+    @Test
+    void modelUpdateKeepsTheModelAndPatchesItsDescriptionAndSchema() throws Exception {
+        when(api.getModel("us-east-1", "api-1", "Item")).thenReturn(new Model());
+        StackResource r = resource("AWS::ApiGateway::Model", "Item");
+
+        provisioner.provision(r, props("""
+                {"RestApiId": "api-1", "Name": "Item", "ContentType": "application/json",
+                 "Description": "new", "Schema": {"type": "string"}}
+                """), ctx("Item", props("""
+                {"RestApiId": "api-1", "Name": "Item", "ContentType": "application/json",
+                 "Description": "old", "Schema": {"type": "object"}}
+                """)));
+
+        assertEquals("Item", r.getPhysicalId());
+        ArgumentCaptor<List<Map<String, String>>> ops = ArgumentCaptor.forClass(List.class);
+        verify(api).updateModel(eq("us-east-1"), eq("api-1"), eq("Item"), ops.capture());
+        assertEquals(List.of(
+                Map.of("op", "replace", "path", "/description", "value", "new"),
+                Map.of("op", "replace", "path", "/schema", "value", "{\"type\":\"string\"}")), ops.getValue());
+        verify(api, never()).createModel(anyString(), anyString(), anyMap());
+        assertFalse(provisioner.hasReplacementUpdate(r));
+    }
+
+    @Test
+    void modelReplacementUnderItsOwnNameIsRefused() throws Exception {
+        StackResource r = resource("AWS::ApiGateway::Model", "Item");
+
+        assertThrows(AwsException.class, () -> provisioner.provision(r, props("""
+                {"RestApiId": "api-1", "Name": "Item", "ContentType": "text/xml"}
+                """), ctx("Item", props("""
+                {"RestApiId": "api-1", "Name": "Item", "ContentType": "application/json"}
+                """))));
+
+        verify(api, never()).createModel(anyString(), anyString(), anyMap());
+    }
+
+    @Test
+    void modelMovedToAnotherApiIsCreatedThereAndTheOldOneDeletedOnCommit() throws Exception {
+        StackResource r = resource("AWS::ApiGateway::Model", "Item");
+        provisioner.provision(r, props("{\"RestApiId\": \"api-1\", \"Name\": \"First\"}"), ctx());
+
+        provisioner.provision(r, props("{\"RestApiId\": \"api-2\", \"Name\": \"Second\"}"),
+                ctx("First", props("{\"RestApiId\": \"api-1\", \"Name\": \"First\"}")));
+
+        assertEquals("Second", r.getPhysicalId());
+        verify(api).createModel(eq("us-east-1"), eq("api-2"), anyMap());
+        assertTrue(provisioner.hasReplacementUpdate(r));
+    }
+
+    @Test
+    void requestValidatorPublishesItsIdAndIsDeletedById() throws Exception {
+        RequestValidator created = new RequestValidator();
+        created.setId("val-1");
+        when(api.createRequestValidator(eq("us-east-1"), eq("api-1"), anyMap())).thenReturn(created);
+
+        StackResource r = resource("AWS::ApiGateway::RequestValidator", "Check");
+        provisioner.provision(r, props("""
+                {"RestApiId": "api-1", "Name": "body-only", "ValidateRequestBody": true}
+                """), ctx());
+
+        assertEquals("val-1", r.getPhysicalId());
+        assertEquals("val-1", r.getAttributes().get("RequestValidatorId"));
+        ArgumentCaptor<Map<String, Object>> request = ArgumentCaptor.forClass(Map.class);
+        verify(api).createRequestValidator(eq("us-east-1"), eq("api-1"), request.capture());
+        assertEquals("body-only", request.getValue().get("name"));
+        assertEquals(true, request.getValue().get("validateRequestBody"));
+        assertEquals(false, request.getValue().get("validateRequestParameters"));
+
+        provisioner.delete(r, "us-east-1");
+
+        verify(api).deleteRequestValidator("us-east-1", "api-1", "val-1");
+    }
+
+    @Test
+    void requestValidatorUpdateKeepsTheIdAndPatchesTheFlags() throws Exception {
+        when(api.getRequestValidator("us-east-1", "api-1", "val-1")).thenReturn(new RequestValidator());
+        StackResource r = resource("AWS::ApiGateway::RequestValidator", "Check");
+
+        provisioner.provision(r, props("""
+                {"RestApiId": "api-1", "Name": "body-only", "ValidateRequestParameters": true}
+                """), ctx("val-1", props("""
+                {"RestApiId": "api-1", "Name": "body-only", "ValidateRequestBody": true}
+                """)));
+
+        assertEquals("val-1", r.getPhysicalId());
+        assertEquals("val-1", r.getAttributes().get("RequestValidatorId"));
+        verify(api).updateRequestValidator("us-east-1", "api-1", "val-1", List.of(
+                Map.of("op", "replace", "path", "/validateRequestBody", "value", "false"),
+                Map.of("op", "replace", "path", "/validateRequestParameters", "value", "true")));
+        verify(api, never()).createRequestValidator(anyString(), anyString(), anyMap());
+        assertFalse(provisioner.hasReplacementUpdate(r));
+    }
+
+    @Test
+    void failedUpdateRestoresTheModelDescriptionAndSchema() throws Exception {
+        Model live = new Model();
+        live.setDescription("old");
+        live.setSchema("{\"type\":\"object\"}");
+        when(api.getModel("us-east-1", "api-1", "Item")).thenReturn(live);
+        StackResource r = resource("AWS::ApiGateway::Model", "Item");
+        provisioner.provision(r, props("""
+                {"RestApiId": "api-1", "Name": "Item", "Description": "new", "Schema": {"type": "string"}}
+                """), ctx("Item", props("""
+                {"RestApiId": "api-1", "Name": "Item", "Description": "old", "Schema": {"type": "object"}}
+                """)));
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(api).restoreModel("us-east-1", "api-1", "Item", "old", "{\"type\":\"object\"}");
+        assertFalse(r.getAttributes().containsKey(CfnRollback.APIGW_MODEL_UPDATE_SNAPSHOT_ATTR));
+    }
+
+    @Test
+    void failedUpdateRestoresTheRequestValidatorFlags() throws Exception {
+        RequestValidator live = new RequestValidator();
+        live.setId("val-1");
+        live.setValidateRequestBody(true);
+        when(api.getRequestValidator("us-east-1", "api-1", "val-1")).thenReturn(live);
+        StackResource r = resource("AWS::ApiGateway::RequestValidator", "Check");
+        provisioner.provision(r, props("""
+                {"RestApiId": "api-1", "Name": "body-only", "ValidateRequestParameters": true}
+                """), ctx("val-1", props("""
+                {"RestApiId": "api-1", "Name": "body-only", "ValidateRequestBody": true}
+                """)));
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(api).updateRequestValidator("us-east-1", "api-1", "val-1", List.of(
+                Map.of("op", "replace", "path", "/validateRequestBody", "value", "true"),
+                Map.of("op", "replace", "path", "/validateRequestParameters", "value", "false")));
+        assertFalse(r.getAttributes().containsKey(CfnRollback.APIGW_VALIDATOR_UPDATE_SNAPSHOT_ATTR));
+    }
+
+    @Test
+    void failedUpdateDeletesTheModelItRecreatedBecauseThePriorWasGone() throws Exception {
+        when(api.getModel("us-east-1", "api-1", "Item"))
+                .thenThrow(new AwsException("NotFoundException", "Invalid model name specified", 404));
+        StackResource r = resource("AWS::ApiGateway::Model", "Item");
+        provisioner.provision(r, props("{\"RestApiId\": \"api-1\", \"Name\": \"Item\", \"Description\": \"new\"}"),
+                ctx("Item", props("{\"RestApiId\": \"api-1\", \"Name\": \"Item\", \"Description\": \"old\"}")));
+        verify(api).createModel(eq("us-east-1"), eq("api-1"), anyMap());
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(api).deleteModel("us-east-1", "api-1", "Item");
+        assertEquals("Item", r.getPhysicalId());
+    }
+
+    @Test
+    void failedUpdateDeletesTheRequestValidatorItRecreatedBecauseThePriorWasGone() throws Exception {
+        when(api.getRequestValidator("us-east-1", "api-1", "val-1"))
+                .thenThrow(new AwsException("NotFoundException", "Invalid Request Validator identifier", 404));
+        RequestValidator created = new RequestValidator();
+        created.setId("val-2");
+        when(api.createRequestValidator(eq("us-east-1"), eq("api-1"), anyMap())).thenReturn(created);
+        StackResource r = resource("AWS::ApiGateway::RequestValidator", "Check");
+        provisioner.provision(r, props("{\"RestApiId\": \"api-1\", \"Name\": \"body-only\"}"),
+                ctx("val-1", props("{\"RestApiId\": \"api-1\", \"Name\": \"body-only\"}")));
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(api).deleteRequestValidator("us-east-1", "api-1", "val-2");
+        assertEquals("val-1", r.getPhysicalId());
+        assertEquals("val-1", r.getAttributes().get("RequestValidatorId"));
+    }
+
+    @Test
+    void methodWithAKindNamedVerbIsDeletedAsAMethod() throws Exception {
+        StackResource r = resource("AWS::ApiGateway::Method", "Custom");
+        provisioner.provision(r, props("""
+                {"RestApiId":"api-1","ResourceId":"res-1","HttpMethod":"MODEL","AuthorizationType":"NONE"}
+                """), ctx());
+
+        provisioner.delete(r, "us-east-1");
+
+        verify(api).deleteMethod("us-east-1", "api-1", "res-1", "MODEL");
+        verify(api, never()).deleteModel(anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void requestValidatorWithABooleanThatIsNotOneIsRefused() throws Exception {
+        StackResource r = resource("AWS::ApiGateway::RequestValidator", "Check");
+
+        assertThrows(AwsException.class, () -> provisioner.provision(r, props("""
+                {"RestApiId": "api-1", "Name": "x", "ValidateRequestBody": "invalid"}
+                """), ctx()));
+
+        verify(api, never()).createRequestValidator(anyString(), anyString(), anyMap());
     }
 
     @Test
@@ -705,6 +962,10 @@ class ApiGatewayRestApiCfnProvisionerTest {
     }
 
     private ProvisionContext ctx(String priorPhysicalId) {
+        return ctx(priorPhysicalId, null);
+    }
+
+    private ProvisionContext ctx(String priorPhysicalId, JsonNode priorProperties) {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(inv -> {
             JsonNode node = inv.getArgument(0);
@@ -716,7 +977,10 @@ class ApiGatewayRestApiCfnProvisionerTest {
             ((JsonNode) inv.getArgument(0)).forEach(value -> values.add(value.asText()));
             return values;
         });
-        return new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack", priorPhysicalId);
+        return priorProperties == null
+                ? new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack", priorPhysicalId)
+                : new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack", priorPhysicalId,
+                        null, priorProperties);
     }
 
     /**

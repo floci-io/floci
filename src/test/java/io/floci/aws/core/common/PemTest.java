@@ -3,11 +3,19 @@ package io.floci.aws.core.common;
 import io.floci.aws.services.acm.CertificateGenerator;
 import io.floci.aws.services.acm.model.KeyAlgorithm;
 import org.bouncycastle.asn1.pkcs.PrivateKeyInfo;
+import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.bouncycastle.openssl.jcajce.JcaPEMKeyConverter;
+import org.bouncycastle.openssl.jcajce.JcaPEMWriter;
+import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
+import org.bouncycastle.pkcs.PKCS10CertificationRequest;
+import org.bouncycastle.pkcs.jcajce.JcaPKCS10CertificationRequestBuilder;
 import org.junit.jupiter.api.Test;
 
+import java.io.StringWriter;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
 import java.security.PrivateKey;
 import java.security.PublicKey;
 import java.security.cert.X509Certificate;
@@ -109,6 +117,35 @@ class PemTest {
     void refusesSomethingThatIsNotACertificate() {
         assertThrows(CertificateMaterialException.class, () -> Pem.parseCertificate("not a pem at all"));
         assertThrows(CertificateMaterialException.class, () -> Pem.parseCertificate(""));
+    }
+
+    @Test
+    void readsBackACertificateRequestItWasGiven() throws Exception {
+        KeyPairGenerator generator = KeyPairGenerator.getInstance("EC");
+        generator.initialize(256);
+        KeyPair key = generator.generateKeyPair();
+        PKCS10CertificationRequest request = new JcaPKCS10CertificationRequestBuilder(
+                new X500Name("CN=pem.test.local"), key.getPublic())
+                .build(new JcaContentSignerBuilder("SHA256withECDSA").build(key.getPrivate()));
+        StringWriter pem = new StringWriter();
+        try (JcaPEMWriter writer = new JcaPEMWriter(pem)) {
+            writer.writeObject(request);
+        }
+
+        assertEquals(request, Pem.parseCertificateRequest(pem.toString()));
+    }
+
+    @Test
+    void refusesSomethingThatIsNotACertificateRequest() {
+        // A certificate is valid PEM, but it is not a certificate request; nor is text without a PEM block.
+        String certificatePem = generated().certificatePem();
+        for (String notARequest : List.of(certificatePem, "", "not a pem at all")) {
+            assertEquals("is not a PEM CERTIFICATE REQUEST", assertThrows(CertificateMaterialException.class,
+                    () -> Pem.parseCertificateRequest(notARequest)).getMessage());
+        }
+        String corrupt = "-----BEGIN CERTIFICATE REQUEST-----\nAAAA\n-----END CERTIFICATE REQUEST-----\n";
+        assertTrue(assertThrows(CertificateMaterialException.class, () -> Pem.parseCertificateRequest(corrupt))
+                .getMessage().startsWith("could not be parsed: "));
     }
 
     @Test

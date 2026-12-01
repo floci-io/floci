@@ -146,6 +146,18 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     // expression there and the deny list above stops applying once the walk enters one.
     private static final Set<String> JSONATA_PAYLOAD_FIELDS = Set.of(
             "Output", "Assign", "Arguments", "ItemSelector", "BatchInput");
+    // The payload templates AslExecutor.resolveParameters evaluates on a JSONPath state. Every
+    // field of one whose name ends with '.$' must begin with '$' or be a single Intrinsic Function
+    // call, so the validator walks each of these from the state, nested objects and arrays included.
+    // The Assign of every Catch and Choices entry is resolved through applyJsonPathAssign too and
+    // is walked by validatePayloadTemplateFields on top of the state-level Assign listed here.
+    private static final List<String> JSONPATH_PAYLOAD_TEMPLATES = List.of(
+            "Parameters", "ResultSelector", "ItemSelector", "Assign", "Credentials",
+            "ItemBatcher/BatchInput", "ItemReader/Parameters", "ResultWriter/Parameters");
+    // The fields the Developer Guide lists for ItemReader. A List, for the same fixed emission order
+    // the field lists above commit to.
+    private static final List<String> ITEM_READER_FIELDS = List.of(
+            "Resource", "Parameters", "Arguments", "ReaderConfig");
     private static final Set<String> ITEM_READER_INPUT_TYPES = Set.of(
             "MANIFEST", "JSON", "CSV", "JSONL", "PARQUET");
     private static final Set<String> RESULT_WRITER_TRANSFORMATIONS = Set.of("NONE", "COMPACT", "FLATTEN");
@@ -1510,40 +1522,104 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         throw new AwsException("ResourceNotFound", "Resource not found: " + arn, 400);
     }
 
-    public void tagResource(String arn, Map<String, String> tags) {
+    /**
+     * Puts a new tag map in place of the state machine's or the activity's, never changing one in place, so a reader
+     * copying it, as {@link #storedTags} does on every request IAM checks, sees one whole set; under the service's lock
+     * the other state machine writes take, so an update copying the state machine does not lose a tag.
+     */
+    public synchronized void tagResource(String arn, Map<String, String> tags) {
         Optional<StateMachine> smOpt = stateMachineStore.get(arn);
         if (smOpt.isPresent()) {
             StateMachine sm = smOpt.get();
-            sm.getTags().putAll(tags);
+            Map<String, String> next = new HashMap<>(sm.getTags());
+            next.putAll(tags);
+            sm.setTags(next);
             stateMachineStore.put(arn, sm);
             return;
         }
         Optional<Activity> actOpt = activityStore.get(arn);
         if (actOpt.isPresent()) {
             Activity activity = actOpt.get();
-            activity.getTags().putAll(tags);
+            Map<String, String> next = new HashMap<>(activity.getTags());
+            next.putAll(tags);
+            activity.setTags(next);
             activityStore.put(arn, activity);
             return;
         }
         throw new AwsException("ResourceNotFound", "Resource not found: " + arn, 400);
     }
 
-    public void untagResource(String arn, List<String> tagKeys) {
+    /** As {@link #tagResource}, without the keys. */
+    public synchronized void untagResource(String arn, List<String> tagKeys) {
         Optional<StateMachine> smOpt = stateMachineStore.get(arn);
         if (smOpt.isPresent()) {
             StateMachine sm = smOpt.get();
-            tagKeys.forEach(sm.getTags()::remove);
+            Map<String, String> next = new HashMap<>(sm.getTags());
+            tagKeys.forEach(next::remove);
+            sm.setTags(next);
             stateMachineStore.put(arn, sm);
             return;
         }
         Optional<Activity> actOpt = activityStore.get(arn);
         if (actOpt.isPresent()) {
             Activity activity = actOpt.get();
-            tagKeys.forEach(activity.getTags()::remove);
+            Map<String, String> next = new HashMap<>(activity.getTags());
+            tagKeys.forEach(next::remove);
+            activity.setTags(next);
             activityStore.put(arn, activity);
             return;
         }
         throw new AwsException("ResourceNotFound", "Resource not found: " + arn, 400);
+    }
+
+    /**
+     * The tags of the state machine or the activity stored under {@code arn} in the account and Region it names, read
+     * in place and matched on the whole ARN; a version and an execution have their state machine's, as all versions
+     * of a state machine share its tags and its executions inherit them, and an alias has none. Empty for an ARN
+     * naming nothing stored.
+     */
+    @Override
+    public Map<String, String> storedTags(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, "states")) {
+            return Map.of();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        String account = parsed.accountId();
+        String resource = parsed.resource();
+        if (resource.startsWith("activity:")) {
+            return AccountAwareStorageBackend.readInAccount(activityStore, account, arn)
+                    .map(activity -> Map.copyOf(activity.getTags()))
+                    .orElse(Map.of());
+        }
+        if (resource.startsWith("execution:")) {
+            return AccountAwareStorageBackend.readInAccount(executionStore, account, arn)
+                    .map(execution -> stateMachineTags(account, execution.getStateMachineArn(), null))
+                    .orElse(Map.of());
+        }
+        String[] stateMachine = resource.split(":", -1);
+        if (!"stateMachine".equals(stateMachine[0]) || stateMachine.length < 2 || stateMachine.length > 3) {
+            return Map.of();
+        }
+        if (stateMachine.length == 2) {
+            return stateMachineTags(account, arn, null);
+        }
+        return stateMachine[2].matches("[0-9]+")
+                ? stateMachineTags(account, arn.substring(0, arn.lastIndexOf(':')), arn)
+                : Map.of();
+    }
+
+    /** The tags of the state machine stored under {@code arn} in the account, when it holds {@code version} if one. */
+    private Map<String, String> stateMachineTags(String account, String arn, String version) {
+        Optional<StateMachine> stored = AccountAwareStorageBackend.readInAccount(stateMachineStore, account, arn);
+        if (stored.isEmpty() || version != null && !holdsVersion(stored.get(), version)) {
+            return Map.of();
+        }
+        return Map.copyOf(stored.get().getTags());
+    }
+
+    private synchronized boolean holdsVersion(StateMachine stateMachine, String versionArn) {
+        return stateMachine.getVersions().stream()
+                .anyMatch(published -> versionArn.equals(published.getStateMachineVersionArn()));
     }
 
     public synchronized void replaceStateMachineTags(String arn, Map<String, String> tags) {
@@ -2617,6 +2693,8 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         validateQueryLanguageValue(stateDef, statePath + "/QueryLanguage", errors);
         if (stateIsJsonata) {
             collectTopLevelReferences(statePath, stateDef, errors);
+        } else {
+            validatePayloadTemplateFields(statePath, stateDef, errors);
         }
 
         // Structurally validate JSONPath Choice rules (comparator allowlist, exactly-one operator,
@@ -2776,6 +2854,106 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         }
         errors.add(UNSUPPORTED_JSONATA_MARKER + " Reference to '" + reference
                 + "' at the top level is not supported. at " + path);
+    }
+
+    /**
+     * Flags every {@code .$} field of the JSONPath payload templates
+     * {@link AslExecutor#resolveParameters} evaluates whose value is neither a JSONPath (it does
+     * not begin with {@code $}) nor a single Intrinsic Function call: a name, its argument list in
+     * parentheses, and nothing but whitespace after the {@code )} that closes that list. AWS
+     * reports such a value as a definition error, while the executor drops what follows and
+     * succeeds. Reported at the template carrying the field, the state path plus the template
+     * field path, nested objects and arrays included, matching the depth the executor resolves
+     * them at. {@code Assign} is additionally carried by every entry of a Catch and a Choices
+     * list, which the executor resolves through {@link AslExecutor#applyJsonPathAssign} when the
+     * state fails or a rule matches; a state-level {@code Assign} is the Default path's and is
+     * covered by the plain field above.
+     */
+    private static void validatePayloadTemplateFields(String statePath, JsonNode stateDef,
+                                                      List<String> errors) {
+        for (String templatePath : JSONPATH_PAYLOAD_TEMPLATES) {
+            JsonNode template = stateDef;
+            for (String segment : templatePath.split("/")) {
+                template = template.path(segment);
+            }
+            validatePayloadTemplate(statePath, templatePath, template, errors);
+        }
+        for (String listField : List.of("Catch", "Choices")) {
+            JsonNode entries = stateDef.path(listField);
+            if (!entries.isArray()) {
+                continue;
+            }
+            for (int i = 0; i < entries.size(); i++) {
+                validatePayloadTemplate(statePath, listField + "[" + i + "]/Assign",
+                        entries.get(i).path("Assign"), errors);
+            }
+        }
+    }
+
+    private static void validatePayloadTemplate(String statePath, String templatePath, JsonNode template,
+                                                List<String> errors) {
+        if (template.isObject()) {
+            Iterator<Map.Entry<String, JsonNode>> fields = template.fields();
+            while (fields.hasNext()) {
+                Map.Entry<String, JsonNode> entry = fields.next();
+                String key = entry.getKey();
+                JsonNode value = entry.getValue();
+                if (key.endsWith(".$") && value.isTextual()
+                        && !isValidPayloadTemplateValue(value.asText())) {
+                    errors.add(EXPLICIT_LOCATION_MARKER + "The value for the field '" + key
+                            + "' must be a valid JSONPath or a valid intrinsic function call"
+                            + MARKER_PAYLOAD_SEPARATOR + statePath + "/" + templatePath);
+                } else if (value.isObject() || value.isArray()) {
+                    validatePayloadTemplate(statePath, templatePath + "/" + key, value, errors);
+                }
+            }
+            return;
+        }
+        for (int index = 0; index < template.size(); index++) {
+            validatePayloadTemplate(statePath, templatePath + "[" + index + "]",
+                    template.get(index), errors);
+        }
+    }
+
+    /**
+     * Whether one {@code .$} field value is a JSONPath reference ({@code $} or {@code $$} first)
+     * or a single Intrinsic Function call: a name, at least one non-whitespace character of it
+     * before the {@code (} that opens the argument list, and nothing but whitespace after the
+     * {@code )} that closes it. The {@code )} closing the argument list is found with
+     * string literals skipped, a literal running from one {@code '} to its matching {@code '} with
+     * a backslash escaping the next character, so a quoted {@code \'} does not end it; anything
+     * after that {@code )}, including an index suffix, is not part of a call.
+     */
+    private static boolean isValidPayloadTemplateValue(String value) {
+        if (value.startsWith("$")) {
+            return true;
+        }
+        int open = value.indexOf('(');
+        if (open < 0 || value.substring(0, open).isBlank()) {
+            return false;
+        }
+        int depth = 0;
+        boolean inLiteral = false;
+        for (int i = open; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (inLiteral) {
+                if (c == '\\') {
+                    i++;
+                } else if (c == '\'') {
+                    inLiteral = false;
+                }
+            } else if (c == '\'') {
+                inLiteral = true;
+            } else if (c == '(') {
+                depth++;
+            } else if (c == ')') {
+                depth--;
+                if (depth == 0) {
+                    return value.substring(i + 1).isBlank();
+                }
+            }
+        }
+        return false;
     }
 
     /**
@@ -3024,6 +3202,12 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     private void validateItemReader(String statePath, JsonNode stateDef, boolean jsonata,
                                     List<String> errors) {
         JsonNode itemReader = stateDef.get("ItemReader");
+        itemReader.fieldNames().forEachRemaining(field -> {
+            if (!ITEM_READER_FIELDS.contains(field)) {
+                errors.add(EXPLICIT_LOCATION_MARKER + "Field '" + field + "' is not supported"
+                        + MARKER_PAYLOAD_SEPARATOR + statePath + "/ItemReader");
+            }
+        });
         String resource = itemReader.path("Resource").asText(null);
         if (resource != null && !isItemReaderResource(resource)) {
             errors.add("The field 'Resource' does not match any of the allowed values. Examples: "

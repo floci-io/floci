@@ -5,21 +5,20 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.DynamoDbRequests;
+import io.floci.aws.testing.LambdaCodeFixtures;
+import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.SqsTestQueue;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
-import java.util.Base64;
 import java.util.List;
 import java.util.UUID;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipOutputStream;
 
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -41,6 +40,13 @@ class PipesStreamEnrichmentDockerIntegrationTest {
 
     @Inject
     SqsService sqsService;
+
+    // DynamoDB's requests and answers are application/x-amz-json-1.0, which RestAssured encodes and parses only once
+    // told to, whichever classes ran before this one.
+    @BeforeAll
+    static void configure() {
+        RestAssuredJsonUtils.configureAwsContentTypes();
+    }
 
     @BeforeEach
     void requireDocker() throws Exception {
@@ -167,23 +173,17 @@ class PipesStreamEnrichmentDockerIntegrationTest {
                 .statusCode(201);
     }
 
-    private static String enrichmentZipBase64() throws Exception {
-        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-        try (ZipOutputStream zip = new ZipOutputStream(bytes)) {
-            zip.putNextEntry(new ZipEntry("index.js"));
-            zip.write("""
-                    exports.handler = async (records) => records.flatMap((record) => {
-                      const rowId = record.dynamodb.Keys.sk.S.split('#')[1];
-                      return [1, 2].map((part) => ({
-                        Source: 'orders',
-                        DetailType: 'Order Written',
-                        Detail: JSON.stringify({rowId, part}),
-                      }));
-                    });
-                    """.getBytes(StandardCharsets.UTF_8));
-            zip.closeEntry();
-        }
-        return Base64.getEncoder().encodeToString(bytes.toByteArray());
+    private static String enrichmentZipBase64() {
+        return LambdaCodeFixtures.nodeJsZipBase64("""
+                exports.handler = async (records) => records.flatMap((record) => {
+                  const rowId = record.dynamodb.Keys.sk.S.split('#')[1];
+                  return [1, 2].map((part) => ({
+                    Source: 'orders',
+                    DetailType: 'Order Written',
+                    Detail: JSON.stringify({rowId, part}),
+                  }));
+                });
+                """);
     }
 
     private static void putItem(String table, String sortKey) {

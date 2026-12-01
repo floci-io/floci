@@ -1,6 +1,7 @@
 package io.floci.aws.services.ses;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.acm.AcmService;
 import io.floci.aws.services.route53.Route53Service;
@@ -64,6 +65,9 @@ final class SesServiceTestBuilder {
     private SesCvetService cvetService;
     private SesSentEmailService sentEmailService;
     private SesIdentityCertificateService certificateService;
+    private final SesAccountService accountService =
+            new SesAccountService(new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
+                    new InMemoryStorage<>());
 
     static SesServiceTestBuilder create() {
         return new SesServiceTestBuilder();
@@ -93,6 +97,10 @@ final class SesServiceTestBuilder {
 
     InMemoryStorage<String, Identity> identityStore() {
         return identityStore;
+    }
+
+    InMemoryStorage<String, EmailTemplate> templateStore() {
+        return templateStore;
     }
 
     InMemoryStorage<String, SentEmail> emailStore() {
@@ -161,6 +169,10 @@ final class SesServiceTestBuilder {
         return identityService;
     }
 
+    SesAccountService accountService() {
+        return accountService;
+    }
+
     SesIdentityCertificateService certificateService() {
         if (certificateService == null) {
             throw new IllegalStateException("call build() first");
@@ -172,7 +184,8 @@ final class SesServiceTestBuilder {
         contactService = new SesContactService(contactListStore, contactStore, clock);
         suppressionService = new SesSuppressionService(suppressionStore, accountSuppressionStore,
                 new InMemoryStorage<>());
-        configSetService = new SesConfigurationSetService(configSetStore);
+        configSetService = new SesConfigurationSetService(configSetStore, mock(SesEventPublisher.class),
+                new RegionResolver("us-east-1", "000000000000"));
         identityService = new SesIdentityService(identityStore, route53Service, clock);
         sentEmailService = new SesSentEmailService(emailStore);
         cvetService = new SesCvetService(cvetStore);
@@ -190,6 +203,7 @@ final class SesServiceTestBuilder {
                 cvetService,
                 new SesTenantService(tenantStore, tenantAssociationStore, clock, new SecureRandom()),
                 certificateService,
+                accountService,
                 smtpRelay);
     }
 }

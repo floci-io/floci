@@ -552,6 +552,106 @@ class TranscribeIntegrationTest {
     // ── Unknown operation ────────────────────────────────────────────────────
 
     @Test
+    void tagsGivenOnCreate_areReturnedAndCanBeChanged() {
+        String vocabularyArn = "arn:aws:transcribe:us-east-1:000000000000:vocabulary/tag-vocab";
+
+        call("StartTranscriptionJob", """
+                {"TranscriptionJobName":"tag-job","LanguageCode":"en-US",
+                 "Media":{"MediaFileUri":"s3://tag-bucket/a.wav"},
+                 "Tags":[{"Key":"team","Value":"red"}]}""")
+            .then()
+            .statusCode(200)
+            .body("TranscriptionJob.Tags", hasSize(1))
+            .body("TranscriptionJob.Tags[0].Key", equalTo("team"))
+            .body("TranscriptionJob.Tags[0].Value", equalTo("red"));
+
+        call("CreateVocabulary", """
+                {"VocabularyName":"tag-vocab","LanguageCode":"en-US","Phrases":["hello","world"],
+                 "Tags":[{"Key":"team","Value":"red"}]}""")
+            .then()
+            .statusCode(200)
+            .body("$", not(hasKey("Tags")));
+
+        call("ListTagsForResource", "{\"ResourceArn\":\"" + vocabularyArn + "\"}")
+            .then()
+            .statusCode(200)
+            .body("ResourceArn", equalTo(vocabularyArn))
+            .body("Tags", hasSize(1))
+            .body("Tags[0].Key", equalTo("team"))
+            .body("Tags[0].Value", equalTo("red"));
+
+        call("TagResource", "{\"ResourceArn\":\"" + vocabularyArn
+                + "\",\"Tags\":[{\"Key\":\"env\",\"Value\":\"dev\"}]}")
+            .then()
+            .statusCode(200);
+        call("UntagResource", "{\"ResourceArn\":\"" + vocabularyArn + "\",\"TagKeys\":[\"team\"]}")
+            .then()
+            .statusCode(200);
+
+        call("ListTagsForResource", "{\"ResourceArn\":\"" + vocabularyArn + "\"}")
+            .then()
+            .statusCode(200)
+            .body("Tags", hasSize(1))
+            .body("Tags[0].Key", equalTo("env"))
+            .body("Tags[0].Value", equalTo("dev"));
+    }
+
+    @Test
+    void listTagsForResource_unknownResource_returnsNotFound() {
+        call("ListTagsForResource",
+                "{\"ResourceArn\":\"arn:aws:transcribe:us-east-1:000000000000:vocabulary/no-such-vocab\"}")
+            .then()
+            .statusCode(400)
+            .body("__type", equalTo("NotFoundException"));
+    }
+
+    @Test
+    void tagWithoutKey_returnsBadRequest() {
+        call("CreateVocabulary", """
+                {"VocabularyName":"tag-vocab-no-key","LanguageCode":"en-US","Tags":[{"Value":"red"}]}""")
+            .then()
+            .statusCode(400)
+            .body("__type", equalTo("BadRequestException"));
+
+        call("GetVocabulary", "{\"VocabularyName\":\"tag-vocab-no-key\"}")
+            .then()
+            .statusCode(400)
+            .body("__type", equalTo("NotFoundException"));
+    }
+
+    @Test
+    void untagResource_nonStringTagKey_returnsBadRequestAndKeepsTags() {
+        String vocabularyArn = "arn:aws:transcribe:us-east-1:000000000000:vocabulary/tag-vocab-null-key";
+
+        call("CreateVocabulary", """
+                {"VocabularyName":"tag-vocab-null-key","LanguageCode":"en-US",
+                 "Tags":[{"Key":"null","Value":"kept"}]}""")
+            .then()
+            .statusCode(200);
+
+        call("UntagResource", "{\"ResourceArn\":\"" + vocabularyArn + "\",\"TagKeys\":[null]}")
+            .then()
+            .statusCode(400)
+            .body("__type", equalTo("BadRequestException"));
+
+        call("ListTagsForResource", "{\"ResourceArn\":\"" + vocabularyArn + "\"}")
+            .then()
+            .statusCode(200)
+            .body("Tags", hasSize(1))
+            .body("Tags[0].Key", equalTo("null"));
+    }
+
+    private static Response call(String action, String body) {
+        return given()
+            .contentType(CONTENT_TYPE)
+            .header("X-Amz-Target", "Transcribe." + action)
+            .header("Authorization", AUTH_HEADER)
+            .body(body)
+        .when()
+            .post("/");
+    }
+
+    @Test
     void unknownAction_returnsUnknownOperationError() {
         given()
             .contentType(CONTENT_TYPE)

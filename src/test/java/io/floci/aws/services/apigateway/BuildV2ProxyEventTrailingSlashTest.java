@@ -3,11 +3,15 @@ package io.floci.aws.services.apigateway;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.apigatewayv2.proxy.HttpProxyInvoker;
+import io.floci.aws.testing.ParallelLocks;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.net.URI;
 
@@ -24,6 +28,7 @@ import static org.mockito.Mockito.when;
  * <p>Mirrors the V1 settlement: {@code rawPath} and {@code requestContext.http.path} keep the
  * slash, while {@code pathParameters} stay normalized because they come from the matcher.
  */
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class BuildV2ProxyEventTrailingSlashTest {
 
     private ApiGatewayExecuteController controller;
@@ -47,7 +52,7 @@ class BuildV2ProxyEventTrailingSlashTest {
                 regionResolver, new ObjectMapper(), null,
                 null, null, null, null, new ApiGatewayExecuteRouteContext(), null,
                 null, null
-        , null, null, null);
+        , null, null, null, new HttpProxyInvoker());
     }
 
     private JsonNode buildEvent(String normalizedPath, String rawRequestUri, String routeKey) throws Exception {

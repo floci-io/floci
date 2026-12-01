@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * Represents a single published version of a Lambda layer.
@@ -25,9 +26,23 @@ public class LambdaLayerVersion {
     private String codeSha256;
     private String codeLocalPath;
     private boolean archiveStored;
+    /**
+     * The statements of the version's resource-based policy, in the order they were added: null for a version no
+     * permission was ever added to, empty for one whose every statement was removed, which Lambda tells apart ("No
+     * policy is associated with the given resource." against "Layer version ... does not have any resource policy.").
+     */
+    private List<Map<String, Object>> policy;
+    /** The policy's revision, new on each change of it; null for a version no permission was ever added to. */
+    private String policyRevisionId;
 
     public LambdaLayerVersion() {
     }
+
+    public List<Map<String, Object>> getPolicy() { return policy; }
+    public void setPolicy(List<Map<String, Object>> policy) { this.policy = policy; }
+
+    public String getPolicyRevisionId() { return policyRevisionId; }
+    public void setPolicyRevisionId(String policyRevisionId) { this.policyRevisionId = policyRevisionId; }
 
     public boolean isArchiveStored() { return archiveStored; }
     public void setArchiveStored(boolean archiveStored) { this.archiveStored = archiveStored; }

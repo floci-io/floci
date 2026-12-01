@@ -48,6 +48,8 @@ import java.util.regex.Pattern;
 @Produces(MediaType.APPLICATION_JSON)
 public class CognitoOAuthController {
 
+    /** What the hosted sign-in form shows for a wrong password; not the IDP API's wording, which ends in a period. */
+    private static final String PAGE_INCORRECT_CREDENTIALS = "Incorrect username or password";
     private static final Logger LOG = Logger.getLogger(CognitoOAuthController.class);
 
     /** The {@code identity_provider} value, and the SupportedIdentityProviders entry, of the pool's own users. */
@@ -290,7 +292,7 @@ public class CognitoOAuthController {
         Optional<String> code = issueAuthorizationCode(sessionId, client, request);
         if (code.isEmpty()) {
             return firstPage(requestContext, request, choiceBased, Response.Status.BAD_REQUEST,
-                    CognitoAuthFlowHandler.INCORRECT_CREDENTIALS, username);
+                    PAGE_INCORRECT_CREDENTIALS, username);
         }
         return Response.fromResponse(redirectWithCode(request, code.get()))
                 .header(HttpHeaders.SET_COOKIE, cookie(SESSION_COOKIE, sessionId,
@@ -504,7 +506,7 @@ public class CognitoOAuthController {
 
     private boolean isClientOfPool(String clientId, String poolId) {
         try {
-            return poolId.equals(cognitoService.findClientById(clientId).getUserPoolId());
+            return poolId.equals(cognitoService.describeUserPoolClient(clientId).getUserPoolId());
         } catch (AwsException e) {
             return false;
         }
@@ -625,7 +627,7 @@ public class CognitoOAuthController {
         }
         UserPoolClient client;
         try {
-            client = cognitoService.findClientById(clientId);
+            client = cognitoService.describeUserPoolClient(clientId);
         } catch (AwsException e) {
             return oauthError("invalid_client", "Client not found");
         }
@@ -711,7 +713,7 @@ public class CognitoOAuthController {
     private UserPoolClient clientOfDomain(String clientId, String domainPoolId) {
         UserPoolClient client;
         try {
-            client = cognitoService.findClientById(clientId);
+            client = cognitoService.describeUserPoolClient(clientId);
         } catch (AwsException e) {
             return null;
         }
@@ -846,7 +848,7 @@ public class CognitoOAuthController {
     private AuthorizationCheck lookUpClient(ContainerRequestContext requestContext, String clientId) {
         UserPoolClient client;
         try {
-            client = cognitoService.findClientById(clientId);
+            client = cognitoService.describeUserPoolClient(clientId);
         } catch (AwsException e) {
             return AuthorizationCheck.rejected(oauthError("invalid_client", "Client not found"));
         }
@@ -949,7 +951,7 @@ public class CognitoOAuthController {
         fields.add(hiddenField("username", username));
         for (String factor : factors) {
             String label = "PASSWORD".equals(factor) ? "Sign in with your password" : "Email me a sign-in code";
-            fields.add("<button type=\"submit\" name=\"challenge\" value=\"" + escapeHtml(factor) + "\">"
+            fields.add("<button type=\"submit\" name=\"challenge\" value=\"" + CognitoHtml.escape(factor) + "\">"
                     + label + "</button>");
         }
         return signInPage(requestContext, request, status, error, fields);
@@ -971,12 +973,12 @@ public class CognitoOAuthController {
     private static String usernameInput(AuthorizationRequest request, String username) {
         String value = username != null ? username : request.loginHint();
         return "<input id=\"username\" name=\"username\" type=\"text\" autocomplete=\"username\""
-                + " autocapitalize=\"none\"" + (value == null ? "" : " value=\"" + escapeHtml(value) + "\"")
+                + " autocapitalize=\"none\"" + (value == null ? "" : " value=\"" + CognitoHtml.escape(value) + "\"")
                 + " required>";
     }
 
     private static String hiddenField(String name, String value) {
-        return "<input type=\"hidden\" name=\"" + escapeHtml(name) + "\" value=\"" + escapeHtml(value) + "\">";
+        return "<input type=\"hidden\" name=\"" + CognitoHtml.escape(name) + "\" value=\"" + CognitoHtml.escape(value) + "\">";
     }
 
     /**
@@ -985,7 +987,7 @@ public class CognitoOAuthController {
      */
     private Response signInPage(ContainerRequestContext requestContext, AuthorizationRequest request,
                                 Response.Status status, String error, List<String> fields) {
-        UserPoolClient client = cognitoService.findClientById(request.clientId());
+        UserPoolClient client = cognitoService.describeUserPoolClient(request.clientId());
         if (client.getSupportedIdentityProviders().isEmpty() && error == null) {
             error = "No sign-in providers are enabled for this application. Contact your administrator.";
         }
@@ -998,8 +1000,8 @@ public class CognitoOAuthController {
             }
             Map<String, String> parameters = new LinkedHashMap<>(request.parameters());
             parameters.put("identity_provider", provider);
-            providerLinks.add("    <p><a href=\"" + escapeHtml(authorizePath + "?" + formEncode(parameters))
-                    + "\">Sign in with " + escapeHtml(provider) + "</a></p>");
+            providerLinks.add("    <p><a href=\"" + CognitoHtml.escape(authorizePath + "?" + formEncode(parameters))
+                    + "\">Sign in with " + CognitoHtml.escape(provider) + "</a></p>");
         }
         String csrfToken = stateStore.generateOpaqueKey();
         List<String> formFields = new ArrayList<>();
@@ -1014,7 +1016,7 @@ public class CognitoOAuthController {
                       <input type="hidden" name="%s" value="%s">
                 %s
                     </form>
-                """.formatted(escapeHtml(loginPath(requestContext)), CSRF_FIELD, escapeHtml(csrfToken),
+                """.formatted(CognitoHtml.escape(loginPath(requestContext)), CSRF_FIELD, CognitoHtml.escape(csrfToken),
                 String.join("\n", formFields)) : "";
         String page = """
                 <!doctype html>
@@ -1033,7 +1035,7 @@ public class CognitoOAuthController {
                   </main>
                 </body>
                 </html>
-                """.formatted(error == null ? "" : "    <p role=\"alert\">" + escapeHtml(error) + "</p>",
+                """.formatted(error == null ? "" : "    <p role=\"alert\">" + CognitoHtml.escape(error) + "</p>",
                 String.join("\n", providerLinks), form);
         // No form-action directive: browsers apply it to the redirect after the form is submitted,
         // which goes to the client's callback on another origin.
@@ -1050,8 +1052,9 @@ public class CognitoOAuthController {
 
     /** The reason a sign-in failed, as the form shows it. An unknown user reads the same as a wrong password. */
     private static String signInError(AwsException e) {
-        if ("UserNotFoundException".equals(e.getErrorCode())) {
-            return CognitoAuthFlowHandler.INCORRECT_CREDENTIALS;
+        if ("UserNotFoundException".equals(e.getErrorCode())
+                || CognitoErrors.INCORRECT_CREDENTIALS.equals(e.getMessage())) {
+            return PAGE_INCORRECT_CREDENTIALS;
         }
         return e.getMessage();
     }
@@ -1082,14 +1085,6 @@ public class CognitoOAuthController {
 
     private static boolean isHttps(ContainerRequestContext requestContext) {
         return "https".equalsIgnoreCase(requestContext.getUriInfo().getRequestUri().getScheme());
-    }
-
-    private static String escapeHtml(String value) {
-        return value.replace("&", "&amp;")
-                .replace("<", "&lt;")
-                .replace(">", "&gt;")
-                .replace("\"", "&quot;")
-                .replace("'", "&#39;");
     }
 
     private boolean secretsEqual(String expected, String actual) {
