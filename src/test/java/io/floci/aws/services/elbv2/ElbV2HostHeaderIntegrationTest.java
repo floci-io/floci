@@ -1,5 +1,6 @@
 package io.floci.aws.services.elbv2;
 
+import io.floci.aws.testing.AlbFixtures;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.RdsMockProfile;
 import io.floci.aws.testutil.FreePorts;
@@ -27,14 +28,12 @@ import software.amazon.awssdk.services.elasticloadbalancingv2.model.TargetDescri
 import java.net.Socket;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
-import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.*;
 
 @QuarkusTest
@@ -93,11 +92,7 @@ class ElbV2HostHeaderIntegrationTest {
         cleanup.add(() -> elb.deleteListener(r -> r.listenerArn(listener)));
         elb.registerTargets(r -> r.targetGroupArn(group)
                 .targets(TargetDescription.builder().id("127.0.0.1").port(backend.actualPort()).build()));
-        await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> {
-            try (Socket socket = new Socket("127.0.0.1", listenerPort)) {
-                assertTrue(socket.isConnected());
-            }
-        });
+        AlbFixtures.awaitListenerSocket(listenerPort);
     }
 
     @AfterEach
