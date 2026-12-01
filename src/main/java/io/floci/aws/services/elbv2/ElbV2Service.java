@@ -577,6 +577,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                                           String matcher, String ipAddressType,
                                           Map<String, String> initialTags) {
         validateHealthCheckTimeout(healthCheckTimeout);
+        validateHealthCheckInterval(healthCheckInterval);
         validatePort(port, "port");
         validateName(name, "target group");
         if (port == null && !"lambda".equals(targetType)) {
@@ -684,7 +685,19 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                                    String healthCheckPath, Integer healthCheckInterval,
                                    Integer healthCheckTimeout, Integer healthyThreshold,
                                    Integer unhealthyThreshold, String matcher) {
+        modifyTargetGroup(region, arn, healthCheckProtocol, healthCheckPort, healthCheckEnabled, healthCheckPath,
+                healthCheckInterval, healthCheckTimeout, healthyThreshold, unhealthyThreshold, matcher, true);
+    }
+
+    private void modifyTargetGroup(String region, String arn, String healthCheckProtocol,
+                                   String healthCheckPort, Boolean healthCheckEnabled,
+                                   String healthCheckPath, Integer healthCheckInterval,
+                                   Integer healthCheckTimeout, Integer healthyThreshold,
+                                   Integer unhealthyThreshold, String matcher, boolean enforceIntervalRange) {
         validateHealthCheckTimeout(healthCheckTimeout);
+        if (enforceIntervalRange) {
+            validateHealthCheckInterval(healthCheckInterval);
+        }
         TargetGroup tg = requireTargetGroup(region, arn);
         validateHealthCheckPort(healthCheckPort);
         validateHealthCheckEnabled(tg.getTargetType(), healthCheckEnabled);
@@ -718,7 +731,8 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
 
     /**
      * Puts back the health check {@code prior} holds, as a CloudFormation rollback does. A TCP check has no path or
-     * matcher, so the ones a target group saved before TCP checks dropped them still holds are not put back.
+     * matcher, so the ones a target group saved before TCP checks dropped them still holds are not put back. The
+     * interval range is not enforced here: a group saved before the range was validated must still roll back.
      */
     public void restoreHealthCheck(String region, String arn, TargetGroup prior) {
         boolean layer7Check = isHttpProtocol(prior.getHealthCheckProtocol());
@@ -726,7 +740,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                 prior.getHealthCheckEnabled(), layer7Check ? prior.getHealthCheckPath() : null,
                 prior.getHealthCheckIntervalSeconds(), prior.getHealthCheckTimeoutSeconds(),
                 prior.getHealthyThresholdCount(), prior.getUnhealthyThresholdCount(),
-                layer7Check ? prior.getMatcher() : null);
+                layer7Check ? prior.getMatcher() : null, false);
     }
 
     /**
@@ -789,11 +803,18 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
     }
 
     private static void validateHealthCheckTimeout(Integer timeout) {
-        if (timeout != null && (timeout < 2 || timeout > 120)) {
-            String constraint = timeout < 2 ? "greater than or equal to 2" : "less than or equal to 120";
-            throw new AwsException("ValidationError", "1 validation error detected: Value '" + timeout
-                    + "' at 'healthCheckTimeoutSeconds' failed to satisfy constraint: Member must have value "
-                    + constraint, 400);
+        validateHealthCheckRange(timeout, "healthCheckTimeoutSeconds", 2, 120);
+    }
+
+    private static void validateHealthCheckInterval(Integer interval) {
+        validateHealthCheckRange(interval, "healthCheckIntervalSeconds", 5, 300);
+    }
+
+    private static void validateHealthCheckRange(Integer value, String member, int min, int max) {
+        if (value != null && (value < min || value > max)) {
+            String constraint = value < min ? "greater than or equal to " + min : "less than or equal to " + max;
+            throw new AwsException("ValidationError", "1 validation error detected: Value '" + value
+                    + "' at '" + member + "' failed to satisfy constraint: Member must have value " + constraint, 400);
         }
     }
 
