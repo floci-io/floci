@@ -10,6 +10,8 @@ import io.floci.aws.core.storage.PersistentStorage;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.services.iam.model.AccessKey;
 import io.floci.aws.services.iam.model.AccountPasswordPolicy;
+import io.floci.aws.services.iam.model.ContextProvider;
+import io.floci.aws.services.iam.model.ContextProviderKeyDefinition;
 import io.floci.aws.services.iam.model.IamGroup;
 import io.floci.aws.services.iam.model.IamPolicy;
 import io.floci.aws.services.iam.model.IamRole;
@@ -127,8 +129,11 @@ class IamServicePersistenceTest {
     @Test
     void openIdConnectProviderSurvivesRestart(@TempDir Path dir) {
         IamService first = newService(dir);
+        ContextProvider context = new ContextProvider("sub", "user", null,
+                List.of(new ContextProviderKeyDefinition("department", "department")));
         OpenIDConnectProvider created = first.createOpenIDConnectProvider(
-                OIDC_URL, List.of("sts.amazonaws.com"), List.of(THUMBPRINT), Map.of("env", "prod"));
+                OIDC_URL, List.of("sts.amazonaws.com"), List.of(THUMBPRINT), Map.of("env", "prod"),
+                context, "arn:aws:sso:::instance/ssoins-7223b02a5d9f7c8e");
 
         // A fresh service over the same persistent files = a restart with the same data dir.
         IamService restarted = newService(dir);
@@ -139,6 +144,12 @@ class IamServicePersistenceTest {
         assertEquals(List.of("sts.amazonaws.com"), reloaded.getClientIdList());
         assertEquals(List.of(THUMBPRINT), reloaded.getThumbprintList());
         assertEquals("prod", reloaded.getTags().get("env"));
+        assertEquals("sub", reloaded.getContextProvider().getSubjectSourceKey());
+        assertEquals("user", reloaded.getContextProvider().getSubjectTypeValue());
+        assertEquals("department",
+                reloaded.getContextProvider().getKeyDefinitionList().getFirst().getSourceKey());
+        assertEquals("arn:aws:sso:::instance/ssoins-7223b02a5d9f7c8e",
+                reloaded.getIdentityCenterInstanceArn());
         // createDate is an Instant, so a broken time round trip would surface here.
         assertNotNull(reloaded.getCreateDate());
         assertEquals(created.getCreateDate(), reloaded.getCreateDate());

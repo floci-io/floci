@@ -73,7 +73,8 @@ OPERATIONS = (
     "UntagMFADevice", "UntagOpenIDConnectProvider", "UntagPolicy", "UntagRole",
     "UntagSAMLProvider", "UntagServerCertificate", "UntagUser", "UpdateAccessKey",
     "UpdateAccountPasswordPolicy", "UpdateAssumeRolePolicy", "UpdateDelegationRequest",
-    "UpdateGroup", "UpdateLoginProfile", "UpdateOpenIDConnectProviderThumbprint", "UpdateRole",
+    "UpdateGroup", "UpdateLoginProfile", "UpdateOpenIDConnectProvider",
+    "UpdateOpenIDConnectProviderThumbprint", "UpdateRole",
     "UpdateRoleDescription", "UpdateSAMLProvider", "UpdateSSHPublicKey",
     "UpdateServerCertificate", "UpdateServiceSpecificCredential", "UpdateSigningCertificate",
     "UpdateUser", "UploadSSHPublicKey", "UploadServerCertificate", "UploadSigningCertificate",
@@ -87,7 +88,7 @@ REQUIRED_BY_HAND = (
     "CreateLoginProfile", "UpdateLoginProfile",
     "UploadServerCertificate", "UploadSigningCertificate", "UploadSSHPublicKey",
     "CreateOpenIDConnectProvider", "RemoveClientIDFromOpenIDConnectProvider",
-    "UpdateOpenIDConnectProviderThumbprint",
+    "UpdateOpenIDConnectProviderThumbprint", "UpdateOpenIDConnectProvider",
 )
 
 

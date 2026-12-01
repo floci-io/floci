@@ -12,6 +12,8 @@ import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.services.iam.model.AccessKey;
 import io.floci.aws.services.iam.model.AccountPasswordPolicy;
 import io.floci.aws.services.iam.model.CallerContext;
+import io.floci.aws.services.iam.model.ContextProvider;
+import io.floci.aws.services.iam.model.ContextProviderKeyDefinition;
 import io.floci.aws.services.iam.model.CredentialReport;
 import io.floci.aws.services.iam.model.IamGroup;
 import io.floci.aws.services.iam.model.IamPolicy;
@@ -3555,6 +3557,7 @@ class IamServiceTest {
     private static final String OIDC_HOST =
             "oidc.eks.eu-central-1.amazonaws.com/id/EXAMPLED539D4633E53DE1B716D3041E";
     private static final String THUMBPRINT = "9e99a48a9960b14926bb7f3b02e22da2b0ab7280";
+    private static final String IDENTITY_CENTER_INSTANCE = "arn:aws:sso:::instance/ssoins-7223b02a5d9f7c8e";
 
     @Test
     void createOpenIDConnectProviderStripsTheSchemeFromUrlAndArn() {
@@ -3760,6 +3763,175 @@ class IamServiceTest {
         assertEquals(1, remaining.size());
         assertEquals("platform", remaining.get("team"));
     }
+    // =========================================================================
+    // OIDC trusted identity propagation
+    // =========================================================================
+
+    @Test
+    void createOpenIDConnectProviderStoresContextProviderAndIdentityCenterInstance() {
+        ContextProvider context = new ContextProvider("sub", "user", null,
+                List.of(new ContextProviderKeyDefinition("department", "department")));
+
+        OpenIDConnectProvider provider = iamService.createOpenIDConnectProvider(
+                OIDC_URL, List.of(), List.of(THUMBPRINT), Map.of(), context, IDENTITY_CENTER_INSTANCE);
+
+        OpenIDConnectProvider stored = iamService.getOpenIDConnectProvider(provider.getArn());
+        assertEquals("sub", stored.getContextProvider().getSubjectSourceKey());
+        assertEquals("user", stored.getContextProvider().getSubjectTypeValue());
+        assertNull(stored.getContextProvider().getSubjectTypeSourceKey());
+        assertEquals(1, stored.getContextProvider().getKeyDefinitionList().size());
+        assertEquals("department",
+                stored.getContextProvider().getKeyDefinitionList().getFirst().getSourceKey());
+        assertEquals(IDENTITY_CENTER_INSTANCE, stored.getIdentityCenterInstanceArn());
+    }
+
+    @Test
+    void updateOpenIDConnectProviderSetsReplacesAndRemovesTheContextProvider() {
+        OpenIDConnectProvider provider =
+                iamService.createOpenIDConnectProvider(OIDC_URL, List.of(), List.of(THUMBPRINT), Map.of());
+
+        iamService.updateOpenIDConnectProvider(provider.getArn(),
+                new ContextProvider("sub", "user", null, List.of()), false, null, false);
+        assertEquals("sub",
+                iamService.getOpenIDConnectProvider(provider.getArn()).getContextProvider().getSubjectSourceKey());
+
+        iamService.updateOpenIDConnectProvider(provider.getArn(),
+                new ContextProvider("email", null, "role",
+                        List.of(new ContextProviderKeyDefinition("group", "team"))), false, null, false);
+        ContextProvider replaced = iamService.getOpenIDConnectProvider(provider.getArn()).getContextProvider();
+        assertEquals("email", replaced.getSubjectSourceKey());
+        assertNull(replaced.getSubjectTypeValue());
+        assertEquals("role", replaced.getSubjectTypeSourceKey());
+        assertEquals("group", replaced.getKeyDefinitionList().getFirst().getSourceKey());
+        assertEquals("team", replaced.getKeyDefinitionList().getFirst().getTargetKey());
+
+        iamService.updateOpenIDConnectProvider(provider.getArn(), null, true, null, false);
+        assertNull(iamService.getOpenIDConnectProvider(provider.getArn()).getContextProvider());
+    }
+
+    @Test
+    void updateOpenIDConnectProviderAssociatesAndRemovesTheIdentityCenterInstance() {
+        OpenIDConnectProvider provider = iamService.createOpenIDConnectProvider(
+                OIDC_URL, List.of(), List.of(THUMBPRINT), Map.of(),
+                new ContextProvider("sub", "user", null, List.of()), null);
+
+        iamService.updateOpenIDConnectProvider(provider.getArn(), null, false, IDENTITY_CENTER_INSTANCE, false);
+        assertEquals(IDENTITY_CENTER_INSTANCE,
+                iamService.getOpenIDConnectProvider(provider.getArn()).getIdentityCenterInstanceArn());
+
+        iamService.updateOpenIDConnectProvider(provider.getArn(), null, false, null, true);
+        assertNull(iamService.getOpenIDConnectProvider(provider.getArn()).getIdentityCenterInstanceArn());
+    }
+
+    @Test
+    void updateOpenIDConnectProviderRejectsConflictingConfigurationChanges() {
+        OpenIDConnectProvider provider = iamService.createOpenIDConnectProvider(
+                OIDC_URL, List.of(), List.of(THUMBPRINT), Map.of(),
+                new ContextProvider("sub", "user", null, List.of()), null);
+        ContextProvider context = new ContextProvider("email", "user", null, List.of());
+
+        assertEquals("InvalidInput", assertThrows(AwsException.class, () ->
+                iamService.updateOpenIDConnectProvider(
+                        provider.getArn(), context, false, IDENTITY_CENTER_INSTANCE, false)).getErrorCode());
+        assertEquals("InvalidInput", assertThrows(AwsException.class, () ->
+                iamService.updateOpenIDConnectProvider(
+                        provider.getArn(), context, true, null, false)).getErrorCode());
+        assertEquals("InvalidInput", assertThrows(AwsException.class, () ->
+                iamService.updateOpenIDConnectProvider(
+                        provider.getArn(), null, false, IDENTITY_CENTER_INSTANCE, true)).getErrorCode());
+        assertEquals("InvalidInput", assertThrows(AwsException.class, () ->
+                iamService.updateOpenIDConnectProvider(
+                        provider.getArn(), null, false, null, false)).getErrorCode());
+
+        // None of the refused calls moved the stored configuration.
+        assertEquals("sub", iamService.getOpenIDConnectProvider(provider.getArn())
+                .getContextProvider().getSubjectSourceKey());
+    }
+
+    @Test
+    void updateOpenIDConnectProviderRefusesToRemoveContextBeforeTheInstance() {
+        OpenIDConnectProvider provider = iamService.createOpenIDConnectProvider(
+                OIDC_URL, List.of(), List.of(THUMBPRINT), Map.of(),
+                new ContextProvider("sub", "user", null, List.of()), IDENTITY_CENTER_INSTANCE);
+
+        AwsException error = assertThrows(AwsException.class, () ->
+                iamService.updateOpenIDConnectProvider(provider.getArn(), null, true, null, false));
+
+        assertEquals("InvalidInput", error.getErrorCode());
+        assertEquals("sub", iamService.getOpenIDConnectProvider(provider.getArn())
+                .getContextProvider().getSubjectSourceKey());
+    }
+
+    @Test
+    void updateOpenIDConnectProviderRequiresAContextProviderForTheInstance() {
+        OpenIDConnectProvider provider =
+                iamService.createOpenIDConnectProvider(OIDC_URL, List.of(), List.of(THUMBPRINT), Map.of());
+
+        AwsException error = assertThrows(AwsException.class, () ->
+                iamService.updateOpenIDConnectProvider(
+                        provider.getArn(), null, false, IDENTITY_CENTER_INSTANCE, false));
+
+        assertEquals("InvalidInput", error.getErrorCode());
+        assertNull(iamService.getOpenIDConnectProvider(provider.getArn()).getIdentityCenterInstanceArn());
+    }
+
+    @Test
+    void createOpenIDConnectProviderRequiresAContextProviderForTheInstance() {
+        AwsException error = assertThrows(AwsException.class, () ->
+                iamService.createOpenIDConnectProvider(OIDC_URL, List.of(), List.of(THUMBPRINT), Map.of(),
+                        null, IDENTITY_CENTER_INSTANCE));
+
+        assertEquals("InvalidInput", error.getErrorCode());
+        assertTrue(iamService.listOpenIDConnectProviders().isEmpty());
+    }
+
+    @Test
+    void contextProviderKeysAreHeldToTheirShape() {
+        OpenIDConnectProvider provider =
+                iamService.createOpenIDConnectProvider(OIDC_URL, List.of(), List.of(THUMBPRINT), Map.of());
+
+        assertEquals("ValidationError", assertThrows(AwsException.class, () ->
+                iamService.updateOpenIDConnectProvider(provider.getArn(),
+                        new ContextProvider("", "user", null, List.of()), false, null, false)).getErrorCode());
+        assertEquals("ValidationError", assertThrows(AwsException.class, () ->
+                iamService.updateOpenIDConnectProvider(provider.getArn(),
+                        new ContextProvider("two  spaces", "user", null, List.of()), false, null, false))
+                .getErrorCode());
+        assertEquals("ValidationError", assertThrows(AwsException.class, () ->
+                iamService.updateOpenIDConnectProvider(provider.getArn(),
+                        new ContextProvider("sub", "user", null,
+                                List.of(new ContextProviderKeyDefinition("bad*key", "target"))), false, null, false))
+                .getErrorCode());
+        assertEquals("ValidationError", assertThrows(AwsException.class, () ->
+                iamService.updateOpenIDConnectProvider(provider.getArn(),
+                        new ContextProvider("sub", "user", null,
+                                java.util.stream.IntStream.range(0, 11)
+                                        .mapToObj(i -> new ContextProviderKeyDefinition("key" + i, "target" + i))
+                                        .toList()), false, null, false)).getErrorCode());
+    }
+
+    @Test
+    void contextProviderRejectsBothSubjectTypeMembers() {
+        OpenIDConnectProvider provider =
+                iamService.createOpenIDConnectProvider(OIDC_URL, List.of(), List.of(THUMBPRINT), Map.of());
+
+        AwsException error = assertThrows(AwsException.class, () ->
+                iamService.updateOpenIDConnectProvider(provider.getArn(),
+                        new ContextProvider("sub", "user", "role", List.of()), false, null, false));
+
+        assertEquals("InvalidInput", error.getErrorCode());
+    }
+
+    @Test
+    void updateOpenIDConnectProviderUnknownArnThrows() {
+        AwsException error = assertThrows(AwsException.class, () ->
+                iamService.updateOpenIDConnectProvider(
+                        "arn:aws:iam::000000000000:oidc-provider/missing.example.com",
+                        new ContextProvider("sub", "user", null, List.of()), false, null, false));
+
+        assertEquals("NoSuchEntity", error.getErrorCode());
+    }
+
     // =========================================================================
     // Account Aliases
     // =========================================================================

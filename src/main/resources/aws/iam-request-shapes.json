@@ -154,6 +154,7 @@
     "UpdateDelegationRequest": "UpdateDelegationRequestRequest",
     "UpdateGroup": "UpdateGroupRequest",
     "UpdateLoginProfile": "UpdateLoginProfileRequest",
+    "UpdateOpenIDConnectProvider": "UpdateOpenIDConnectProviderRequest",
     "UpdateOpenIDConnectProviderThumbprint": "UpdateOpenIDConnectProviderThumbprintRequest",
     "UpdateRole": "UpdateRoleRequest",
     "UpdateRoleDescription": "UpdateRoleDescriptionRequest",
@@ -1958,6 +1959,16 @@
         "PasswordResetRequired": "booleanObjectType",
         "MaxSigninSessionDuration": "maxSigninSessionDurationType",
         "ResetMaxSigninSessionDuration": "booleanObjectType"
+      }
+    },
+    "UpdateOpenIDConnectProviderRequest": {
+      "type": "structure",
+      "members": {
+        "OpenIDConnectProviderArn": "arnType",
+        "ContextProvider": "ContextProvider",
+        "IdentityCenterInstanceArn": "identityCenterInstanceArnType",
+        "RemoveContextProvider": "booleanType",
+        "RemoveIdentityCenterInstance": "booleanType"
       }
     },
     "UpdateOpenIDConnectProviderThumbprintRequest": {

@@ -201,8 +201,8 @@ customer managed policies by name, then the AWS managed catalog, and does not ye
 `OnlyAttached` or `PolicyUsageFilter`.
 
 The declared constraints are read from the model rather than from a hand-written check, for every
-operation the model constrains: `tools/aws/regen_iam_shapes.py` vendors 162 of IAM's 180, which is
-all 164 that declare a required member, a length, a pattern, an enum or a range, bar the two
+operation the model constrains: `tools/aws/regen_iam_shapes.py` vendors 163 of IAM's 181, which is
+all 165 that declare a required member, a length, a pattern, an enum or a range, bar the two
 account alias operations named below. A `PolicyArn` is held to `arnType`'s 20 to 2048 characters, a
 `VersionId` to `policyVersionIdType`'s pattern, a `PolicyDocument` to its 1 to 131072 characters and
 its pattern, and each principal name to its own bound, which for a role is the 1 to 64 characters of
@@ -308,13 +308,14 @@ The two alias operations are the only ones left out at all, their single member 
 AWS's own wording, and a constraint the model changes on anything the file carries makes it stale,
 which the generator's own check answers.
 
-Eight operations are vendored without the model's required members: `CreateLoginProfile`,
+Nine operations are vendored without the model's required members: `CreateLoginProfile`,
 `UpdateLoginProfile`, `UploadServerCertificate`, `UploadSigningCertificate`, `UploadSSHPublicKey`,
-`CreateOpenIDConnectProvider`, `RemoveClientIDFromOpenIDConnectProvider` and
-`UpdateOpenIDConnectProviderThumbprint`. Each answers a member the request leaves out with AWS's
-own Query wording, "The request must contain the parameter CertificateBody.", which is the form
-this emulator answers for a missing Query parameter in several services, and nothing recorded says
-IAM answers the validation layer's null violation there instead. So their lengths and patterns are
+`CreateOpenIDConnectProvider`, `RemoveClientIDFromOpenIDConnectProvider`,
+`UpdateOpenIDConnectProviderThumbprint` and `UpdateOpenIDConnectProvider`. Each answers a member
+the request leaves out with AWS's own Query wording, "The request must contain the parameter
+CertificateBody.", which is the form this emulator answers for a missing Query parameter in
+several services, and nothing recorded says IAM answers the validation layer's null violation
+there instead. So their lengths and patterns are
 read from the model while that refusal stands, and the vendored file carries their shapes with the
 required list left off rather than rewording an answer no capture covers.
 
@@ -884,6 +885,7 @@ reused password and nothing records one. A recording moves that one sentence and
 | DeleteOpenIDConnectProvider | Deletes an OIDC identity provider. |
 | AddClientIDToOpenIDConnectProvider | Adds a client ID (audience) to a provider. |
 | RemoveClientIDFromOpenIDConnectProvider | Removes a client ID from a provider. |
+| UpdateOpenIDConnectProvider | Sets, replaces or removes a provider's trusted identity propagation context provider, or associates or disassociates an IAM Identity Center instance. |
 | UpdateOpenIDConnectProviderThumbprint | Replaces a provider's thumbprint list. |
 | TagOpenIDConnectProvider | Adds tags to a provider. |
 | UntagOpenIDConnectProvider | Removes tags from a provider. |
@@ -905,6 +907,22 @@ was never added, both succeed and change nothing, as they do on AWS.
 
 Thumbprints are stored and echoed back but never validated against the remote endpoint, since
 nothing here performs the TLS handshake they describe.
+
+`UpdateOpenIDConnectProvider` carries the trusted identity propagation configuration: a
+`ContextProvider` whose `SubjectSourceKey` names the claim supplying the subject, an optional
+`SubjectTypeValue` or `SubjectTypeSourceKey` (one, never both), and up to ten
+`KeyDefinitionList` mappings from a source claim to a trusted context key. It can also associate
+an IAM Identity Center instance, or remove either configuration with `RemoveContextProvider` and
+`RemoveIdentityCenterInstance`. One request changes one of the two configurations, a value and
+its matching `Remove` flag cannot appear together, and the instance association has to be removed
+before the context provider it depends on. `CreateOpenIDConnectProvider` accepts the same two
+members. An associated instance resolves to its identity store ARN in `GetOpenIDConnectProvider`,
+and a provider created before this feature simply reads back without either element.
+
+This operation never changes client IDs or thumbprints: those stay with their own actions, as the
+AWS reference states. Floci stores the context provider and the instance ARN; it does not inject
+trusted context into any downstream request, because nothing in the emulator consumes that
+configuration yet.
 
 ### SAML Identity Providers
 

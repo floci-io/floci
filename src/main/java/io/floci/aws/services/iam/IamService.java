@@ -34,6 +34,8 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.iam.model.AccessKey;
 import io.floci.aws.services.iam.model.AccountPasswordPolicy;
 import io.floci.aws.services.iam.model.CallerContext;
+import io.floci.aws.services.iam.model.ContextProvider;
+import io.floci.aws.services.iam.model.ContextProviderKeyDefinition;
 import io.floci.aws.services.iam.model.CredentialReport;
 import io.floci.aws.services.iam.model.IamGroup;
 import io.floci.aws.services.iam.model.IamPolicy;
@@ -213,6 +215,16 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     private static final int MAX_OIDC_CLIENT_IDS = 100;
     private static final int MAX_OIDC_THUMBPRINTS = 5;
     private static final int MAX_OIDC_URL_LENGTH = 255;
+    /** A trusted identity propagation key's length and the characters it may carry. */
+    private static final int MAX_CONTEXT_PROVIDER_KEY_LENGTH = 128;
+    private static final int MAX_CONTEXT_PROVIDER_MAPPINGS = 10;
+    private static final int MAX_IDENTITY_CENTER_INSTANCE_ARN_LENGTH = 1224;
+    /**
+     * ASCII letters and digits, a single space between parts, and {@code _ . : / = + - @ #}. The
+     * shape's documentation adds the space rules the trait itself does not carry.
+     */
+    private static final Pattern CONTEXT_PROVIDER_KEY_PATTERN =
+            Pattern.compile("[A-Za-z0-9_.:/=+@#-]+(?: [A-Za-z0-9_.:/=+@#-]+)*");
     private static final String ACCOUNT_PASSWORD_POLICY_KEY = "account-password-policy";
     private static final String STS_PREFERENCES_KEY = "sts-preferences";
     private static final String OUTBOUND_FEDERATION_KEY = "outbound-web-identity-federation";
@@ -5347,6 +5359,20 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     public OpenIDConnectProvider createOpenIDConnectProvider(String url, List<String> clientIdList,
                                                              List<String> thumbprintList,
                                                              Map<String, String> providerTags) {
+        return createOpenIDConnectProvider(url, clientIdList, thumbprintList, providerTags, null, null);
+    }
+
+    /**
+     * Creates a provider with its trusted identity propagation configuration already set. An
+     * Identity Center instance can only be associated alongside a context provider, which is the
+     * rule AWS states on {@code CreateOpenIDConnectProvider} and on {@code UpdateOpenIDConnectProvider}
+     * alike.
+     */
+    public OpenIDConnectProvider createOpenIDConnectProvider(String url, List<String> clientIdList,
+                                                             List<String> thumbprintList,
+                                                             Map<String, String> providerTags,
+                                                             ContextProvider contextProvider,
+                                                             String identityCenterInstanceArn) {
         if (url == null || url.isBlank()) {
             throw new AwsException("ValidationError", "The request must contain the parameter Url.", 400);
         }
@@ -5371,6 +5397,14 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             throw new AwsException("LimitExceeded",
                     "Cannot exceed quota for ClientIdsPerOpenIdConnectProvider: " + MAX_OIDC_CLIENT_IDS, 409);
         }
+        validateContextProvider(contextProvider);
+        if (identityCenterInstanceArn != null) {
+            validateIdentityCenterInstanceArn(identityCenterInstanceArn);
+            if (contextProvider == null) {
+                throw new AwsException("InvalidInput",
+                        "IdentityCenterInstanceArn requires a context provider on the OIDC provider.", 400);
+            }
+        }
 
         String arn = iamArn("oidc-provider", "/", normalizedUrl);
         OpenIDConnectProvider provider = new OpenIDConnectProvider();
@@ -5379,6 +5413,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         provider.setClientIdList(clientIdList == null ? new ArrayList<>() : new ArrayList<>(clientIdList));
         provider.setThumbprintList(thumbprintList == null ? new ArrayList<>() : new ArrayList<>(thumbprintList));
         provider.setCreateDate(Instant.now());
+        provider.setContextProvider(copyOf(contextProvider));
+        provider.setIdentityCenterInstanceArn(identityCenterInstanceArn);
         if (providerTags != null && !providerTags.isEmpty()) {
             provider.setTags(providerTags);
         }
@@ -5523,6 +5559,167 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     public Map<String, String> listOpenIDConnectProviderTags(String arn) {
         requireProviderArn(arn);
         return getOpenIDConnectProvider(arn).getTags();
+    }
+
+    /**
+     * Sets, replaces or removes a provider's trusted identity propagation context provider, or
+     * associates, replaces or disassociates its IAM Identity Center instance. Unlike the older
+     * provider operations, this one changes neither client IDs nor thumbprints: thumbprints stay
+     * with {@link #updateOpenIDConnectProviderThumbprint}.
+     *
+     * <p>The reference allows one of the two configurations to change per request, refuses a
+     * value and its matching {@code Remove} flag together, and requires the Identity Center
+     * association to be removed before the context provider it depends on.
+     *
+     * @param contextProvider          the new configuration, or null to leave it alone
+     * @param removeContextProvider    whether to remove the stored configuration
+     * @param identityCenterInstanceArn the instance to associate, or null to leave it alone
+     * @param removeIdentityCenterInstance whether to disassociate the stored instance
+     */
+    public void updateOpenIDConnectProvider(String arn, ContextProvider contextProvider,
+                                            boolean removeContextProvider,
+                                            String identityCenterInstanceArn,
+                                            boolean removeIdentityCenterInstance) {
+        requireProviderArn(arn);
+        if (contextProvider != null && removeContextProvider) {
+            throw new AwsException("InvalidInput",
+                    "ContextProvider and RemoveContextProvider cannot be specified in the same request.", 400);
+        }
+        if (identityCenterInstanceArn != null && removeIdentityCenterInstance) {
+            throw new AwsException("InvalidInput",
+                    "IdentityCenterInstanceArn and RemoveIdentityCenterInstance cannot be specified "
+                            + "in the same request.", 400);
+        }
+        boolean changesContext = contextProvider != null || removeContextProvider;
+        boolean changesIdentityCenter = identityCenterInstanceArn != null || removeIdentityCenterInstance;
+        if (changesContext && changesIdentityCenter) {
+            throw new AwsException("InvalidInput",
+                    "A request can change the context provider or the Identity Center instance, not both.", 400);
+        }
+        if (!changesContext && !changesIdentityCenter) {
+            throw new AwsException("InvalidInput",
+                    "The request must specify a context provider or an Identity Center instance to change.", 400);
+        }
+        if (contextProvider != null) {
+            validateContextProvider(contextProvider);
+        }
+        if (identityCenterInstanceArn != null) {
+            validateIdentityCenterInstanceArn(identityCenterInstanceArn);
+        }
+
+        synchronized (oidcProviderLock) {
+            OpenIDConnectProvider provider = getOpenIDConnectProvider(arn);
+            if (removeContextProvider) {
+                if (provider.getIdentityCenterInstanceArn() != null) {
+                    throw new AwsException("InvalidInput",
+                            "Remove the IAM Identity Center instance association before removing "
+                                    + "the context provider.", 400);
+                }
+                provider.setContextProvider(null);
+            } else if (contextProvider != null) {
+                provider.setContextProvider(copyOf(contextProvider));
+            } else if (removeIdentityCenterInstance) {
+                provider.setIdentityCenterInstanceArn(null);
+            } else {
+                if (provider.getContextProvider() == null) {
+                    throw new AwsException("InvalidInput",
+                            "IdentityCenterInstanceArn requires a context provider on the OIDC provider.", 400);
+                }
+                provider.setIdentityCenterInstanceArn(identityCenterInstanceArn);
+            }
+            oidcProviders.put(arn, provider);
+        }
+    }
+
+    private static void validateContextProvider(ContextProvider contextProvider) {
+        if (contextProvider == null) {
+            return;
+        }
+        requireContextProviderKey(contextProvider.getSubjectSourceKey(), "contextProvider.subjectSourceKey");
+        // The model lets SubjectTypeValue be empty and says an empty value means no static subject
+        // type is set, so only a non-empty one conflicts with the claim that supplies the type.
+        boolean hasStaticSubjectType = contextProvider.getSubjectTypeValue() != null
+                && !contextProvider.getSubjectTypeValue().isEmpty();
+        if (contextProvider.getSubjectTypeSourceKey() != null && hasStaticSubjectType) {
+            throw new AwsException("InvalidInput",
+                    "SubjectTypeSourceKey and SubjectTypeValue cannot be specified in the same context provider.", 400);
+        }
+        if (contextProvider.getSubjectTypeSourceKey() != null) {
+            requireContextProviderKey(contextProvider.getSubjectTypeSourceKey(),
+                    "contextProvider.subjectTypeSourceKey");
+        }
+        if (contextProvider.getSubjectTypeValue() != null
+                && contextProvider.getSubjectTypeValue().length() > MAX_CONTEXT_PROVIDER_KEY_LENGTH) {
+            throw IamValidationErrors.validationError("contextProvider.subjectTypeValue",
+                    contextProvider.getSubjectTypeValue(),
+                    "Member must have length less than or equal to " + MAX_CONTEXT_PROVIDER_KEY_LENGTH);
+        }
+        List<ContextProviderKeyDefinition> mappings = contextProvider.getKeyDefinitionList();
+        if (mappings == null) {
+            return;
+        }
+        if (mappings.size() > MAX_CONTEXT_PROVIDER_MAPPINGS) {
+            throw IamValidationErrors.validationError("contextProvider.keyDefinitionList", null,
+                    "Member must have length less than or equal to " + MAX_CONTEXT_PROVIDER_MAPPINGS);
+        }
+        for (int index = 0; index < mappings.size(); index++) {
+            ContextProviderKeyDefinition mapping = mappings.get(index);
+            if (mapping == null) {
+                throw IamValidationErrors.notNull(
+                        "contextProvider.keyDefinitionList." + (index + 1) + ".member");
+            }
+            requireContextProviderKey(mapping.getSourceKey(),
+                    "contextProvider.keyDefinitionList." + (index + 1) + ".member.sourceKey");
+            if (mapping.getTargetKey() != null) {
+                requireContextProviderKey(mapping.getTargetKey(),
+                        "contextProvider.keyDefinitionList." + (index + 1) + ".member.targetKey");
+            }
+        }
+    }
+
+    private static void requireContextProviderKey(String value, String path) {
+        if (value == null) {
+            throw IamValidationErrors.notNull(path);
+        }
+        if (value.isEmpty()) {
+            throw IamValidationErrors.validationError(path, value,
+                    "Member must have length greater than or equal to 1");
+        }
+        if (value.length() > MAX_CONTEXT_PROVIDER_KEY_LENGTH) {
+            throw IamValidationErrors.validationError(path, value,
+                    "Member must have length less than or equal to " + MAX_CONTEXT_PROVIDER_KEY_LENGTH);
+        }
+        if (!CONTEXT_PROVIDER_KEY_PATTERN.matcher(value).matches()) {
+            throw IamValidationErrors.validationError(path, value,
+                    "Member must satisfy regular expression pattern: "
+                            + CONTEXT_PROVIDER_KEY_PATTERN.pattern());
+        }
+    }
+
+    private static void validateIdentityCenterInstanceArn(String arn) {
+        if (arn == null || arn.isEmpty() || arn.length() > MAX_IDENTITY_CENTER_INSTANCE_ARN_LENGTH
+                || !isIdentityCenterInstanceArn(arn)) {
+            throw new AwsException("InvalidInput",
+                    "IdentityCenterInstanceArn must be the ARN of an IAM Identity Center instance.", 400);
+        }
+    }
+
+    /** Whether {@code arn} is an IAM Identity Center instance's ARN, {@code arn:<partition>:sso:::instance/<id>}. */
+    private static boolean isIdentityCenterInstanceArn(String arn) {
+        if (!AwsArnUtils.isArn(arn)) {
+            return false;
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        return "sso".equals(parsed.service()) && parsed.resource().startsWith("instance/")
+                && parsed.resource().length() > "instance/".length();
+    }
+
+    private static ContextProvider copyOf(ContextProvider source) {
+        if (source == null) {
+            return null;
+        }
+        return new ContextProvider(source.getSubjectSourceKey(), source.getSubjectTypeValue(),
+                source.getSubjectTypeSourceKey(), source.getKeyDefinitionList());
     }
 
     // =========================================================================

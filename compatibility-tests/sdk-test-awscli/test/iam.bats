@@ -166,6 +166,32 @@ create_oidc_provider() {
     aws_cmd iam delete-open-id-connect-provider --open-id-connect-provider-arn "$OIDC_ARN" >/dev/null
 }
 
+@test "IAM: update OIDC provider context provider" {
+    create_oidc_provider 6
+
+    run aws_cmd iam update-open-id-connect-provider \
+        --open-id-connect-provider-arn "$OIDC_ARN" \
+        --context-provider '{"SubjectSourceKey":"sub","SubjectTypeValue":"user"}'
+    assert_success
+
+    run aws_cmd iam get-open-id-connect-provider --open-id-connect-provider-arn "$OIDC_ARN"
+    assert_success
+    subject=$(json_get "$output" '.ContextProvider.SubjectSourceKey')
+    [ "$subject" = "sub" ]
+
+    run aws_cmd iam update-open-id-connect-provider \
+        --open-id-connect-provider-arn "$OIDC_ARN" \
+        --remove-context-provider
+    assert_success
+
+    run aws_cmd iam get-open-id-connect-provider --open-id-connect-provider-arn "$OIDC_ARN"
+    assert_success
+    has_context=$(echo "$output" | jq 'has("ContextProvider")')
+    [ "$has_context" = "false" ]
+
+    aws_cmd iam delete-open-id-connect-provider --open-id-connect-provider-arn "$OIDC_ARN" >/dev/null
+}
+
 @test "IAM: delete OIDC provider" {
     create_oidc_provider 5
 

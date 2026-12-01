@@ -27,6 +27,10 @@ public class OpenIDConnectProvider {
     private List<String> thumbprintList = new ArrayList<>();
     private Instant createDate = Instant.now();
     private Map<String, String> tags = new ConcurrentHashMap<>();
+    /** Trusted identity propagation configuration, or null when the provider has none. */
+    private ContextProvider contextProvider;
+    /** The IAM Identity Center instance associated with the provider, or null when none is. */
+    private String identityCenterInstanceArn;
 
     public OpenIDConnectProvider() {}
 
@@ -47,4 +51,12 @@ public class OpenIDConnectProvider {
 
     public Map<String, String> getTags() { return tags; }
     public void setTags(Map<String, String> tags) { this.tags = new ConcurrentHashMap<>(tags); }
+
+    public ContextProvider getContextProvider() { return contextProvider; }
+    public void setContextProvider(ContextProvider contextProvider) { this.contextProvider = contextProvider; }
+
+    public String getIdentityCenterInstanceArn() { return identityCenterInstanceArn; }
+    public void setIdentityCenterInstanceArn(String identityCenterInstanceArn) {
+        this.identityCenterInstanceArn = identityCenterInstanceArn;
+    }
 }
