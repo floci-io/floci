@@ -520,6 +520,24 @@ class CloudWatchLogsInsightsQueryTest {
     }
 
     @Test
+    void unsupportedJoinedRegexFiltersFailInsteadOfReturningWrongRows() {
+        String group = "insights/joined-regex";
+        createGroupStream(service, group, "s-1");
+        putRaw(service, group, "s-1", BASE_MS + 1000, "{\"id\":\"match\",\"text\":\"demo failure\"}");
+        putRaw(service, group, "s-1", BASE_MS + 2000, "{\"id\":\"other\",\"text\":\"success\"}");
+
+        for (String expression : List.of(
+                "text like /demo/ and text like /success/",
+                "text not like /demo/ and text not like /success/")) {
+            CloudWatchLogsService.QueryState state = startQueryFor(group, "fields id | filter " + expression);
+            assertEquals("Failed", state.status(), expression);
+            assertTrue(state.rows().isEmpty(), expression);
+            assertNotNull(state.failureReason(), expression);
+        }
+        assertEquals(2, rowsFor(group, "fields id | filter text like /demo/ or text like /success/").size());
+    }
+
+    @Test
     void regexWithAnEvenNumberOfBackslashesKeepsTheFollowingStage() {
         String group = "insights/regex-backslash";
         createGroupStream(service, group, "s-1");
@@ -529,6 +547,16 @@ class CloudWatchLogsInsightsQueryTest {
                 "fields @message | filter @message like /a\\\\/ | limit 50");
         assertEquals("Complete", state.status());
         assertEquals(List.of("a\\"), state.rows().stream().map(row -> row.get("@message")).toList());
+    }
+
+    @Test
+    void escapedSlashInRegexStaysInsideTheLiteral() {
+        String group = "insights/regex-slash";
+        createGroupStream(service, group, "s-1");
+        putRaw(service, group, "s-1", BASE_MS + 1000, "a/b");
+
+        assertEquals(List.of("a/b"), rowsFor(group, "fields @message | filter @message like /a\\/b/")
+                .stream().map(row -> row.get("@message")).toList());
     }
 
     @Test

@@ -405,6 +405,19 @@ final class LogsInsightsQuery {
             String raw = like.group(3).trim();
             boolean negate = like.group(2) != null;
             if (raw.length() >= 2 && raw.startsWith("/") && raw.endsWith("/")) {
+                int closingSlash = -1;
+                boolean escaped = false;
+                for (int i = 1; i < raw.length(); i++) {
+                    char c = raw.charAt(i);
+                    if (c == '/' && !escaped) {
+                        closingSlash = i;
+                        break;
+                    }
+                    escaped = c == '\\' && !escaped;
+                }
+                if (closingSlash != raw.length() - 1) {
+                    return null;
+                }
                 try {
                     return new Filter(like.group(1), negate ? FilterOp.NOT_LIKE : FilterOp.LIKE,
                             null, false, com.google.re2j.Pattern.compile(raw.substring(1, raw.length() - 1)));
@@ -463,9 +476,10 @@ final class LogsInsightsQuery {
     /**
      * Evaluate the query against the given events.
      *
-     * @return ordered result rows and the count of matching events. Nonaggregated rows map
-     *         projected fields to values and append a synthetic {@code @ptr}; stats rows contain
-     *         only aggregate and grouping fields.
+     * @return ordered result rows and the count of matching events for stats queries, or returned
+     *         rows after dedup and limit for nonaggregated queries. Nonaggregated rows map projected
+     *         fields to values and append a synthetic {@code @ptr}; stats rows contain only aggregate
+     *         and grouping fields.
      */
     Evaluation evaluate(List<LogEvent> events, int defaultLimit) {
         List<Row> rows = new ArrayList<>(events.size());

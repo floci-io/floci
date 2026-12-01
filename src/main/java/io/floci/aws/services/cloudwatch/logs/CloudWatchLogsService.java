@@ -1144,7 +1144,8 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
          * Snapshot this query in the AWS GetQueryResults shape. Rows are exposed only once
          * {@code Complete}, and always as a defensive copy (the cached list is never handed out); while
          * Running or Cancelled the rows are masked empty, but {@code recordsMatched} still reports the
-         * full match count. A Failed query exposes neither: it has no rows and no matches to report,
+         * evaluated count (matched events for stats, returned rows otherwise). A Failed query exposes
+         * neither: it has no rows and no matches to report,
          * so both fields are empty and zero respectively.
          */
         synchronized QueryState snapshot(long nowMs) {
@@ -1235,7 +1236,7 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
     /**
      * Return a query's status and, once {@code Complete}, its rows. Mirrors AWS: while {@code Running}
      * or after a StopQuery ({@code Cancelled}) the result set is empty, though {@code recordsMatched}
-     * still reports the full match count; once the query string is found to contain unsupported syntax
+     * still reports the evaluated count; once the query string contains unsupported syntax
      * ({@code Failed}) both the rows and {@code recordsMatched} are empty, since such a query is never
      * evaluated. Only a Complete query exposes rows. An unknown queryId is an error on real AWS, and a
      * query that has fallen out of the bounded LRU cache 404s the same way.

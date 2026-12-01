@@ -320,8 +320,9 @@ with `InvalidParameterException`. Supported commands:
 Fields may be `@timestamp`, `@message`, `@ingestionTime`, `@ptr`, or a dotted path into
 a JSON log message (for example `level` or `params.job_id`). A `@ptr` column is included
 in each nonaggregated result row, appended unless `fields` already names it. A `stats`
-result contains only its aggregate and grouping columns. `statistics.recordsMatched`
-counts matching log events, including when aggregation produces fewer result rows.
+result contains only its aggregate and grouping columns. For `stats` queries,
+`statistics.recordsMatched` counts matching log events, not aggregate result rows. For
+nonaggregated queries, it counts rows returned after `dedup` and `limit`.
 
 A command or filter operator outside this subset fails the query instead of being dropped:
 `StartQuery` still returns a query id, and `GetQueryResults` reports `status: Failed` with no
