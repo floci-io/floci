@@ -11,6 +11,7 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.Bucket;
 import software.amazon.awssdk.services.s3.model.ListBucketsResponse;
+import software.amazon.awssdk.services.s3.model.S3Exception;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -21,12 +22,14 @@ import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * {@code ListBuckets} treats {@code prefix} and {@code bucket-region} as the filters AWS documents them as,
  * instead of reading them only to decide whether to report each bucket's region. The filters are applied
  * before {@code max-buckets} cuts the page, so a caller paging an account full of buckets can ask for one
- * family of them rather than walk every page of the whole list.
+ * family of them rather than walk every page of the whole list, and AWS's two refusals of a
+ * {@code bucket-region} come before the filtering too.
  */
 @QuarkusTest
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
@@ -37,6 +40,8 @@ class S3ListBucketsFilterIntegrationTest {
 
     // Buckets are listed per account, so an account no other test uses holds exactly these buckets.
     private static final String ACCOUNT = "444455558888";
+    /** The account a request with no credential is read against, which is where {@code S3Service} writes. */
+    private static final String DEFAULT_ACCOUNT = "000000000000";
     /** Signatures are not validated in the default test profile; the account it names selects the list. */
     private static final String AUTH =
             "AWS4-HMAC-SHA256 Credential=" + ACCOUNT + "/20261116/us-east-1/s3/aws4_request";
@@ -48,7 +53,11 @@ class S3ListBucketsFilterIntegrationTest {
     private static final String UNMATCHED = "s3-unfiltered-" + UUID.randomUUID().toString().substring(0, 8);
 
     private static S3Client client(Region region) {
-        return AwsTestClients.create(S3Client.builder().forcePathStyle(true), ACCOUNT, region);
+        return client(ACCOUNT, region);
+    }
+
+    private static S3Client client(String account, Region region) {
+        return AwsTestClients.create(S3Client.builder().forcePathStyle(true), account, region);
     }
 
     /** The bucket names a response lists, in the order it lists them. */
@@ -87,13 +96,14 @@ class S3ListBucketsFilterIntegrationTest {
     @Test
     @Order(3)
     void bucketRegionLimitsTheListToBucketsOfThatRegion() {
+        // The us-east-1 buckets recorded no region, and ListBuckets reports them in the default one.
         try (S3Client s3 = client(Region.US_EAST_1)) {
-            // The us-east-1 buckets recorded no region, and ListBuckets reports them in the default one.
             ListBucketsResponse us = s3.listBuckets(r -> r.bucketRegion("us-east-1"));
             assertEquals(List.of(MATCHED_B, MATCHED_M, UNMATCHED), names(us));
             assertNull(us.prefix(), "a request without a prefix has none to echo");
-            assertEquals(List.of(MATCHED_EU), names(s3.listBuckets(r -> r.bucketRegion("eu-central-1"))));
-            assertEquals(List.of(), names(s3.listBuckets(r -> r.bucketRegion("ap-southeast-2"))));
+        }
+        try (S3Client eu = client(Region.EU_CENTRAL_1)) {
+            assertEquals(List.of(MATCHED_EU), names(eu.listBuckets(r -> r.bucketRegion("eu-central-1"))));
         }
     }
 
@@ -146,19 +156,46 @@ class S3ListBucketsFilterIntegrationTest {
         String blankRegion = legacyPrefix + "-blank";
         service.createBucket(absentRegion, null);
         service.createBucket(blankRegion, " ");
-        try {
-            List<String> defaulted = given().queryParam("bucket-region", "us-east-1")
-                    .queryParam("prefix", legacyPrefix).when().get("/").then().statusCode(200)
-                    .extract().xmlPath().getList("ListAllMyBucketsResult.Buckets.Bucket.Name", String.class);
-            assertEquals(List.of(blankRegion, absentRegion), defaulted);
-            given().queryParam("bucket-region", "eu-central-1").queryParam("prefix", legacyPrefix)
-                    .when().get("/").then().statusCode(200)
-                    .body(not(containsString("<Name>" + blankRegion + "</Name>")))
-                    .body(not(containsString("<Name>" + absentRegion + "</Name>")));
+        try (S3Client us = client(DEFAULT_ACCOUNT, Region.US_EAST_1);
+             S3Client eu = client(DEFAULT_ACCOUNT, Region.EU_CENTRAL_1)) {
+            assertEquals(List.of(blankRegion, absentRegion),
+                    names(us.listBuckets(r -> r.prefix(legacyPrefix).bucketRegion("us-east-1"))));
+            assertEquals(List.of(), names(eu.listBuckets(r -> r.prefix(legacyPrefix).bucketRegion("eu-central-1"))));
         } finally {
             service.deleteBucket(absentRegion);
             service.deleteBucket(blankRegion);
         }
+    }
+
+    /**
+     * AWS answers both a region it does not publish and one that is not the region the request was signed for
+     * with {@code InvalidArgument}, rather than with the list that filter would have narrowed the account to.
+     */
+    @Test
+    @Order(7)
+    void bucketRegionIsRefusedWhenItIsNoRegionOrNotTheEndpoints() {
+        try (S3Client s3 = client(Region.US_EAST_1)) {
+            assertRefused(s3, "not-a-region", "Argument value not-a-region is not a valid AWS Region");
+            assertRefused(s3, "ap-southeast-2",
+                    "Requests with bucket-region specified must be made to the corresponding regional endpoint");
+            given().header("Authorization", AUTH).queryParam("bucket-region", "not-a-region")
+                    .when().get("/").then().statusCode(400)
+                    .body(containsString("<Code>InvalidArgument</Code>"))
+                    .body(containsString("Argument value not-a-region is not a valid AWS Region"))
+                    .body(not(containsString("<Name>" + MATCHED_B + "</Name>")));
+        }
+        try (S3Client eu = client(Region.EU_CENTRAL_1)) {
+            assertRefused(eu, "us-east-1",
+                    "Requests with bucket-region specified must be made to the corresponding regional endpoint");
+        }
+    }
+
+    private static void assertRefused(S3Client s3, String bucketRegion, String message) {
+        S3Exception refused = assertThrows(S3Exception.class,
+                () -> s3.listBuckets(r -> r.bucketRegion(bucketRegion)));
+        assertEquals(400, refused.statusCode());
+        assertEquals("InvalidArgument", refused.awsErrorDetails().errorCode());
+        assertEquals(message, refused.awsErrorDetails().errorMessage());
     }
 
     @Test

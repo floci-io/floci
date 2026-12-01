@@ -270,10 +270,14 @@ public class S3Controller {
             boolean includeRegion = List.of("bucket-region", "continuation-token", "max-buckets", "prefix")
                     .stream().anyMatch(queryParams::containsKey);
             String prefix = queryParams.getFirst("prefix");
+            String bucketRegion = queryParams.getFirst("bucket-region");
+            if (bucketRegion != null && !bucketRegion.isBlank()) {
+                requireBucketRegion(bucketRegion, regionResolver.resolveRegion(httpHeaders));
+            }
             PaginatedResult<Bucket> page = s3Service.listBuckets(
                     Pagination.parseMaxResults(queryParams.getFirst("max-buckets"), "InvalidArgument"),
                     queryParams.getFirst("continuation-token"),
-                    prefix, queryParams.getFirst("bucket-region"));
+                    prefix, bucketRegion);
             XmlBuilder xml = new XmlBuilder()
                     .raw("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
                     .start("ListAllMyBucketsResult", AwsNamespaces.S3)
@@ -302,6 +306,23 @@ public class S3Controller {
             return Response.ok(xml.build()).type(MediaType.APPLICATION_XML).build();
         } catch (AwsException e) {
             return xmlErrorResponse(e);
+        }
+    }
+
+    /**
+     * AWS answers a {@code bucket-region} outside the Regions it publishes, and one naming a Region other
+     * than the endpoint the request reached, with {@code InvalidArgument} before it lists anything — the
+     * filter can only narrow what this endpoint's account has, so a mismatch is a caller mistake rather than
+     * an empty page. An empty value stays the no-filter the request without it sends.
+     */
+    private void requireBucketRegion(String bucketRegion, String requestRegion) {
+        if (!RegionResolver.isKnownRegion(bucketRegion) && !config.partitions().allowUnknownRegions()) {
+            throw new AwsException("InvalidArgument",
+                    "Argument value " + bucketRegion + " is not a valid AWS Region", 400);
+        }
+        if (!bucketRegion.equals(requestRegion)) {
+            throw new AwsException("InvalidArgument", "Requests with bucket-region specified must be made to"
+                    + " the corresponding regional endpoint", 400);
         }
     }
 
