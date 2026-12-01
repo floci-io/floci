@@ -210,6 +210,30 @@ class EksAutoModeNodesTest {
         assertEquals(List.of("web-3"), launches.getFirst().pods().stream().map(PendingPod::name).toList());
     }
 
+    /**
+     * A spreading pod joins a zone's group only when the node the group would get holds them all, as {@code launch}
+     * picks it: a 1500m pod would need the 4-vCPU type beside a 500m pod that selects the 2-vCPU one, which no single
+     * node is, so it waits for the next pass rather than count on a node it won't get.
+     */
+    @Test
+    void aSpreadingPodThatCantShareItsZonesNodeWaits() throws Exception {
+        PendingPod pinned = spreadingPod("web-1", Map.of("node.kubernetes.io/instance-type", "c7a.large"),
+                Map.of("app", "web"));
+        PendingPod small = new PendingPod(pinned.namespace(), "web-1", 500, pinned.memoryBytes(),
+                pinned.nodeSelector(), pinned.affinityTerms(), pinned.tolerations(), pinned.labels(),
+                pinned.antiAffinity(), pinned.zoneSpread());
+        PendingPod flexible = spreadingPod("web-2");
+        PendingPod larger = new PendingPod(flexible.namespace(), "web-2", 1500, flexible.memoryBytes(),
+                flexible.nodeSelector(), flexible.affinityTerms(), flexible.tolerations(), flexible.labels(),
+                flexible.antiAffinity(), flexible.zoneSpread());
+
+        List<Launch> launches = EksAutoModeNodes.plan(pools(), List.of(small, larger), TYPES,
+                Map.of("default", List.of("eu-a")), List.of(), null, Map.of(), EksAutoModeNodes.Zones.none());
+
+        assertEquals(List.of(List.of("web-1")), launches.stream()
+                .map(launch -> launch.pods().stream().map(PendingPod::name).toList()).toList());
+    }
+
     /** A web pod spreading over zones, requesting 3 CPUs. */
     private static PendingPod bigSpreadingPod(String name) {
         PendingPod small = spreadingPod(name);
@@ -254,9 +278,9 @@ class EksAutoModeNodesTest {
         assertEquals(Set.of("i-a"), room.counted());
     }
 
-    /** A pod's zone spread constraints are read up to {@link EksAutoModeNodes#MAX_ZONE_SPREADS}, however many it lists. */
+    /** Every zone spread constraint a pod lists is read, as the scheduler enforces every one. */
     @Test
-    void aPodsZoneSpreadsAreReadUpToTheCap() throws Exception {
+    void everyZoneSpreadAPodListsIsRead() throws Exception {
         StringBuilder constraints = new StringBuilder();
         for (int i = 0; i < 20; i++) {
             constraints.append(i == 0 ? "" : ", ").append("{\"maxSkew\": 1, \"topologyKey\": "
@@ -268,8 +292,7 @@ class EksAutoModeNodesTest {
                 + "\"conditions\": [{\"type\": \"PodScheduled\", \"status\": \"False\", \"reason\": "
                 + "\"Unschedulable\"}]}}]}";
 
-        assertEquals(EksAutoModeNodes.MAX_ZONE_SPREADS,
-                EksAutoModeNodes.unschedulablePods(json(pods)).getFirst().zoneSpread().size());
+        assertEquals(20, EksAutoModeNodes.unschedulablePods(json(pods)).getFirst().zoneSpread().size());
     }
 
     /** A pod labelled {@code app: web} in {@code default} that the spread of web pods over zones keeps to a skew of 1. */

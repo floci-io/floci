@@ -48,8 +48,6 @@ final class EksAutoModeNodes {
     private static final Pattern FAMILY = Pattern.compile("^([a-z]+)(\\d+)([a-z-]*)$");
     private static final Pattern QUANTITY = Pattern.compile("^([0-9]*\\.?[0-9]+(?:[eE][+-]?[0-9]+)?)([a-zA-Z]*)$");
     static final String ZONE_LABEL = "topology.kubernetes.io/zone";
-    /** The zone spread constraints read from one pod at most (see {@link #zoneSpread}). */
-    static final int MAX_ZONE_SPREADS = 8;
     /** The labels Floci gives its nodes: a pool requirement on any other label is left out. */
     /**
      * The taints a node carries while it starts, which Kubernetes or the cloud provider take off once it is ready:
@@ -585,10 +583,8 @@ final class EksAutoModeNodes {
                     // A spreading pod joins its zone's node only while one node holds them all: counted there, a pod
                     // the node couldn't take would send the next one to another zone for nothing. It waits for the
                     // next pass, which counts the pods placed by then.
-                    if (zone != null && !group.isEmpty() && candidate(pool, sized, List.of(zone), pod,
-                            group.stream().mapToLong(PendingPod::cpuMillis).sum() + pod.cpuMillis(),
-                            group.stream().mapToLong(PendingPod::memoryBytes).sum() + pod.memoryBytes(), daemons,
-                            region, used).isEmpty()) {
+                    if (zone != null && !group.isEmpty()
+                            && !oneNodeHolds(pool, append(group, pod), zone, sized, daemons, region, used)) {
                         break;
                     }
                     placed.add(zone, pod);
@@ -610,6 +606,27 @@ final class EksAutoModeNodes {
             }
         }
         return launches;
+    }
+
+    /**
+     * Whether one node of a type {@code pool} allows, in {@code zone}, holds all of {@code group}, as {@link #launch}
+     * picks it first: sized for the group's requests by its largest pod, every pod accepting the type.
+     */
+    private static boolean oneNodeHolds(NodePool pool, List<PendingPod> group, String zone,
+                                        List<CatalogInstanceType> sized, List<PendingPod> daemons, String region,
+                                        Map<String, Capacity> used) {
+        PendingPod largest = group.stream().max(Comparator.comparingLong(PendingPod::cpuMillis)
+                .thenComparingLong(PendingPod::memoryBytes)).orElseThrow();
+        return candidate(pool, sized, List.of(zone), largest, group.stream().mapToLong(PendingPod::cpuMillis).sum(),
+                group.stream().mapToLong(PendingPod::memoryBytes).sum(), daemons, region, used)
+                .filter(p -> group.stream().allMatch(pod -> pod.fits(labels(p.type(), pool, p.zone()), pool.taints())))
+                .isPresent();
+    }
+
+    private static List<PendingPod> append(List<PendingPod> group, PendingPod pod) {
+        List<PendingPod> all = new ArrayList<>(group);
+        all.add(pod);
+        return all;
     }
 
     /** A node for {@code group}, pods of {@code pool}, in one of {@code placesIn}: none when no type fits. */
@@ -920,8 +937,6 @@ final class EksAutoModeNodes {
      */
     private static List<ZoneSpread> zoneSpread(JsonNode item) {
         List<ZoneSpread> spreads = new ArrayList<>();
-        // A pod spreads over a key or two; a spec listing more is read for its first few, which keeps a pass's checks
-        // bounded whatever a pod asks.
         String own = item.path("metadata").path("namespace").asText();
         for (JsonNode constraint : item.path("spec").path("topologySpreadConstraints")) {
             JsonNode selector = constraint.path("labelSelector");
@@ -934,9 +949,6 @@ final class EksAutoModeNodes {
             selector.path("matchLabels").properties().forEach(e -> matchLabels.put(e.getKey(), e.getValue().asText()));
             spreads.add(new ZoneSpread(new PodTerm(matchLabels, requirements(selector.path("matchExpressions")),
                     Set.of(own)), Math.max(1, constraint.path("maxSkew").asInt(1))));
-            if (spreads.size() == MAX_ZONE_SPREADS) {
-                break;
-            }
         }
         return List.copyOf(spreads);
     }
