@@ -12,6 +12,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingFixtures.usingStorage;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -27,10 +28,10 @@ class ResourceGroupsTaggingServicePersistenceTest {
     void tagMappingsSurviveRestart() {
         SharedStorageFactory storage = new SharedStorageFactory();
 
-        ResourceGroupsTaggingService first = serviceWithStorage(storage);
+        ResourceGroupsTaggingService first = usingStorage(storage);
         first.tagResources(List.of(ARN), Map.of("Team", "platform", "Env", "dev"), "us-east-1");
 
-        ResourceGroupsTaggingService reloaded = serviceWithStorage(storage);
+        ResourceGroupsTaggingService reloaded = usingStorage(storage);
         List<ResourceTagMapping> resources =
                 reloaded.getResources(List.of(), List.of(), List.of(), null, 0, "us-east-1").items();
         assertEquals(1, resources.size());
@@ -42,11 +43,11 @@ class ResourceGroupsTaggingServicePersistenceTest {
     void untaggedKeysDoNotReappearAfterRestart() {
         SharedStorageFactory storage = new SharedStorageFactory();
 
-        ResourceGroupsTaggingService first = serviceWithStorage(storage);
+        ResourceGroupsTaggingService first = usingStorage(storage);
         first.tagResources(List.of(ARN), Map.of("Team", "platform", "Env", "dev"), "us-east-1");
         first.untagResources(List.of(ARN), List.of("Env"), "us-east-1");
 
-        ResourceGroupsTaggingService reloaded = serviceWithStorage(storage);
+        ResourceGroupsTaggingService reloaded = usingStorage(storage);
         List<ResourceTagMapping> resources =
                 reloaded.getResources(List.of(), List.of(), List.of(), null, 0, "us-east-1").items();
         assertEquals(1, resources.size());
@@ -57,19 +58,13 @@ class ResourceGroupsTaggingServicePersistenceTest {
     void deletedResourcesDoNotReappearAfterRestart() {
         SharedStorageFactory storage = new SharedStorageFactory();
 
-        ResourceGroupsTaggingService first = serviceWithStorage(storage);
+        ResourceGroupsTaggingService first = usingStorage(storage);
         first.tagResources(List.of(ARN), Map.of("Team", "platform"), "us-east-1");
         first.deleteResources(List.of(ARN), "us-east-1");
 
-        ResourceGroupsTaggingService reloaded = serviceWithStorage(storage);
+        ResourceGroupsTaggingService reloaded = usingStorage(storage);
         assertTrue(reloaded.getResources(List.of(), List.of(), List.of(), null, 0, "us-east-1")
                 .items().isEmpty());
-    }
-
-    private static ResourceGroupsTaggingService serviceWithStorage(StorageFactory storage) {
-        ResourceGroupsTaggingService service = new ResourceGroupsTaggingService(storage);
-        service.initializeStorage();
-        return service;
     }
 
     private static final class SharedStorageFactory extends StorageFactory {
