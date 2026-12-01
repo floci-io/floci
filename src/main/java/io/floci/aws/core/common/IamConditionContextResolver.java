@@ -178,7 +178,9 @@ public class IamConditionContextResolver {
      * ({@link StoredResourceArns#storedTags}), whatever the namespace; null when the table gives the type no such keys or
      * the service holds no tags there. Tag keys differing only in case are one condition key, as IAM's keys are,
      * holding every value, so a set operator sees each. Read for each ARN on its own, never borrowed from another
-     * target in the same request; {@link #withResourceTags} puts them in that ARN's context.
+     * target in the same request; {@link #withResourceTags} puts them in that ARN's context. A resource the table
+     * gives a tag parent ({@code tagParents}) has its parent's tags too, under its own (an API Gateway method has its
+     * REST API's).
      */
     public Map<String, List<String>> resourceTags(String resource) {
         if (!AwsArnUtils.isArn(resource)) {
@@ -188,7 +190,23 @@ public class IamConditionContextResolver {
         Map<String, List<String>> types = RequestResourceMembers.table().resourceTagKeys()
                 .getOrDefault(namespace, Map.of());
         StoredResourceArns stored = types.isEmpty() ? null : storedResourceArns(namespace);
-        return resourceTagKeys(resource, stored == null ? Map.of() : stored.storedTags(resource));
+        return resourceTagKeys(resource, stored == null ? Map.of() : withInheritedTags(resource, stored));
+    }
+
+    /**
+     * The tags {@code stored} holds on the resource {@code resource} names, laid over those of the resource the
+     * request-resources table gives it as its tag parent ({@code tagParents}), its own taking precedence, as API
+     * Gateway's Developer Guide says of a stage's tags and its REST API's; its own alone when it has no parent.
+     */
+    private static Map<String, String> withInheritedTags(String resource, StoredResourceArns stored) {
+        Map<String, String> own = stored.storedTags(resource);
+        Optional<String> parent = RequestResourceMembers.table().tagParent(resource);
+        if (parent.isEmpty()) {
+            return own;
+        }
+        Map<String, String> tags = new LinkedHashMap<>(stored.storedTags(parent.get()));
+        tags.putAll(own);
+        return tags;
     }
 
     /**

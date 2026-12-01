@@ -1019,6 +1019,43 @@ class IamConditionContextResolverTest {
         assertEquals(List.of("requested"), context.get("aws:RequestTag/Team"));
     }
 
+    /**
+     * A resource the request-resources table gives a tag parent has the parent's tags under its own, as API Gateway's
+     * V1 resources have their REST API's, its own taking precedence; a V2 resource, which inherits none, has its own
+     * alone.
+     */
+    @Test
+    void anApiGatewayResourceHasItsRestApisTagsUnderItsOwn() {
+        String restApi = "arn:aws:apigateway:us-east-1::/restapis/a1b2c3";
+        String method = restApi + "/resources/r1/methods/GET";
+        String api = "arn:aws:apigateway:us-east-1::/apis/h1";
+        IamConditionContextResolver reading = resolverReading(new StoredResourceArns() {
+            @Override
+            public String namespace() {
+                return "apigateway";
+            }
+
+            @Override
+            public Optional<String> find(String type, List<String> names, String region) {
+                return Optional.empty();
+            }
+
+            @Override
+            public Map<String, String> storedTags(String arn) {
+                return restApi.equals(arn) ? Map.of("team", "blue", "owner", "api")
+                        : method.equals(arn) ? Map.of("owner", "method")
+                        : api.equals(arn) ? Map.of("team", "green") : Map.of();
+            }
+        });
+
+        Map<String, List<String>> methodTags = reading.resourceTags(method);
+        assertEquals(List.of("blue"), methodTags.get("aws:ResourceTag/team"));
+        assertEquals(List.of("method"), methodTags.get("aws:ResourceTag/owner"));
+        assertEquals(List.of("blue"), reading.resourceTags(restApi + "/resources").get("aws:ResourceTag/team"));
+        assertEquals(List.of("green"), reading.resourceTags(api).get("aws:ResourceTag/team"));
+        assertNull(reading.resourceTags(api + "/routes/r1"));
+    }
+
     @Test
     void aRolesTagsAreNotReadForPassRole() {
         // The generated IAM condition-key table reads no resource tag for iam:PassRole: AWS warns that

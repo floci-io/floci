@@ -4350,17 +4350,76 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         return getRestApi(region, apiId).getTags();
     }
 
-    public void tagResource(String region, String apiId, Map<String, String> tags) {
+    /**
+     * Both REST API tag writes hold the service's monitor and replace the API's tag map instead of changing it in
+     * place, so {@link #storedTags} and a {@code GetTags} in flight copy a map no writer changes.
+     */
+    public synchronized void tagResource(String region, String apiId, Map<String, String> tags) {
         RestApi api = getRestApi(region, apiId);
         ReservedTags.rejectApiGatewayReservedTagsOnUpdate(tags, apiId);
-        api.getTags().putAll(ReservedTags.stripApiGatewayReservedTags(tags));
+        Map<String, String> merged = new HashMap<>(api.getTags());
+        merged.putAll(ReservedTags.stripApiGatewayReservedTags(tags));
+        api.setTags(merged);
         apiStore.put(apiKey(region, apiId), api);
     }
 
-    public void untagResource(String region, String apiId, List<String> tagKeys) {
+    public synchronized void untagResource(String region, String apiId, List<String> tagKeys) {
         RestApi api = getRestApi(region, apiId);
-        tagKeys.forEach(api.getTags()::remove);
+        Map<String, String> remaining = new HashMap<>(api.getTags());
+        tagKeys.forEach(remaining::remove);
+        api.setTags(remaining);
         apiStore.put(apiKey(region, apiId), api);
+    }
+
+    /**
+     * The tags API Gateway holds on the caller's REST API, stage, custom domain name, API key, usage plan or VPC link
+     * the ARN names, in the ARN's Region, the ones its tag operations read; none for an ARN of another account, of no
+     * such resource, or naming nothing this service holds. The kind is the first segment of the ARN's resource path, as
+     * its format names it. Read in place from each store, no legacy entry moved, under the monitor the REST API's and
+     * the stage's tag writes hold; the other kinds' writes replace their maps rather than change them.
+     */
+    public synchronized Map<String, String> storedTags(String arn) {
+        AwsArnUtils.Arn parsed;
+        try {
+            parsed = AwsArnUtils.parse(arn);
+        } catch (IllegalArgumentException expected) {
+            // Not an ARN: it names no API Gateway resource.
+            return Map.of();
+        }
+        String account = regionResolver.getAccountId();
+        String region = parsed.region();
+        String[] path = parsed.resource().split("/", -1);
+        if (!"apigateway".equals(parsed.service()) || region.isBlank() || path.length < 3 || !path[0].isEmpty()
+                || path[2].isEmpty() || !(parsed.accountId().isEmpty() || parsed.accountId().equals(account))) {
+            return Map.of();
+        }
+        String id = path[2];
+        Optional<Map<String, String>> tags = switch (path[1]) {
+            case "restapis" -> AccountAwareStorageBackend.readInAccount(apiStore, account, apiKey(region, id))
+                    .flatMap(api -> path.length == 3 ? Optional.ofNullable(api.getTags())
+                            : path.length == 5 && "stages".equals(path[3]) && !path[4].isEmpty()
+                            ? AccountAwareStorageBackend.readInAccount(stageStore, account,
+                                    stageKey(region, id, path[4])).map(Stage::getTags)
+                            : Optional.empty());
+            case "domainnames" -> path.length == 3
+                    ? AccountAwareStorageBackend.readInAccount(domainStore, account, domainKey(region, id))
+                            .map(CustomDomain::getTags)
+                    : Optional.empty();
+            case "apikeys" -> path.length == 3
+                    ? AccountAwareStorageBackend.readInAccount(apiKeyStore, account, apiKeyGlobalKey(region, id))
+                            .map(ApiKey::getTags)
+                    : Optional.empty();
+            case "usageplans" -> path.length == 3
+                    ? AccountAwareStorageBackend.readInAccount(usagePlanStore, account, usagePlanKey(region, id))
+                            .map(UsagePlan::getTags)
+                    : Optional.empty();
+            case "vpclinks" -> path.length == 3
+                    ? AccountAwareStorageBackend.readInAccount(vpcLinkStore, account, vpcLinkKey(region, id))
+                            .map(VpcLink::getTags)
+                    : Optional.empty();
+            default -> Optional.empty();
+        };
+        return tags.filter(Objects::nonNull).<Map<String, String>>map(LinkedHashMap::new).orElse(Map.of());
     }
 
     public Map<String, String> getStageTags(String region, String apiId, String stageName) {

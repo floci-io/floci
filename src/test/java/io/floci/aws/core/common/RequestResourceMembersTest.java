@@ -108,6 +108,47 @@ class RequestResourceMembersTest {
         }
     }
 
+    /**
+     * A type the table gives a tag parent has the parent's ARN filled from its own, each id as short as the ARN
+     * allows; an ARN of another type, or of none, has none; a parent of no type of the namespace, the type itself, or
+     * with a variable the type's format does not give, is refused.
+     */
+    @Test
+    void theTagParentOfATypeIsFilledFromItsArnAndChecked() throws Exception {
+        ObjectNode document = (ObjectNode) MAPPER.readTree("""
+                {
+                  "namespaces": {"example": ["example"]},
+                  "arnFormats": {"example": {
+                    "api": "arn:${Partition}:example:${Region}::/restapis/${RestApiId}",
+                    "stage": "arn:${Partition}:example:${Region}::/restapis/${ApiId}/stages/${StageName}",
+                    "rule": "arn:${Partition}:example:${Region}:${Account}:/domains/${Name}/rules/${RuleId}",
+                    "domain": "arn:${Partition}:example:${Region}::/domains/${Name}"
+                  }},
+                  "tagParents": {"example": {
+                    "stage": {"type": "api", "arn": "arn:${Partition}:example:${Region}::/restapis/${ApiId}"},
+                    "rule": {"type": "domain", "arn": "arn:${Partition}:example:${Region}::/domains/${Name}"}
+                  }},
+                  "operations": {"example:Read": {"resources": []}}
+                }
+                """);
+        RequestResourceMembers.Table table = parse(document.toString());
+        assertEquals(Optional.of("arn:aws:example:eu-west-1::/restapis/a1"),
+                table.tagParent("arn:aws:example:eu-west-1::/restapis/a1/stages/prod/stages/x"));
+        assertEquals(Optional.of("arn:aws-cn:example:cn-north-1::/domains/d.example.com"),
+                table.tagParent("arn:aws-cn:example:cn-north-1:000000000000:/domains/d.example.com/rules/r1"));
+        assertEquals(Optional.empty(), table.tagParent("arn:aws:example:eu-west-1::/restapis/a1"));
+        assertEquals(Optional.empty(), table.tagParent("not-an-arn"));
+        for (String invalid : List.of("{\"example\":{\"stage\":{\"type\":\"unknown\",\"arn\":\"arn:${Partition}:x\"}}}",
+                "{\"example\":{\"api\":{\"type\":\"api\",\"arn\":\"arn:${Partition}:example:${Region}::/x\"}}}",
+                "{\"example\":{\"stage\":{\"type\":\"api\",\"arn\":\"arn:${Partition}:example::/r/${RestApiId}\"}}}",
+                "{\"example\":{\"unknown\":{\"type\":\"api\",\"arn\":\"arn:${Partition}:example::/r\"}}}")) {
+            ObjectNode changed = document.deepCopy();
+            changed.set("tagParents", MAPPER.readTree(invalid));
+            IllegalStateException failure = assertThrows(IllegalStateException.class, () -> parse(changed.toString()));
+            assertTrue(failure.getMessage().contains("tag parent"), failure.getMessage());
+        }
+    }
+
     @Test
     void modeledIntegerArnVariablesNormalizeOnlyTheirOwnValues() throws Exception {
         ObjectNode document = (ObjectNode) MAPPER.readTree("""

@@ -4050,9 +4050,13 @@ floci populates:
   verification email templates, dedicated IP pools and tenants, ElastiCache for its users, user groups, replication
   groups, cache clusters, snapshots, subnet groups, parameter groups and serverless caches, DMS for its endpoints,
   replication instances, replication tasks and replication subnet groups, SageMaker for its models, endpoint
-  configurations, endpoints and training jobs, BCM Data Exports for its exports, and Amazon Managed Service for
-  Prometheus for its workspaces and rule groups namespaces. Tag keys
-  differing only in case are one condition key holding every value.
+  configurations, endpoints and training jobs, BCM Data Exports for its exports, API Gateway for its REST APIs,
+  stages, custom domain names, API keys, usage plans and VPC links and its HTTP and WebSocket APIs and their stages,
+  and Amazon Managed Service for Prometheus for its workspaces and rule groups namespaces. Tag keys
+  differing only in case are one condition key holding every value. A V1 API Gateway resource has its REST API's,
+  custom domain name's or usage plan's tags too, under its own, as the API Gateway Developer Guide says child
+  resources inherit them: `tagParents` in `iam-request-resources.json` gives each type whose resource path continues
+  one of those parents' its parent, from the guide's page vendored by `tools/aws/fetch_apigateway_tag_inheritance.py`.
 - EC2 resource keys such as a network interface's `ec2:Vpc`, `ec2:Subnet`, `ec2:AvailabilityZone` and
   `ec2:NetworkInterfaceID`: for every action on a resource EC2 holds, the members of the resource the
   key names, an ARN for a key the Service Reference types as one. `resourceKeys` in
