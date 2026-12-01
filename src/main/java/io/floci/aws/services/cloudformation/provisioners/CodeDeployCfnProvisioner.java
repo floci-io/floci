@@ -253,7 +253,7 @@ public class CodeDeployCfnProvisioner implements CfnResourceProvisioner {
         }
         try {
             if (CONFIG_INTEGER_FIELDS.contains(property)) {
-                return Integer.parseInt(value.asText());
+                return configurationInteger(property, Integer.parseInt(value.asText()));
             }
             if (CONFIG_LONG_FIELDS.contains(property)) {
                 return Long.parseLong(value.asText());
@@ -262,6 +262,17 @@ public class CodeDeployCfnProvisioner implements CfnResourceProvisioner {
             throw invalid(property + " must be a valid integer");
         }
         return value.asText();
+    }
+
+    private static int configurationInteger(String property, int value) {
+        if (("CanaryPercentage".equals(property) || "LinearPercentage".equals(property))
+                && (value < 1 || value > 99)) {
+            throw invalid(property + " must be between 1 and 99");
+        }
+        if (("CanaryInterval".equals(property) || "LinearInterval".equals(property)) && value < 0) {
+            throw invalid(property + " must be nonnegative");
+        }
+        return value;
     }
 
     private static AwsException invalid(String message) {

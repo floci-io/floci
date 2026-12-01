@@ -6,6 +6,8 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.codedeploy.CodeDeployService;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -99,6 +101,38 @@ class CodeDeployDeploymentConfigCfnProvisionerTest {
             assertEquals(example.getValue(), error.getMessage());
         }
         verifyNoInteractions(service);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"Canary,0,1", "Canary,100,1", "Linear,0,1", "Linear,100,1", "Canary,25,-1", "Linear,25,-1"})
+    void invalidTrafficStepsAreRejectedBeforeCreatingTheConfiguration(String mode, int percentage, int interval)
+            throws Exception {
+        JsonNode props = trafficProperties(mode, percentage, interval);
+        AwsException error = assertThrows(AwsException.class,
+                () -> provisioner.provision(configurationResource(), props, context(null)));
+        assertEquals("ValidationError", error.getErrorCode());
+        String expected = interval < 0 ? mode + "Interval must be nonnegative"
+                : mode + "Percentage must be between 1 and 99";
+        assertEquals(expected, error.getMessage());
+        verifyNoInteractions(service);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"Canary,1", "Canary,99", "Linear,1", "Linear,99"})
+    void documentedTrafficPercentageLimitsReachCodeDeploy(String mode, int percentage) throws Exception {
+        provisioner.provision(configurationResource(), trafficProperties(mode, percentage, 5), context(null));
+        String prefix = "Canary".equals(mode) ? "canary" : "linear";
+        Map<String, Object> shift = Map.of(prefix + "Percentage", percentage, prefix + "Interval", 5);
+        Map<String, Object> traffic = Map.of("type", "TimeBased" + mode, "timeBased" + mode, shift);
+        verify(service).createDeploymentConfig(REGION, "config", null, "Lambda", traffic, null);
+    }
+
+    private JsonNode trafficProperties(String mode, int percentage, int interval) throws Exception {
+        return mapper.readTree("""
+                {"DeploymentConfigName":"config","ComputePlatform":"Lambda",
+                 "TrafficRoutingConfig":{"Type":"TimeBased%1$s","TimeBased%1$s":{
+                 "%1$sPercentage":%2$d,"%1$sInterval":%3$d}}}
+                """.formatted(mode, percentage, interval));
     }
 
     @Test
