@@ -12,6 +12,7 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -47,6 +48,8 @@ final class EksAutoModeNodes {
     private static final Pattern FAMILY = Pattern.compile("^([a-z]+)(\\d+)([a-z-]*)$");
     private static final Pattern QUANTITY = Pattern.compile("^([0-9]*\\.?[0-9]+(?:[eE][+-]?[0-9]+)?)([a-zA-Z]*)$");
     static final String ZONE_LABEL = "topology.kubernetes.io/zone";
+    /** The zone spread constraints read from one pod at most (see {@link #zoneSpread}). */
+    static final int MAX_ZONE_SPREADS = 8;
     /** The labels Floci gives its nodes: a pool requirement on any other label is left out. */
     /**
      * The taints a node carries while it starts, which Kubernetes or the cloud provider take off once it is ready:
@@ -275,6 +278,10 @@ final class EksAutoModeNodes {
     static final class Zones {
         private final Map<String, List<BoundPod>> pods;
         private final Map<String, List<Map<String, String>>> nodes;
+        /** By pod: the zones of the nodes it could run on, which don't change in a pass. */
+        private final Map<PendingPod, Set<String>> nodeZones = new IdentityHashMap<>();
+        /** By constraint, then zone: its matching pods; placing a pod clears it. */
+        private final Map<ZoneSpread, Map<String, Long>> counts = new HashMap<>();
 
         private Zones(Map<String, List<BoundPod>> pods, Map<String, List<Map<String, String>>> nodes) {
             this.pods = pods;
@@ -327,6 +334,7 @@ final class EksAutoModeNodes {
         void add(String zone, PendingPod pod) {
             if (zone != null) {
                 pods.computeIfAbsent(zone, z -> new ArrayList<>()).add(pod.bound());
+                counts.clear();
             }
         }
 
@@ -337,24 +345,44 @@ final class EksAutoModeNodes {
          * could go) and {@code zone} itself. A zone not known allows it.
          */
         boolean allows(PendingPod pod, String zone, List<String> launchable) {
-            if (zone == null) {
+            if (zone == null || pod.zoneSpread().isEmpty()) {
                 return true;
             }
-            for (ZoneSpread spread : pod.zoneSpread()) {
-                Set<String> domains = new LinkedHashSet<>();
+            // The zones the pod could run in: those of nodes it could run on, and the launchable ones its own node
+            // selector and required affinity allow, as Kubernetes honours the pod's node affinity for its domains.
+            Set<String> domains = new LinkedHashSet<>(nodeZones.computeIfAbsent(pod, p -> {
+                Set<String> zones = new LinkedHashSet<>();
                 nodes.forEach((name, labels) -> {
-                    if (labels.stream().anyMatch(node -> pod.fits(node, List.of()))) {
-                        domains.add(name);
+                    if (labels.stream().anyMatch(node -> p.fits(node, List.of()))) {
+                        zones.add(name);
                     }
                 });
-                launchable.stream().filter(Objects::nonNull).forEach(domains::add);
-                domains.add(zone);
-                long fewest = domains.stream().mapToLong(d -> matching(spread, pod, d)).min().orElse(0);
-                if (matching(spread, pod, zone) + 1 - fewest > spread.maxSkew()) {
+                return zones;
+            }));
+            launchable.stream().filter(Objects::nonNull).filter(z -> zoneAllowed(pod, z)).forEach(domains::add);
+            domains.add(zone);
+            for (ZoneSpread spread : pod.zoneSpread()) {
+                Map<String, Long> counts = new HashMap<>();
+                domains.forEach(d -> counts.put(d, matching(spread, d)));
+                long fewest = counts.values().stream().mapToLong(Long::longValue).min().orElse(0);
+                // The pod counts in its zone only when the constraint's selector names it, as Kubernetes counts it.
+                long self = spread.selector().matches(pod.namespace(), pod.labels()) ? 1 : 0;
+                if (counts.get(zone) + self - fewest > spread.maxSkew()) {
                     return false;
                 }
             }
             return true;
+        }
+
+        /** Whether {@code pod}'s node selector and required node affinity allow a node in {@code zone}. */
+        private static boolean zoneAllowed(PendingPod pod, String zone) {
+            String wanted = pod.nodeSelector().get(ZONE_LABEL);
+            if (wanted != null && !wanted.equals(zone)) {
+                return false;
+            }
+            Map<String, String> zoneLabels = Map.of(ZONE_LABEL, zone);
+            return pod.affinityTerms().isEmpty() || pod.affinityTerms().stream().anyMatch(term -> term.stream()
+                    .filter(r -> ZONE_LABEL.equals(r.key())).allMatch(r -> r.matches(zoneLabels)));
         }
 
         /**
@@ -369,13 +397,14 @@ final class EksAutoModeNodes {
             return zones.stream()
                     .filter(zone -> allows(pod, zone, zones))
                     .sorted(Comparator.comparingLong((String zone) -> pod.zoneSpread().stream()
-                            .mapToLong(spread -> matching(spread, pod, zone)).sum()))
+                            .mapToLong(spread -> matching(spread, zone)).sum()))
                     .toList();
         }
 
-        private long matching(ZoneSpread spread, PendingPod pod, String zone) {
-            return pods.getOrDefault(zone, List.of()).stream()
-                    .filter(other -> spread.selector().matches(other.namespace(), other.labels())).count();
+        private long matching(ZoneSpread spread, String zone) {
+            return counts.computeIfAbsent(spread, k -> new HashMap<>()).computeIfAbsent(zone,
+                    z -> pods.getOrDefault(z, List.of()).stream()
+                            .filter(other -> spread.selector().matches(other.namespace(), other.labels())).count());
         }
     }
 
@@ -551,18 +580,33 @@ final class EksAutoModeNodes {
                         pod.memoryBytes(), daemons, region, used);
                 if (placement.isPresent()) {
                     String zone = pod.zoneSpread().isEmpty() ? null : placement.get().zone();
+                    List<PendingPod> group = byPool.computeIfAbsent(pool.name(), k -> new LinkedHashMap<>())
+                            .computeIfAbsent(zone, k -> new ArrayList<>());
+                    // A spreading pod joins its zone's node only while one node holds them all: counted there, a pod
+                    // the node couldn't take would send the next one to another zone for nothing. It waits for the
+                    // next pass, which counts the pods placed by then.
+                    if (zone != null && !group.isEmpty() && candidate(pool, sized, List.of(zone), pod,
+                            group.stream().mapToLong(PendingPod::cpuMillis).sum() + pod.cpuMillis(),
+                            group.stream().mapToLong(PendingPod::memoryBytes).sum() + pod.memoryBytes(), daemons,
+                            region, used).isEmpty()) {
+                        break;
+                    }
                     placed.add(zone, pod);
-                    byPool.computeIfAbsent(pool.name(), k -> new LinkedHashMap<>())
-                            .computeIfAbsent(zone, k -> new ArrayList<>()).add(pod);
+                    group.add(pod);
                     break;
                 }
             }
         }
         List<Launch> launches = new ArrayList<>();
+        // Each node planned counts against its pool's limits before the next, as the pool's nodes already do.
+        Map<String, Capacity> planned = new HashMap<>(used);
         for (NodePool pool : ordered) {
             for (Map.Entry<String, List<PendingPod>> zoned : byPool.getOrDefault(pool.name(), Map.of()).entrySet()) {
-                launches.addAll(launch(pool, zoned.getValue(), zoned.getKey() != null ? List.of(zoned.getKey())
-                        : zonesOf(pool, zonesByNodeClass), sized, daemons, region, used));
+                for (Launch launch : launch(pool, zoned.getValue(), zoned.getKey() != null ? List.of(zoned.getKey())
+                        : zonesOf(pool, zonesByNodeClass), sized, daemons, region, planned)) {
+                    launches.add(launch);
+                    planned.merge(pool.name(), Capacity.of(launch.instanceType()), Capacity::plus);
+                }
             }
         }
         return launches;
@@ -876,6 +920,8 @@ final class EksAutoModeNodes {
      */
     private static List<ZoneSpread> zoneSpread(JsonNode item) {
         List<ZoneSpread> spreads = new ArrayList<>();
+        // A pod spreads over a key or two; a spec listing more is read for its first few, which keeps a pass's checks
+        // bounded whatever a pod asks.
         String own = item.path("metadata").path("namespace").asText();
         for (JsonNode constraint : item.path("spec").path("topologySpreadConstraints")) {
             JsonNode selector = constraint.path("labelSelector");
@@ -888,6 +934,9 @@ final class EksAutoModeNodes {
             selector.path("matchLabels").properties().forEach(e -> matchLabels.put(e.getKey(), e.getValue().asText()));
             spreads.add(new ZoneSpread(new PodTerm(matchLabels, requirements(selector.path("matchExpressions")),
                     Set.of(own)), Math.max(1, constraint.path("maxSkew").asInt(1))));
+            if (spreads.size() == MAX_ZONE_SPREADS) {
+                break;
+            }
         }
         return List.copyOf(spreads);
     }
