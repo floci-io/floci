@@ -36,8 +36,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * A condition on {@code aws:ResourceTag} reads the tags a service keeps on the resource a request names, for the types
  * the request-resources table gives resource-tag keys: a Config rule, an EFS file system, a Route 53 Resolver rule, a
- * Transfer Family server, an SES configuration set, an SES tenant, a DMS endpoint and a DMS subnet group. A caller
- * allowed an action only on resources tagged {@code team=blue} may act on the blue one and is refused the red one.
+ * Transfer Family server, an SES configuration set, an SES tenant, a DMS endpoint, a DMS subnet group, a SageMaker
+ * model and a BCM Data Exports export. A caller allowed an action only on resources tagged {@code team=blue} may act
+ * on the blue one and is refused the red one.
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -254,6 +255,51 @@ class StoredResourceTagIamIntegrationTest {
                 .statusCode(400).body(containsString("not authorized to perform: dms:DeleteReplicationSubnetGroup"));
         json("AmazonDMSv20160101.DeleteReplicationSubnetGroup",
                 "{\"ReplicationSubnetGroupIdentifier\":\"" + ids[0].toUpperCase(Locale.ROOT) + "\"}", caller)
+                .statusCode(200);
+    }
+
+    @Test
+    void aSageMakerModelIsCheckedWithItsTags() {
+        String admin = auth(ACCOUNT, REGION.id(), "sagemaker");
+        String[] names = new String[2];
+        for (int i = 0; i < 2; i++) {
+            String team = i == 0 ? "blue" : "red";
+            String name = team + "-" + suffix();
+            json("SageMaker.CreateModel", """
+                    {"ModelName":"%s","PrimaryContainer":{"Image":"busybox:stable"},
+                     "Tags":[{"Key":"team","Value":"%s"}]}""".formatted(name, team), admin).statusCode(200);
+            cleanup.register(() -> json("SageMaker.DeleteModel", "{\"ModelName\":\"" + name + "\"}", admin));
+            names[i] = name;
+        }
+        String caller = auth(user("sagemaker:DescribeModel").accessKeyId(), REGION.id(), "sagemaker");
+        json("SageMaker.DescribeModel", "{\"ModelName\":\"" + names[1] + "\"}", caller)
+                .statusCode(400).body(containsString("not authorized to perform: sagemaker:DescribeModel"));
+        json("SageMaker.DescribeModel", "{\"ModelName\":\"" + names[0] + "\"}", caller)
+                .statusCode(200).body("ModelName", equalTo(names[0]));
+    }
+
+    @Test
+    void aBcmDataExportIsCheckedWithItsTags() {
+        String admin = auth(ACCOUNT, REGION.id(), "bcm-data-exports");
+        String[] arns = new String[2];
+        for (int i = 0; i < 2; i++) {
+            String team = i == 0 ? "blue" : "red";
+            String arn = json("AWSBillingAndCostManagementDataExports.CreateExport", """
+                    {"Export":{"Name":"%s","DataQuery":{"QueryStatement":"SELECT * FROM COST_AND_USAGE_REPORT"},
+                     "DestinationConfigurations":{"S3Destination":{"S3Bucket":"tags-bucket","S3Prefix":"out/",
+                     "S3Region":"us-east-1","S3OutputConfigurations":{"Format":"PARQUET","Compression":"PARQUET",
+                     "OutputType":"CUSTOM","Overwrite":"OVERWRITE_REPORT"}}},
+                     "RefreshCadence":{"Frequency":"SYNCHRONOUS"}},
+                     "ResourceTags":[{"Key":"team","Value":"%s"}]}""".formatted(team + "-" + suffix(), team), admin)
+                    .statusCode(200).extract().path("ExportArn");
+            cleanup.register(() -> json("AWSBillingAndCostManagementDataExports.DeleteExport",
+                    "{\"ExportArn\":\"" + arn + "\"}", admin));
+            arns[i] = arn;
+        }
+        String caller = auth(user("bcm-data-exports:GetExport").accessKeyId(), REGION.id(), "bcm-data-exports");
+        json("AWSBillingAndCostManagementDataExports.GetExport", "{\"ExportArn\":\"" + arns[1] + "\"}", caller)
+                .statusCode(400).body(containsString("not authorized to perform: bcm-data-exports:GetExport"));
+        json("AWSBillingAndCostManagementDataExports.GetExport", "{\"ExportArn\":\"" + arns[0] + "\"}", caller)
                 .statusCode(200);
     }
 
