@@ -640,6 +640,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         List<TargetGroup> result = new ArrayList<>(regionTgs.values());
 
         if (lbArn != null && !lbArn.isEmpty()) {
+            requireLoadBalancer(region, lbArn);
             result = result.stream()
                     .filter(tg -> tgToLbs.getOrDefault(tg.getTargetGroupArn(), Set.of()).contains(lbArn))
                     .collect(Collectors.toList());
