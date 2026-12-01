@@ -4131,12 +4131,12 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
      * The one table of what UpdateMethod patches: whether the apply loop executes this (op, path),
      * or null when the path is not patchable (httpMethod, methodResponses, methodIntegration, unknown).
      */
-    private static Boolean updateMethodExecutes(String path, String op, String value) {
+    private static Boolean updateMethodExecutes(String path, String op) {
         boolean add = "add".equals(op);
         boolean remove = "remove".equals(op);
         boolean replace = "replace".equals(op);
         if (path.startsWith("/requestParameters/")) return add || remove || replace;
-        if (path.startsWith("/requestModels/")) return remove || ((add || replace) && value != null);
+        if (path.startsWith("/requestModels/")) return add || remove || replace;
         if (path.startsWith("/authorizationScopes/") && path.length() > "/authorizationScopes/".length()) {
             return add || remove;
         }
@@ -4166,7 +4166,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                 String opType = op.get("op");
                 String value = op.get("value");
                 touchesAuth |= "/authorizationType".equals(path) || "/authorizerId".equals(path);
-                Boolean executed = updateMethodExecutes(path, opType, value);
+                Boolean executed = updateMethodExecutes(path, opType);
                 if (executed == null) {
                     throw new AwsException("BadRequestException", "Invalid patch path " + path, 400);
                 }
@@ -4175,7 +4175,16 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                     throw new AwsException("BadRequestException",
                             "Invalid patch operation specified. Must be 'add'|'remove'|'replace'", 400);
                 }
-                if ("add".equals(opType) || "replace".equals(opType)) {
+                boolean sets = "add".equals(opType) || "replace".equals(opType);
+                if (sets && value == null && ("/authorizationType".equals(path) || "/apiKeyRequired".equals(path)
+                        || path.startsWith("/requestModels/"))) {
+                    throw new AwsException("BadRequestException",
+                            "a " + opType + " of " + path + " requires a value", 400);
+                }
+                if (sets && "/authorizationType".equals(path) && value.isEmpty()) {
+                    throw new AwsException("BadRequestException", path + " must not be empty", 400);
+                }
+                if (sets) {
                     if ("/authorizationType".equals(path)) nextAuthType = value;
                     else if ("/authorizerId".equals(path)) nextAuthorizerId = value;
                 } else if ("remove".equals(opType) && "/authorizerId".equals(path)) {
@@ -4223,7 +4232,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                     String contentType = unescapeJsonPointer(path.substring("/requestModels/".length()));
                     if ("remove".equals(opType)) {
                         method.getRequestModels().remove(contentType);
-                    } else if (("add".equals(opType) || "replace".equals(opType)) && value != null) {
+                    } else {
                         method.getRequestModels().put(contentType, value);
                     }
                     continue;

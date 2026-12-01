@@ -227,6 +227,23 @@ class ApiGatewayUpdateMethodIntegrationTest {
     }
 
     @Test
+    void testValueLessOrEmptyAuthorizationTypeRefusedAndTypeUnchanged() {
+        String url = newMethod("AWS_IAM");
+        patch(url, "{\"op\":\"add\",\"path\":\"/authorizationType\"}").statusCode(400)
+                .body("message", containsString("a add of /authorizationType requires a value"));
+        patch(url, "{\"op\":\"replace\",\"path\":\"/authorizationType\",\"value\":\"\"}").statusCode(400)
+                .body("message", containsString("/authorizationType must not be empty"));
+        given().get(url).then().body("authorizationType", equalTo("AWS_IAM"));
+    }
+
+    @Test
+    void testValueLessAddOnRequestModelsRefusedWithRequiresAValue() {
+        String url = newMethod();
+        patch(url, "{\"op\":\"add\",\"path\":\"/requestModels/application~1json\"}").statusCode(400)
+                .body("message", containsString("a add of /requestModels/application~1json requires a value"));
+    }
+
+    @Test
     void testReplaceOperationNameStored() {
         String url = newMethod();
         patch(url, "{\"op\":\"replace\",\"path\":\"/operationName\",\"value\":\"getIt\"}").statusCode(200);
