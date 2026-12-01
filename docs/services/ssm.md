@@ -317,7 +317,7 @@ matching image ID and name; its ECS agent and runtime versions are `unknown` bec
 the catalog image is synthetic and does not represent an installed ECS runtime.
 
 Canonical's Ubuntu Server AMI parameters under `/aws/service/canonical/ubuntu/server/` resolve
-too, by version or codename: `24.04`/`noble` (amd64 and arm64, `ebs-gp3`) and `22.04`/`jammy`
+too, by version or codename: `26.04`/`resolute` and `24.04`/`noble` (amd64 and arm64, `ebs-gp3`) and `22.04`/`jammy`
 and `20.04`/`focal` (amd64, `ebs-gp2`), each at `stable/current`.
 
 ```bash

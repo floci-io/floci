@@ -140,6 +140,12 @@ class SsmServicePublicAmiParameterTest {
             assertEquals("ami-ubuntu2404-arm64", ssmService.getParameter(
                     base + release + "/stable/current/arm64/hvm/ebs-gp3/ami-id", REGION).getValue(), release);
         }
+        for (String release : List.of("26.04", "resolute")) {
+            assertEquals("ami-ubuntu2604-amd64", ssmService.getParameter(
+                    base + release + "/stable/current/amd64/hvm/ebs-gp3/ami-id", REGION).getValue(), release);
+            assertEquals("ami-ubuntu2604-arm64", ssmService.getParameter(
+                    base + release + "/stable/current/arm64/hvm/ebs-gp3/ami-id", REGION).getValue(), release);
+        }
         for (String release : List.of("22.04", "jammy")) {
             assertEquals("ami-ubuntu2204", ssmService.getParameter(
                     base + release + "/stable/current/amd64/hvm/ebs-gp2/ami-id", REGION).getValue(), release);
@@ -182,12 +188,12 @@ class SsmServicePublicAmiParameterTest {
         assertTrue(names.contains(AMZN2_DEFAULT), names.toString());
         assertEquals(9, names.size());
         assertTrue(ssmService.getParametersByPath("/aws/service", false, REGION).isEmpty());
-        assertEquals(77, ssmService.getParametersByPath("/aws/service", true, REGION).size());
+        assertEquals(81, ssmService.getParametersByPath("/aws/service", true, REGION).size());
     }
 
     @Test
     void appliesPathTypeFiltersToPublicParameters() {
-        assertEquals(77, ssmService.getParametersByPath("/aws/service", true,
+        assertEquals(81, ssmService.getParametersByPath("/aws/service", true,
                 List.of(new ParameterStringFilter("Type", null, List.of("String"))), REGION).size());
         assertTrue(ssmService.getParametersByPath("/aws/service", true,
                 List.of(new ParameterStringFilter("Type", null, List.of("StringList"))), REGION).isEmpty());
