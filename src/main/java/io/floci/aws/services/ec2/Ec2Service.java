@@ -6029,6 +6029,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return result;
     }
 
+    /** Marks the coming teardown as the process shutdown, not a reset or nuke (see {@link #stopManagedContainers}). */
+    @Override
+    public void beginShutdown() {
+        shuttingDown = true;
+    }
+
     /**
      * Stops the Docker containers of running instances on emulator shutdown. Without this
      * they outlive the process as orphans. Instances flip to {@code stopped} — the container
@@ -6039,11 +6045,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * cluster's nodes, and stopping it would leave the cluster, which goes on, with a node NotReady. A restart adopts
      * it as it does any instance still running. A reset or nuke, which deletes the records, stops it with the rest.
      */
-    @Override
-    public void beginShutdown() {
-        shuttingDown = true;
-    }
-
     @Override
     public void stopManagedContainers() {
         if (config.services().ec2().mock()) {
