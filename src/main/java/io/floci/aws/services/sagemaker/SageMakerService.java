@@ -462,6 +462,41 @@ public class SageMakerService {
         return mapper.createObjectNode();
     }
 
+    /**
+     * The tags of the caller's model, endpoint configuration, endpoint or training job the ARN names, in the ARN's
+     * Region, the ones {@code ListTags} reads, read in place and copied under the monitor {@code AddTags} and
+     * {@code DeleteTags} change them under; empty for an ARN of another kind, account or Region, or naming nothing
+     * this service holds. The kind is the resource part the ARN starts with, as its format names it.
+     */
+    public synchronized Map<String, String> storedTags(String arn) {
+        AwsArnUtils.Arn parsed;
+        try {
+            parsed = AwsArnUtils.parse(arn);
+        } catch (IllegalArgumentException expected) {
+            // Not an ARN: it names no SageMaker resource.
+            return Map.of();
+        }
+        String account = regionResolver.getAccountId();
+        String resource = parsed.resource();
+        int slash = resource.indexOf('/');
+        if (!"sagemaker".equals(parsed.service()) || !account.equals(parsed.accountId()) || parsed.region().isBlank()
+                || slash < 0) {
+            return Map.of();
+        }
+        String key = regionKey(parsed.region(), resource.substring(slash + 1));
+        Optional<Map<String, String>> tags = switch (resource.substring(0, slash)) {
+            case "model" -> AccountAwareStorageBackend.readInAccount(modelStore, account, key).map(model -> model.tags);
+            case "endpoint-config" -> AccountAwareStorageBackend.readInAccount(endpointConfigStore, account, key)
+                    .map(config -> config.tags);
+            case "endpoint" -> AccountAwareStorageBackend.readInAccount(endpointStore, account, key)
+                    .map(endpoint -> endpoint.tags);
+            case "training-job" -> AccountAwareStorageBackend.readInAccount(trainingJobStore, account, key)
+                    .map(job -> job.tags);
+            default -> Optional.empty();
+        };
+        return tags.<Map<String, String>>map(LinkedHashMap::new).orElse(Map.of());
+    }
+
     public synchronized ObjectNode addTags(JsonNode request) {
         String arn = required(request, "ResourceArn");
         Map<String, String> tags = tagsFromList(request.path("Tags"));
