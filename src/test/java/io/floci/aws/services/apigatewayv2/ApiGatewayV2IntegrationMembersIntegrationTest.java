@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.nullValue;
 
 @QuarkusTest
 class ApiGatewayV2IntegrationMembersIntegrationTest {
@@ -24,7 +25,8 @@ class ApiGatewayV2IntegrationMembersIntegrationTest {
     @Test
     void restReturnsPassthroughBehaviorContentHandlingAndDefaultConnectionType() {
         String apiId = given().contentType(ContentType.JSON)
-                .body("{\"name\":\"int-members\",\"protocolType\":\"HTTP\"}")
+                .body("{\"name\":\"int-members\",\"protocolType\":\"WEBSOCKET\","
+                        + "\"routeSelectionExpression\":\"$request.body.action\"}")
                 .when().post("/v2/apis").then().statusCode(201).extract().path("apiId");
 
         String integrationId = given().contentType(ContentType.JSON)
@@ -58,7 +60,8 @@ class ApiGatewayV2IntegrationMembersIntegrationTest {
     void json11ReturnsPassthroughBehaviorContentHandlingAndDefaultConnectionType() {
         String apiId = given().contentType(AMZ_JSON)
                 .header("X-Amz-Target", "AmazonApiGatewayV2.CreateApi").header("Authorization", AUTH)
-                .body("{\"Name\":\"int-members-json11\",\"ProtocolType\":\"HTTP\"}")
+                .body("{\"Name\":\"int-members-json11\",\"ProtocolType\":\"WEBSOCKET\","
+                        + "\"RouteSelectionExpression\":\"$request.body.action\"}")
                 .when().post("/").then().statusCode(201).extract().path("ApiId");
 
         String integrationId = given().contentType(AMZ_JSON)
@@ -75,5 +78,31 @@ class ApiGatewayV2IntegrationMembersIntegrationTest {
                 .body("ConnectionType", equalTo("INTERNET"))
                 .body("PassthroughBehavior", equalTo("NEVER"))
                 .body("ContentHandlingStrategy", equalTo("CONVERT_TO_TEXT"));
+    }
+
+    @Test
+    void httpApiDoesNotReturnWebSocketOnlyMembers() {
+        String apiId = given().contentType(ContentType.JSON)
+                .body("{\"name\":\"int-members-http\",\"protocolType\":\"HTTP\"}")
+                .when().post("/v2/apis").then().statusCode(201).extract().path("apiId");
+
+        String integrationId = given().contentType(ContentType.JSON)
+                .body("""
+                        {"integrationType":"HTTP_PROXY","integrationUri":"https://example.com",
+                         "passthroughBehavior":"WHEN_NO_MATCH","contentHandlingStrategy":"CONVERT_TO_TEXT"}
+                        """)
+                .when().post("/v2/apis/" + apiId + "/integrations")
+                .then().statusCode(201).extract().path("integrationId");
+
+        given().contentType(ContentType.JSON)
+                .body("{\"passthroughBehavior\":\"NEVER\",\"contentHandlingStrategy\":\"CONVERT_TO_BINARY\"}")
+                .when().patch("/v2/apis/" + apiId + "/integrations/" + integrationId)
+                .then().statusCode(200);
+
+        given().when().get("/v2/apis/" + apiId + "/integrations/" + integrationId)
+                .then().statusCode(200)
+                .body("connectionType", equalTo("INTERNET"))
+                .body("passthroughBehavior", nullValue())
+                .body("contentHandlingStrategy", nullValue());
     }
 }

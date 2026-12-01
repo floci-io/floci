@@ -806,8 +806,10 @@ public class ApiGatewayV2Service {
         // AWS defaults an omitted ConnectionType to INTERNET; CloudFormation passes the key with a null value.
         String connectionType = (String) request.get("connectionType");
         integration.setConnectionType(connectionType != null ? connectionType : "INTERNET");
-        integration.setPassthroughBehavior((String) request.get("passthroughBehavior"));
-        integration.setContentHandlingStrategy((String) request.get("contentHandlingStrategy"));
+        if ("WEBSOCKET".equals(api.getProtocolType())) { // both members are WebSocket-only in AWS
+            integration.setPassthroughBehavior((String) request.get("passthroughBehavior"));
+            integration.setContentHandlingStrategy((String) request.get("contentHandlingStrategy"));
+        }
         integration.setPayloadFormatVersion(payloadFormatVersion);
         integration.setIntegrationMethod((String) request.get("integrationMethod"));
         integration.setTemplateSelectionExpression((String) request.get("templateSelectionExpression"));
@@ -895,10 +897,11 @@ public class ApiGatewayV2Service {
         if (request.containsKey("integrationType") && request.get("integrationType") != null) {
             integration.setIntegrationType((String) request.get("integrationType"));
         }
-        if (request.get("passthroughBehavior") != null) {
+        boolean websocket = "WEBSOCKET".equals(getApi(region, apiId).getProtocolType());
+        if (websocket && request.get("passthroughBehavior") != null) {
             integration.setPassthroughBehavior((String) request.get("passthroughBehavior"));
         }
-        if (request.get("contentHandlingStrategy") != null) {
+        if (websocket && request.get("contentHandlingStrategy") != null) {
             integration.setContentHandlingStrategy((String) request.get("contentHandlingStrategy"));
         }
         if (request.get("integrationSubtype") != null) {
