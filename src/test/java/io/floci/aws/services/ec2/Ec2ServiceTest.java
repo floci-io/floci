@@ -8199,16 +8199,22 @@ class Ec2ServiceTest {
         Path catalog = temp.resolve("prefix-lists.json");
         Files.writeString(catalog, """
                 {"eu-west-1": [{"prefixListId": "pl-0123456789abcdef0",
-                  "prefixListName": "example-managed-service", "cidrs": ["192.0.2.19/24"]}]}
+                  "prefixListName": "example-managed-service", "weight": 6,
+                  "cidrs": ["192.0.2.19/24"]}]}
                 """);
         EmulatorConfig config = mockConfig(true);
         when(config.services().ec2().enabled()).thenReturn(true);
+        when(config.services().ec2().enforceSecurityGroupRuleQuota()).thenReturn(true);
+        EmulatorConfig.ServiceQuotasServiceConfig quotas = mock(EmulatorConfig.ServiceQuotasServiceConfig.class);
+        when(config.services().servicequotas()).thenReturn(quotas);
+        when(config.services().servicequotas().rulesPerSecurityGroup()).thenReturn(6);
         when(config.services().ec2().managedPrefixListCatalogPath()).thenReturn(Optional.of(catalog.toString()));
         Ec2Service service = prefixListService(config);
         String id = "pl-0123456789abcdef0";
 
         ManagedPrefixList managed = service.describeManagedPrefixLists("eu-west-1", List.of(id), Map.of()).getFirst();
         assertTrue(managed.isAwsManaged());
+        assertEquals(6, managed.getQuotaWeight());
         assertEquals("AWS", managed.getOwnerId());
         assertEquals("IPv4", managed.getAddressFamily());
         assertEquals("arn:aws:ec2:eu-west-1:aws:prefix-list/" + id, managed.getPrefixListArn());
@@ -8229,6 +8235,24 @@ class Ec2ServiceTest {
         permission.getPrefixListIds().add(new PrefixListId(id, null));
         assertEquals(id, service.authorizeSecurityGroupIngress("eu-west-1", groupId, List.of(permission))
                 .getFirst().getPrefixListId());
+        IpPermission extra = tcpPermission(443);
+        extra.getIpRanges().add(new IpRange("198.51.100.0/24", null));
+        assertEquals("RulesPerSecurityGroupLimitExceeded", assertThrows(AwsException.class,
+                () -> service.authorizeSecurityGroupIngress("eu-west-1", groupId, List.of(extra))).getErrorCode());
+    }
+
+    @Test
+    void enforcedQuotaRequiresConfiguredAwsManagedPrefixListWeight(@TempDir Path temp) throws IOException {
+        Path catalog = temp.resolve("prefix-lists.json");
+        Files.writeString(catalog, """
+                {"eu-west-1": [{"prefixListId": "pl-0123456789abcdef0",
+                  "prefixListName": "example-managed-service", "cidrs": ["192.0.2.0/24"]}]}
+                """);
+        EmulatorConfig config = mockConfig(true);
+        when(config.services().ec2().enabled()).thenReturn(true);
+        when(config.services().ec2().enforceSecurityGroupRuleQuota()).thenReturn(true);
+        when(config.services().ec2().managedPrefixListCatalogPath()).thenReturn(Optional.of(catalog.toString()));
+        assertThrows(IllegalStateException.class, () -> prefixListService(config));
     }
 
     @ParameterizedTest

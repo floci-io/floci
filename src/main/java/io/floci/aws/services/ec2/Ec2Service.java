@@ -2353,7 +2353,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         List<ManagedPrefixList> lists = new ArrayList<>(defaultAwsManagedPrefixLists(region));
         for (PrefixList configured : configuredManagedPrefixLists.getOrDefault(region, List.of())) {
             lists.add(awsManagedPrefixList(region, configured.getPrefixListId(),
-                    configured.getPrefixListName(), configured.getCidrs()));
+                    configured.getPrefixListName(), configured.getCidrs(),
+                    configured.getWeight() == null ? 1 : configured.getWeight()));
         }
         return lists;
     }
@@ -2396,6 +2397,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                             || !list.getPrefixListId().matches("pl-(?:[0-9a-f]{8}|[0-9a-f]{17})")
                             || list.getPrefixListName() == null || list.getPrefixListName().isBlank()
                             || list.getCidrs() == null || list.getCidrs().isEmpty()
+                            || (list.getWeight() == null && config.services().ec2().enforceSecurityGroupRuleQuota())
+                            || (list.getWeight() != null && list.getWeight() < 1)
                             || !ids.add(list.getPrefixListId()) || !names.add(list.getPrefixListName())) {
                         throw new IllegalArgumentException("Invalid or duplicate prefix list in " + region.getKey());
                     }
@@ -2430,12 +2433,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private List<ManagedPrefixList> defaultAwsManagedPrefixLists(String region) {
         List<ManagedPrefixList> lists = new ArrayList<>(List.of(
                 awsManagedPrefixList(region, "pl-63a5400a", "com.amazonaws." + region + ".s3",
-                        List.of("52.216.0.0/15", "54.231.0.0/16")),
+                        List.of("52.216.0.0/15", "54.231.0.0/16"), 1),
                 awsManagedPrefixList(region, "pl-02cd2c6b", "com.amazonaws." + region + ".dynamodb",
-                        List.of("3.218.182.0/24", "52.94.0.0/22"))));
+                        List.of("3.218.182.0/24", "52.94.0.0/22"), 1)));
         if (AwsRegions.DEFAULT_PARTITION.equals(partitionForRegion(region))) {
             lists.add(awsManagedPrefixList(region, CLOUDFRONT_ORIGIN_FACING_PREFIX_LIST_ID,
-                    CLOUDFRONT_ORIGIN_FACING_PREFIX_LIST_NAME, CLOUDFRONT_ORIGIN_FACING_CIDRS));
+                    CLOUDFRONT_ORIGIN_FACING_PREFIX_LIST_NAME, CLOUDFRONT_ORIGIN_FACING_CIDRS, 55));
         }
         return lists;
     }
@@ -2445,7 +2448,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return regionResolver != null ? regionResolver.partitionForRegion(region) : AwsRegions.partitionFor(region);
     }
 
-    private ManagedPrefixList awsManagedPrefixList(String region, String id, String name, List<String> cidrs) {
+    private ManagedPrefixList awsManagedPrefixList(String region, String id, String name, List<String> cidrs,
+                                                   int quotaWeight) {
         ManagedPrefixList list = new ManagedPrefixList();
         list.setPrefixListId(id);
         list.setPrefixListName(name);
@@ -2459,6 +2463,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         list.setVersion(1);
         list.setRegion(region);
         list.setAwsManaged(true);
+        list.setQuotaWeight(quotaWeight);
         list.getEntriesByVersion().put("1", cidrs.stream()
                 .map(cidr -> new PrefixListEntry(cidr, null))
                 .collect(Collectors.toList()));
@@ -9323,6 +9328,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 if (dryRun) {
                     throw dryRunOperation();
                 }
+                requireSecurityGroupRuleQuota(region, sg.getIpPermissions(), permissions);
                 List<IpPermission> next = new ArrayList<>(sg.getIpPermissions());
                 for (IpPermission perm : permissions) {
                     resolveGroupReferences(region, sg.getVpcId(), perm);
@@ -9356,6 +9362,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 if (dryRun) {
                     throw dryRunOperation();
                 }
+                requireSecurityGroupRuleQuota(region, sg.getIpPermissionsEgress(), permissions);
                 List<IpPermission> next = new ArrayList<>(sg.getIpPermissionsEgress());
                 for (IpPermission perm : permissions) {
                     resolveGroupReferences(region, sg.getVpcId(), perm);
@@ -9368,6 +9375,48 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
         reconcileFirewallPolicies(region);
         return rules;
+    }
+
+    /** Check the complete authorization before createRules writes any flattened rules. */
+    private void requireSecurityGroupRuleQuota(String region, List<IpPermission> existing,
+                                               List<IpPermission> requested) {
+        if (!config.services().ec2().enforceSecurityGroupRuleQuota()) {
+            return;
+        }
+        long[] usage = new long[2];
+        for (IpPermission permission : nullToEmpty(existing)) {
+            addSecurityGroupRuleUsage(region, permission, usage);
+        }
+        for (IpPermission permission : requested) {
+            addSecurityGroupRuleUsage(region, permission, usage);
+        }
+        int limit = config.services().servicequotas().rulesPerSecurityGroup();
+        if (usage[0] > limit || usage[1] > limit) {
+            throw new AwsException("RulesPerSecurityGroupLimitExceeded",
+                    "The maximum number of rules per security group has been reached.", 400);
+        }
+    }
+
+    /** IPv4 and IPv6 are separate quota pools; group references use one slot in both. */
+    private void addSecurityGroupRuleUsage(String region, IpPermission permission, long[] usage) {
+        long ipv4 = nullToEmpty(permission.getIpRanges()).size();
+        long ipv6 = nullToEmpty(permission.getIpv6Ranges()).size();
+        int groupReferences = nullToEmpty(permission.getUserIdGroupPairs()).size();
+        ipv4 += groupReferences;
+        ipv6 += groupReferences;
+        for (PrefixListId reference : nullToEmpty(permission.getPrefixListIds())) {
+            ManagedPrefixList list = getRequiredManagedPrefixList(region, reference.getPrefixListId());
+            int weight = list.isAwsManaged() ? list.getQuotaWeight() : list.getMaxEntries();
+            ipv4 += weight;
+            ipv6 += weight;
+        }
+        if (ipv4 == 0 && ipv6 == 0) {
+            // Floci accepts a source-free permission and describes one rule for it.
+            ipv4++;
+            ipv6++;
+        }
+        usage[0] += ipv4;
+        usage[1] += ipv6;
     }
 
     /**

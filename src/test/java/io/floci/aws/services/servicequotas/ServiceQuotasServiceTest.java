@@ -35,6 +35,7 @@ class ServiceQuotasServiceTest {
     private static EmulatorConfig defaultConfig() {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().servicequotas().standardOnDemandVcpus()).thenReturn(5);
+        when(config.services().servicequotas().rulesPerSecurityGroup()).thenReturn(60);
         return config;
     }
 
@@ -126,8 +127,10 @@ class ServiceQuotasServiceTest {
     void vpcResolvesRealQuotaCodesWithNamesThroughGetAndList() {
         Map<String, String> want = Map.of(
                 "L-FE5A380F", "NAT gateways per Availability Zone",
-                "L-2AEEBF1A", "Rules per network ACL");
-        Map<String, Double> defaults = Map.of("L-FE5A380F", 5.0, "L-2AEEBF1A", 20.0);
+                "L-2AEEBF1A", "Rules per network ACL",
+                "L-0EA8095F", "Inbound or outbound rules per security group");
+        Map<String, Double> defaults = Map.of("L-FE5A380F", 5.0, "L-2AEEBF1A", 20.0,
+                "L-0EA8095F", 60.0);
         for (Map.Entry<String, String> e : want.entrySet()) {
             JsonNode quota = service.getServiceQuota("vpc", e.getKey(), "us-east-1", "000000000000").path("Quota");
             assertEquals(e.getKey(), quota.path("QuotaCode").asText());
@@ -140,6 +143,21 @@ class ServiceQuotasServiceTest {
                 .forEach(q -> listed.put(q.path("QuotaCode").asText(), q.path("QuotaName").asText()));
         want.forEach((code, name) -> assertEquals(name, listed.get(code), listed.toString()));
         assertEquals(want.size() + 3, listed.size(), "synthetic quotas still appended: " + listed);
+    }
+
+    @Test
+    void configuredSecurityGroupRuleQuotaChangesAppliedValueButNotAwsDefault() {
+        EmulatorConfig config = defaultConfig();
+        when(config.services().servicequotas().rulesPerSecurityGroup()).thenReturn(80);
+        ServiceQuotasService configured = new ServiceQuotasService(
+                new InMemoryStorageFactory(ACCOUNT_ID), new ObjectMapper(), config);
+        String code = "L-0EA8095F";
+        assertEquals(80.0, configured.getServiceQuota("vpc", code, "us-east-1", ACCOUNT_ID)
+                .path("Quota").path("Value").asDouble());
+        assertEquals(80.0, configured.listServiceQuotas("vpc", code, null, null, null, "us-east-1", ACCOUNT_ID)
+                .path("Quotas").get(0).path("Value").asDouble());
+        assertEquals(60.0, configured.getAwsDefaultServiceQuota("vpc", code, "us-east-1", ACCOUNT_ID)
+                .path("Quota").path("Value").asDouble());
     }
 
     @Test
