@@ -1881,6 +1881,15 @@ public interface EmulatorConfig {
         Optional<String> accountAlias();
 
         /**
+         * UUID to fix the default account's outbound web identity federation issuer on, so a relying
+         * party can be configured with that issuer, and with the key set route the same UUID keys,
+         * before it is asked to check a token. Unset, which is what AWS does for a new account, mints
+         * a fresh UUID the first time the feature is enabled. IAM mints a lowercase UUID and a relying
+         * party compares {@code iss} exactly, so only that form is accepted.
+         */
+        Optional<String> outboundFederationIssuerId();
+
+        /**
          * A file holding the permissions boundaries AWS registers for a delegation partner out of
          * band, as a JSON object of partner account id to an object of boundary ARN to policy
          * document. AWS registers those by email with no API at all, and reports them on a

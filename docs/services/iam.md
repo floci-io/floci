@@ -1850,6 +1850,17 @@ partition's. It is minted once per account and kept across a disable, so re-enab
 same URL. AWS does not document which way that goes; the reasoning is that a relying party
 verifying tokens will have pinned the URL, so regenerating it would break verification silently.
 
+A stack that has to name that URL before it exists can fix it: set
+`FLOCI_SERVICES_IAM_OUTBOUND_FEDERATION_ISSUER_ID` to a UUID and the **default account's** issuer
+becomes `https://<that uuid>.tokens.sts.global.<suffix>`, which also settles the key set route the
+same UUID keys. Unset mints, which is what a new AWS account gets. Another account keeps minting its
+own, because an issuer is resolved back to its account by that UUID alone: two accounts fixed on one
+would have their tokens verified against the wrong account's keys. The value has to be the lowercase
+8-4-4-4-12 form `UUID.randomUUID()` prints, which is the form the discovery routes match, and Floci
+refuses to start with anything else. An account that already minted keeps that issuer across a
+disable, so the setting takes hold only on a volume that has not enabled the feature yet; the ignore
+is logged at debug with both values, as the seeded account alias's is.
+
 The issuer URL is documented as hosting OIDC discovery endpoints at
 `/.well-known/openid-configuration` and `/.well-known/jwks.json`, and the operation's description
 points at STS's `GetWebIdentityToken` for obtaining JWTs. STS serves both: the token operation, and
@@ -4560,6 +4571,7 @@ of the role it was issued for, whatever region later calls are signed for. See [
 | `FLOCI_SERVICES_IAM_SEED_DEPLOYER_PRINCIPAL` | `false` | Seed the optional `floci-deployer` user and `floci` / `floci` access key |
 | `FLOCI_SERVICES_IAM_SEED_DEPLOYER_ACCESS_KEY_ID` | `floci` | Access key ID of the seeded deployer's key: `floci`, or 16 to 128 word characters, which make it deletable |
 | `FLOCI_SERVICES_IAM_ACCOUNT_ALIAS` | _(unset)_ | Seed an account alias at startup; unset means the account has no alias |
+| `FLOCI_SERVICES_IAM_OUTBOUND_FEDERATION_ISSUER_ID` | _(unset)_ | UUID to fix the default account's outbound web identity federation issuer on, so a relying party can be configured with it before any token exists; unset mints one |
 | `FLOCI_SERVICES_IAM_PARTNER_PERMISSION_BOUNDARIES_PATH` | _(unset)_ | A JSON file of partner account id to boundary ARN to policy document, standing in for the permissions boundaries AWS registers for a delegation partner by email; unset means none is registered |
 
 ## Examples
