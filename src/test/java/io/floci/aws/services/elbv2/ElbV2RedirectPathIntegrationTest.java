@@ -87,9 +87,9 @@ class ElbV2RedirectPathIntegrationTest {
 
     @Test
     void redirectWithoutAPathKeepsTheRequestPath() throws Exception {
-        int port = redirectListener(RedirectActionConfig.builder().statusCode("HTTP_302").build());
+        int port = redirectListener(RedirectActionConfig.builder().protocol("HTTPS").statusCode("HTTP_302").build());
 
-        assertEquals("http://127.0.0.1:" + port + "/workflows", location(port, "/workflows"));
+        assertEquals("https://127.0.0.1:" + port + "/workflows", location(port, "/workflows"));
     }
 
     private int redirectListener(RedirectActionConfig redirect) throws Exception {
