@@ -2231,7 +2231,7 @@ class Ec2ContainerManagerTest {
                 "us-west-2");
 
         awaitUntil(() -> "running".equals(instance.getState().getName()), Duration.ofSeconds(2));
-        verify(harness.builder).withCmd(argThat((List<String> command) -> "/sbin/init".equals(command.getFirst())));
+        verify(harness.builder).withCmd(Ec2ContainerManager.SYSTEMD_INIT_COMMAND);
         verify(harness.builder).withCgroupnsMode("private");
         verify(harness.builder, never()).withBind("/sys/fs/cgroup", "/sys/fs/cgroup");
         verify(harness.builder).withReadOnlyBind("/lib/modules/6.8.0-test", "/lib/modules/6.8.0-test");
@@ -2265,7 +2265,10 @@ class Ec2ContainerManagerTest {
         }
         assertEquals(consolePaths, maskedPaths);
         assertTrue(spec.env().contains("container=docker"));
-        assertEquals(List.of("/sbin/init", "systemd.mask=getty@.service", "systemd.mask=autovt@.service",
+        // The guest's mounts are made shared first, as systemd makes them on an instance; init then takes PID 1.
+        assertEquals(List.of("sh", "-c", "mount --make-rshared / || echo 'floci: WARN: mount --make-rshared / failed; "
+                + "mount propagation from the guest may not work' >&2; exec /sbin/init \"$@\"", "init",
+                "systemd.mask=getty@.service", "systemd.mask=autovt@.service",
                 "systemd.mask=console-getty.service", "systemd.mask=container-getty@.service",
                 "systemd.mask=serial-getty@.service", "systemd.mask=getty-static.service"), spec.cmd());
     }
