@@ -610,17 +610,29 @@ final class EksAutoModeNodes {
 
     /**
      * Whether one node of a type {@code pool} allows, in {@code zone}, holds all of {@code group}, as {@link #launch}
-     * picks it first: sized for the group's requests by its largest pod, every pod accepting the type.
+     * picks it first.
      */
     private static boolean oneNodeHolds(NodePool pool, List<PendingPod> group, String zone,
                                         List<CatalogInstanceType> sized, List<PendingPod> daemons, String region,
                                         Map<String, Capacity> used) {
-        PendingPod largest = group.stream().max(Comparator.comparingLong(PendingPod::cpuMillis)
-                .thenComparingLong(PendingPod::memoryBytes)).orElseThrow();
-        return candidate(pool, sized, List.of(zone), largest, group.stream().mapToLong(PendingPod::cpuMillis).sum(),
+        return placeAll(pool, group, List.of(zone), sized, daemons, region, used).isPresent();
+    }
+
+    /**
+     * The type and zone of one node, in one of {@code placesIn}, for all of {@code group}: sized for the group's
+     * requests by its largest pod, every pod accepting the type. None when no type holds them all.
+     */
+    private static Optional<Placement> placeAll(NodePool pool, List<PendingPod> group, List<String> placesIn,
+                                                List<CatalogInstanceType> sized, List<PendingPod> daemons,
+                                                String region, Map<String, Capacity> used) {
+        return candidate(pool, sized, placesIn, largest(group), group.stream().mapToLong(PendingPod::cpuMillis).sum(),
                 group.stream().mapToLong(PendingPod::memoryBytes).sum(), daemons, region, used)
-                .filter(p -> group.stream().allMatch(pod -> pod.fits(labels(p.type(), pool, p.zone()), pool.taints())))
-                .isPresent();
+                .filter(p -> group.stream().allMatch(pod -> pod.fits(labels(p.type(), pool, p.zone()), pool.taints())));
+    }
+
+    private static PendingPod largest(List<PendingPod> group) {
+        return group.stream().max(Comparator.comparingLong(PendingPod::cpuMillis)
+                .thenComparingLong(PendingPod::memoryBytes)).orElseThrow();
     }
 
     private static List<PendingPod> append(List<PendingPod> group, PendingPod pod) {
@@ -633,13 +645,8 @@ final class EksAutoModeNodes {
     private static List<Launch> launch(NodePool pool, List<PendingPod> group, List<String> placesIn,
                                        List<CatalogInstanceType> sized, List<PendingPod> daemons, String region,
                                        Map<String, Capacity> used) {
-        long cpu = group.stream().mapToLong(PendingPod::cpuMillis).sum();
-        long memory = group.stream().mapToLong(PendingPod::memoryBytes).sum();
-        PendingPod largest = group.stream().max(Comparator.comparingLong(PendingPod::cpuMillis)
-                .thenComparingLong(PendingPod::memoryBytes)).orElseThrow();
-        Optional<Placement> placement = candidate(pool, sized, placesIn, largest, cpu, memory, daemons, region,
-                used)
-                .filter(p -> group.stream().allMatch(pod -> pod.fits(labels(p.type(), pool, p.zone()), pool.taints())))
+        PendingPod largest = largest(group);
+        Optional<Placement> placement = placeAll(pool, group, placesIn, sized, daemons, region, used)
                 .or(() -> candidate(pool, sized, placesIn, largest, largest.cpuMillis(), largest.memoryBytes(),
                         daemons, region, used));
         return placement.map(p -> List.of(new Launch(pool, p.type(), p.zone(),
