@@ -53,6 +53,7 @@ import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.model.TransitGateway;
 import io.floci.aws.services.ec2.model.TransitGatewayOptions;
+import io.floci.aws.services.ec2.model.TransitGatewayPeeringAttachment;
 import io.floci.aws.services.ec2.model.TransitGatewayRoute;
 import io.floci.aws.services.ec2.model.TransitGatewayRouteTable;
 import io.floci.aws.services.ec2.model.TransitGatewayRouteTablePropagation;
@@ -9600,8 +9601,10 @@ class Ec2ServiceTest {
 
                 String what = attachment ? "attachment" : "gateway";
                 if (attachment) {
-                    assertTrue(service.describeTransitGatewayVpcAttachments("us-east-1", List.of(), Map.of())
-                            .isEmpty(), what + " trial " + trial + ": tagging put the deleted record back");
+                    List<TransitGatewayVpcAttachment> left =
+                            service.describeTransitGatewayVpcAttachments("us-east-1", List.of(), Map.of());
+                    assertEquals(List.of("deleted"), left.stream().map(TransitGatewayVpcAttachment::getState).toList(),
+                            what + " trial " + trial + ": tagging put the deleted record back");
                 } else {
                     assertTrue(service.describeTransitGateways("us-east-1", List.of(), Map.of()).stream()
                                     .noneMatch(g -> g.getTransitGatewayId().equals(target)),
@@ -9635,6 +9638,132 @@ class Ec2ServiceTest {
         service.deleteTransitGatewayVpcAttachment("us-east-1", attachmentId);
         service.deleteSubnet("us-east-1", fixture[2]);
         service.deleteVpc("us-east-1", fixture[1]);
+    }
+
+    /**
+     * AWS keeps a deleted attachment describable; the provider's delete waiter polls for it. It
+     * must hold nothing, though: its VPC, subnet and gateway delete, its route table forgets it,
+     * the VPC re-attaches, and it cannot be tagged, modified or deleted again.
+     */
+    @Test
+    void aDeletedVpcAttachmentStaysDescribableButReleasesEverything() {
+        Ec2Service service = prefixListService();
+        String[] fixture = attachmentFixture(service);
+        TransitGatewayVpcAttachment created = service.createTransitGatewayVpcAttachment("us-east-1", fixture[0],
+                fixture[1], List.of(fixture[2]), null, List.of());
+        String attachmentId = created.getTransitGatewayAttachmentId();
+        // Create associates with the gateway's default table.
+        String routeTableId = created.getAssociationRouteTableId();
+        assertEquals(1, service.associationsOf("us-east-1", routeTableId).size());
+        service.deleteTransitGatewayVpcAttachment("us-east-1", attachmentId);
+
+        List<TransitGatewayVpcAttachment> described =
+                service.describeTransitGatewayVpcAttachments("us-east-1", List.of(attachmentId), Map.of());
+        assertEquals(List.of("deleted"), described.stream().map(TransitGatewayVpcAttachment::getState).toList());
+        assertEquals(1, service.describeTransitGatewayVpcAttachments("us-east-1", List.of(),
+                Map.of("state", List.of("deleted"))).size());
+        assertEquals(0, service.describeTransitGatewayVpcAttachments("us-east-1", List.of(),
+                Map.of("state", List.of("available"))).size());
+        assertTrue(service.associationsOf("us-east-1", routeTableId).isEmpty());
+        assertNull(described.get(0).getAssociationRouteTableId());
+        AwsException repeat = assertThrows(AwsException.class,
+                () -> service.deleteTransitGatewayVpcAttachment("us-east-1", attachmentId));
+        assertEquals("InvalidTransitGatewayAttachmentID.NotFound", repeat.getErrorCode());
+        assertEquals("Transit Gateway VPC Attachment " + attachmentId + " was deleted or does not exist.",
+                repeat.getMessage());
+        assertEquals("InvalidTransitGatewayAttachmentID.NotFound", assertThrows(AwsException.class,
+                () -> service.createTags("us-east-1", List.of(attachmentId), List.of(new Tag("a", "b"))))
+                .getErrorCode());
+
+        // Nothing it named is held any more: the subnet and VPC go, and so does the gateway.
+        service.deleteSubnet("us-east-1", fixture[2]);
+        service.deleteSubnet("us-east-1", fixture[3]);
+        service.deleteVpc("us-east-1", fixture[1]);
+        service.deleteTransitGateway("us-east-1", fixture[0]);
+    }
+
+    @Test
+    void aDeletedVpcAttachmentDescribesWithoutTags() {
+        Ec2Service service = prefixListService();
+        String[] fixture = attachmentFixture(service);
+        String attachmentId = service.createTransitGatewayVpcAttachment("us-east-1", fixture[0],
+                fixture[1], List.of(fixture[2]), null, List.of(new Tag("Name", "gone"))).getTransitGatewayAttachmentId();
+        service.deleteTransitGatewayVpcAttachment("us-east-1", attachmentId);
+        assertTrue(service.describeTransitGatewayVpcAttachments("us-east-1", List.of(attachmentId), Map.of())
+                .get(0).getTags().isEmpty());
+    }
+
+    @Test
+    void aDeletedVpcAttachmentDoesNotBlockReattaching() {
+        Ec2Service service = prefixListService();
+        String[] fixture = attachmentFixture(service);
+        String attachmentId = service.createTransitGatewayVpcAttachment("us-east-1", fixture[0],
+                fixture[1], List.of(fixture[2]), null, List.of()).getTransitGatewayAttachmentId();
+        service.deleteTransitGatewayVpcAttachment("us-east-1", attachmentId);
+        service.createTransitGatewayVpcAttachment("us-east-1", fixture[0], fixture[1],
+                List.of(fixture[2]), null, List.of());
+    }
+
+    @Test
+    void aRepeatPeeringDeleteDoesNotReturnTheDeletedTags() {
+        Ec2Service service = prefixListService();
+        String requester = service.createTransitGateway("us-east-1", "a", null, List.of()).getTransitGatewayId();
+        String accepter = service.createTransitGateway("us-east-1", "b", null, List.of()).getTransitGatewayId();
+        String id = service.createTransitGatewayPeeringAttachment("us-east-1", requester, accepter,
+                "000000000000", "us-east-1", null, List.of()).getTransitGatewayAttachmentId();
+        service.createTags("us-east-1", List.of(id), List.of(new Tag("owner", "first")));
+        service.deleteTransitGatewayPeeringAttachment("us-east-1", id);
+
+        assertEquals(List.of(), service.deleteTransitGatewayPeeringAttachment("us-east-1", id).getTags());
+    }
+
+    @Test
+    void peeringAttachmentResponsesAreCopiesOfTheStoredRecord() {
+        Ec2Service service = prefixListService();
+        String requester = service.createTransitGateway("us-east-1", "a", null, List.of()).getTransitGatewayId();
+        String accepter = service.createTransitGateway("us-east-1", "b", null, List.of()).getTransitGatewayId();
+        TransitGatewayPeeringAttachment created = service.createTransitGatewayPeeringAttachment("us-east-1",
+                requester, accepter, "000000000000", "us-east-1", null, List.of(new Tag("owner", "first")));
+        String id = created.getTransitGatewayAttachmentId();
+        created.setState("tampered");
+        created.setTags(null);
+        TransitGatewayPeeringAttachment described = service.describeTransitGatewayPeeringAttachments(
+                "us-east-1", List.of(id), Map.of()).getFirst();
+        assertEquals("pendingAcceptance", described.getState());
+        assertEquals(List.of("first"), described.getTags().stream().map(Tag::getValue).toList());
+        described.setState("tampered");
+
+        TransitGatewayPeeringAttachment deleted = service.deleteTransitGatewayPeeringAttachment("us-east-1", id);
+        assertEquals(List.of("first"), deleted.getTags().stream().map(Tag::getValue).toList());
+        deleted.setTags(List.of(new Tag("leak", "x")));
+        deleted.setState("tampered");
+
+        TransitGatewayPeeringAttachment repeat = service.deleteTransitGatewayPeeringAttachment("us-east-1", id);
+        assertEquals("deleted", repeat.getState());
+        assertEquals(List.of(), repeat.getTags());
+    }
+
+    @Test
+    void aDeletedPeeringAttachmentStaysDescribableButHoldsNothing() {
+        Ec2Service service = prefixListService();
+        String requester = service.createTransitGateway("us-east-1", "a", null, List.of()).getTransitGatewayId();
+        String accepter = service.createTransitGateway("us-east-1", "b", null, List.of()).getTransitGatewayId();
+        String id = service.createTransitGatewayPeeringAttachment("us-east-1", requester, accepter,
+                "000000000000", "us-east-1", null, List.of()).getTransitGatewayAttachmentId();
+        assertEquals("IncorrectState", assertThrows(AwsException.class,
+                () -> service.deleteTransitGateway("us-east-1", requester)).getErrorCode());
+        service.deleteTransitGatewayPeeringAttachment("us-east-1", id);
+
+        assertEquals(List.of("deleted"), service.describeTransitGatewayPeeringAttachments("us-east-1",
+                List.of(id), Map.of()).stream().map(TransitGatewayPeeringAttachment::getState).toList());
+        // A repeat delete is a no-op that returns the record still deleted.
+        assertEquals("deleted", service.deleteTransitGatewayPeeringAttachment("us-east-1", id).getState());
+        assertEquals("InvalidTransitGatewayAttachmentID.NotFound", assertThrows(AwsException.class,
+                () -> service.acceptTransitGatewayPeeringAttachment("us-east-1", id)).getErrorCode());
+        assertEquals("InvalidTransitGatewayAttachmentID.NotFound", assertThrows(AwsException.class,
+                () -> service.createTags("us-east-1", List.of(id), List.of(new Tag("a", "b")))).getErrorCode());
+        service.deleteTransitGateway("us-east-1", requester);
+        service.deleteTransitGateway("us-east-1", accepter);
     }
 
     /**
@@ -9887,6 +10016,20 @@ class Ec2ServiceTest {
         service.associateTransitGatewayRouteTable("us-east-1", fixture[4], fixture[3]);
         assertEquals(fixture[3], service.associationsOf("us-east-1", fixture[4]).getFirst()
                 .getTransitGatewayAttachmentId());
+    }
+
+    /** Route-table operations keep the generic attachment wording for an unknown id. */
+    @Test
+    void routeTableOperationsNameAnUnknownAttachmentGenerically() {
+        Ec2Service service = prefixListService();
+        String[] fixture = routeTableFixture(service);
+        String unknown = "tgw-attach-0123456789abcdef0";
+
+        AwsException missing = assertThrows(AwsException.class, () -> service
+                .associateTransitGatewayRouteTable("us-east-1", fixture[4], unknown));
+        assertEquals("InvalidTransitGatewayAttachmentID.NotFound", missing.getErrorCode());
+        assertEquals("Transit Gateway Attachment " + unknown + " was deleted or does not exist.",
+                missing.getMessage());
     }
 
     /** Verified live: propagation reports the settled state at once, and refuses a duplicate. */
