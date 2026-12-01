@@ -402,7 +402,7 @@ class PaymentCryptographyPinOperationsTest {
         // The Visa PIN verification value is computed under a Visa PIN verification key, and
         // the usage is what says which key that is.
         PaymentCryptographyKey pek = pinEncryptionKey();
-        PaymentCryptographyKey pvk = createKey("TDES_2KEY", "TR31_P1_PIN_GENERATION_KEY",
+        PaymentCryptographyKey pvk = createKey("TDES_2KEY", "TR31_C0_CARD_VERIFICATION_KEY",
                 "Generate", "Verify");
         AwsException refused = assertThrows(AwsException.class,
                 () -> pin.generatePinData(request(Map.of(
