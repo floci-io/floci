@@ -324,7 +324,7 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
                     exec(cluster, List.of("kubectl", "taint", "node", nodeName, DISRUPTED_TAINT, "--overwrite"),
                             "taint node " + nodeName);
                 }
-                retire(cluster, region, instance, nodeName, joined);
+                retire(cluster, region, instance, nodeName, joined, ready(nodesByName.get(nodeName)));
                 disruptions.gone().add(instance.getInstanceId());
                 LOG.infov("EKS Auto Mode removed node {0} ({1}) of cluster {2}, whose pool {3} or claim is gone",
                         nodeName, instance.getInstanceId(), cluster.getName(), tag(instance, POOL_TAG));
@@ -431,7 +431,7 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
                             "untaint node " + nodeName);
                     continue;
                 }
-                retire(cluster, region, instance, nodeName, true);
+                retire(cluster, region, instance, nodeName, true, ready(nodesByName.get(nodeName)));
                 since.remove(instance.getInstanceId());
                 disruptions.gone().add(instance.getInstanceId());
                 LOG.infov("EKS Auto Mode removed empty node {0} ({1}) of pool {2} of cluster {3}", nodeName,
@@ -647,7 +647,8 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
                     exec(cluster, List.of("kubectl", "taint", "node", nodeName, DISRUPTED_TAINT, "--overwrite"),
                             "taint node " + nodeName);
                 }
-                retire(cluster, region, old, nodeName, nodesByName.containsKey(nodeName));
+                retire(cluster, region, old, nodeName, nodesByName.containsKey(nodeName),
+                        ready(nodesByName.get(nodeName)));
                 replacing.remove(entry.getKey());
                 consolidation.restart(cluster.getArn(), entry.getKey());
                 if (pool != null) {
@@ -1157,14 +1158,27 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
      * Takes a node already tainted as disrupted out as Karpenter's termination does: drained (its pods evicted, so
      * one that tolerates the taint and arrived late goes elsewhere, its disruption budget kept, DaemonSet pods
      * left), then deleted, and its instance terminated. A drain that fails leaves the node for the next pass.
+     * A joined node counts as served by its kubelet, as consolidation's Ready nodes are.
      */
     private void retire(Cluster cluster, String region, Instance instance, String nodeName, boolean joined) {
+        retire(cluster, region, instance, nodeName, joined, joined);
+    }
+
+    /**
+     * As above; {@code kubeletAnswers}: whether the node's kubelet is there to finish its pods' graceful shutdown,
+     * the node Ready. A node whose kubelet doesn't answer (its instance stopped, or its kubelet down) would leave its
+     * evicted pods terminating for good, and every drain timing out, so they go at once, as Karpenter doesn't wait on
+     * pods stuck terminating on a node that's gone.
+     */
+    private void retire(Cluster cluster, String region, Instance instance, String nodeName, boolean joined,
+                        boolean kubeletAnswers) {
         if (joined) {
             List<String> drain = new ArrayList<>(List.of("kubectl", "drain", nodeName, "--ignore-daemonsets",
                     "--delete-emptydir-data", "--force", "--timeout=10s"));
-            if (!clusterManager.kubeletRegistersNode(instance)) {
-                // Floci's own Ready node has no kubelet to finish a pod's graceful shutdown, so its evicted pods
-                // would stay terminating for good: they go at once, their disruption budgets still kept.
+            if (!clusterManager.kubeletRegistersNode(instance) || !kubeletAnswers) {
+                // Floci's own Ready node has no kubelet to finish a pod's graceful shutdown, nor has a node whose
+                // kubelet is gone, so its evicted pods would stay terminating for good: they go at once, their
+                // disruption budgets still kept.
                 drain.add("--grace-period=0");
             }
             exec(cluster, drain, "drain node " + nodeName);
@@ -1185,6 +1199,11 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
             list.path("items").forEach(item -> items.put(item.path("metadata").path("name").asText(), item));
             return new Pools(byName, items);
         }
+    }
+
+    /** Whether a node's Ready condition is true: its kubelet answers. */
+    private static boolean ready(JsonNode node) {
+        return node != null && "True".equals(EksAutoModeNodes.conditionStatus(node, "Ready"));
     }
 
     /**

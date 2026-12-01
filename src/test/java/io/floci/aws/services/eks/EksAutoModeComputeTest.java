@@ -824,11 +824,7 @@ class EksAutoModeComputeTest {
     /** A node whose kubelet runs keeps its pods' graceful shutdown: the drain gives them their grace period. */
     @Test
     void aKubeletsNodeIsDrainedWithItsPodsGracePeriod() {
-        Instance node = joinedNode("i-node", "node-1");
-        when(clusterManager.kubeletRegistersNode(node)).thenReturn(true);
-        lists.put("pods", "{\"items\": []}");
-        lists.put("nodes", "{\"items\": [{\"metadata\": {\"name\": \"node-1\", \"labels\": {}}}]}");
-        lists.put("nodepools", "{\"items\": []}");
+        Instance node = kubeletNodeOfADeletedPool("True");
         Cluster cluster = cluster("prod");
 
         compute.reconcile(cluster, REGION);
@@ -836,6 +832,35 @@ class EksAutoModeComputeTest {
         verify(clusterManager).execInContainerForResult("k3s-1", new String[]{"kubectl", "drain", "node-1",
                 "--ignore-daemonsets", "--delete-emptydir-data", "--force", "--timeout=10s"}, 15);
         verify(clusterManager).removeJoinedNode(cluster, node);
+    }
+
+    /**
+     * A node whose kubelet doesn't answer, NotReady as one whose instance stopped is, can't finish its pods' graceful
+     * shutdown: the drain lets them go at once rather than leave them terminating and the drain timing out every
+     * pass, so the node and its instance go.
+     */
+    @Test
+    void aNodeWhoseKubeletDoesntAnswerIsDrainedWithoutAGracePeriod() {
+        Instance node = kubeletNodeOfADeletedPool("False");
+        Cluster cluster = cluster("prod");
+
+        compute.reconcile(cluster, REGION);
+
+        verify(clusterManager).execInContainerForResult("k3s-1", new String[]{"kubectl", "drain", "node-1",
+                "--ignore-daemonsets", "--delete-emptydir-data", "--force", "--timeout=10s", "--grace-period=0"}, 15);
+        verify(clusterManager).removeJoinedNode(cluster, node);
+        verify(ec2).terminateInstances(REGION, List.of("i-node"));
+    }
+
+    /** node-1, whose kubelet registered it, Ready as {@code ready} says, of a pool that's gone. */
+    private Instance kubeletNodeOfADeletedPool(String ready) {
+        Instance node = joinedNode("i-node", "node-1");
+        when(clusterManager.kubeletRegistersNode(node)).thenReturn(true);
+        lists.put("pods", "{\"items\": []}");
+        lists.put("nodes", "{\"items\": [{\"metadata\": {\"name\": \"node-1\", \"labels\": {}}, \"status\": "
+                + "{\"conditions\": [{\"type\": \"Ready\", \"status\": \"" + ready + "\"}]}}]}");
+        lists.put("nodepools", "{\"items\": []}");
+        return node;
     }
 
     /**
