@@ -134,13 +134,14 @@ final class RequestResourceMembers {
      * follows the one variable the format ends in with an id it mints, {@code /<id>}, which the format leaves out
      * (EventBridge's {@code connection/<name>/<id>}); {@code mintedSuffix} the characters its service follows the
      * name that variable takes with, as IAM matches them, one {@code ?} each after the separator (a Secrets Manager
-     * secret's {@code -??????}), or null.
+     * secret's {@code -??????}), or null; {@code narrower} the types of its namespace whose formats lie within it, an
+     * ARN of which fits it too and is theirs (an accelerator's endpoint groups and listeners).
      */
     record ArnFormat(String format, Pattern pattern, boolean unqualified, boolean minted, Pattern integers,
-                     String mintedSuffix) {
+                     String mintedSuffix, Set<String> narrower) {
 
         ArnFormat(String format, Pattern pattern, boolean unqualified, boolean minted) {
-            this(format, pattern, unqualified, minted, null, null);
+            this(format, pattern, unqualified, minted, null, null, Set.of());
         }
 
         ArnFormat(String format, Pattern pattern, boolean unqualified) {
@@ -466,7 +467,8 @@ final class RequestResourceMembers {
                             .path(type.getKey()));
                     types.put(type.getKey(), new ArnFormat(format, pattern(format), unqualified.contains(type.getKey()),
                             minted.contains(type.getKey()), integers.isEmpty() ? null : pattern(format, integers),
-                            suffixes.path(type.getKey()).asText(null)));
+                            suffixes.path(type.getKey()).asText(null),
+                            names(document.path("narrowerFormats").path(namespace.getKey()).path(type.getKey()))));
                 });
                 formats.put(namespace.getKey(), Map.copyOf(types));
             });
@@ -477,6 +479,18 @@ final class RequestResourceMembers {
                 throw new IllegalStateException(RESOURCE_NAME + " checks " + namespace.getKey() + "'s "
                         + namespace.getValue() + " without a qualifier, no types with an ARN format");
             }
+        });
+        document.path("narrowerFormats").properties().forEach(namespace -> {
+            Set<String> types = formats.getOrDefault(namespace.getKey(), Map.of()).keySet();
+            namespace.getValue().properties().forEach(type -> {
+                Set<String> narrower = names(type.getValue());
+                if (!types.contains(type.getKey()) || !type.getValue().isArray() || narrower.isEmpty()
+                        || !types.containsAll(narrower) || narrower.contains(type.getKey())) {
+                    throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + "'s "
+                            + type.getKey() + " the narrower formats " + type.getValue()
+                            + ", no other types of its namespace with an ARN format");
+                }
+            });
         });
         document.path("mintedIds").properties().forEach(namespace -> {
             Map<String, ArnFormat> types = formats.getOrDefault(namespace.getKey(), Map.of());

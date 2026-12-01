@@ -1937,6 +1937,35 @@ class ResourceArnBuilderTest {
         return builder.buildResources("config", "config:" + operation, ctx, "us-east-1", ACCOUNT, "aws");
     }
 
+    // ── ARN formats within others ───────────────────────────────────────────────
+
+    /**
+     * An ARN a member names that fits its own type's format and a narrower one the table gives as lying within it is
+     * the narrower type's, not checked as the member's own: an endpoint group's ARN named as an accelerator, and an AWS
+     * managed RAM permission's named as a customer managed one, leave the request checked on {@code *}, while the
+     * member's own type's ARN is checked on itself.
+     */
+    @Test
+    void anArnOfANarrowerTypeIsNotCheckedAsTheMembersOwn() {
+        String accelerator = "arn:aws:globalaccelerator::000000000000:accelerator/1234abcd";
+        setJsonBody("{\"AcceleratorArn\":\"" + accelerator + "\"}");
+        assertEquals(List.of(accelerator), builder.buildResources("globalaccelerator",
+                "globalaccelerator:DescribeAccelerator", ctx, "us-west-2", ACCOUNT, "aws"));
+        setJsonBody("{\"AcceleratorArn\":\"" + accelerator + "/listener/0123abcd/endpoint-group/0123456789ab\"}");
+        assertEquals(List.of("*"), builder.buildResources("globalaccelerator",
+                "globalaccelerator:DescribeAccelerator", ctx, "us-west-2", ACCOUNT, "aws"));
+
+        when(ctx.getMethod()).thenReturn("POST");
+        request("/updatepermission");
+        String permission = "arn:aws:ram:us-east-1:000000000000:permission/mine";
+        setJsonBody("{\"permissionArn\":\"" + permission + "\"}");
+        assertEquals(List.of(permission),
+                builder.buildResources("ram", "ram:UpdatePermission", ctx, "us-east-1", ACCOUNT, "aws"));
+        setJsonBody("{\"permissionArn\":\"arn:aws:ram::aws:permission/AWSRAMDefaultPermissionSubnet\"}");
+        assertEquals(List.of("*"),
+                builder.buildResources("ram", "ram:UpdatePermission", ctx, "us-east-1", ACCOUNT, "aws"));
+    }
+
     // ── AWS DMS ─────────────────────────────────────────────────────────────────
 
     /**
