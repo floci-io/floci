@@ -4036,8 +4036,26 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         }
     }
 
-    private static final Set<String> UPDATE_METHOD_PATHS = Set.of("/authorizationType", "/authorizerId",
-            "/authorizationScopes", "/apiKeyRequired", "/requestValidatorId", "/operationName");
+    private static final Set<String> UPDATE_METHOD_SCALARS = Set.of("/authorizationType", "/apiKeyRequired",
+            "/authorizerId", "/requestValidatorId", "/operationName");
+
+    /**
+     * The one table of what UpdateMethod patches: whether the apply loop executes this (op, path),
+     * or null when the path is not patchable (httpMethod, methodResponses, methodIntegration, unknown).
+     */
+    private static Boolean updateMethodExecutes(String path, String op, String value) {
+        boolean add = "add".equals(op);
+        boolean remove = "remove".equals(op);
+        boolean replace = "replace".equals(op);
+        if (path.startsWith("/requestParameters/")) return add || remove || replace;
+        if (path.startsWith("/requestModels/")) return remove || ((add || replace) && value != null);
+        if (path.startsWith("/authorizationScopes/") && path.length() > "/authorizationScopes/".length()) {
+            return add || remove;
+        }
+        if ("/authorizationScopes".equals(path)) return add || remove || replace;
+        if (UPDATE_METHOD_SCALARS.contains(path)) return replace;
+        return null;
+    }
 
     private List<String> parseAuthorizationScopes(String value) {
         try {
@@ -4059,22 +4077,11 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                 String opType = op.get("op");
                 String value = op.get("value");
                 touchesAuth |= "/authorizationType".equals(path) || "/authorizerId".equals(path);
-                // httpMethod, methodResponses and methodIntegration are not patchable here.
-                if (!UPDATE_METHOD_PATHS.contains(path)
-                        && !path.startsWith("/requestParameters/") && !path.startsWith("/requestModels/")
-                        && !(path.startsWith("/authorizationScopes/") && path.length() > "/authorizationScopes/".length())) {
+                Boolean executed = updateMethodExecutes(path, opType, value);
+                if (executed == null) {
                     throw new AwsException("BadRequestException", "Invalid patch path " + path, 400);
                 }
                 // Refuse every (op, path) the apply loop below would skip, so nothing is half applied.
-                boolean add = "add".equals(opType);
-                boolean remove = "remove".equals(opType);
-                boolean replace = "replace".equals(opType);
-                boolean executed;
-                if (path.startsWith("/requestParameters/")) executed = add || remove || replace;
-                else if (path.startsWith("/requestModels/")) executed = remove || ((add || replace) && value != null);
-                else if (path.startsWith("/authorizationScopes/")) executed = add || remove;
-                else if ("/authorizationScopes".equals(path)) executed = add || remove || replace;
-                else executed = replace;
                 if (!executed) {
                     throw new AwsException("BadRequestException",
                             "Invalid patch operation specified. Must be 'add'|'remove'|'replace'", 400);
@@ -4083,11 +4090,6 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                     if ("/authorizationType".equals(path)) nextAuthType = value;
                     else if ("/authorizerId".equals(path)) nextAuthorizerId = value;
                     else if ("/authorizationScopes".equals(path)) parseAuthorizationScopes(value);
-                    else if (path.startsWith("/authorizationScopes/")) {
-                        // The path names one scope, not the set, so there is nothing to replace.
-                        throw new AwsException("BadRequestException",
-                                "Invalid patch operation specified. Must be 'add'|'remove'|'replace'", 400);
-                    }
                 }
                 if ("/authorizationScopes".equals(path) && ("add".equals(opType) || "remove".equals(opType))
                         && (value == null || value.isBlank())) {
@@ -4095,9 +4097,6 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                             "a " + opType + " of " + path + " requires a value", 400);
                 }
                 if ("/apiKeyRequired".equals(path)) {
-                    if (!"replace".equals(opType)) {
-                        throw new AwsException("BadRequestException", "Invalid patch operation '" + opType + "' for path '" + path + "'. Supported operation is: replace", 400);
-                    }
                     if (value == null || (!"true".equalsIgnoreCase(value) && !"false".equalsIgnoreCase(value))) {
                         throw new AwsException("BadRequestException", "Invalid boolean value '" + value + "' for apiKeyRequired. Must be 'true' or 'false'", 400);
                     }
