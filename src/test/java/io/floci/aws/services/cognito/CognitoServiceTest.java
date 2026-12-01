@@ -642,6 +642,22 @@ class CognitoServiceTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
+    void refreshTokenAuthIsNotGatedOnClientsWithOnlyLegacyValues() {
+        UserPool pool = createPoolAndUser();
+        UserPoolClient client = clientWithFlows(pool, "USER_PASSWORD_AUTH");
+        Map<String, Object> login = service.initiateAuth(client.getClientId(), "USER_PASSWORD_AUTH",
+                Map.of("USERNAME", "alice", "PASSWORD", "Perm1234!"));
+        String refreshToken = (String) ((Map<String, Object>) login.get("AuthenticationResult")).get("RefreshToken");
+        Map<String, String> params = Map.of("REFRESH_TOKEN", refreshToken);
+
+        assertTrue(service.initiateAuth(client.getClientId(), "REFRESH_TOKEN_AUTH", params)
+                .containsKey("AuthenticationResult"));
+        assertTrue(service.adminInitiateAuth(pool.getId(), client.getClientId(), "REFRESH_TOKEN_AUTH", params)
+                .containsKey("AuthenticationResult"));
+    }
+
+    @Test
     void refreshTokenAuthRequiresAllowRefreshTokenAuthWhenClientUsesAllowValues() {
         UserPool pool = createPoolAndUser();
         UserPoolClient client = clientWithFlows(pool, "ALLOW_USER_PASSWORD_AUTH");
@@ -654,6 +670,20 @@ class CognitoServiceTest {
     }
 
     @Test
+    void adminRefreshTokenAuthRequiresAllowRefreshTokenAuthWhenClientUsesAllowValues() {
+        UserPool pool = createPoolAndUser();
+        UserPoolClient client = clientWithFlows(pool, "ALLOW_USER_PASSWORD_AUTH");
+
+        for (String flow : List.of("REFRESH_TOKEN_AUTH", "REFRESH_TOKEN")) {
+            AwsException exception = assertThrows(AwsException.class, () ->
+                    service.adminInitiateAuth(pool.getId(), client.getClientId(), flow,
+                            Map.of("REFRESH_TOKEN", "irrelevant")));
+            assertEquals("InvalidParameterException", exception.getErrorCode());
+            assertEquals("Auth flow not enabled for this client", exception.getMessage());
+        }
+    }
+
+    @Test
     void adminInitiateAuthRejectsFlowsTheClientDoesNotAllow() {
         UserPool pool = createPoolAndUser();
         UserPoolClient client = clientWithFlows(pool, "ALLOW_USER_SRP_AUTH");
@@ -663,7 +693,7 @@ class CognitoServiceTest {
             AwsException exception = assertThrows(AwsException.class, () ->
                     service.adminInitiateAuth(pool.getId(), client.getClientId(), flow, passwordParams));
             assertEquals("InvalidParameterException", exception.getErrorCode());
-            assertEquals(flow + " flow not enabled for this client", exception.getMessage());
+            assertEquals("Auth flow not enabled for this client", exception.getMessage());
         }
     }
 
@@ -694,7 +724,7 @@ class CognitoServiceTest {
         AwsException admin = assertThrows(AwsException.class, () ->
                 service.adminInitiateAuth(pool.getId(), client.getClientId(), "USER_AUTH", params));
         assertEquals("InvalidParameterException", admin.getErrorCode());
-        assertEquals("USER_AUTH flow not enabled for this client", admin.getMessage());
+        assertEquals("Auth flow not enabled for this client", admin.getMessage());
     }
 
     @Test
@@ -730,7 +760,7 @@ class CognitoServiceTest {
 
         assertEquals("USER_PASSWORD_AUTH flow not enabled for this client", assertThrows(AwsException.class, () ->
                 service.initiateAuth(client.getClientId(), "USER_PASSWORD_AUTH", passwordParams)).getMessage());
-        assertEquals("ADMIN_USER_PASSWORD_AUTH flow not enabled for this client", assertThrows(AwsException.class,
+        assertEquals("Auth flow not enabled for this client", assertThrows(AwsException.class,
                 () -> service.adminInitiateAuth(pool.getId(), client.getClientId(), "ADMIN_USER_PASSWORD_AUTH",
                         passwordParams)).getMessage());
 
@@ -770,7 +800,7 @@ class CognitoServiceTest {
                 pool, client, flow, "nobody", "wrong"));
 
         assertEquals("NotAuthorizedException", wrongPassword.getErrorCode());
-        assertEquals("Incorrect username or password", wrongPassword.getMessage());
+        assertEquals("Incorrect username or password.", wrongPassword.getMessage());
         assertEquals(wrongPassword.getErrorCode(), unknownUser.getErrorCode());
         assertEquals(wrongPassword.getMessage(), unknownUser.getMessage());
         assertEquals(wrongPassword.getHttpStatus(), unknownUser.getHttpStatus());
@@ -792,7 +822,7 @@ class CognitoServiceTest {
                 pool, client, flow, "nobody", "wrong"));
 
         assertEquals("UserNotFoundException", unknownUser.getErrorCode());
-        assertEquals("User not found", unknownUser.getMessage());
+        assertEquals("User does not exist.", unknownUser.getMessage());
     }
 
     private Map<String, Object> passwordAuth(UserPool pool, UserPoolClient client, String flow,
@@ -2639,7 +2669,7 @@ class CognitoServiceTest {
         AwsException ex = assertThrows(AwsException.class, () ->
                 service.confirmSignUp(client.getClientId(), "carol", "123456"));
         assertEquals("ResourceNotFoundException", ex.getErrorCode());
-        assertEquals("Client not found", ex.getMessage());
+        assertEquals("User pool client " + client.getClientId() + " does not exist.", ex.getMessage());
         assertEquals(400, ex.getHttpStatus());
     }
 
@@ -3334,7 +3364,7 @@ class CognitoServiceTest {
         AwsException live = assertThrows(AwsException.class, () -> clockedService.respondToAuthChallenge(
                 client.getClientId(), "PASSWORD", liveSession,
                 Map.of("USERNAME", "missing-1", "PASSWORD", "anything")));
-        assertEquals("Incorrect username or password", live.getMessage());
+        assertEquals("Incorrect username or password.", live.getMessage());
 
         String expiredSession = (String) clockedService.initiateAuth(client.getClientId(), "USER_AUTH",
                 Map.of("USERNAME", "missing-2")).get("Session");
@@ -3470,7 +3500,7 @@ class CognitoServiceTest {
         AwsException exception = assertThrows(AwsException.class, () -> service.respondToAuthChallenge(
                 client.getClientId(), challenge, session, response));
         assertEquals("NotAuthorizedException", exception.getErrorCode());
-        assertEquals("Incorrect username or password", exception.getMessage());
+        assertEquals("Incorrect username or password.", exception.getMessage());
     }
 
     @Test
@@ -3544,7 +3574,7 @@ class CognitoServiceTest {
         AwsException newException = assertThrows(AwsException.class, () -> clockedService.respondToAuthChallenge(
                 client.getClientId(), "PASSWORD", newSession,
                 Map.of("USERNAME", "missing-new", "PASSWORD", "anything")));
-        assertEquals("Incorrect username or password", newException.getMessage());
+        assertEquals("Incorrect username or password.", newException.getMessage());
     }
 
     @Test
@@ -3614,7 +3644,7 @@ class CognitoServiceTest {
         AwsException newestException = assertThrows(AwsException.class, () -> clockedService.respondToAuthChallenge(
                 client.getClientId(), "PASSWORD", newestSession,
                 Map.of("USERNAME", "missing-overflow", "PASSWORD", "anything")));
-        assertEquals("Incorrect username or password", newestException.getMessage());
+        assertEquals("Incorrect username or password.", newestException.getMessage());
 
         Map<String, Object> authResult = clockedService.respondToAuthChallenge(
                 client.getClientId(), "PASSWORD", realSession,
