@@ -370,9 +370,9 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
      * cluster, or null when none does. A member the template dropped is read as its AWS default: public access
      * on, private access off, every address allowed, no log type exported and extended support; floci applies that
      * default itself.
-     * A dropped AuthenticationMode asks for nothing, as a mode cannot be moved back. The subnet and security
-     * group lists go along as the template has them, a dropped list counting as an empty one, so the service
-     * refuses one that differs from the live cluster's.
+     * A dropped AuthenticationMode asks for nothing, as a mode cannot be moved back. A subnet or security
+     * group list is named only when it differs from the live cluster's, a dropped list counting as an empty
+     * one, so an unchanged list does not turn an endpoint change into a second type of update.
      */
     private UpdateClusterConfigRequest configRequest(JsonNode props, ProvisionContext ctx, PropertyChanges changes,
                                                      Cluster live) {
