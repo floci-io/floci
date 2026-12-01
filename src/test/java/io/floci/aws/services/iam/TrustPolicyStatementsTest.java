@@ -27,8 +27,9 @@ class TrustPolicyStatementsTest {
     private final ObjectMapper mapper = new ObjectMapper();
     private final AssumeRolePolicyEvaluator assumeRole =
             new AssumeRolePolicyEvaluator(mapper, new IamPolicyEvaluator(mapper));
-    private final WebIdentityTrustPolicyEvaluator webIdentity = new WebIdentityTrustPolicyEvaluator(mapper);
-    private final SAMLTrustPolicyEvaluator saml = new SAMLTrustPolicyEvaluator(mapper);
+    private final WebIdentityTrustPolicyEvaluator webIdentity =
+            new WebIdentityTrustPolicyEvaluator(mapper, new IamPolicyEvaluator(mapper));
+    private final SAMLTrustPolicyEvaluator saml = new SAMLTrustPolicyEvaluator(mapper, new IamPolicyEvaluator(mapper));
 
     /** A path that assumes a role, with the principal and action a statement names to reach it. */
     enum Path {
@@ -55,8 +56,9 @@ class TrustPolicyStatementsTest {
         String document = "{\"Version\":\"2012-10-17\",\"Statement\":[" + String.join(",", statements) + "]}";
         return switch (path) {
             case ASSUME_ROLE -> assumeRole.allows(document, new IamService.CallerArns(USER, USER), ACCOUNT, Map.of());
-            case WEB_IDENTITY -> webIdentity.allows(document, OIDC_PROVIDER, OIDC_PREFIX, Map.of());
-            case SAML -> saml.allows(document, SAML_PROVIDER, Map.of());
+            case WEB_IDENTITY -> webIdentity.allows(document, OIDC_PROVIDER, OIDC_PREFIX, Map.of(), "session",
+                    Map.of());
+            case SAML -> saml.allows(document, SAML_PROVIDER, Map.of(), "session", Map.of());
         };
     }
 

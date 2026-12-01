@@ -137,6 +137,7 @@ floci:
     log-max-size: "10m"
     log-max-file: "3"
     resource-namespace: ""
+    pool-gauge-interval-seconds: 0  # no pool gauge lines in test output
 
   services:
     ssm:
@@ -153,6 +154,7 @@ floci:
       enforce-auth: false
       default-presign-expiry-seconds: 3600
       global-bucket-namespace: false
+      region-redirect: true
       restore-completion-delay-seconds: 0
       lifecycle-sweep-enabled: false   # tests run the sweep themselves, so no bucket's rules apply behind another test's back
       lifecycle-sweep-interval-seconds: 60
@@ -161,6 +163,7 @@ floci:
       vector-index-allocation-seconds: 0
       vector-index-backfill-seconds: 0
       latest-restorable-lag-seconds: 0
+      randomize-attribute-order: true
       backend: native
     sns:
       enabled: true
@@ -191,6 +194,7 @@ floci:
       enabled: true
       enforcement-enabled: false
       seed-deployer-principal: false
+      seed-deployer-access-key-id: floci
     msk:
       enabled: true
       mock: true
@@ -212,6 +216,7 @@ floci:
       proxy-max-port: 6399
       default-image: "valkey/valkey:8"
       default-memcached-image: "memcached:1.6"
+      shell-less-backend: false
     memorydb:
       enabled: true
       mock: false
@@ -257,6 +262,7 @@ floci:
       enabled: true
       mock: true
       port: 0
+      backend: docker
     redshift-data:
       enabled: true
       result-ttl-hours: 24
@@ -390,6 +396,7 @@ floci:
     ecr:
       enabled: true
       tls-uri: false
+      lifecycle-sweep-enabled: false   # tests run the sweep themselves, so no repository's policy applies behind another test's back
     ui:
       enabled: true
     bedrock:
@@ -546,12 +553,15 @@ floci:
     emrcontainers:
       enabled: true
       job-run-duration-seconds: 0   # 0 = a job run completes as soon as it is submitted
+      runner-mode: immediate
     ssoadmin:
       enabled: true
     ssooidc:
       enabled: true
       local-principal-id: ${FLOCI_SERVICES_SSOOIDC_LOCAL_PRINCIPAL_ID:}
     macie2:
+      enabled: true
+    kinesisvideo:
       enabled: true
     account:
       enabled: true

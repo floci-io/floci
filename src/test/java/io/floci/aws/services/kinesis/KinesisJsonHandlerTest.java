@@ -116,6 +116,29 @@ class KinesisJsonHandlerTest {
         assertEquals("99", event.path("ChildShards").get(0).path("HashKeyRange").path("EndingHashKey").asText());
     }
 
+    @Test
+    void deleteStream_missingStream_returnsResourceNotFound() {
+        ObjectNode request = MAPPER.createObjectNode().put("StreamName", "nope");
+
+        AwsException e = assertThrows(AwsException.class, () -> handler.handle("DeleteStream", request, REGION));
+
+        assertEquals("ResourceNotFoundException", e.getErrorCode());
+    }
+
+    @Test
+    void deleteStream_withConsumers_honoursEnforceConsumerDeletion() {
+        createStream("test-stream");
+        service.registerStreamConsumer(STREAM_ARN, "c1", REGION);
+        ObjectNode request = MAPPER.createObjectNode().put("StreamName", "test-stream");
+
+        AwsException e = assertThrows(AwsException.class, () -> handler.handle("DeleteStream", request, REGION));
+        assertEquals("ResourceInUseException", e.getErrorCode());
+
+        request.put("EnforceConsumerDeletion", true);
+        assertThat(handler.handle("DeleteStream", request, REGION).getStatus(), is(200));
+        assertTrue(service.listStreamConsumers(STREAM_ARN, REGION).isEmpty());
+    }
+
     // Retention is measured against the service clock, so a test that plants a fixed arrival
     // timestamp pins the clock just after it instead of relying on the wall clock.
     private void useClockFixedAt(Instant now) {
@@ -201,6 +224,25 @@ class KinesisJsonHandlerTest {
                 .path("Tags").size());
         assertEquals(0, responseEntity(handler.handle("ListTagsForResource", consumerArnOnly, REGION))
                 .path("Tags").size());
+    }
+
+    @Test
+    void getShardIteratorSequenceTypesWithoutStartingSequenceNumberReturnInvalidArgument() {
+        createStream("test-stream");
+        String shardId = firstShardId("test-stream");
+        for (String type : new String[] {"AT_SEQUENCE_NUMBER", "AFTER_SEQUENCE_NUMBER"}) {
+            ObjectNode iterReq = MAPPER.createObjectNode();
+            iterReq.put("StreamName", "test-stream");
+            iterReq.put("ShardId", shardId);
+            iterReq.put("ShardIteratorType", type);
+            AwsException ex = assertThrows(AwsException.class,
+                    () -> handler.handle("GetShardIterator", iterReq, REGION));
+            assertEquals("InvalidArgumentException", ex.getErrorCode(), type);
+            assertEquals(400, ex.getHttpStatus(), type);
+            assertEquals("Must either specify (1) AT_SEQUENCE_NUMBER or AFTER_SEQUENCE_NUMBER and "
+                    + "StartingSequenceNumber or (2) TRIM_HORIZON or LATEST and no StartingSequenceNumber. "
+                    + "Request specified " + type + " and no StartingSequenceNumber.", ex.getMessage());
+        }
     }
 
     @Test
@@ -406,6 +448,13 @@ class KinesisJsonHandlerTest {
 
     private ObjectNode responseEntity(Response response) {
         return (ObjectNode) response.getEntity();
+    }
+
+    private String firstShardId(String streamName) {
+        ObjectNode descReq = MAPPER.createObjectNode();
+        descReq.put("StreamName", streamName);
+        return responseEntity(handler.handle("DescribeStream", descReq, REGION))
+                .get("StreamDescription").get("Shards").get(0).get("ShardId").asText();
     }
 
     @ParameterizedTest
@@ -1215,10 +1264,7 @@ class KinesisJsonHandlerTest {
         assertEquals("InvalidArgumentException", ex.getErrorCode());
 
         // The valid first record must not have landed either
-        ObjectNode descReq = MAPPER.createObjectNode();
-        descReq.put("StreamName", "test-stream");
-        String shardId = responseEntity(handler.handle("DescribeStream", descReq, REGION))
-                .get("StreamDescription").get("Shards").get(0).get("ShardId").asText();
+        String shardId = firstShardId("test-stream");
 
         ObjectNode iterReq = MAPPER.createObjectNode();
         iterReq.put("StreamName", "test-stream");
@@ -1466,10 +1512,7 @@ class KinesisJsonHandlerTest {
         putReq.put("PartitionKey", "pk1");
         handler.handle("PutRecord", putReq, REGION);
 
-        ObjectNode descReq = MAPPER.createObjectNode();
-        descReq.put("StreamName", "test-stream");
-        String shardId = responseEntity(handler.handle("DescribeStream", descReq, REGION))
-                .get("StreamDescription").get("Shards").get(0).get("ShardId").asText();
+        String shardId = firstShardId("test-stream");
 
         // A fixed, realistic (2020s-era) arrival timestamp - Instant.now() would also trigger
         // the bug, but a fixed value makes the expected serialized decimal assertable exactly.
@@ -1508,10 +1551,7 @@ class KinesisJsonHandlerTest {
         putReq.put("PartitionKey", "pk1");
         handler.handle("PutRecord", putReq, REGION);
 
-        ObjectNode descReq = MAPPER.createObjectNode();
-        descReq.put("StreamName", "test-stream");
-        String shardId = responseEntity(handler.handle("DescribeStream", descReq, REGION))
-                .get("StreamDescription").get("Shards").get(0).get("ShardId").asText();
+        String shardId = firstShardId("test-stream");
 
         service.describeStream("test-stream", REGION).getShards().get(0).getRecords().get(0)
                 .setApproximateArrivalTimestamp(Instant.ofEpochMilli(1_786_959_659_000L));
@@ -1547,10 +1587,7 @@ class KinesisJsonHandlerTest {
         putReq.put("PartitionKey", "pk1");
         handler.handle("PutRecord", putReq, REGION);
 
-        ObjectNode descReq = MAPPER.createObjectNode();
-        descReq.put("StreamName", "test-stream");
-        String shardId = responseEntity(handler.handle("DescribeStream", descReq, REGION))
-                .get("StreamDescription").get("Shards").get(0).get("ShardId").asText();
+        String shardId = firstShardId("test-stream");
 
         service.describeStream("test-stream", REGION).getShards().get(0).getRecords().get(0)
                 .setApproximateArrivalTimestamp(null);
@@ -1573,10 +1610,7 @@ class KinesisJsonHandlerTest {
     }
 
     private ArrayNode readAllRecords(String streamName) {
-        ObjectNode descReq = MAPPER.createObjectNode();
-        descReq.put("StreamName", streamName);
-        String shardId = responseEntity(handler.handle("DescribeStream", descReq, REGION))
-                .get("StreamDescription").get("Shards").get(0).get("ShardId").asText();
+        String shardId = firstShardId(streamName);
 
         ObjectNode iterReq = MAPPER.createObjectNode();
         iterReq.put("StreamName", streamName);

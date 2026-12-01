@@ -8,6 +8,7 @@ import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.Subnet;
@@ -106,7 +107,7 @@ class ElastiCacheServerlessServiceTest {
         kms = mock(KmsService.class);
         when(kms.describeKey(anyString(), anyString())).thenThrow(new AwsException("NotFoundException", "Missing key", 400));
         runtime = new ElastiCacheService(containers, proxies, mock(ValkeyClusterFormation.class), factory,
-                config, ec2, resolver, kms, new ElastiCacheProvisioningIds());
+                config, ec2, resolver, kms, mock(CloudWatchLogsService.class), new ElastiCacheProvisioningIds());
         memcached = new ElastiCacheMemcachedService(mock(ElastiCacheMemcachedContainerManager.class), factory,
                 config, new ElastiCacheProvisioningIds(), resolver);
         service = new ElastiCacheServerlessService(factory, resolver, runtime, memcached);
@@ -128,6 +129,26 @@ class ElastiCacheServerlessServiceTest {
 
     private void error(String code, Runnable action) {
         assertEquals(code, assertThrows(AwsException.class, action::run).getErrorCode());
+    }
+
+    /**
+     * IAM reads the tags of the serverless cache an ARN names, in the ARN's Region and whatever case it spells the name
+     * in, as the handlers find it, as a copy; an ARN of another Region, account or kind, or naming no serverless
+     * cache, has none.
+     */
+    @Test
+    void storedTagsReadTheServerlessCacheTheArnNames() {
+        String arn = service.createServerlessCache(create("tagged", "valkey", null)).getArn();
+
+        assertEquals(Map.of("team", "local"), service.storedTags(arn));
+        assertEquals(Map.of("team", "local"), service.storedTags(arn.replace(":tagged", ":TaGgEd")));
+        service.storedTags(arn).put("forged", "yes");
+        assertEquals(Map.of("team", "local"), service.storedTags(arn));
+        assertEquals(Map.of(), service.storedTags(arn.replace(":us-east-1:", ":eu-west-1:")));
+        assertEquals(Map.of(), service.storedTags(arn.replace(":000000000000:", ":111122223333:")));
+        assertEquals(Map.of(), service.storedTags(arn.replace(":serverlesscache:", ":cluster:")));
+        assertEquals(Map.of(), service.storedTags(arn + "-missing"));
+        assertEquals(Map.of(), service.storedTags("not-an-arn"));
     }
 
     @Test
@@ -390,7 +411,7 @@ class ElastiCacheServerlessServiceTest {
 
     private ElastiCacheService newRuntime(StorageFactory activeFactory) {
         return new ElastiCacheService(containers, proxies, mock(ValkeyClusterFormation.class), activeFactory,
-                config, ec2, resolver, kms, new ElastiCacheProvisioningIds());
+                config, ec2, resolver, kms, mock(CloudWatchLogsService.class), new ElastiCacheProvisioningIds());
     }
 
     @Test

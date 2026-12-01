@@ -6,6 +6,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.ContainerTeardown;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.SparkConnectProxy;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.emr.model.EmrCluster;
 import io.floci.aws.services.emr.model.EmrErrorDetail;
@@ -67,6 +68,8 @@ class EmrServiceContainerStepsTest {
     private static final String REPORT = "s3://bucket/jobs/report.py";
     private static final String DRIVER_FAILED = "The Spark driver exited with code 1.";
     private static final String INSTALL = "s3://bucket/bootstrap/install.sh";
+    private static final String PIG = "[{\"Name\": \"Hadoop\"}, {\"Name\": \"Pig\"}]";
+    private static final String TRINO = "[{\"Name\": \"Trino\"}]";
     private static final String ERROR_CODE_PAGES = "https://docs.aws.amazon.com/emr/latest/ManagementGuide/";
     // The id of the image a bootstrap kept, which the cluster's steps run in.
     private static final String IMAGE = "sha256:" + "2".repeat(64);
@@ -599,7 +602,7 @@ class EmrServiceContainerStepsTest {
         // Its release's image with Hadoop's services, as it has no Hive, made on the step's thread: its steps and its
         // primary node's HDFS and YARN run in it, the NodeManager offering what Floci gives it.
         assertEquals(List.of(List.of("emr-7.5.0", "public.ecr.aws/emr-serverless/spark/emr-7.5.0:latest",
-                "public.ecr.aws/emr-serverless/hive/emr-7.5.0:latest", "false")), fixture.releaseImages.asked);
+                "public.ecr.aws/emr-serverless/hive/emr-7.5.0:latest", "false", "false")), fixture.releaseImages.asked);
         SparkJobRunner.Job job = runner.jobs.get(0);
         assertEquals(EmrServiceFixture.RecordingReleaseImages.IMAGE, job.imageTemplate());
         assertEquals(EmrServiceFixture.RecordingReleaseImages.IMAGE, fixture.clusterStorage.hdfs.get(0).get(2));
@@ -754,6 +757,31 @@ class EmrServiceContainerStepsTest {
     }
 
     @Test
+    void aNodeOfAGroupWithItsOwnAmiRunsThatAmiAndHasThePublicAddressItsNameNames() {
+        EmrCluster requested = cluster("own-ami", true);
+        requested.setCustomAmiId("ami-0000000000000c1a5");
+        EmrInstanceGroup master = new EmrInstanceGroup();
+        master.setInstanceGroupType("MASTER");
+        master.setInstanceType("m5.xlarge");
+        master.setRequestedInstanceCount(1);
+        EmrInstanceGroup core = new EmrInstanceGroup();
+        core.setInstanceGroupType("CORE");
+        core.setInstanceType("m5.xlarge");
+        core.setRequestedInstanceCount(1);
+        core.setCustomAmiId("ami-00000000000000c0e");
+        requested.setInstanceGroups(new ArrayList<>(List.of(master, core)));
+        EmrCluster cluster = service.runJobFlow(requested, REGION);
+
+        Instance primary = service.nodeInstance(cluster, "111111111111", 0, 1);
+        Instance coreNode = service.nodeInstance(cluster, "111111111111", 1, 1);
+
+        assertEquals("ami-0000000000000c1a5", primary.getImageId());
+        assertEquals("ami-00000000000000c0e", coreNode.getImageId());
+        assertEquals("203.0.113.2", coreNode.getPublicIpAddress());
+        assertEquals("ec2-203-0-113-2.compute-1.amazonaws.com", coreNode.getPublicDnsName());
+    }
+
+    @Test
     void aRelayThatCannotStartFailsTheStepThatWouldReadIt() {
         fixture.clusterStorage.metadata = true;
         fixture.clusterStorage.metadataFailure = new IllegalStateException("The relay did not listen");
@@ -779,7 +807,7 @@ class EmrServiceContainerStepsTest {
 
         // Its release has no Hive image, so emr-7.5.0's gives the Hadoop its image holds for the node's daemons.
         assertEquals(List.of(List.of("emr-spark-8.1.0", "public.ecr.aws/emr-serverless/spark4/emr-spark-8.1.0:latest",
-                "public.ecr.aws/emr-serverless/hive/emr-7.5.0:latest", "false")), fixture.releaseImages.asked);
+                "public.ecr.aws/emr-serverless/hive/emr-7.5.0:latest", "false", "false")), fixture.releaseImages.asked);
         SparkJobRunner.Job job = runner.jobs.get(0);
         assertEquals(EmrServiceFixture.RecordingReleaseImages.IMAGE, job.imageTemplate());
         assertEquals(EmrServiceFixture.RecordingReleaseImages.IMAGE, fixture.clusterStorage.hdfs.get(0).get(2));
@@ -815,7 +843,7 @@ class EmrServiceContainerStepsTest {
         SparkJobRunner.Job job = runner.jobs.get(0);
         assertEquals(SparkJobRunner.Engine.HIVE, job.engine());
         assertEquals(List.of(List.of("emr-7.5.0", "public.ecr.aws/emr-serverless/spark/emr-7.5.0:latest",
-                "public.ecr.aws/emr-serverless/hive/emr-7.5.0:latest", "true")), fixture.releaseImages.asked);
+                "public.ecr.aws/emr-serverless/hive/emr-7.5.0:latest", "true", "false")), fixture.releaseImages.asked);
         assertEquals(EmrServiceFixture.RecordingReleaseImages.IMAGE, job.imageTemplate());
         assertEquals(hdfsStorage(cluster).withHiveMetastore("thrift://ip-10-0-0-1.ec2.internal:9083"), job.storage());
     }
@@ -984,7 +1012,9 @@ class EmrServiceContainerStepsTest {
     void aStepFlociDoesNotRunHandedOffBeforeATeardownEndsAsAStoppedDriverAndStartsNoOther() {
         EmrStep pig = sparkStep("query", "CONTINUE");
         pig.setArgs(List.of("pig-script", "--run-pig-script", "--args", "-f", "s3://bucket/query.pig"));
-        EmrCluster cluster = service.runJobFlow(cluster("pig", true, pig, sparkStep("next", "CONTINUE")), REGION);
+        EmrCluster requested = cluster("pig", true, pig, sparkStep("next", "CONTINUE"));
+        requested.setApplications(PIG);
+        EmrCluster cluster = service.runJobFlow(requested, REGION);
         service.stopManagedContainers();
 
         fixture.runStepThread();
@@ -1015,9 +1045,12 @@ class EmrServiceContainerStepsTest {
 
     @Test
     void aStepFlociDoesNotRunFailsWithoutRunning() {
+        // A cluster that installs Pig, which Floci adds only with floci.services.emr.pig.enabled.
         EmrStep pig = sparkStep("query", "CONTINUE");
         pig.setArgs(List.of("pig-script", "--run-pig-script", "--args", "-f", "s3://bucket/query.pig"));
-        EmrCluster cluster = service.runJobFlow(cluster("pig", true, pig), REGION);
+        EmrCluster requested = cluster("pig", true, pig);
+        requested.setApplications(PIG);
+        EmrCluster cluster = service.runJobFlow(requested, REGION);
 
         fixture.runStepThread();
 
@@ -1025,6 +1058,422 @@ class EmrServiceContainerStepsTest {
         assertEquals("FAILED", failed.getState());
         assertEquals(EmrSparkSteps.NOT_RUN, failed.getFailureMessage());
         assertEquals(List.of(), runner.jobs);
+        assertEquals(List.of(), fixture.releaseImages.asked);
+    }
+
+    @Test
+    void aPigStepOnAClusterWithoutPigRunsEmrsPigScriptWhichFindsNoPig() {
+        EmrStep pig = sparkStep("query", "CONTINUE");
+        List<String> args = List.of("pig-script", "--run-pig-script", "--args", "-f", "s3://bucket/query.pig");
+        pig.setArgs(args);
+        service.runJobFlow(cluster("no-pig", true, pig), REGION);
+
+        fixture.runStepThread();
+
+        // EMR's pig-script says "Pig isn't installed." there, and the step fails with its exit code.
+        assertEquals(args, runner.jobs.get(0).command());
+        assertFalse(runner.jobs.get(0).environment().containsKey("FLOCI_PIG_PROPERTIES"));
+    }
+
+    @Test
+    void aPigStepWithFlocisPigRunsEmrsPigScriptOnTezInTheReleasesImageWithPig() {
+        EmrService withPig = fixture.withPig();
+        EmrStep pig = sparkStep("query", "CONTINUE");
+        List<String> args = List.of("pig-script", "--run-pig-script", "--args", "-f", "s3://bucket/query.pig");
+        pig.setArgs(args);
+        EmrCluster requested = cluster("pig", true, pig);
+        requested.setApplications(PIG);
+        requested.setConfigurations("[{\"Classification\": \"pig-properties\", \"Properties\": "
+                + "{\"pig.exec.reducers.max\": \"8\"}}]");
+        withPig.runJobFlow(requested, REGION);
+
+        fixture.runStepThread();
+
+        assertEquals(List.of(List.of("emr-7.5.0", "public.ecr.aws/emr-serverless/spark/emr-7.5.0:latest",
+                "public.ecr.aws/emr-serverless/hive/emr-7.5.0:latest", "false", "true")),
+                fixture.releaseImages.asked);
+        SparkJobRunner.Job job = runner.jobs.get(0);
+        assertEquals(args, job.command());
+        assertEquals(EmrServiceFixture.RecordingReleaseImages.IMAGE, job.imageTemplate());
+        assertEquals("exectype = tez\nmapreduce.job.working.dir = /user/${user.name}\npig.exec.reducers.max = 8",
+                job.environment().get("FLOCI_PIG_PROPERTIES"));
+    }
+
+    @Test
+    void aClusterWithFlocisTrinoRunsItBesideTheMetastoreWhereItsStepsTrinoCliReachesIt() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withTrino = fixture.withTrino();
+        EmrStep query = sparkStep("query", "CONTINUE");
+        List<String> args = List.of("trino-cli", "--execute", "SHOW CATALOGS");
+        query.setArgs(args);
+        EmrCluster requested = cluster("trino", true, query);
+        requested.setApplications(TRINO);
+        requested.setConfigurations("[{\"Classification\": \"trino-connector-hive\", \"Properties\": "
+                + "{\"hive.metastore\": \"glue\"}}, {\"Classification\": \"trino-connector-tpch\"}, "
+                + "{\"Classification\": \"trino-config\", \"Properties\": {\"http-server.http.port\": \"8890\"}}, "
+                + "{\"Classification\": \"trino-node\", \"Properties\": {\"node.environment\": \"production\"}}, "
+                + "{\"Classification\": \"trino-log\", \"Properties\": {\"io.trino\": \"DEBUG\"}}, "
+                + "{\"Classification\": \"trino-env\", \"Configurations\": [{\"Classification\": \"export\", "
+                + "\"Properties\": {\"DB_PASSWORD\": \"s3cret\"}}]}, "
+                + "{\"Classification\": \"trino-exchange-manager\"}, "
+                + "{\"Classification\": \"trino-password-authenticator\", \"Properties\": "
+                + "{\"password-authenticator.name\": \"ldap\", \"ldap.url\": \"ldaps://ldap.example.com:636\"}}]");
+        withTrino.runJobFlow(requested, REGION);
+
+        fixture.runStepThread();
+
+        // The image has Hive, as EMR installs hive-client and hcatalog-server with Trino, and the CLI of the Trino the
+        // release ships, 446 for emr-7.5.0.
+        assertEquals(List.of(List.of("emr-7.5.0", "public.ecr.aws/emr-serverless/spark/emr-7.5.0:latest",
+                "public.ecr.aws/emr-serverless/hive/emr-7.5.0:latest", "true", "false")),
+                fixture.releaseImages.asked);
+        assertEquals(List.of("trinodb/trino:446"), fixture.releaseImages.trinoImages);
+        assertEquals(new ClusterStorage.QueryEngine(EmrTrino.ENGINE, "trinodb/trino:446", 2048,
+                Map.of("hive", Map.of("hive.metastore", "glue"), "tpch", Map.of()),
+                Map.of("http-server.http.port", "8890"), Map.of("node.environment", "production"),
+                Map.of("io.trino", "DEBUG"),
+                Map.of("DB_PASSWORD", "s3cret"), Map.of(), Map.of("password-authenticator.name", "ldap", "ldap.url",
+                "ldaps://ldap.example.com:636"), null, 4, 1024, null),
+                fixture.clusterStorage.metastores.get(0).queryEngine());
+        SparkJobRunner.Job job = runner.jobs.get(0);
+        assertEquals(args, job.command());
+        String host = fixture.clusterStorage.hdfs.get(0).get(1);
+        // On the port its trino-config names.
+        assertEquals("http://" + host + ":8890", job.environment().get("FLOCI_TRINO_SERVER"));
+    }
+
+    @Test
+    void aClusterWithFlocisTrinoStartsItsPrimaryNodeAndTrinoAsItBecomesReadyStepsOrNone() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withTrino = fixture.withTrino();
+        EmrCluster requested = cluster("trino", true);
+        requested.setApplications(TRINO);
+
+        String clusterId = withTrino.runJobFlow(requested, REGION).getId();
+
+        assertEquals("WAITING", withTrino.describeCluster(clusterId).getState());
+        // On a thread of its own, which starts the node as an application UI link does, by running nothing on it.
+        assertEquals(1, fixture.stepThreadsWaiting());
+        fixture.runStepThread();
+        fixture.runStepThread();
+        assertEquals(List.of("true"), runner.jobs.get(0).command());
+        assertEquals(new ClusterStorage.QueryEngine(EmrTrino.ENGINE, "trinodb/trino:446", 2048, Map.of(), Map.of(),
+                Map.of(), Map.of(), Map.of(), null, Map.of(), null, 4, 1024, null),
+                fixture.clusterStorage.metastores.get(0).queryEngine());
+        assertEquals(0, fixture.stepThreadsWaiting());
+    }
+
+    @Test
+    void aClustersTrinoCopiesTheFilesItsPasswordAuthenticatorNamesFromTheImageItsBootstrapActionsLeft() {
+        EmrServiceFixture bootstrapping = EmrServiceFixture.docker(runner, bootstrap, null);
+        bootstrapping.clusterStorage.ownNetwork = true;
+        bootstrap.outcomes = ran -> BootstrapRunner.Outcome.succeeded("sha256:" + ran.name());
+        EmrService withTrino = bootstrapping.withTrino();
+        EmrCluster requested = bootstrapped(cluster("trino", true));
+        requested.setApplications(TRINO);
+        requested.setConfigurations("""
+                [{"Classification": "trino-config", "Properties": {"http-server.authentication.type": "PASSWORD"}},
+                 {"Classification": "trino-password-authenticator", "Properties": {
+                  "password-authenticator.name": "file", "file.password-file": "/home/hadoop/password.db"}}]""");
+        String id = withTrino.runJobFlow(requested, REGION).getId();
+
+        // Its bootstrap, then its primary node and Trino, as it becomes ready.
+        while (bootstrapping.stepThreadsWaiting() > 0) {
+            bootstrapping.runStepThread();
+        }
+
+        // What the actions wrote is in the image they left, the primary node's.
+        assertEquals(new ClusterStorage.QueryEngine(EmrTrino.ENGINE, "trinodb/trino:446", 2048, Map.of(),
+                Map.of("http-server.authentication.type", "PASSWORD"), Map.of(), Map.of(), Map.of(), null,
+                Map.of("password-authenticator.name", "file", "file.password-file", "/home/hadoop/password.db"),
+                "sha256:" + id, 4, 1024, null), bootstrapping.clusterStorage.metastores.get(0).queryEngine());
+    }
+
+    @Test
+    void aClusterWithPrestoRunsPrestoDbBesideItsMetastoreAndItsStepsPrestoCliReachesIt() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withPresto = fixture.withEngines(false, true);
+        List<String> args = List.of("presto-cli", "--catalog", "hive", "--execute", "SHOW SCHEMAS");
+        EmrStep step = sparkStep("presto", "CONTINUE");
+        step.setArgs(args);
+        EmrCluster requested = cluster("presto", true, step);
+        requested.setApplications("[{\"Name\": \"Presto\"}]");
+        requested.setConfigurations("[{\"Classification\": \"presto-connector-hive\", \"Properties\": "
+                + "{\"hive.metastore\": \"glue\"}}, {\"Classification\": \"presto-config\", \"Properties\": "
+                + "{\"http-server.http.port\": \"8890\"}}, {\"Classification\": \"presto-node\", \"Properties\": "
+                + "{\"node.environment\": \"production\"}}, {\"Classification\": \"trino-config\", \"Properties\": "
+                + "{\"query.max-memory\": \"1GB\"}}]");
+        withPresto.runJobFlow(requested, REGION);
+
+        fixture.runStepThread();
+
+        // The image has Hive, as EMR installs hive-client and hcatalog-server with Presto, and the CLI of the PrestoDB
+        // the release ships, 0.287 for emr-7.5.0.
+        assertEquals(List.of("prestodb/presto:0.287"), fixture.releaseImages.trinoImages);
+        ClusterStorage.QueryEngine presto = fixture.clusterStorage.metastores.get(0).queryEngine();
+        assertEquals(EmrPresto.ENGINE, presto.engine());
+        assertEquals("prestodb/presto:0.287", presto.image());
+        // Its presto- classifications, no trino- one, and no exchange manager.
+        assertEquals(Map.of("hive", Map.of("hive.metastore", "glue")), presto.connectors());
+        assertEquals(Map.of("http-server.http.port", "8890"), presto.config());
+        assertEquals(Map.of("node.environment", "production"), presto.node());
+        assertNull(presto.exchangeManager());
+        String host = fixture.clusterStorage.hdfs.get(0).get(1);
+        assertEquals("http://" + host + ":8890", runner.jobs.get(0).environment().get("FLOCI_PRESTO_SERVER"));
+        assertFalse(runner.jobs.get(0).environment().containsKey("FLOCI_TRINO_SERVER"));
+    }
+
+    @Test
+    void aClusterWhosePrestoWouldLetEveryoneInSaysWhyItsHostRefusesItsClients() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withPresto = fixture.withEngines(false, true);
+        EmrCluster requested = cluster("presto", true);
+        requested.setApplications("[{\"Name\": \"Presto\"}]");
+        requested.setConfigurations("[{\"Classification\": \"presto-config\", \"Properties\": "
+                + "{\"http-server.authentication.type\": \"PASSWORD\"}}]");
+        String id = withPresto.runJobFlow(requested, REGION).getId();
+
+        assertEquals(EmrPresto.NO_AUTHENTICATION, withPresto.queryEngineCluster(id).orElseThrow().refusal());
+        // Nothing of it starts as the cluster becomes ready, its image not even pulled.
+        assertEquals(0, fixture.stepThreadsWaiting());
+    }
+
+    @Test
+    void aClusterThatNamesTrinoAndPrestoRunsTrinoAsTheyCannotRunTogether() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withBoth = fixture.withEngines(true, true);
+        EmrCluster requested = cluster("both", true);
+        requested.setApplications("[{\"Name\": \"Presto\"}, {\"Name\": \"Trino\"}]");
+        withBoth.runJobFlow(requested, REGION);
+
+        fixture.runStepThread();
+        fixture.runStepThread();
+
+        // "Trino and Presto can't run simultaneously on the same cluster."
+        assertEquals(EmrTrino.ENGINE, fixture.clusterStorage.metastores.get(0).queryEngine().engine());
+    }
+
+    @Test
+    void aClusterWithPrestoRunsNoneWhereFlocisPrestoIsOff() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrCluster requested = cluster("presto", true);
+        requested.setApplications("[{\"Name\": \"Presto\"}]");
+
+        fixture.withEngines(true, false).runJobFlow(requested, REGION);
+
+        assertEquals(0, fixture.stepThreadsWaiting());
+    }
+
+    @Test
+    void aClusterWithTrinoAloneFromEmr714RunsItsMetastoreAndTrinoWithoutHdfsOrYarn() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withTrino = fixture.withTrino();
+        EmrCluster requested = cluster("trino", true);
+        requested.setReleaseLabel("emr-7.14.0");
+        requested.setApplications(TRINO);
+
+        withTrino.runJobFlow(requested, REGION);
+        fixture.runStepThread();
+        fixture.runStepThread();
+
+        // "When you select Trino as the only application at launch, Amazon EMR no longer starts YARN and HDFS"; the
+        // metastore EMR installs with Trino runs, and the release's Trino, 479.
+        ClusterStorage.HiveMetastore metastore = fixture.clusterStorage.metastores.get(0);
+        assertFalse(metastore.hdfs());
+        assertEquals("trinodb/trino:479", metastore.queryEngine().image());
+        assertEquals(List.of(), fixture.clusterStorage.yarns);
+        // In the release's Hive image, as on a cluster without YARN.
+        assertEquals("public.ecr.aws/emr-serverless/hive/emr-7.14.0:latest", fixture.clusterStorage.hdfs.get(0).get(2));
+    }
+
+    @Test
+    void aClusterThatAddsHadoopToTrinoOrIsOfAnEarlierReleaseRunsHdfsAndYarnAsBefore() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withTrino = fixture.withTrino();
+        // "To add Hadoop and HDFS to a Trino cluster, these applications will need to be explicitly added to the list
+        // of applications at cluster launch."
+        EmrCluster withHadoop = cluster("trino-hadoop", true);
+        withHadoop.setReleaseLabel("emr-7.14.0");
+        withHadoop.setApplications("[{\"Name\": \"Trino\"}, {\"Name\": \"Hadoop\"}]");
+        EmrCluster earlier = cluster("trino-7.13", true);
+        earlier.setReleaseLabel("emr-7.13.0");
+        earlier.setApplications(TRINO);
+
+        withTrino.runJobFlow(withHadoop, REGION);
+        withTrino.runJobFlow(earlier, REGION);
+        while (fixture.stepThreadsWaiting() > 0) {
+            fixture.runStepThread();
+        }
+
+        assertEquals(List.of(true, true), fixture.clusterStorage.metastores.stream()
+                .map(ClusterStorage.HiveMetastore::hdfs).toList());
+        assertEquals(2, fixture.clusterStorage.yarns.size());
+        // Their Trino's workers run on YARN's nodes.
+        assertTrue(fixture.clusterStorage.metastores.stream()
+                .allMatch(metastore -> metastore.queryEngine().ownNodes() == null));
+    }
+
+    @Test
+    void aClusterWithTrinoAloneFromEmr714GivesItsTrinoItsNodesAsTheyAreWhenReadAndAResizeItsWorkers() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withTrino = fixture.withTrino();
+        EmrCluster requested = cluster("trino", true);
+        requested.setReleaseLabel("emr-7.14.0");
+        requested.setApplications(TRINO);
+        requested.setInstanceGroups(new ArrayList<>(List.of(group("MASTER", 1), group("CORE", 1), group("TASK", 1))));
+        EmrCluster cluster = withTrino.runJobFlow(requested, REGION);
+        fixture.runStepThread();
+        fixture.runStepThread();
+
+        // Its core and task nodes run Trino's workers, and no YARN.
+        ClusterStorage.QueryEngine trino = fixture.clusterStorage.metastores.get(0).queryEngine();
+        assertEquals(List.of("1-1", "2-1"), trino.ownNodes().get().stream().map(ClusterStorage.Node::id).toList());
+        assertEquals(List.of(), fixture.clusterStorage.yarns);
+        String task = cluster.getInstanceGroups().get(2).getId();
+
+        withTrino.modifyInstanceGroups(cluster.getId(), REGION,
+                List.of(new EmrService.InstanceGroupModification(task, 2, null)));
+        fixture.runStepThread();
+
+        // Its workers follow its nodes, read as the storage brings them there.
+        assertEquals(List.of(cluster.getId()), fixture.clusterStorage.trinoResizes);
+        assertEquals(List.of(), fixture.clusterStorage.resizes);
+        assertEquals(List.of("1-1", "2-1", "2-2"),
+                trino.ownNodes().get().stream().map(ClusterStorage.Node::id).toList());
+    }
+
+    @Test
+    void theNodesOfATrinoAloneRunTheBootstrapActionsAsThemselvesAndItsWorkersCopyFromWhatTheyLeft() {
+        EmrServiceFixture bootstrapping = EmrServiceFixture.docker(runner, bootstrap, null);
+        bootstrapping.clusterStorage.ownNetwork = true;
+        bootstrap.outcomes = ran -> BootstrapRunner.Outcome.succeeded("sha256:" + ran.name());
+        EmrService withTrino = bootstrapping.withTrino();
+        EmrCluster requested = bootstrapped(cluster("trino", true));
+        requested.setReleaseLabel("emr-7.14.0");
+        requested.setApplications(TRINO);
+        requested.setInstanceGroups(new ArrayList<>(List.of(group("MASTER", 1), group("CORE", 1), group("TASK", 1))));
+        String id = withTrino.runJobFlow(requested, REGION).getId();
+
+        while (bootstrapping.stepThreadsWaiting() > 0) {
+            bootstrapping.runStepThread();
+        }
+
+        // Each node as itself, as on a cluster whose nodes run YARN.
+        Map<String, String> roles = new HashMap<>();
+        bootstrap.bootstraps.forEach(ran -> roles.put(String.valueOf(ran.node()), ran.instanceRole()));
+        assertEquals(Map.of("null", "MASTER", "1-1", "CORE", "2-1", "TASK"), roles);
+        assertEquals(List.of("sha256:" + id + "-1-1", "sha256:" + id + "-2-1"), bootstrapping.clusterStorage.metastores
+                .get(0).queryEngine().workers(null).stream().map(ClusterStorage.Node::image).toList());
+    }
+
+    @Test
+    void aStepOnAClusterWithTrinoAloneWhereFlociRunsNoTrinoGetsTheClustersVolumesAlone() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrStep step = sparkStep("ls", "CONTINUE");
+        step.setArgs(List.of("bash", "-c", "ls"));
+        EmrCluster requested = cluster("trino", true, step);
+        requested.setReleaseLabel("emr-7.14.0");
+        requested.setApplications(TRINO);
+        EmrCluster cluster = service.runJobFlow(requested, REGION);
+
+        fixture.runStepThread();
+
+        // No HDFS, and no metastore, which Floci runs for its Trino.
+        assertEquals(List.of(), fixture.clusterStorage.hdfs);
+        assertEquals(new SparkJobRunner.Storage(cluster.getId() + "-home", cluster.getId() + "-mnt"),
+                runner.jobs.get(0).storage());
+    }
+
+    @Test
+    void aStepOnAClusterWithTrinoAloneWhereFlociRunsNoTrinoStillJoinsTheNetworkOfItsInstanceMetadata() {
+        fixture.clusterStorage.ownNetwork = true;
+        fixture.clusterStorage.metadata = true;
+        EmrStep step = sparkStep("ls", "CONTINUE");
+        step.setArgs(List.of("bash", "-c", "ls"));
+        EmrCluster requested = cluster("trino", true, step);
+        requested.setReleaseLabel("emr-7.14.0");
+        requested.setApplications(TRINO);
+        EmrCluster cluster = service.runJobFlow(requested, REGION);
+
+        fixture.runStepThread();
+
+        // No HDFS, but the cluster's network, where the step reads its primary node's metadata, as on any cluster.
+        assertEquals(List.of(), fixture.clusterStorage.hdfs);
+        assertEquals(new SparkJobRunner.Storage(cluster.getId() + "-home", cluster.getId() + "-mnt")
+                .withMetadata(EmrServiceFixture.RecordingStorage.HDFS_NETWORK, "169.254.0.1"),
+                runner.jobs.get(0).storage());
+    }
+
+    @Test
+    void aClusterWithoutFlocisTrinoStartsNothingAsItBecomesReady() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrCluster trino = cluster("trino", true);
+        trino.setApplications(TRINO);
+        EmrCluster hive = cluster("hive", true);
+        hive.setApplications("[{\"Name\": \"Hive\"}]");
+
+        // Floci's Trino off, and on for a cluster that does not install Trino.
+        service.runJobFlow(trino, REGION);
+        fixture.withTrino().runJobFlow(hive, REGION);
+
+        assertEquals(0, fixture.stepThreadsWaiting());
+    }
+
+    @Test
+    void aClustersTrinoIsFoundByItsIdOnThePortItsTrinoConfigNames() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withTrino = fixture.withTrino();
+        EmrCluster trino = cluster("trino", true);
+        trino.setApplications(TRINO);
+        trino.setConfigurations("[{\"Classification\": \"trino-config\", \"Properties\": "
+                + "{\"http-server.http.port\": \"8890\"}}]");
+        String trinoId = withTrino.runJobFlow(trino, REGION).getId();
+        EmrCluster hive = cluster("hive", true);
+        hive.setApplications("[{\"Name\": \"Hive\"}]");
+        String hiveId = withTrino.runJobFlow(hive, REGION).getId();
+
+        assertEquals(Optional.of(new EmrService.QueryEngineCluster(ACCOUNT, REGION, trinoId, "WAITING",
+                EmrTrino.ENGINE, 8890)),
+                withTrino.queryEngineCluster(trinoId));
+        assertEquals(Optional.empty(), withTrino.queryEngineCluster(hiveId));
+        assertEquals(Optional.empty(), withTrino.queryEngineCluster("j-NOSUCHCLUSTER"));
+        // With Floci's Trino off, or on a network its steps share, it runs none.
+        assertEquals(Optional.empty(), service.queryEngineCluster(trinoId));
+        fixture.clusterStorage.ownNetwork = false;
+        assertEquals(Optional.empty(), withTrino.queryEngineCluster(trinoId));
+    }
+
+    @Test
+    void onANetworkItsStepsShareTheirTrinoCliIsGivenNoCoordinatorAsNoneRunsThere() {
+        // docker-network host, container:<id> or none: the primary node runs no metastore, so no Trino.
+        fixture.clusterStorage.ownNetwork = false;
+        EmrService withTrino = fixture.withTrino();
+        EmrStep query = sparkStep("query", "CONTINUE");
+        query.setArgs(List.of("trino-cli", "--execute", "SHOW CATALOGS"));
+        EmrCluster requested = cluster("trino", true, query);
+        requested.setApplications(TRINO);
+        withTrino.runJobFlow(requested, REGION);
+
+        fixture.runStepThread();
+
+        assertFalse(runner.jobs.get(0).environment().containsKey("FLOCI_TRINO_SERVER"));
+        // Nor does the cluster start one as it becomes ready.
+        assertEquals(0, fixture.stepThreadsWaiting());
+    }
+
+    @Test
+    void aClusterWithTrinoRunsNoneWhileFlocisTrinoIsOff() {
+        EmrStep query = sparkStep("query", "CONTINUE");
+        query.setArgs(List.of("trino-cli", "--execute", "SHOW CATALOGS"));
+        EmrCluster requested = cluster("trino", true, query);
+        requested.setApplications(TRINO);
+        service.runJobFlow(requested, REGION);
+
+        fixture.runStepThread();
+
+        assertEquals(List.of(), fixture.releaseImages.asked);
+        assertEquals(List.of(), fixture.clusterStorage.metastores);
+        assertFalse(runner.jobs.get(0).environment().containsKey("FLOCI_TRINO_SERVER"));
     }
 
     @Test
@@ -1067,8 +1516,9 @@ class EmrServiceContainerStepsTest {
         fixture.runStepThread();
         ObjectMapper objectMapper = new ObjectMapper();
 
-        JsonNode answer = (JsonNode) new EmrHandler(service, objectMapper).handle("DescribeStep",
-                objectMapper.createObjectNode().put("ClusterId", cluster.getId())
+        JsonNode answer = (JsonNode) new EmrHandler(service, mock(EmrStudioService.class),
+                mock(EmrNotebookExecutionService.class), mock(EmrAppUiService.class), objectMapper)
+                .handle("DescribeStep", objectMapper.createObjectNode().put("ClusterId", cluster.getId())
                         .put("StepId", cluster.getSteps().get(0).getId()), REGION).getEntity();
 
         JsonNode status = answer.path("Step").path("Status");
@@ -1099,7 +1549,8 @@ class EmrServiceContainerStepsTest {
 
         // The next step starts once the driver is gone, before anything reads the cluster.
         assertEquals(1, fixture.stepThreadsWaiting());
-        assertEquals(Set.of(stoppedId), runner.stopped);
+        // SEND_INTERRUPT, the default, sends it SIGTERM, which ends it.
+        assertEquals(Set.of(stoppedId), runner.interrupted);
         // "Canceling a running step does not allow a pending step to start running" while its driver stops.
         assertEquals(List.of("RUNNING", "CANCEL_PENDING", "PENDING", "PENDING"), whileStopping);
         // "CancelSteps is idempotent".
@@ -1110,6 +1561,69 @@ class EmrServiceContainerStepsTest {
         assertEquals(List.of("CANCELLED", "RUNNING", "PENDING"), stepStates(running.getSteps()));
         assertEquals(List.of("STARTING", "PENDING stopped", "PENDING next", "RUNNING stopped", "CANCEL_PENDING stopped",
                 "PENDING added", "CANCELLED stopped", "RUNNING next"), fixture.states());
+    }
+
+    /**
+     * SEND_INTERRUPT, the default: "EMR sends a SIGTERM signal to the step", which may "terminate descendant step
+     * processes or wait for them to complete". The step is CANCEL_PENDING while its driver goes on, and CANCELLED,
+     * without its ActionOnFailure, once the driver has ended on its own.
+     */
+    @Test
+    void aSendInterruptCancelSignalsTheStepAndLetsItsDriverEndOnItsOwn() {
+        EmrCluster cluster = service.runJobFlow(cluster("interrupted", true,
+                sparkStep("interrupted", "TERMINATE_CLUSTER"), sparkStep("next", "CONTINUE")), REGION);
+        String interruptedId = cluster.getSteps().get(0).getId();
+        List<String> whileInterrupted = new ArrayList<>();
+        // A driver ended by SIGTERM: 128 + 15.
+        runner.outcome = SparkJobRunner.Outcome.exitedWith(143);
+        runner.whileRunning = () -> {
+            service.cancelSteps(cluster.getId(), List.of(interruptedId));
+            whileInterrupted.add(service.describeCluster(cluster.getId()).getSteps().get(0).getState());
+        };
+
+        fixture.runStepThread();
+
+        assertEquals(Set.of(interruptedId), runner.interrupted);
+        assertEquals(Set.of(), runner.stopped);
+        assertEquals(List.of(false, false), runner.cancelledAsRunning, "the driver may go on until it ends");
+        assertEquals(List.of("CANCEL_PENDING"), whileInterrupted);
+        EmrCluster running = service.describeCluster(cluster.getId());
+        assertEquals("RUNNING", running.getState());
+        assertEquals(List.of("CANCELLED", "RUNNING"), stepStates(running.getSteps()));
+        assertNull(running.getSteps().get(0).getFailureMessage());
+    }
+
+    /** TERMINATE_PROCESS: "EMR sends a SIGKILL signal to the step and all its descendant processes". */
+    @Test
+    void aTerminateProcessCancelKillsTheStepAtOnce() {
+        EmrCluster cluster = service.runJobFlow(cluster("killed", true, sparkStep("killed", "CONTINUE")), REGION);
+        String killedId = cluster.getSteps().get(0).getId();
+        runner.whileRunning = () -> service.cancelSteps(cluster.getId(), List.of(killedId), "TERMINATE_PROCESS");
+
+        fixture.runStepThread();
+
+        assertEquals(Set.of(killedId), runner.stopped);
+        assertEquals(Set.of(), runner.interrupted);
+        assertEquals(List.of(false, true), runner.cancelledAsRunning);
+        assertEquals("CANCELLED", service.describeCluster(cluster.getId()).getSteps().get(0).getState());
+    }
+
+    @Test
+    void aTerminateProcessCancelKillsAStepAnInterruptLeftRunning() {
+        EmrCluster cluster = service.runJobFlow(cluster("escalated", true, sparkStep("escalated", "CONTINUE")),
+                REGION);
+        String escalatedId = cluster.getSteps().get(0).getId();
+        runner.whileRunning = () -> {
+            service.cancelSteps(cluster.getId(), List.of(escalatedId), "SEND_INTERRUPT");
+            service.cancelSteps(cluster.getId(), List.of(escalatedId), "TERMINATE_PROCESS");
+        };
+
+        fixture.runStepThread();
+
+        assertEquals(Set.of(escalatedId), runner.interrupted);
+        assertEquals(Set.of(escalatedId), runner.stopped);
+        assertEquals(List.of(false, true), runner.cancelledAsRunning);
+        assertEquals("CANCELLED", service.describeCluster(cluster.getId()).getSteps().get(0).getState());
     }
 
     @Test
@@ -1388,6 +1902,33 @@ class EmrServiceContainerStepsTest {
     }
 
     @Test
+    void aJobFlowRoleArnOfAnotherAccountOrPathNamesNoProfile() {
+        // The instance profile is read as IAM's passed-role check reads it: by its name or by its own ARN, so an ARN
+        // of another account or path, which that check finds no role for, gives the steps no role either.
+        IamService iam = mock(IamService.class);
+        InstanceProfile profile = new InstanceProfile();
+        profile.setArn("arn:aws:iam::" + ACCOUNT + ":instance-profile/EMR_EC2_DefaultRole");
+        profile.setRoleNames(List.of("emr-ec2"));
+        IamRole role = new IamRole();
+        role.setArn("arn:aws:iam::" + ACCOUNT + ":role/emr-ec2");
+        when(iam.findInstanceProfile(ACCOUNT, "EMR_EC2_DefaultRole")).thenReturn(Optional.of(profile));
+        when(iam.findRole(ACCOUNT, "emr-ec2")).thenReturn(Optional.of(role));
+        EmrServiceFixture withIam = EmrServiceFixture.docker(runner, iam);
+        List<String> named = List.of("arn:aws:iam::999999999999:instance-profile/EMR_EC2_DefaultRole",
+                "arn:aws:iam::" + ACCOUNT + ":instance-profile/other/EMR_EC2_DefaultRole", profile.getArn());
+        for (int i = 0; i < named.size(); i++) {
+            EmrCluster requested = cluster("named-" + i, true, sparkStep("profile", "CONTINUE"));
+            requested.setJobFlowRole(named.get(i));
+            withIam.service.runJobFlow(requested, REGION);
+            withIam.runStepThread();
+        }
+
+        assertNull(runner.jobs.get(0).executionRole());
+        assertNull(runner.jobs.get(1).executionRole());
+        assertEquals(role.getArn(), runner.jobs.get(2).executionRole());
+    }
+
+    @Test
     void aStepRunsWithoutARoleWhenIamKnowsNone() {
         service.runJobFlow(cluster("roleless", true, sparkStep("plain", "CONTINUE")), REGION);
 
@@ -1409,7 +1950,8 @@ class EmrServiceContainerStepsTest {
 
             new EmrService(new InMemoryStorageFactory(ACCOUNT), config, regionResolver,
                     new EmrEventPublisher(mock(EventBridgeService.class), new ObjectMapper(), regionResolver),
-                    sparkRunner, bootstrapRunner, clusterStorage, mock(EmrReleaseImages.class), mock(IamService.class))
+                    sparkRunner, bootstrapRunner, clusterStorage, mock(EmrReleaseImages.class), mock(IamService.class),
+                    mock(SparkConnectProxy.class))
                     .shutdown();
 
             verify(sparkRunner, times(reconcile ? 1 : 0)).removeLeftoverDrivers("emr");
@@ -1495,7 +2037,7 @@ class EmrServiceContainerStepsTest {
         assertEquals(stepId, job.runId());
         // The release's EMR Serverless image with its EMR Serverless Hive image's Hive, made on the step's thread.
         assertEquals(List.of(List.of("emr-7.5.0", "public.ecr.aws/emr-serverless/spark/emr-7.5.0:latest",
-                "public.ecr.aws/emr-serverless/hive/emr-7.5.0:latest", "true")), fixture.releaseImages.asked);
+                "public.ecr.aws/emr-serverless/hive/emr-7.5.0:latest", "true", "false")), fixture.releaseImages.asked);
         assertEquals(EmrServiceFixture.RecordingReleaseImages.IMAGE, job.imageTemplate());
         assertNull(job.customImage());
         assertEquals(List.of("hive-script", "--run-hive-script", "--args"), job.command());
@@ -1539,7 +2081,8 @@ class EmrServiceContainerStepsTest {
         fixture.runStepThread();
 
         assertEquals(List.of(List.of("emr-7.5.0", "public.ecr.aws/emr-serverless/spark/emr-7.5.0:latest",
-                "registry.internal/emr-serverless/hive/emr-7.5.0:20250425", "true")), fixture.releaseImages.asked);
+                "registry.internal/emr-serverless/hive/emr-7.5.0:20250425", "true", "false")),
+                fixture.releaseImages.asked);
         assertEquals(SparkJobRunner.Engine.SPARK, runner.jobs.get(0).engine());
         assertEquals(EmrServiceFixture.RecordingReleaseImages.IMAGE, runner.jobs.get(0).imageTemplate());
     }
@@ -1994,7 +2537,8 @@ class EmrServiceContainerStepsTest {
         bootstrapping.runStepThread();
         String waitingId = bootstrapping.service.runJobFlow(cluster("waiting", true), REGION).getId();
         ObjectMapper objectMapper = new ObjectMapper();
-        EmrHandler handler = new EmrHandler(bootstrapping.service, objectMapper);
+        EmrHandler handler = new EmrHandler(bootstrapping.service, mock(EmrStudioService.class),
+                mock(EmrNotebookExecutionService.class), mock(EmrAppUiService.class), objectMapper);
         String page = ERROR_CODE_PAGES + "BOOTSTRAP_FAILURE_PRIMARY_WITH_NON_ZERO_CODE.html";
         JsonNode expected = objectMapper.readTree("""
                 [{"ErrorCode": "BOOTSTRAP_FAILURE_PRIMARY_WITH_NON_ZERO_CODE",
@@ -2216,7 +2760,9 @@ class EmrServiceContainerStepsTest {
     void aClusterWhoseStepsNoContainerRanHasNoStorage() {
         EmrStep query = sparkStep("query", "CONTINUE");
         query.setArgs(new ArrayList<>(List.of("pig-script", "--run-pig-script", "--args", "-f", "s3://bucket/q.pig")));
-        EmrCluster cluster = service.runJobFlow(cluster("unrun", true, query), REGION);
+        EmrCluster requested = cluster("unrun", true, query);
+        requested.setApplications(PIG);
+        EmrCluster cluster = service.runJobFlow(requested, REGION);
         fixture.runStepThread();
 
         service.terminateJobFlows(List.of(cluster.getId()));
@@ -2393,6 +2939,8 @@ class EmrServiceContainerStepsTest {
     private static final class FakeRunner implements SparkJobRunner {
         final List<Job> jobs = new ArrayList<>();
         final Set<String> stopped = new HashSet<>();
+        // Runs sent SIGTERM: a driver that ignores it runs on.
+        final Set<String> interrupted = new HashSet<>();
         final List<String> driversStarted = new ArrayList<>();
         // What progress.cancelled() said once the driver ran, and again after whileRunning.
         final List<Boolean> cancelledAsRunning = new ArrayList<>();
@@ -2403,7 +2951,7 @@ class EmrServiceContainerStepsTest {
         public Outcome run(Job job, Progress progress) {
             jobs.add(job);
             // As the Docker runner, a stop counts only for a run in progress, so a cancel before then is read here.
-            if (progress.cancelled()) {
+            if (progress.cancelled() || stopped.contains(job.runId())) {
                 return Outcome.halted();
             }
             driversStarted.add(job.runId());
@@ -2417,6 +2965,14 @@ class EmrServiceContainerStepsTest {
         @Override
         public void stop(String runId) {
             stopped.add(runId);
+        }
+
+        // As the Docker runner, only a run whose driver runs is interrupted; one before then reads as cancelled.
+        @Override
+        public void interrupt(String runId) {
+            if (driversStarted.contains(runId)) {
+                interrupted.add(runId);
+            }
         }
 
         @Override

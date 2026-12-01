@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
 import io.floci.aws.services.ecr.EcrService;
 import io.floci.aws.services.ecr.model.Repository;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -88,21 +89,14 @@ public class EcrCfnProvisioner implements CfnResourceProvisioner {
         Map<String, String> attributesBefore = new HashMap<>(r.getAttributes());
         // The engine's change decides whether the update replaces the repository: RepositoryName and
         // EncryptionConfiguration are create-only in the registry. A named repository cannot be
-        // replaced under the same name.
-        boolean replaces = ctx.isUpdate() && ctx.changes(REPOSITORY, props).requiresReplacement();
-        String explicitName = ctx.resolveOptional(props, "RepositoryName");
-        // CDK bootstrap requires lower-case repository names; CFN-generated suffixes can include
-        // upper-case characters. Normalize to satisfy the AWS ECR repository name pattern. A
-        // replacing update that names nothing gets a fresh generated name, not the prior one.
-        String repoName = (replaces && (explicitName == null || explicitName.isBlank())
-                ? ctx.generatePhysicalName(r.getLogicalId(), REPOSITORY_NAME_MAX_LENGTH, true)
-                : ctx.stablePhysicalName(explicitName, r.getLogicalId(), REPOSITORY_NAME_MAX_LENGTH, true))
-                .toLowerCase();
-        if (replaces && ctx.reusesPriorEntity(repoName)) {
-            throw CfnExceptions.customNamedReplacement(repoName);
-        }
+        // replaced under the same name. CDK bootstrap requires lower-case repository names, and
+        // CFN-generated suffixes can include upper-case characters, so the name is lower-cased.
+        NamedChange change = ctx.changes(REPOSITORY, props, ctx.resolveOptional(props, "RepositoryName"),
+                r.getLogicalId(), REPOSITORY_NAME_MAX_LENGTH, true, String::toLowerCase);
+        String repoName = change.name();
 
         String mutability = ctx.resolveOptional(props, "ImageTagMutability");
+        Boolean scanOnPush = scanOnPush(props, ctx);
         Map<String, String> tags = parseCfnTags(props != null ? props.get("Tags") : null, ctx);
         String region = ctx.region();
         String lifecyclePolicy = lifecyclePolicyText(props, ctx);
@@ -117,8 +111,8 @@ public class EcrCfnProvisioner implements CfnResourceProvisioner {
         // EncryptionConfiguration is create-only, so it is read only when the repository is created.
         JsonNode encryption = props != null ? props.get("EncryptionConfiguration") : null;
         Repository repo = reusing
-                ? reconcileExisting(repoName, mutability, tags, region)
-                : ecrService.createRepository(repoName, null, mutability, null,
+                ? reconcileExisting(repoName, mutability, scanOnPush, tags, region)
+                : ecrService.createRepository(repoName, null, mutability, scanOnPush,
                         ctx.resolveOptional(encryption, "EncryptionType"), ctx.resolveOptional(encryption, "KmsKey"),
                         tags, region);
         if (!reusing) {
@@ -155,7 +149,7 @@ public class EcrCfnProvisioner implements CfnResourceProvisioner {
         // when it is empty: EmptyOnDelete is not read, and an empty-only delete is what AWS does
         // by default. A create under an existing name fails, so a replacement here is always one
         // this update created.
-        ReplacementCleanup.record(r, ctx, attributesBefore, replaces && !reusing);
+        ReplacementCleanup.record(r, ctx, attributesBefore, change.replaces());
     }
 
     @Override
@@ -170,10 +164,11 @@ public class EcrCfnProvisioner implements CfnResourceProvisioner {
      * template's desired state (TagResource alone leaves unspecified tags in place, so dropped
      * keys are untagged first), and so is ImageTagMutability: a template that no longer declares
      * it means the MUTABLE default the API applies when the parameter is omitted, not "keep the
-     * previous value". Both are updatable in the registry schema.
+     * previous value". ImageScanningConfiguration is applied only when declared, leaving the
+     * stored setting intact if an update drops it.
      */
-    private Repository reconcileExisting(String repoName, String mutability, Map<String, String> tags,
-                                         String region) {
+    private Repository reconcileExisting(String repoName, String mutability, Boolean scanOnPush,
+                                         Map<String, String> tags, String region) {
         List<String> stale = ProvisionContext.staleTagKeys(
                 ecrService.listTagsForResource(repoName, null, region), tags);
         if (!stale.isEmpty()) {
@@ -182,8 +177,41 @@ public class EcrCfnProvisioner implements CfnResourceProvisioner {
         if (!tags.isEmpty()) {
             ecrService.tagResource(repoName, null, tags, region);
         }
-        return ecrService.putImageTagMutability(repoName, null,
+        Repository repo = ecrService.putImageTagMutability(repoName, null,
                 mutability != null ? mutability : DEFAULT_IMAGE_TAG_MUTABILITY, region);
+        if (scanOnPush != null) {
+            repo = ecrService.putImageScanningConfiguration(repoName, null, scanOnPush, region);
+        }
+        return repo;
+    }
+
+    /** {@code ImageScanningConfiguration.ScanOnPush}, or null when the template declares none. */
+    private static Boolean scanOnPush(JsonNode props, ProvisionContext ctx) {
+        if (props == null || !props.has("ImageScanningConfiguration")) {
+            return null;
+        }
+        JsonNode config = ctx.engine().resolveNode(props.get("ImageScanningConfiguration"));
+        if (config == null || config.isNull() || config.isMissingNode() || !config.has("ScanOnPush")) {
+            return null;
+        }
+        JsonNode value = ctx.engine().resolveNode(config.get("ScanOnPush"));
+        if (value == null || value.isNull() || value.isMissingNode()) {
+            return null;
+        }
+        if (value.isBoolean()) {
+            return value.booleanValue();
+        }
+        String text = value.asText(null);
+        if (text == null || text.isBlank()) {
+            return null;
+        }
+        if ("true".equalsIgnoreCase(text)) {
+            return Boolean.TRUE;
+        }
+        if ("false".equalsIgnoreCase(text)) {
+            return Boolean.FALSE;
+        }
+        return null;
     }
 
     /** {@code LifecyclePolicy.LifecyclePolicyText}, or null when the template declares none. */
@@ -201,8 +229,7 @@ public class EcrCfnProvisioner implements CfnResourceProvisioner {
         if (props == null || !props.has("RepositoryPolicyText")) {
             return null;
         }
-        JsonNode pol = ctx.engine().resolveNode(props.get("RepositoryPolicyText"));
-        String policyText = pol.isTextual() ? pol.asText() : pol.toString();
+        String policyText = ctx.engine().resolveJsonAttribute(props.get("RepositoryPolicyText"));
         return policyText == null || policyText.isEmpty() ? null : policyText;
     }
 

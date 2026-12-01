@@ -98,7 +98,7 @@ class AssumeRoleTrustConditionsIntegrationTest {
         String trustsDefault = createRole(trustAccountRoot(DEFAULT_ACCOUNT));
         String trustsOwnAccount = createRole(trustAccountRoot(OTHER_ACCOUNT));
 
-        assertTrustDenied(assumeRole(accessKeyId, trustsDefault, "sx", null), trustsDefault);
+        assertTrustDeniedToAnIamCaller(assumeRole(accessKeyId, trustsDefault, "sx", null));
         assumeRole(accessKeyId, trustsOwnAccount, "sx", null).then().statusCode(200);
     }
 
@@ -113,7 +113,7 @@ class AssumeRoleTrustConditionsIntegrationTest {
                 "{\"StringEquals\":{\"aws:username\":\"someone-else\"}}"));
 
         assumeRole(accessKeyId, namesTheCaller, "sx", null).then().statusCode(200);
-        assertTrustDenied(assumeRole(accessKeyId, namesSomeoneElse, "sx", null), namesSomeoneElse);
+        assertTrustDeniedToAnIamCaller(assumeRole(accessKeyId, namesSomeoneElse, "sx", null));
     }
 
     @Test
@@ -128,9 +128,9 @@ class AssumeRoleTrustConditionsIntegrationTest {
                 "{\"StringEquals\":{\"aws:PrincipalType\":\"AssumedRole\"}}"));
 
         assumeRole(accessKeyId, onlyUsers, "sx", null).then().statusCode(200);
-        assertTrustDenied(assumeRoleWithSession(session, onlyUsers), onlyUsers);
+        assertTrustDeniedToAnIamCaller(assumeRoleWithSession(session, onlyUsers));
         assumeRoleWithSession(session, onlySessions).then().statusCode(200);
-        assertTrustDenied(assumeRole(accessKeyId, onlySessions, "sx", null), onlySessions);
+        assertTrustDeniedToAnIamCaller(assumeRole(accessKeyId, onlySessions, "sx", null));
     }
 
     @Test
@@ -140,7 +140,7 @@ class AssumeRoleTrustConditionsIntegrationTest {
                 "{\"StringEquals\":{\"aws:PrincipalType\":\"Account\",\"aws:userid\":\"" + TRUSTED_ACCOUNT + "\"}}"));
 
         assumeRole(TRUSTED_ACCOUNT, onlyTheRoot, "sx", null).then().statusCode(200);
-        assertTrustDenied(assumeRole(accessKeyId, onlyTheRoot, "sx", null), onlyTheRoot);
+        assertTrustDeniedToAnIamCaller(assumeRole(accessKeyId, onlyTheRoot, "sx", null));
     }
 
     @Test
@@ -155,9 +155,9 @@ class AssumeRoleTrustConditionsIntegrationTest {
         String sessionIds = createRole(trustWithCondition("*", "{\"StringLike\":{\"aws:userid\":\"AROA*:sx\"}}"));
 
         assumeRole(accessKeyId, userIds, "sx", null).then().statusCode(200);
-        assertTrustDenied(assumeRoleWithSession(session, userIds), userIds);
+        assertTrustDeniedToAnIamCaller(assumeRoleWithSession(session, userIds));
         assumeRoleWithSession(session, sessionIds).then().statusCode(200);
-        assertTrustDenied(assumeRole(accessKeyId, sessionIds, "sx", null), sessionIds);
+        assertTrustDeniedToAnIamCaller(assumeRole(accessKeyId, sessionIds, "sx", null));
     }
 
     @Test
@@ -177,9 +177,9 @@ class AssumeRoleTrustConditionsIntegrationTest {
         String conditionOnPathlessRole = createRole(condition.formatted(TRUSTED_ACCOUNT, pathlessArn));
 
         assumeRoleWithSession(session, namesRole).then().statusCode(200);
-        assertTrustDenied(assumeRoleWithSession(session, namesPathlessRole), namesPathlessRole);
+        assertTrustDeniedToAnIamCaller(assumeRoleWithSession(session, namesPathlessRole));
         assumeRoleWithSession(session, conditionOnRole).then().statusCode(200);
-        assertTrustDenied(assumeRoleWithSession(session, conditionOnPathlessRole), conditionOnPathlessRole);
+        assertTrustDeniedToAnIamCaller(assumeRoleWithSession(session, conditionOnPathlessRole));
     }
 
     @Test
@@ -195,14 +195,128 @@ class AssumeRoleTrustConditionsIntegrationTest {
         String namesReplacement = createRole(
                 trustPrincipal("arn:aws:iam::" + TRUSTED_ACCOUNT + ":role/other/" + callerRole));
 
-        assertTrustDenied(assumeRoleWithSession(oldSession, namesReplacement), namesReplacement);
+        assertTrustDeniedToAnIamCaller(assumeRoleWithSession(oldSession, namesReplacement));
         assumeRoleWithSession(assumeCallerRole(callerRole, "/other/"), namesReplacement).then().statusCode(200);
+    }
+
+    /**
+     * A trust policy reads the tags the request passes as {@code aws:RequestTag/<key>} and {@code aws:TagKeys}, as the
+     * session tags page has it: with {@code aws:RequestTag} "you can allow the principal to pass the specified
+     * session tags, but only with the specified values", and with {@code aws:TagKeys} "pass only session tags with
+     * the specified tag keys". A request passing none carries neither, so a statement requiring a tag does not allow
+     * it. The tags are read as STS reads the list, so one it takes from the bare {@code Tags.N} form, or past a gap in
+     * the numbering, satisfies the statement as it does the session.
+     */
+    @Test
+    void aTrustConditionReadsTheTagsTheRequestPasses() {
+        String role = createRole("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                  "Principal":{"AWS":"arn:aws:iam::%s:root"},"Action":["sts:AssumeRole","sts:TagSession"],
+                  "Condition":{"StringEquals":{"aws:RequestTag/Project":"blue"},
+                    "ForAllValues:StringEquals":{"aws:TagKeys":["Project"]}}}]}""".formatted(TRUSTED_ACCOUNT));
+
+        assumeRoleWithTags(TRUSTED_ACCOUNT, role, tag(1, "Project", "blue")).then().statusCode(200);
+        assumeRoleWithTags(TRUSTED_ACCOUNT, role, "&Tags.1.Key=Project&Tags.1.Value=blue").then().statusCode(200);
+        assumeRoleWithTags(TRUSTED_ACCOUNT, role, tag(2, "Project", "blue")).then().statusCode(200);
+        assertTrustDenied(assumeRoleWithTags(TRUSTED_ACCOUNT, role, ""), role);
+        assertTrustDenied(assumeRoleWithTags(TRUSTED_ACCOUNT, role, tag(1, "Project", "red")), role);
+        assertTrustDenied(assumeRoleWithTags(TRUSTED_ACCOUNT, role, tag(1, "Project", "blue") + tag(2, "Team", "a")),
+                role);
+    }
+
+    /**
+     * The trust policy is checked once for each set of tags the request carries as a reading of its list gives it,
+     * as the caller's own policies are, past a gap in the numbering, so a Deny on a tag holds whatever gaps the list
+     * is sent with.
+     */
+    @Test
+    void aDenyOnASessionTagReadsEveryTagTheSessionTakes() {
+        String deniesRed = """
+                {"Effect":"Deny","Principal":{"AWS":"arn:aws:iam::%s:root"},"Action":"sts:TagSession",
+                  "Condition":{"StringEquals":{"aws:RequestTag/Project":"red"}}}""";
+        String role = createRole("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                  "Principal":{"AWS":["arn:aws:iam::%1$s:root","arn:aws:iam::%2$s:root"]},
+                  "Action":["sts:AssumeRole","sts:TagSession"]},%3$s]}""".formatted(TRUSTED_ACCOUNT, OTHER_ACCOUNT,
+                deniesRed.formatted(TRUSTED_ACCOUNT)));
+        String gap = tag(1, "Team", "a") + tag(3, "Project", "red");
+
+        assumeRoleWithTags(TRUSTED_ACCOUNT, role, tag(1, "Project", "blue")).then().statusCode(200);
+        assertTaggingDenied(assumeRoleWithTags(TRUSTED_ACCOUNT, role, gap), role);
+
+        // The caller's own Deny, which the enforcement filter reads before the trust policy.
+        String user = "trust-tags-" + UUID.randomUUID().toString().substring(0, 8);
+        String accessKeyId = createCallerUser(user);
+        given().formParam("Action", "PutUserPolicy").formParam("UserName", user).formParam("PolicyName", "tags")
+                .formParam("PolicyDocument", """
+                        {"Version":"2012-10-17","Statement":[
+                          {"Effect":"Allow","Action":"sts:TagSession","Resource":"*"},
+                          {"Effect":"Deny","Action":"sts:TagSession","Resource":"*",
+                           "Condition":{"StringEquals":{"aws:RequestTag/Project":"red"}}}]}""")
+                .header("Authorization", auth(OTHER_ACCOUNT, "iam")).when().post("/").then().statusCode(200);
+        assumeRoleWithTags(accessKeyId, role, tag(1, "Project", "blue")).then().statusCode(200);
+        assumeRoleWithTags(accessKeyId, role, gap).then().statusCode(403)
+                .body(containsString("<Code>AccessDenied</Code>"))
+                .body(containsString("is not authorized to perform: sts:TagSession"));
+    }
+
+    /**
+     * An AssumeRole naming a session tag key twice, in the same case or not, in order or not, is refused as AWS
+     * refuses it, with {@code InvalidParameterValue}: "Duplicate tag keys found. Please note that Tag keys are case
+     * insensitive."
+     */
+    @Test
+    void aSessionTagKeyNamedTwiceIsRefused() {
+        String role = createRole("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                  "Principal":{"AWS":"arn:aws:iam::%s:root"},"Action":["sts:AssumeRole","sts:TagSession"]}]}"""
+                .formatted(TRUSTED_ACCOUNT));
+
+        assumeRoleWithTags(TRUSTED_ACCOUNT, role, tag(1, "team", "a")).then().statusCode(200);
+        for (String tags : new String[] {tag(1, "team", "a") + tag(2, "team", "b"),
+                tag(2, "Project", "red") + tag(1, "Project", "blue"), tag(1, "Team", "a") + tag(2, "team", "a")}) {
+            assumeRoleWithTags(TRUSTED_ACCOUNT, role, tags).then().statusCode(400)
+                    .body(containsString("<Code>InvalidParameterValue</Code>"))
+                    .body(containsString("<Message>Duplicate tag keys found. Please note that Tag keys are case "
+                            + "insensitive.</Message>"));
+        }
+    }
+
+    /**
+     * A role in another account needs its trust policy to allow an IAM user or a role session
+     * beside the caller's identity policy, so IAM enforcement refuses such a caller the trust
+     * policy does not allow before STS does, with its own AccessDenied message.
+     */
+    private static void assertTrustDeniedToAnIamCaller(Response response) {
+        response.then().statusCode(403)
+                .body(containsString("<Code>AccessDenied</Code>"))
+                .body(containsString("is not authorized to perform: sts:AssumeRole"));
     }
 
     private static void assertTrustDenied(Response response, String role) {
         response.then().statusCode(403)
                 .body(containsString("is not authorized to perform: sts:AssumeRole on resource: arn:aws:iam::"
                         + ROLE_ACCOUNT + ":role/" + role));
+    }
+
+    private static void assertTaggingDenied(Response response, String role) {
+        response.then().statusCode(403)
+                .body(containsString("is not authorized to perform: sts:TagSession on resource: arn:aws:iam::"
+                        + ROLE_ACCOUNT + ":role/" + role));
+    }
+
+    /** An AssumeRole sent as {@code tags} spells its list, in that order, gaps and all. */
+    private static Response assumeRoleWithTags(String accessKeyId, String role, String tags) {
+        return given()
+            .contentType("application/x-www-form-urlencoded")
+            .body("Action=AssumeRole&Version=2011-06-15&RoleArn=arn:aws:iam::" + ROLE_ACCOUNT + ":role/" + role
+                    + "&RoleSessionName=sx" + tags)
+            .header("Authorization", auth(accessKeyId, "sts"))
+        .when().post("/");
+    }
+
+    private static String tag(int index, String key, String value) {
+        return "&Tags.member." + index + ".Key=" + key + "&Tags.member." + index + ".Value=" + value;
     }
 
     private static Response assumeRole(String accessKeyId, String role, String sessionName,

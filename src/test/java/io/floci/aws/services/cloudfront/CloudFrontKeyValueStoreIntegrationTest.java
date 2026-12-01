@@ -5,6 +5,8 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -88,6 +90,54 @@ class CloudFrontKeyValueStoreIntegrationTest {
                 </CreateFunctionRequest>
                 """.formatted(NS, name, runtime, associations,
                 Base64.getEncoder().encodeToString(FUNCTION_CODE.getBytes(StandardCharsets.UTF_8)));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "<CreateKeyValueStoreRequest><Name>%s</Name>",
+            "<CreateKeyValueStoreRequest><Name>%s</Name></CreateKeyValueStoreRequest><",
+            "<OtherRequest><Name>%s</Name></OtherRequest>"
+    })
+    void invalidCreateXmlDoesNotCreateStore(String requestXml) {
+        String name = uniqueName();
+        String body = requestXml.formatted(name);
+        try {
+            given().contentType(XML).body(body).when().post(CLOUDFRONT + "key-value-store")
+                    .then().statusCode(400).body(hasXPath("//*[local-name()='Code']", equalTo("InvalidArgument")));
+            given().get(CLOUDFRONT + "key-value-store/" + name).then().statusCode(404);
+        } finally {
+            deleteStoreIfPresent(name);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "<UpdateKeyValueStoreRequest><Comment>changed</Comment>",
+            "<UpdateKeyValueStoreRequest><Comment>changed</Comment></UpdateKeyValueStoreRequest><",
+            "<OtherRequest><Comment>changed</Comment></OtherRequest>"
+    })
+    void invalidUpdateXmlPreservesCommentAndEtag(String body) {
+        Store store = createStore(uniqueName(), "original");
+        try {
+            given().contentType(XML).header("If-Match", store.etag()).body(body)
+                    .put(CLOUDFRONT + "key-value-store/" + store.name()).then().statusCode(400)
+                    .body(hasXPath("//*[local-name()='Code']", equalTo("InvalidArgument")));
+            given().get(CLOUDFRONT + "key-value-store/" + store.name()).then()
+                    .statusCode(200).header("ETag", equalTo(store.etag()))
+                    .body(hasXPath("//*[local-name()='Comment']", equalTo("original")));
+        } finally {
+            deleteStoreIfPresent(store.name());
+        }
+    }
+
+    private static void deleteStoreIfPresent(String name) {
+        Response current = given().get(CLOUDFRONT + "key-value-store/" + name);
+        if (current.statusCode() == 200) {
+            given().header("If-Match", current.header("ETag")).delete(CLOUDFRONT + "key-value-store/" + name)
+                    .then().statusCode(204);
+        } else {
+            current.then().statusCode(404);
+        }
     }
 
     // ── Control plane ─────────────────────────────────────────────────────────

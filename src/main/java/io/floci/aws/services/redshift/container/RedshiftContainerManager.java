@@ -38,6 +38,8 @@ public class RedshiftContainerManager {
     private static final String DEFAULT_DATABASE = "dev";
     static final int DEFAULT_MAX_CONNECTIONS = 500;
     static final int LARGE_CLUSTER_MAX_CONNECTIONS = 2000;
+    private static final long READINESS_TIMEOUT_SECONDS = 60;
+    private static final long READINESS_POLL_MILLIS = 200;
 
     private final ContainerBuilder containerBuilder;
     private final ContainerLifecycleManager lifecycleManager;
@@ -101,7 +103,9 @@ public class RedshiftContainerManager {
                 .withEnv(envVars)
                 .withCmd(List.of("postgres", "-c", "allow_system_table_mods=on", "-c", "max_connections=" + maxConnections))
                 .withDockerNetwork(config.services().redshift().dockerNetwork())
-                .withLogRotation();
+                .withLogRotation()
+                .withPushedLogs()
+                .withLabels(ContainerStorageHelper.resourceIdentityLabels("redshift", clusterIdentifier, accountId, null));
 
         int enginePort = 5432; // Default postgres port
         if (!containerDetector.isRunningInContainer()) {
@@ -220,7 +224,7 @@ public class RedshiftContainerManager {
                 info.containerId(), clusterIdentifier, endpoint.host(), endpoint.port());
 
         try {
-            Closeable stream = logStreamer.attach(
+            Closeable stream = logStreamer.attachPolled(
                     info.containerId(),
                     "/floci/redshift",
                     clusterIdentifier,
@@ -250,6 +254,9 @@ public class RedshiftContainerManager {
         String adoptedId = adoptedContainers.get(key);
         String containerId = handle == null
                 ? adoptedContainers.getOrDefault(key, containerName(accountId, clusterIdentifier)) : handle.getContainerId();
+        if (handle != null) {
+            lifecycleManager.readLogBeforeRemoval(handle.getLogStream());
+        }
         lifecycleManager.removeIfExistsStrict(containerId, true);
         releaseHandle(key, handle);
         if (containerId.equals(adoptedId)) {
@@ -566,7 +573,8 @@ public class RedshiftContainerManager {
 
     private void execUntilSuccess(String containerName, String containerId, String[] cmd, String description) {
         String lastOutput = "";
-        for (int attempt = 1; attempt <= 60; attempt++) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(READINESS_TIMEOUT_SECONDS);
+        do {
             try {
                 ContainerExec.Result result = execInContainer(containerId, cmd, 5);
                 lastOutput = result.stderr();
@@ -578,12 +586,12 @@ public class RedshiftContainerManager {
                 lastOutput = e.getMessage();
             }
             try {
-                TimeUnit.SECONDS.sleep(1);
+                TimeUnit.MILLISECONDS.sleep(READINESS_POLL_MILLIS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new IllegalStateException("Interrupted initializing " + description + " in " + containerName, e);
             }
-        }
+        } while (System.nanoTime() < deadline);
         throw new IllegalStateException("Timed out initializing " + description + " in " + containerName + ": " + lastOutput);
     }
 

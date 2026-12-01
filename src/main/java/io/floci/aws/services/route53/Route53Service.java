@@ -7,6 +7,7 @@ import io.floci.aws.core.common.DomainNames;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestConditionSpelling;
 import io.floci.aws.core.common.Resettable;
+import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
 import io.floci.aws.core.common.dns.DnsLookupHelper;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageBackend;
@@ -36,9 +37,12 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Predicate;
+import java.util.stream.Collectors;
 
 @ApplicationScoped
 public class Route53Service implements Resettable, RequestConditionSpelling {
@@ -645,17 +649,17 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
                 recordStore.get(zoneId).orElse(List.of()));
 
         records.sort((a, b) -> {
-            int cmp = normalizeRecordName(a.getName()).compareTo(normalizeRecordName(b.getName()));
+            int cmp = Route53RecordName.sortKey(a.getName()).compareTo(Route53RecordName.sortKey(b.getName()));
             if (cmp != 0) return cmp;
             return a.getType().compareTo(b.getType());
         });
 
         if (startName != null && !startName.isEmpty()) {
-            String normalizedStart = normalizeRecordName(startName);
+            String startKey = Route53RecordName.sortKey(startName);
             final String finalStartType = startType;
             records = records.stream()
                     .filter(r -> {
-                        int cmp = normalizeRecordName(r.getName()).compareTo(normalizedStart);
+                        int cmp = Route53RecordName.sortKey(r.getName()).compareTo(startKey);
                         if (cmp > 0) return true;
                         if (cmp == 0 && finalStartType != null && !finalStartType.isEmpty()) {
                             return r.getType().compareTo(finalStartType) >= 0;
@@ -757,6 +761,27 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
         tagStore.put(key, tags);
     }
 
+    /**
+     * The tags Route 53 keeps on the resource of {@code accountId} an ARN names as {@code <type>/<id>}, the key
+     * {@code ChangeTagsForResource} keeps them under, read in place; empty for a type Route 53 holds no resource of, or
+     * an id naming none. {@code ChangeTagsForResource} keeps tags under any type and id, a resource behind them or
+     * not, so they count only for a resource this service holds: a hosted zone or a health check. A health check
+     * source, a type the tag operations already take, has its tags read here once this service holds one.
+     */
+    public Map<String, String> heldTags(String type, String id, String accountId) {
+        boolean held = switch (type) {
+            case "hostedzone" -> AccountAwareStorageBackend.readInAccount(zoneStore, accountId, id).isPresent();
+            case "healthcheck" -> AccountAwareStorageBackend.readInAccount(healthCheckStore, accountId, id).isPresent();
+            default -> false;
+        };
+        if (!held) {
+            return Map.of();
+        }
+        return AccountAwareStorageBackend.readInAccount(tagStore, accountId, type + "/" + id)
+                .<Map<String, String>>map(LinkedHashMap::new)
+                .orElse(Map.of());
+    }
+
     // ── Helpers ───────────────────────────────────────────────────────────────
 
     public List<String> getNameServers() {
@@ -806,36 +831,45 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
                 .toList();
     }
 
-    public boolean isCoveredByPrivateZone(String qname) {
-        if (qname == null || qname.isBlank()) {
-            return false;
-        }
-        String normalizedQname = normalizeName(qname).toLowerCase();
-        if (privateZoneNameCounts.isEmpty()
-                || privateZoneNameCounts.keySet().stream().noneMatch(z -> DomainNames.isWithin(normalizedQname, z))) {
-            return false;
-        }
-        for (OwnedZone owned : allHostedZonesAcrossAccounts()) {
-            HostedZone zone = owned.zone();
-            if (!zone.isPrivateZone()) {
-                continue;
-            }
-            String zoneName = normalizeName(zone.getName()).toLowerCase();
-            if (DomainNames.isWithin(normalizedQname, zoneName)) {
-                return true;
-            }
-        }
-        return false;
+    public boolean isCoveredByPrivateZone(String qname, ClientVpc origin) {
+        return !privateDnsZones(qname, origin).isEmpty();
     }
 
-    public List<ResourceRecordSet> findPrivateRecordsForName(String qname) {
+    /** Selects the most specific private zones, filtering associations when the caller VPC is known. */
+    public Set<String> privateDnsZoneIds(String qname, ClientVpc origin) {
+        return privateDnsZones(qname, origin).stream()
+                .map(owned -> owned.zone().getId()).collect(Collectors.toSet());
+    }
+
+    public List<ResourceRecordSet> findPrivateRecordsForName(String qname, ClientVpc origin) {
+        List<OwnedZone> zones = privateDnsZones(qname, origin);
+        return zones.isEmpty() ? List.of() : findRecordsForName(normalizeName(qname).toLowerCase(),
+                zones.stream().map(owned -> getRecordsForZoneAcrossAccounts(
+                        owned.accountId(), owned.zone().getId())).toList());
+    }
+
+    public boolean hasPrivateRecordsBeneath(String qname, ClientVpc origin) {
+        List<OwnedZone> zones = privateDnsZones(qname, origin);
+        if (zones.isEmpty()) {
+            return false;
+        }
+        String suffix = "." + normalizeName(qname).toLowerCase();
+        return zones.stream().flatMap(owned -> getRecordsForZoneAcrossAccounts(
+                        owned.accountId(), owned.zone().getId()).stream())
+                .anyMatch(record -> normalizeName(record.getName()).toLowerCase().endsWith(suffix));
+    }
+
+    private List<OwnedZone> privateDnsZones(String qname, ClientVpc origin) {
         if (qname == null || qname.isBlank()) {
             return List.of();
         }
-        return findRecordsForName(normalizeName(qname).toLowerCase(),
-                mostSpecificZones(normalizeName(qname).toLowerCase(), true).stream()
-                        .map(owned -> getRecordsForZoneAcrossAccounts(owned.accountId(), owned.zone().getId()))
-                        .toList());
+        return mostSpecificZones(normalizeName(qname).toLowerCase(), true, owned -> origin == null
+                || owned.zone().getVpcAssociations().stream().anyMatch(association ->
+                        origin.vpcId().equals(association.getVpcId())
+                                && origin.region().equals(association.getVpcRegion())
+                                && origin.accountId().equals(association.getOwnerAccountId() != null
+                                ? association.getOwnerAccountId()
+                                : resolveVpcOwnerAccount(association).orElse(owned.accountId()))));
     }
 
     private static List<ResourceRecordSet> findRecordsForName(String normalizedQname,
@@ -849,14 +883,14 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
                 String rName = normalizeName(rrs.getName()).toLowerCase();
                 if (rName.equals(normalizedQname)) {
                     nameMatches.add(rrs);
-                } else if (rName.startsWith("*.")) {
+                } else if (wildcardSuffix(rName) != null) {
                     zoneWildcards.add(rrs);
                 }
             }
             if (nameMatches.isEmpty()) {
                 for (ResourceRecordSet rrs : zoneWildcards) {
                     String rName = normalizeName(rrs.getName()).toLowerCase();
-                    String wildcardSuffix = rName.substring(2); // e.g. "corp.internal."
+                    String wildcardSuffix = wildcardSuffix(rName); // e.g. "corp.internal."
                     if (normalizedQname.endsWith("." + wildcardSuffix)) {
                         // A wildcard cannot match when the name or an ancestor closer than the wildcard's
                         // parent exists, and a name with records only beneath it exists too (RFC 4592 2.2)
@@ -873,6 +907,17 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
         return !nameMatches.isEmpty() ? nameMatches : wildcardMatches;
     }
 
+    /** Parent domain of a wildcard record name, accepting both Route 53's {@code \052.} and legacy {@code *.} forms. */
+    private static String wildcardSuffix(String rName) {
+        if (rName.startsWith("\\052.")) {
+            return rName.substring(5);
+        }
+        if (rName.startsWith("*.")) {
+            return rName.substring(2);
+        }
+        return null;
+    }
+
     /** Length of the longest whole-label suffix two normalized names share, trailing dot included. */
     private static int sharedSuffixLength(String a, String b) {
         int i = a.length();
@@ -887,26 +932,6 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
             }
         }
         return shared;
-    }
-
-    /**
-     * Whether a private zone holds records beneath {@code qname} although none at it: an empty
-     * non-terminal, which exists in DNS and so answers NOERROR rather than NXDOMAIN.
-     */
-    public boolean hasPrivateRecordsBeneath(String qname) {
-        if (qname == null || qname.isBlank()) {
-            return false;
-        }
-        String normalizedQname = normalizeName(qname).toLowerCase();
-        String suffix = "." + normalizedQname;
-        for (OwnedZone owned : mostSpecificZones(normalizedQname, true)) {
-            for (ResourceRecordSet rrs : getRecordsForZoneAcrossAccounts(owned.accountId(), owned.zone().getId())) {
-                if (normalizeName(rrs.getName()).toLowerCase().endsWith(suffix)) {
-                    return true;
-                }
-            }
-        }
-        return false;
     }
 
     record PublicDnsZone(String name, List<ResourceRecordSet> matchingRecords, List<ResourceRecordSet> records) {}
@@ -929,6 +954,11 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
 
     /** The longest containing zones, so a parent never answers for a more specific child. */
     private List<OwnedZone> mostSpecificZones(String normalizedQname, boolean privateZone) {
+        return mostSpecificZones(normalizedQname, privateZone, owned -> true);
+    }
+
+    private List<OwnedZone> mostSpecificZones(String normalizedQname, boolean privateZone,
+                                             Predicate<OwnedZone> visible) {
         Map<String, Integer> names = zoneNameCounts(privateZone);
         if (names.isEmpty() || names.keySet().stream().noneMatch(z -> DomainNames.isWithin(normalizedQname, z))) {
             return List.of();
@@ -937,7 +967,7 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
         int maxZoneLength = -1;
         for (OwnedZone owned : allHostedZonesAcrossAccounts()) {
             HostedZone zone = owned.zone();
-            if (zone.isPrivateZone() != privateZone) {
+            if (zone.isPrivateZone() != privateZone || !visible.test(owned)) {
                 continue;
             }
             String zoneName = normalizeName(zone.getName()).toLowerCase();

@@ -36,6 +36,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 @ApplicationScoped
 public class DmsService implements Resettable {
@@ -212,6 +213,14 @@ public class DmsService implements Resettable {
         return create(instances, region, identifier, attributes, request,
                 () -> attributes.putObject("ReplicationSubnetGroup")
                         .put("ReplicationSubnetGroupIdentifier", resolveInstanceSubnetGroup(request, region)));
+    }
+
+    /**
+     * The ARN of the caller's {@code default} replication subnet group in {@code region}, the one a replication
+     * instance a create names no subnet group for goes into ({@link #resolveInstanceSubnetGroup}).
+     */
+    public String defaultSubnetGroupArn(String region) {
+        return regionResolver.buildArn("dms", region, SUBNET_GROUP_ARN_RESOURCE_TYPE + ":default");
     }
 
     private String resolveInstanceSubnetGroup(JsonNode request, String region) {
@@ -441,6 +450,75 @@ public class DmsService implements Resettable {
         return tagsByArn(resourceArn, region).entrySet().stream()
                 .map(entry -> new ResourceTag(null, entry.getKey(), entry.getValue()))
                 .toList();
+    }
+
+    /**
+     * The ARN of the caller's endpoint, replication instance, replication task or replication subnet group in
+     * {@code region} that {@code value} names, its identifier or the ARN DMS gave it, read in place; empty for another
+     * type or a value naming none. An endpoint's, an instance's or a task's ARN ends in the id DMS minted, not in its
+     * identifier, so a request naming one by its identifier is checked on the ARN this finds; a subnet group's ends in
+     * its identifier. A resource stored before keys carried the account is the default account's and is found too.
+     */
+    public synchronized Optional<String> storedArn(String type, String value, String region) {
+        if ("ReplicationSubnetGroup".equals(type)) {
+            String identifier = value.toLowerCase(Locale.ROOT);
+            return AccountAwareStorageBackend.readInAccount(subnetGroups, regionResolver.getAccountId(),
+                            storageKey(region, identifier))
+                    .map(group -> regionResolver.buildArn("dms", region,
+                            SUBNET_GROUP_ARN_RESOURCE_TYPE + ":" + identifier));
+        }
+        Kind kind = switch (type) {
+            case "Endpoint" -> endpoints;
+            case "ReplicationInstance" -> instances;
+            case "ReplicationTask" -> tasks;
+            default -> null;
+        };
+        if (kind == null) {
+            return Optional.empty();
+        }
+        String identifier = kind.lowercaseId() ? value.toLowerCase(Locale.ROOT) : value;
+        String account = regionResolver.getAccountId();
+        // Every resource of the kind in the Region the handlers can load, pre-multi-account ones of the default account
+        // included, each read where it is.
+        return kind.store().keysIncludingLegacyForAccount(account, key -> key.startsWith(region + "::")).stream()
+                .map(key -> AccountAwareStorageBackend.readInAccount(kind.store(), account, key))
+                .flatMap(Optional::stream)
+                .filter(resource -> value.equals(resource.getAttributes().path(kind.arnMember()).asText(null))
+                        || identifier.equals(resource.getAttributes().path(kind.idMember()).asText(null)))
+                .map(resource -> resource.getAttributes().path(kind.arnMember()).asText(null))
+                .filter(Objects::nonNull)
+                .findFirst();
+    }
+
+    /**
+     * The tags of the endpoint, replication instance, replication task or replication subnet group the ARN names, in
+     * the account and Region it names, the ones {@code ListTagsForResource} reads, read in place and copied under the
+     * monitor DMS's tag changes hold; empty for an ARN of another account, of a kind DMS holds none of, or naming no
+     * resource it holds. The lookups the handlers make move a pre-multi-account entry into the caller's account, which
+     * a read made before the request is allowed must not do.
+     */
+    public synchronized Map<String, String> storedTags(String arn) {
+        String region;
+        String[] parsed;
+        try {
+            region = AwsArnUtils.parse(arn).region();
+            parsed = parseArn(arn, region);
+        } catch (IllegalArgumentException | AwsException expected) {
+            // An ARN that names no resource DMS holds has no stored tags for IAM to read.
+            return Map.of();
+        }
+        String account = regionResolver.getAccountId();
+        Optional<Map<String, String>> tags;
+        if (SUBNET_GROUP_ARN_RESOURCE_TYPE.equals(parsed[0])) {
+            tags = AccountAwareStorageBackend.readInAccount(subnetGroups, account,
+                    storageKey(region, parsed[1].toLowerCase(Locale.ROOT))).map(ReplicationSubnetGroup::getTags);
+        } else {
+            tags = Stream.of(endpoints, instances, tasks).filter(kind -> kind.arnType().equals(parsed[0])).findFirst()
+                    .flatMap(kind -> AccountAwareStorageBackend.readInAccount(kind.store(), account,
+                            storageKey(region, parsed[1])))
+                    .map(DmsResource::getTags);
+        }
+        return tags.<Map<String, String>>map(LinkedHashMap::new).orElse(Map.of());
     }
 
     public synchronized void addTagsToResource(JsonNode request, String region) {

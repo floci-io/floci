@@ -10,12 +10,14 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
+import io.floci.aws.core.common.dns.DnsLookupHelper;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.NetworkInterface;
 import io.floci.aws.services.ec2.model.Subnet;
+import io.floci.aws.services.ec2.model.Vpc;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -26,9 +28,12 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.BiConsumer;
+import java.util.function.Function;
 import java.util.function.Predicate;
 
 /**
@@ -67,6 +72,22 @@ public class Route53ResolverService {
     /** The DNS Firewall family's parameter-rejection error. See {@link #INVALID_PARAMETER}. */
     private static final String VALIDATION = "ValidationException";
 
+    /** The ListResolverRules filter names, lower-cased without underscores, and the rule field each one reads. */
+    private static final Map<String, String> RULE_FILTER_FIELDS = Map.of(
+            "creatorrequestid", "CreatorRequestId",
+            "domainname", "DomainName",
+            "name", "Name",
+            "resolverendpointid", "ResolverEndpointId",
+            "status", "Status",
+            "type", "RuleType");
+
+    /** The config fields the DNSSEC listing filters on, keyed as the normalized filter name. */
+    private static final Map<String, String> DNSSEC_FILTER_FIELDS = Map.of(
+            "id", "Id",
+            "ownerid", "OwnerId",
+            "resourceid", "ResourceId",
+            "validationstatus", "ValidationStatus");
+
     /** The AWS-managed domain lists available in commercial regions. */
     static final List<String> AWS_MANAGED_DOMAIN_LIST_NAMES = List.of(
             "AWSManagedDomainsAggregateThreatList",
@@ -87,6 +108,7 @@ public class Route53ResolverService {
     private final StorageBackend<String, ObjectNode> endpointStore;
     private final StorageBackend<String, ObjectNode> ruleStore;
     private final StorageBackend<String, ObjectNode> ruleAssociationStore;
+    private final StorageBackend<String, ObjectNode> dnssecConfigStore;
     /**
      * The {@code IpAddressRequests} each endpoint was created with, keyed by endpoint id.
      * Kept beside the endpoint rather than on it: the modeled {@code ResolverEndpoint} shape
@@ -117,6 +139,8 @@ public class Route53ResolverService {
                 new TypeReference<Map<String, ObjectNode>>() {});
         this.ruleAssociationStore = storageFactory.create("route53resolver",
                 "route53resolver-rule-associations.json", new TypeReference<Map<String, ObjectNode>>() {});
+        this.dnssecConfigStore = storageFactory.create("route53resolver",
+                "route53resolver-dnssec-configs.json", new TypeReference<Map<String, ObjectNode>>() {});
         this.endpointIpRequestStore = storageFactory.create("route53resolver",
                 "route53resolver-endpoint-ip-requests.json",
                 new TypeReference<Map<String, ObjectNode>>() {});
@@ -133,10 +157,12 @@ public class Route53ResolverService {
                            StorageBackend<String, ObjectNode> endpointStore,
                            StorageBackend<String, ObjectNode> ruleStore,
                            StorageBackend<String, ObjectNode> ruleAssociationStore,
+                           StorageBackend<String, ObjectNode> dnssecConfigStore,
                            StorageBackend<String, ObjectNode> endpointIpRequestStore,
                            StorageBackend<String, ObjectNode> tagStore,
                            ObjectMapper objectMapper) {
-        this(domainListStore, endpointStore, ruleStore, ruleAssociationStore, endpointIpRequestStore, tagStore,
+        this(domainListStore, endpointStore, ruleStore, ruleAssociationStore, dnssecConfigStore,
+                endpointIpRequestStore, tagStore,
                 objectMapper, null);
     }
 
@@ -144,6 +170,7 @@ public class Route53ResolverService {
                            StorageBackend<String, ObjectNode> endpointStore,
                            StorageBackend<String, ObjectNode> ruleStore,
                            StorageBackend<String, ObjectNode> ruleAssociationStore,
+                           StorageBackend<String, ObjectNode> dnssecConfigStore,
                            StorageBackend<String, ObjectNode> endpointIpRequestStore,
                            StorageBackend<String, ObjectNode> tagStore,
                            ObjectMapper objectMapper, Ec2Service ec2Service) {
@@ -151,6 +178,7 @@ public class Route53ResolverService {
         this.endpointStore = endpointStore;
         this.ruleStore = ruleStore;
         this.ruleAssociationStore = ruleAssociationStore;
+        this.dnssecConfigStore = dnssecConfigStore;
         this.endpointIpRequestStore = endpointIpRequestStore;
         this.tagStore = tagStore;
         this.objectMapper = objectMapper;
@@ -539,8 +567,13 @@ public class Route53ResolverService {
         return require(ruleStore, id, "resolver rule", region).deepCopy();
     }
 
-    public List<ObjectNode> listResolverRules(String region) {
-        return recordsIn(ruleStore, region);
+    /**
+     * The rules of {@code region} matching every filter of {@code filters}, a rule matching a filter when its field
+     * equals any of the filter's values. A filter name may also be given in the legacy upper-case form
+     * ({@code CREATOR_REQUEST_ID}); a name the operation does not list filters nothing.
+     */
+    public List<ObjectNode> listResolverRules(JsonNode filters, String region) {
+        return filtered(recordsIn(ruleStore, region), filters, RULE_FILTER_FIELDS, "DomainName"::equals);
     }
 
     public ObjectNode updateResolverRule(String id, JsonNode config, String region) {
@@ -589,6 +622,79 @@ public class Route53ResolverService {
 
     public List<ObjectNode> listResolverRuleAssociations(String region) {
         return recordsIn(ruleAssociationStore, region);
+    }
+
+    // ---------- VPC DNSSEC validation ----------
+
+    public synchronized ObjectNode updateResolverDnssecConfig(JsonNode request, String region, String accountId) {
+        String resourceId = requireText(request, "ResourceId", INVALID_PARAMETER);
+        String validation = requireText(request, "Validation", INVALID_PARAMETER);
+        requireEnum(validation, "Validation", List.of("ENABLE", "DISABLE", "USE_LOCAL_RESOURCE_SETTING"),
+                INVALID_PARAMETER);
+        requireDnssecVpc(resourceId, region);
+        String key = region + "::" + resourceId;
+        ObjectNode config = dnssecConfigStore.get(key).map(ObjectNode::deepCopy)
+                .orElseGet(() -> newDnssecConfig(resourceId, accountId));
+        String validationStatus = switch (validation) {
+            case "ENABLE" -> "ENABLED";
+            case "DISABLE" -> "DISABLED";
+            case "USE_LOCAL_RESOURCE_SETTING" -> "USE_LOCAL_RESOURCE_SETTING";
+            default -> throw new IllegalStateException("Unexpected DNSSEC validation: " + validation);
+        };
+        config.put("ValidationStatus", validationStatus);
+        dnssecConfigStore.put(key, config);
+        return config.deepCopy();
+    }
+
+    public synchronized ObjectNode getResolverDnssecConfig(String resourceId, String region) {
+        if (resourceId == null || resourceId.isBlank()) {
+            throw new AwsException(INVALID_PARAMETER, "ResourceId is required", 400);
+        }
+        Vpc vpc = requireDnssecVpc(resourceId, region);
+        return dnssecConfigStore.get(region + "::" + resourceId)
+                .orElseGet(() -> {
+                    if (vpc == null) {
+                        throw new AwsException("ResourceNotFoundException",
+                                "DNSSEC configuration not found for VPC: " + resourceId, 400);
+                    }
+                    ObjectNode config = newDnssecConfig(resourceId, vpc.getOwnerId());
+                    config.put("ValidationStatus", "DISABLED");
+                    dnssecConfigStore.put(region + "::" + resourceId, config);
+                    return config;
+                }).deepCopy();
+    }
+
+    /**
+     * One page of the region's DNSSEC validation configurations, filtered as {@link #listResolverRules}
+     * filters rules. A disabled configuration is left out, as the model says the response "doesn't contain
+     * disabled DNSSEC configurations": that covers a VPC only ever read through
+     * {@link #getResolverDnssecConfig} and one updated to {@code DISABLE}. The page cursor is the config id.
+     */
+    public synchronized ObjectNode listResolverDnssecConfigs(JsonNode filters, JsonNode maxResults,
+                                                             String nextToken, String region) {
+        List<ObjectNode> configs = dnssecConfigStore.scan(key -> key.startsWith(region + "::")).stream()
+                .filter(config -> !"DISABLED".equals(text(config, "ValidationStatus")))
+                .map(ObjectNode::deepCopy).toList();
+        List<ObjectNode> matching = filtered(configs, filters, DNSSEC_FILTER_FIELDS, field -> false);
+        return page(matching, config -> text(config, "Id"), pageSize(maxResults), nextToken, "dnssec-configs",
+                "ResolverDnssecConfigs", ArrayNode::add);
+    }
+
+    private Vpc requireDnssecVpc(String resourceId, String region) {
+        if (ec2Service == null) {
+            return null;
+        }
+        return ec2Service.describeVpcs(region, List.of(resourceId), Map.of()).stream()
+                .findFirst().orElseThrow(() -> new AwsException("AccessDeniedException",
+                        "Unable to access VPC: " + resourceId, 400));
+    }
+
+    private ObjectNode newDnssecConfig(String resourceId, String accountId) {
+        ObjectNode config = objectMapper.createObjectNode();
+        config.put("Id", "rdsc-" + UUID.randomUUID().toString().replace("-", "").substring(0, 16));
+        config.put("OwnerId", accountId);
+        config.put("ResourceId", resourceId);
+        return config;
     }
 
     /**
@@ -691,10 +797,8 @@ public class Route53ResolverService {
     }
 
     /**
-     * One page of a resource's tags as modeled {@code Tag} entries, paged by
-     * {@link Pagination#paginate} on the tag key; {@code MaxResults} defaults to the modeled 100.
-     * {@code MaxResults} arrives as a JSON value, so it is type-checked here rather than parsed
-     * from a string: {@code 1.5}, {@code true} and {@code "1"} are not the modeled integer.
+     * One page of a resource's tags as modeled {@code Tag} entries, paged on the tag key, with
+     * {@code MaxResults} read by {@link #pageSize}.
      *
      * <p>The stored tag node is copied under the monitor {@link #tagResource} and
      * {@link #untagResource} mutate it under, so a concurrent tag change can neither break the
@@ -702,11 +806,7 @@ public class Route53ResolverService {
      */
     public ObjectNode listTagsForResource(String arn, JsonNode maxResults, String nextToken,
                                           String region, String accountId) {
-        boolean absent = maxResults == null || maxResults.isNull();
-        if (!absent && (!maxResults.isIntegralNumber() || !maxResults.canConvertToInt()
-                || maxResults.intValue() < 1 || maxResults.intValue() > 100)) {
-            throw new AwsException(INVALID_PARAMETER, "MaxResults must be an integer between 1 and 100", 400);
-        }
+        int pageSize = pageSize(maxResults);
         ObjectNode snapshot;
         synchronized (this) {
             requireTaggable(arn, region, accountId);
@@ -716,18 +816,8 @@ public class Route53ResolverService {
         if (snapshot != null) {
             snapshot.fields().forEachRemaining(all::add);
         }
-        PaginatedResult<Map.Entry<String, JsonNode>> paged = Pagination.paginate(all, Map.Entry::getKey,
-                absent ? 100 : maxResults.intValue(), nextToken, "tags",
-                token -> new AwsException("InvalidNextTokenException", "Invalid NextToken: " + token, 400));
-        ObjectNode result = objectMapper.createObjectNode();
-        ArrayNode page = result.putArray("Tags");
-        for (Map.Entry<String, JsonNode> tag : paged.items()) {
-            page.addObject().put("Key", tag.getKey()).set("Value", tag.getValue());
-        }
-        if (paged.nextToken() != null) {
-            result.put("NextToken", paged.nextToken());
-        }
-        return result;
+        return page(all, Map.Entry::getKey, pageSize, nextToken, "tags", "Tags",
+                (tags, tag) -> tags.addObject().put("Key", tag.getKey()).set("Value", tag.getValue()));
     }
 
     /**
@@ -739,6 +829,31 @@ public class Route53ResolverService {
      * the caller owns it, so another account cannot claim it by naming its ARN. AWS-managed
      * firewall domain lists are not stored and so are not taggable here.
      */
+    /**
+     * The tags of the caller's endpoint, rule or firewall domain list the ARN names, by key, as {@link #tagResource}
+     * set them; empty for a resource of another account, Region or ARN, or one this service holds none of. Read under
+     * the monitor tag changes hold, so the set read is one whole set.
+     */
+    public synchronized Map<String, String> storedTags(String arn, String accountId) {
+        if (!AwsArnUtils.isArnFor(arn, "route53resolver")) {
+            return Map.of();
+        }
+        String region = AwsArnUtils.parse(arn).region();
+        try {
+            requireTaggable(arn, region, accountId);
+        } catch (AwsException expected) {
+            // A resource the service does not hold has no stored tags for IAM to read.
+            return Map.of();
+        }
+        ObjectNode stored = tagStore.get(arn).orElse(null);
+        if (stored == null) {
+            return Map.of();
+        }
+        Map<String, String> tags = new LinkedHashMap<>();
+        stored.fields().forEachRemaining(tag -> tags.put(tag.getKey(), tag.getValue().asText("")));
+        return tags;
+    }
+
     private ObjectNode requireTaggable(String arn, String region, String accountId) {
         if (arn == null || arn.isBlank()) {
             throw new AwsException(INVALID_PARAMETER, "ResourceArn is required", 400);
@@ -1009,6 +1124,94 @@ public class Route53ResolverService {
     private List<ObjectNode> recordsIn(StorageBackend<String, ObjectNode> store, String region) {
         return store.scan(key -> true).stream().filter(record -> inRegion(record, region))
                 .map(ObjectNode::deepCopy).toList();
+    }
+
+    /**
+     * The records matching every filter of {@code filters}, a record matching a filter when its field equals any of
+     * the filter's values. A filter name is read case-insensitively and without underscores, so the legacy
+     * upper-case form ({@code CREATOR_REQUEST_ID}) works too, and a name {@code fields} does not list filters
+     * nothing. A field {@code domainField} accepts compares as a domain name.
+     */
+    private List<ObjectNode> filtered(List<ObjectNode> records, JsonNode filters, Map<String, String> fields,
+                                      Predicate<String> domainField) {
+        if (filters == null || filters.isNull()) {
+            return records;
+        }
+        if (!filters.isArray()) {
+            throw new AwsException(INVALID_PARAMETER, "Filters must be a list of filters.", 400);
+        }
+        List<ObjectNode> matching = records;
+        for (JsonNode filter : filters) {
+            if (!filter.isObject()) {
+                throw new AwsException(INVALID_PARAMETER, "Filters must be a list of filters.", 400);
+            }
+            String name = filter.path("Name").asText("");
+            if (name.isEmpty() || name.length() > 64) {
+                throw new AwsException(INVALID_PARAMETER, "Filter Name must be 1 to 64 characters long.", 400);
+            }
+            JsonNode filterValues = filter.path("Values");
+            if (!filterValues.isMissingNode() && !filterValues.isNull() && !filterValues.isArray()) {
+                throw new AwsException(INVALID_PARAMETER, "Filter Values must be a list of strings.", 400);
+            }
+            List<String> values = new ArrayList<>();
+            for (JsonNode value : filterValues) {
+                if (!value.isTextual()) {
+                    throw new AwsException(INVALID_PARAMETER, "Filter Values must be a list of strings.", 400);
+                }
+                if (value.asText().isEmpty() || value.asText().length() > 600) {
+                    throw new AwsException(INVALID_PARAMETER, "Filter Values must be 1 to 600 characters long.", 400);
+                }
+                values.add(value.asText());
+            }
+            String field = fields.get(name.replace("_", "").toLowerCase(Locale.ROOT));
+            if (field == null) {
+                continue;
+            }
+            boolean domain = domainField.test(field);
+            matching = matching.stream()
+                    .filter(record -> values.stream().anyMatch(value -> domain
+                            ? DnsLookupHelper.normalizeTarget(value)
+                                    .equalsIgnoreCase(DnsLookupHelper.normalizeTarget(text(record, field)))
+                            : value.equals(text(record, field))))
+                    .toList();
+        }
+        return matching;
+    }
+
+    /**
+     * {@code MaxResults} as a page size: the modeled 100 when absent. It arrives as a JSON value, so it is
+     * type-checked rather than parsed from a string: {@code 1.5}, {@code true} and {@code "1"} are not the modeled
+     * integer.
+     */
+    private static int pageSize(JsonNode maxResults) {
+        if (maxResults == null || maxResults.isNull()) {
+            return 100;
+        }
+        if (!maxResults.isIntegralNumber() || !maxResults.canConvertToInt()
+                || maxResults.intValue() < 1 || maxResults.intValue() > 100) {
+            throw new AwsException(INVALID_PARAMETER, "MaxResults must be an integer between 1 and 100", 400);
+        }
+        return maxResults.intValue();
+    }
+
+    /**
+     * One page of {@code items} under {@code member}, cursored by {@code cursor} through {@link Pagination#paginate},
+     * with a {@code NextToken} only when another page remains. An invalid token is the modeled
+     * {@code InvalidNextTokenException}.
+     */
+    private <T> ObjectNode page(List<T> items, Function<T, String> cursor, int pageSize, String nextToken,
+                                String namespace, String member, BiConsumer<ArrayNode, T> write) {
+        PaginatedResult<T> paged = Pagination.paginate(items, cursor, pageSize, nextToken, namespace,
+                token -> new AwsException("InvalidNextTokenException", "Invalid NextToken: " + token, 400));
+        ObjectNode result = objectMapper.createObjectNode();
+        ArrayNode page = result.putArray(member);
+        for (T item : paged.items()) {
+            write.accept(page, item);
+        }
+        if (paged.nextToken() != null) {
+            result.put("NextToken", paged.nextToken());
+        }
+        return result;
     }
 
     /**

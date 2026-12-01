@@ -311,7 +311,7 @@ public class PreSignedUrlGenerator {
         return Base64Url.encode(bytes);
     }
 
-    private static String awsUriEncodePath(String value) {
+    static String awsUriEncodePath(String value) {
         return Arrays.stream(value.split("/", -1))
                 .map(SigV4Canonicalization::uriEncode)
                 .collect(Collectors.joining("/"));

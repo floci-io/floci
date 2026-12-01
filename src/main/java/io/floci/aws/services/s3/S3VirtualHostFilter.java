@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.LocalStackParity;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestHost;
 import io.floci.aws.core.common.RequestUriRewrite;
 import io.floci.aws.core.common.ResteasyRequests;
@@ -38,6 +39,7 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
 
     private final String baseHostname;
     private final Instance<S3Service> s3ServiceInstance;
+    private final RequestContext requestState;
 
     /**
      * Hostname suffixes for which a bare {@code s3.<suffix>} Host header is Floci's own
@@ -64,6 +66,7 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
             "execute-api",      // ApiGatewayExecuteApiHostFilter: <api-id>.execute-api[.<region>].<host>
             "lambda-url",       // LambdaUrlRoutingFilter: <url-id>.lambda-url.<region>.<host>
             "lambda-web",       // LambdaWebDataPlane: <id>.<shard>.lambda-web.<region>.<host>, <id>.lambda-web.global.<host>
+            "events-webhook",   // EventBridgeV2WebhookDataPlane: <id>.c01.events-webhook.<region>.<host>
             "emr-serverless",   // emr-serverless.<host>, an EMR Serverless endpoint, never a bucket
             "cloudfront");      // CloudFrontDistributionFilter: <dist-id>.cloudfront.net
 
@@ -75,13 +78,14 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
 
     @Inject
     public S3VirtualHostFilter(EmulatorConfig config, ContainerDetector containerDetector,
-                               Instance<S3Service> s3ServiceInstance) {
+                               Instance<S3Service> s3ServiceInstance, RequestContext requestState) {
         this.baseHostname = config.hostname()
                 .orElseGet(() -> containerDetector.isRunningInContainer()
                         ? EmbeddedDnsServer.DEFAULT_SUFFIX
                         : extractHostnameFromUrl(config.baseUrl()));
         this.serviceHostSuffixes = buildServiceHostSuffixes(config.hostname(), LocalStackParity.withDnsSuffixes(config.dns().extraSuffixes()));
         this.s3ServiceInstance = s3ServiceInstance;
+        this.requestState = requestState;
     }
 
     S3VirtualHostFilter() {
@@ -92,12 +96,14 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
         this.baseHostname = hostname.orElse("localhost");
         this.serviceHostSuffixes = buildServiceHostSuffixes(hostname, extraSuffixes);
         this.s3ServiceInstance = null;
+        this.requestState = new RequestContext();
     }
 
     S3VirtualHostFilter(Instance<S3Service> s3ServiceInstance) {
         this.baseHostname = "localhost";
         this.serviceHostSuffixes = buildServiceHostSuffixes(Optional.empty(), Optional.empty());
         this.s3ServiceInstance = s3ServiceInstance;
+        this.requestState = new RequestContext();
     }
 
     /**
@@ -194,6 +200,7 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
                 .build();
 
         requestContext.setProperty(ORIGINAL_REQUEST_URI_PROPERTY, uri);
+        requestState.setS3VirtualHostBucket(bucket);
         RequestUriRewrite.apply(requestContext, newUri);
     }
 

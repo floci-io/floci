@@ -8,10 +8,13 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.AwsJsonTimestamp;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.EndpointConfigResource;
@@ -23,6 +26,7 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.time.Clock;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -33,6 +37,7 @@ import java.util.Optional;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
 
+import static io.floci.aws.core.storage.AccountAwareStorageBackend.deleteInAccount;
 import static io.floci.aws.core.storage.AccountAwareStorageBackend.getInAccount;
 import static io.floci.aws.core.storage.AccountAwareStorageBackend.putInAccount;
 
@@ -156,9 +161,19 @@ public class SageMakerService {
         if (nameContains != null && !nameContains.isBlank()) {
             models = models.stream().filter(m -> m.modelName.contains(nameContains)).toList();
         }
+        Instant createdAfter = AwsJsonTimestamp.epochSeconds(request, "CreationTimeAfter", "SerializationException");
+        if (createdAfter != null) {
+            models = models.stream().filter(m -> m.creationTime >= createdAfter.toEpochMilli()).toList();
+        }
+        Instant createdBefore = AwsJsonTimestamp.epochSeconds(request, "CreationTimeBefore", "SerializationException");
+        if (createdBefore != null) {
+            models = models.stream().filter(m -> m.creationTime < createdBefore.toEpochMilli()).toList();
+        }
+        String creationTimes = createdAfter == null && createdBefore == null ? ""
+                : createdAfter + "/" + createdBefore;
         return paginate(models, request, sortBy, sortOrder,
                 new CursorScope("ListModels", region,
-                        nameContains == null || nameContains.isBlank() ? "" : nameContains, ""),
+                        nameContains == null || nameContains.isBlank() ? "" : nameContains, "", creationTimes),
                 m -> modelCursor(m, sortBy, sortOrder),
                 m -> modelAnchor(m, sortBy), comparator, (m, n) -> {
             n.put("ModelName", m.modelName);
@@ -254,7 +269,7 @@ public class SageMakerService {
         ep.tags = tagsFromList(request.path("Tags"));
         ep.generation = 1;
         endpointStore.put(regionKey(region, name), ep);
-        endpointManager.startEndpointAsync(ep, this);
+        endpointManager.startEndpointAsync(startRun(ep), this);
         ObjectNode out = mapper.createObjectNode();
         out.put("EndpointArn", ep.endpointArn);
         return out;
@@ -275,7 +290,7 @@ public class SageMakerService {
         ep.lastModifiedTime = nowMillis();
         ep.generation++;
         endpointStore.put(regionKey(region, name), ep);
-        endpointManager.startEndpointAsync(ep, this);
+        endpointManager.startEndpointAsync(startRun(ep), this);
         ObjectNode out = mapper.createObjectNode();
         out.put("EndpointArn", ep.endpointArn);
         return out;
@@ -447,6 +462,33 @@ public class SageMakerService {
         return mapper.createObjectNode();
     }
 
+    /**
+     * The tags of the caller's model, endpoint configuration, endpoint or training job the ARN names, in the ARN's
+     * Region, the ones {@code ListTags} reads, read in place and copied under the monitor {@code AddTags} and
+     * {@code DeleteTags} change them under; empty for an ARN of another kind, account or Region, or naming nothing
+     * this service holds. The kind is the resource part the ARN starts with, as its format names it.
+     */
+    public synchronized Map<String, String> storedTags(String arn) {
+        String account = regionResolver.getAccountId();
+        Optional<Named> named = named(arn).filter(resource -> account.equals(resource.account())
+                && !resource.region().isBlank());
+        if (named.isEmpty()) {
+            return Map.of();
+        }
+        String key = regionKey(named.get().region(), named.get().name());
+        Optional<Map<String, String>> tags = switch (named.get().kind()) {
+            case "model" -> AccountAwareStorageBackend.readInAccount(modelStore, account, key).map(model -> model.tags);
+            case "endpoint-config" -> AccountAwareStorageBackend.readInAccount(endpointConfigStore, account, key)
+                    .map(config -> config.tags);
+            case "endpoint" -> AccountAwareStorageBackend.readInAccount(endpointStore, account, key)
+                    .map(endpoint -> endpoint.tags);
+            case "training-job" -> AccountAwareStorageBackend.readInAccount(trainingJobStore, account, key)
+                    .map(job -> job.tags);
+            default -> Optional.empty();
+        };
+        return tags.<Map<String, String>>map(LinkedHashMap::new).orElse(Map.of());
+    }
+
     public synchronized ObjectNode addTags(JsonNode request) {
         String arn = required(request, "ResourceArn");
         Map<String, String> tags = tagsFromList(request.path("Tags"));
@@ -497,19 +539,113 @@ public class SageMakerService {
     }
 
     /**
-     * Persists the result of an endpoint start (success or failure) unless a delete or a
-     * newer start has superseded it since {@code ep} was handed to {@link SageMakerEndpointManager}.
-     * Returns {@code false} when the caller should tear down whatever it just started instead
-     * of publishing it, because the endpoint it belongs to is gone or has moved on.
+     * Brings the persisted endpoints back after Floci restarts. Shutdown stops their containers
+     * ({@link SageMakerEndpointManager#stopManagedContainers}), so an endpoint stored {@code InService}, or still
+     * {@code Creating}, has nothing behind it. Each goes back to {@code Creating} and is started again from its
+     * endpoint config and model, as {@code CreateEndpoint} starts one, which replaces a container a crash left
+     * running: it reports {@code InService} once the container answers {@code /ping}, or {@code Failed} with the
+     * reason. A {@code Failed} endpoint is left as it is, and one a crash left {@code Deleting} is deleted with its
+     * container. Every endpoint is tried, and the ones that could not be restored are thrown together at the end.
      */
-    synchronized boolean finalizeEndpointStart(EndpointResource ep) {
-        String key = regionKey(ep.region, ep.endpointName);
-        EndpointResource current = getInAccount(endpointStore, ep.accountId, key).orElse(null);
-        if (current == null || current.generation != ep.generation) {
+    public synchronized void restorePersistedRuntime() {
+        if (endpointStore instanceof AccountAwareStorageBackend<EndpointResource> aware) {
+            // Records from before stores were account-scoped belong to the default account; move them there, so the
+            // restore writes and deletes the records the store reads.
+            aware.migrateLegacyEntries(regionResolver.getDefaultAccountId(), key -> true,
+                    ep -> regionKey(ep.region, ep.endpointName), ep -> true);
+        }
+        RuntimeException failure = null;
+        for (AccountEntry<EndpointResource> entry : persistedEndpoints()) {
+            EndpointResource ep = entry.value();
+            try {
+                restoreEndpoint(entry.accountId(), entry.key(), ep);
+            } catch (RuntimeException e) {
+                RuntimeException restoreFailure = new IllegalStateException("Could not restore SageMaker endpoint "
+                        + ep.endpointName + " of account " + entry.accountId(), e);
+                if (failure == null) {
+                    failure = restoreFailure;
+                } else {
+                    failure.addSuppressed(restoreFailure);
+                }
+            }
+        }
+        if (failure != null) {
+            throw failure;
+        }
+    }
+
+    private void restoreEndpoint(String accountId, String key, EndpointResource ep) {
+        ep.accountId = accountId;
+        if ("Failed".equals(ep.endpointStatus)) {
+            return;
+        }
+        if ("Deleting".equals(ep.endpointStatus)) {
+            endpointManager.stopEndpoint(ep);
+            deleteInAccount(endpointStore, accountId, key);
+            return;
+        }
+        ep.endpointStatus = "Creating";
+        ep.failureReason = null;
+        ep.containerId = null;
+        ep.invokeHost = null;
+        ep.invokePort = 0;
+        ep.generation++;
+        putInAccount(endpointStore, accountId, key, ep);
+        endpointManager.startEndpointAsync(startRun(ep), this);
+    }
+
+    private List<AccountEntry<EndpointResource>> persistedEndpoints() {
+        if (endpointStore instanceof AccountAwareStorageBackend<EndpointResource> aware) {
+            return aware.scanAllAccountEntries(key -> true);
+        }
+        return endpointStore.scan(key -> true).stream()
+                .map(ep -> new AccountEntry<>(ep.accountId, regionKey(ep.region, ep.endpointName), ep))
+                .toList();
+    }
+
+    /**
+     * The endpoint a start worker runs with: a copy, so a later update or delete, which changes the stored record,
+     * cannot change the generation the worker's result is checked against.
+     */
+    private static EndpointResource startRun(EndpointResource ep) {
+        EndpointResource run = new EndpointResource();
+        run.endpointName = ep.endpointName;
+        run.endpointArn = ep.endpointArn;
+        run.endpointConfigName = ep.endpointConfigName;
+        run.endpointStatus = ep.endpointStatus;
+        run.failureReason = ep.failureReason;
+        run.creationTime = ep.creationTime;
+        run.lastModifiedTime = ep.lastModifiedTime;
+        run.region = ep.region;
+        run.accountId = ep.accountId;
+        run.containerId = ep.containerId;
+        run.invokeHost = ep.invokeHost;
+        run.invokePort = ep.invokePort;
+        run.generation = ep.generation;
+        run.tags = new LinkedHashMap<>(ep.tags);
+        return run;
+    }
+
+    /**
+     * Persists the result of an endpoint start (success or failure) unless a delete or a
+     * newer start has superseded it since {@code run} was handed to {@link SageMakerEndpointManager}.
+     * Returns {@code false} when the caller should tear down whatever it just started instead
+     * of publishing it, because the endpoint it belongs to is gone or has moved on. Only the start's
+     * own fields are written onto the stored endpoint, so tags added meanwhile are kept.
+     */
+    synchronized boolean finalizeEndpointStart(EndpointResource run) {
+        String key = regionKey(run.region, run.endpointName);
+        EndpointResource current = getInAccount(endpointStore, run.accountId, key).orElse(null);
+        if (current == null || current.generation != run.generation) {
             return false;
         }
-        ep.lastModifiedTime = nowMillis();
-        putInAccount(endpointStore, ep.accountId, key, ep);
+        current.endpointStatus = run.endpointStatus;
+        current.failureReason = run.failureReason;
+        current.containerId = run.containerId;
+        current.invokeHost = run.invokeHost;
+        current.invokePort = run.invokePort;
+        current.lastModifiedTime = nowMillis();
+        putInAccount(endpointStore, run.accountId, key, current);
         return true;
     }
 
@@ -533,31 +669,67 @@ public class SageMakerService {
     }
 
     private Map<String, String> resourceTags(String arn) {
-        String region = arnRegion(arn);
-        String name = arn.substring(arn.lastIndexOf('/') + 1);
-        if (arn.contains(":model/")) return model(region, name).orElseThrow(() -> validation("Could not find model \"" + name + "\".")).tags;
-        if (arn.contains(":endpoint-config/")) return endpointConfig(region, name).orElseThrow(() -> validation("Could not find endpoint configuration \"" + name + "\".")).tags;
-        if (arn.contains(":endpoint/")) return endpoint(region, name).orElseThrow(() -> validation("Could not find endpoint \"" + name + "\".")).tags;
-        if (arn.contains(":training-job/")) return trainingJob(region, name).orElseThrow(() -> validation("Could not find training job \"" + name + "\".")).tags;
-        throw validation("ResourceArn is invalid");
+        Named resource = taggable(arn);
+        String region = resource.region();
+        String name = resource.name();
+        return switch (resource.kind()) {
+            case "model" -> model(region, name)
+                    .orElseThrow(() -> validation("Could not find model \"" + name + "\".")).tags;
+            case "endpoint-config" -> endpointConfig(region, name)
+                    .orElseThrow(() -> validation("Could not find endpoint configuration \"" + name + "\".")).tags;
+            case "endpoint" -> endpoint(region, name)
+                    .orElseThrow(() -> validation("Could not find endpoint \"" + name + "\".")).tags;
+            case "training-job" -> trainingJob(region, name)
+                    .orElseThrow(() -> validation("Could not find training job \"" + name + "\".")).tags;
+            default -> throw validation("ResourceArn is invalid");
+        };
     }
 
     private void persistByArn(String arn) {
-        String region = arnRegion(arn);
-        String name = arn.substring(arn.lastIndexOf('/') + 1);
-        if (arn.contains(":model/")) model(region, name).ifPresent(v -> modelStore.put(regionKey(region, name), v));
-        else if (arn.contains(":endpoint-config/")) endpointConfig(region, name).ifPresent(v -> endpointConfigStore.put(regionKey(region, name), v));
-        else if (arn.contains(":endpoint/")) endpoint(region, name).ifPresent(v -> endpointStore.put(regionKey(region, name), v));
-        else if (arn.contains(":training-job/")) trainingJob(region, name).ifPresent(v -> trainingJobStore.put(regionKey(region, name), v));
+        Named resource = taggable(arn);
+        String region = resource.region();
+        String name = resource.name();
+        String key = regionKey(region, name);
+        switch (resource.kind()) {
+            case "model" -> model(region, name).ifPresent(v -> modelStore.put(key, v));
+            case "endpoint-config" -> endpointConfig(region, name).ifPresent(v -> endpointConfigStore.put(key, v));
+            case "endpoint" -> endpoint(region, name).ifPresent(v -> endpointStore.put(key, v));
+            case "training-job" -> trainingJob(region, name).ifPresent(v -> trainingJobStore.put(key, v));
+            default -> {
+                // resourceTags refused any other kind before the tags changed.
+            }
+        }
     }
 
-    /** ARN shape: {@code arn:aws:sagemaker:<region>:<account>:<type>/<name>}. */
-    private static String arnRegion(String arn) {
-        String region = AwsArnUtils.regionOrDefault(arn, "");
-        if (region.isBlank()) {
-            throw validation("ResourceArn is invalid");
+    /** The resource a tag operation's ARN names, refused when it names none in a Region. */
+    private static Named taggable(String arn) {
+        return named(arn).filter(resource -> !resource.region().isBlank())
+                .orElseThrow(() -> validation("ResourceArn is invalid"));
+    }
+
+    /**
+     * The SageMaker resource an ARN names ({@code arn:aws:sagemaker:<region>:<account>:<kind>/<name>}): its kind, the
+     * resource part before its first {@code /}, and its name, all after it, as each store keys it, so IAM's read of its
+     * tags and the tag operations' change of them reach the same resource; empty for no SageMaker ARN or no kind.
+     */
+    private static Optional<Named> named(String arn) {
+        AwsArnUtils.Arn parsed;
+        try {
+            parsed = AwsArnUtils.parse(arn);
+        } catch (IllegalArgumentException expected) {
+            // Not an ARN: it names no SageMaker resource.
+            return Optional.empty();
         }
-        return region;
+        String resource = parsed.resource();
+        int slash = resource.indexOf('/');
+        if (!"sagemaker".equals(parsed.service()) || slash < 0) {
+            return Optional.empty();
+        }
+        return Optional.of(new Named(parsed.accountId(), parsed.region(), resource.substring(0, slash),
+                resource.substring(slash + 1)));
+    }
+
+    private record Named(String account, String region, String kind, String name) {
     }
 
     private static String regionKey(String region, String name) {
@@ -682,6 +854,7 @@ public class SageMakerService {
 
     private record SortOptions(String sortBy, String sortOrder) {
     }
+
 
     private static Comparator<ModelResource> modelComparator(String sortBy, String sortOrder) {
         Comparator<ModelResource> comparator = "Name".equals(sortBy)
@@ -833,6 +1006,7 @@ public class SageMakerService {
         token.put("sortOrder", cursor.sortOrder());
         token.put("nameContains", scope.nameContains());
         token.put("statusEquals", scope.statusEquals());
+        token.put("creationTimes", scope.creationTimes());
         token.put("value", cursor.value());
         token.put("name", cursor.name());
         return Base64Url.encode(token.toString());
@@ -851,6 +1025,7 @@ public class SageMakerService {
                     || !sortOrder.equals(cursor.path("sortOrder").asText(null))
                     || !scope.nameContains().equals(cursor.path("nameContains").asText(null))
                     || !scope.statusEquals().equals(cursor.path("statusEquals").asText(null))
+                    || !scope.creationTimes().equals(cursor.path("creationTimes").asText(""))
                     || !cursor.path("value").isTextual()
                     || !cursor.path("name").isTextual()
                     || cursor.path("name").asText().isBlank()) {
@@ -865,7 +1040,12 @@ public class SageMakerService {
     private record SortCursor(String sortBy, String sortOrder, String value, String name) {
     }
 
-    private record CursorScope(String operation, String region, String nameContains, String statusEquals) {
+    private record CursorScope(String operation, String region, String nameContains, String statusEquals,
+                               String creationTimes) {
+
+        CursorScope(String operation, String region, String nameContains, String statusEquals) {
+            this(operation, region, nameContains, statusEquals, "");
+        }
     }
 
     private <T> ObjectNode page(List<T> remaining, int max, BiConsumer<T, ObjectNode> render,

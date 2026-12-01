@@ -19,7 +19,10 @@ import com.github.dockerjava.api.model.Mount;
 import com.github.dockerjava.api.model.MountType;
 import com.github.dockerjava.api.model.StreamType;
 import com.github.dockerjava.api.model.VersionComponent;
+import com.github.dockerjava.transport.DockerHttpClient;
+import com.google.common.net.UrlEscapers;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerEngineDetector;
@@ -28,6 +31,7 @@ import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
+import io.floci.aws.core.common.docker.DockerExitEvents;
 import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.core.common.docker.LaunchedContainerAwsEnv;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
@@ -41,6 +45,7 @@ import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.services.lambda.model.LambdaLayerVersion;
 import io.floci.aws.services.lambda.runtime.RuntimeApiServer;
 import io.floci.aws.services.lambda.runtime.RuntimeApiServerFactory;
+import io.floci.aws.testing.ParallelLocks;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
@@ -48,6 +53,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -66,6 +73,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -90,10 +98,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class ContainerLauncherTest {
 
     @Mock ContainerLifecycleManager lifecycleManager;
@@ -107,6 +117,7 @@ class ContainerLauncherTest {
     @Mock RuntimeApiServer runtimeApiServer;
     @Mock DockerClient dockerClient;
     @Mock DockerClient streamingDockerClient;
+    @Mock DockerHttpClient dockerHttp;
     @Mock LambdaExecutionRoleCredentials executionRoleCredentials;
     @Mock LambdaLayerService layerService;
     @Mock Ec2Service ec2Service;
@@ -115,6 +126,7 @@ class ContainerLauncherTest {
     Path tempDir;
 
     ContainerLauncher launcher;
+    RegionResolver regionResolver = new RegionResolver("us-east-1", "000000000000");
     /** Collects remote paths passed to withRemotePath across all copy mocks. */
     final List<String> capturedRemotePaths = new ArrayList<>();
     String capturedRuntimeBootstrap;
@@ -254,9 +266,10 @@ class ContainerLauncherTest {
                 new ContainerReachableEndpoint(config, dockerHostResolver, embeddedDnsServer, null, 4566);
         ContainerLauncher backgroundLauncher = new ContainerLauncher(
                 new ContainerBuilder(config, dockerHostResolver, embeddedDnsServer),
-                lifecycleManager, streamingDockerClient, logStreamer, imageResolver, runtimeApiServerFactory,
-                dockerHostResolver, config, ecrRegistryManager, layers,
-                new LaunchedContainerAwsEnv(endpoint), executionRoleCredentials, ec2Service);
+                lifecycleManager, streamingDockerClient, dockerHttp, logStreamer, imageResolver, runtimeApiServerFactory,
+                dockerHostResolver, config, regionResolver, ecrRegistryManager, layers,
+                new LaunchedContainerAwsEnv(endpoint), executionRoleCredentials, ec2Service,
+                mock(DockerExitEvents.class));
         LambdaFunction fn = new LambdaFunction();
         fn.setFunctionName("background-layer");
         fn.setFunctionArn("arn:aws:lambda:" + region + ":" + account + ":function:background-layer");
@@ -507,10 +520,10 @@ class ContainerLauncherTest {
                 networkResolver, new ContainerEngineDetector(dockerClient));
         ContainerReachableEndpoint endpoint =
                 new ContainerReachableEndpoint(config, dockerHostResolver, embeddedDnsServer, null, 4566);
-        return new ContainerLauncher(builder, lifecycleManager, streamingDockerClient, logStreamer, selectedResolver,
-                runtimeApiServerFactory, dockerHostResolver, config, ecrRegistryManager,
+        return new ContainerLauncher(builder, lifecycleManager, streamingDockerClient, dockerHttp, logStreamer, selectedResolver,
+                runtimeApiServerFactory, dockerHostResolver, config, regionResolver, ecrRegistryManager,
                 layerService, new LaunchedContainerAwsEnv(endpoint),
-                executionRoleCredentials, ec2Service);
+                executionRoleCredentials, ec2Service, mock(DockerExitEvents.class));
     }
 
     @ParameterizedTest
@@ -991,17 +1004,37 @@ class ContainerLauncherTest {
         lenient().when(dockerClient.inspectContainerCmd("container-123")).thenReturn(inspect);
     }
 
-    private void directoryMode(String path, int mode) throws IOException {
-        ByteArrayOutputStream bos = new ByteArrayOutputStream();
-        try (TarArchiveOutputStream tar = new TarArchiveOutputStream(bos)) {
-            TarArchiveEntry dir = new TarArchiveEntry(path.substring(path.lastIndexOf('/') + 1) + "/");
-            dir.setMode(040000 | mode);
-            tar.putArchiveEntry(dir);
-            tar.closeArchiveEntry();
-        }
-        CopyArchiveFromContainerCmd copy = mock(CopyArchiveFromContainerCmd.class);
-        lenient().when(copy.exec()).thenReturn(new ByteArrayInputStream(bos.toByteArray()));
-        lenient().when(dockerClient.copyArchiveFromContainerCmd("container-123", path)).thenReturn(copy);
+    private void directoryMode(String path, int mode) {
+        lenient().when(dockerHttp.execute(argThat(request -> request != null
+                        && ("/containers/container-123/archive?path="
+                                + UrlEscapers.urlFormParameterEscaper().escape(path)).equals(request.path()))))
+                .thenReturn(statResponse(1 << 31 | mode));
+    }
+
+    /** The stat answer Docker's {@code HEAD /containers/{id}/archive} sends in its header. */
+    private static DockerHttpClient.Response statResponse(int goMode) {
+        String stat = Base64.getEncoder().encodeToString(
+                ("{\"mode\":" + goMode + ",\"linkTarget\":\"\"}").getBytes(StandardCharsets.UTF_8));
+        return new DockerHttpClient.Response() {
+            @Override
+            public int getStatusCode() {
+                return 200;
+            }
+
+            @Override
+            public Map<String, List<String>> getHeaders() {
+                return Map.of("X-Docker-Container-Path-Stat", List.of(stat));
+            }
+
+            @Override
+            public InputStream getBody() {
+                return InputStream.nullInputStream();
+            }
+
+            @Override
+            public void close() {
+            }
+        };
     }
 
     private static LambdaFunction imageFunction() {
@@ -1262,7 +1295,8 @@ class ContainerLauncherTest {
     @Test
     void launchFunction_injectsConfiguredDefaultRegionWhenArnMissing() throws Exception {
         Path codePath = Files.createDirectory(tempDir.resolve("region-default"));
-        when(config.defaultRegion()).thenReturn("eu-central-1");
+        regionResolver = new RegionResolver("eu-central-1", "000000000000");
+        launcher = newLauncher(imageResolver);
 
         LambdaFunction fn = new LambdaFunction();
         fn.setFunctionName("region-default-fn");
@@ -2549,12 +2583,13 @@ class ContainerLauncherTest {
                 new ContainerBuilder(config, dockerHostResolver, embeddedDnsServer),
                 lifecycleManager,
                 streamingDockerClient,
+                dockerHttp,
                 new ContainerLogStreamer(streamingDockerClient, cloudWatchLogs),
-                imageResolver, runtimeApiServerFactory, dockerHostResolver, config,
+                imageResolver, runtimeApiServerFactory, dockerHostResolver, config, regionResolver,
                 ecrRegistryManager,
                 mock(LambdaLayerService.class),
                 new LaunchedContainerAwsEnv(reachableEndpoint),
-                executionRoleCredentials, ec2Service);
+                executionRoleCredentials, ec2Service, mock(DockerExitEvents.class));
 
         stubExtensionDiscovery("otel-collector");
         // Feed a real stdout frame through whatever callback the launcher hands to execStartCmd.

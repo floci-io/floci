@@ -6,6 +6,7 @@ import io.floci.aws.services.dynamodb.ExpressionEvaluator.Token;
 import io.floci.aws.services.dynamodb.ExpressionEvaluator.TokenType;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -20,15 +21,12 @@ final class DynamoDbUpdateExpressionSyntax {
 
     private static final String EXPRESSION_TYPE = "UpdateExpression";
 
-    private static final Set<String> CONDITION_FUNCTIONS = Set.of(
-            "attribute_exists", "attribute_not_exists", "attribute_type", "begins_with", "contains", "size");
-
     private static final Map<String, String> ADD_OR_DELETE_OPERAND_TYPE_NAMES = Map.of(
             "S", "STRING", "N", "NUMBER", "B", "Binary", "BOOL", "BOOL", "NULL", "NULL", "L", "LIST", "M", "MAP");
 
     private sealed interface Operand permits PathOperand, ValueOperand, Call, Sum, Group {}
 
-    private record PathOperand(List<Token> names) implements Operand {}
+    private record PathOperand(List<Token> names, List<Token> elements) implements Operand {}
 
     private record ValueOperand(Token placeholder) implements Operand {}
 
@@ -43,6 +41,8 @@ final class DynamoDbUpdateExpressionSyntax {
     private final String expression;
     private final List<Token> tokens;
     private final List<Action> actions = new ArrayList<>();
+    private final Set<String> sectionsSeen = new HashSet<>();
+    private boolean repeatedSection;
     private final JsonNode names;
     private final JsonNode values;
     private int pos;
@@ -54,14 +54,16 @@ final class DynamoDbUpdateExpressionSyntax {
         this.values = values;
     }
 
-    static void check(String expression) {
-        new DynamoDbUpdateExpressionSyntax(expression, null, null).readSections();
-    }
-
     static void check(String expression, JsonNode names, JsonNode values) {
         DynamoDbUpdateExpressionSyntax syntax = new DynamoDbUpdateExpressionSyntax(expression, names, values);
         syntax.readSections();
         syntax.checkActions();
+    }
+
+    static void checkPaths(String expression, JsonNode names) {
+        DynamoDbUpdateExpressionSyntax syntax = new DynamoDbUpdateExpressionSyntax(expression, names, null);
+        syntax.readSections();
+        syntax.checkDisjointPaths();
     }
 
     private void readSections() {
@@ -70,6 +72,7 @@ final class DynamoDbUpdateExpressionSyntax {
                 throw syntaxError();
             }
             String section = tokens.get(pos++).value().toUpperCase(Locale.ROOT);
+            repeatedSection |= !sectionsSeen.add(section);
             do {
                 actions.add(readAction(section));
             } while (accept(TokenType.COMMA));
@@ -138,15 +141,21 @@ final class DynamoDbUpdateExpressionSyntax {
 
     private PathOperand readPath() {
         List<Token> pathNames = new ArrayList<>();
-        pathNames.add(expectName());
+        List<Token> elements = new ArrayList<>();
+        Token first = expectName();
+        pathNames.add(first);
+        elements.add(first);
         while (true) {
             if (accept(TokenType.DOT)) {
-                pathNames.add(expectName());
+                Token name = expectName();
+                pathNames.add(name);
+                elements.add(name);
             } else if (accept(TokenType.LBRACKET)) {
+                elements.add(peek());
                 expect(TokenType.NUMBER);
                 expect(TokenType.RBRACKET);
             } else {
-                return new PathOperand(pathNames);
+                return new PathOperand(pathNames, elements);
             }
         }
     }
@@ -171,6 +180,18 @@ final class DynamoDbUpdateExpressionSyntax {
                 default -> { }
             }
         }
+        checkDisjointPaths();
+    }
+
+    private void checkDisjointPaths() {
+        if (repeatedSection) {
+            return;
+        }
+        List<List<Token>> targets = new ArrayList<>();
+        for (Action action : actions) {
+            targets.add(action.target().elements());
+        }
+        ProjectionEvaluator.requireDisjointPaths(EXPRESSION_TYPE, targets, names);
     }
 
     private void checkOperand(Operand operand, boolean nested) {
@@ -212,21 +233,19 @@ final class DynamoDbUpdateExpressionSyntax {
     // DynamoDB allows list_append only as the whole value, alone or in parentheses.
     private void checkCall(Call call, boolean nested) {
         String function = call.function().value();
-        if (CONDITION_FUNCTIONS.contains(function)) {
+        if (ExpressionEvaluator.CONDITION_FUNCTIONS.contains(function)) {
             throw invalid("The function is not allowed in an update expression; function: " + function);
         }
         if (!"if_not_exists".equals(function) && !"list_append".equals(function)) {
-            throw invalid("Invalid function name; function: " + function);
+            throw invalid(DynamoDbPartiQLParser.invalidFunctionName(function));
         }
         List<Operand> arguments = call.arguments();
         if (arguments.size() != 2) {
-            throw invalid("Incorrect number of operands for operator or function; operator or function: "
-                    + function + ", number of operands: " + arguments.size());
+            throw invalid(DynamoDbPartiQLParser.incorrectOperandCount(function, arguments.size()));
         }
         if ("if_not_exists".equals(function)) {
             if (!isPath(arguments.getFirst())) {
-                throw invalid("Operator or function requires a document path; operator or function: "
-                        + function);
+                throw invalid(DynamoDbPartiQLParser.documentPathRequired(function));
             }
             return;
         }
@@ -282,7 +301,7 @@ final class DynamoDbUpdateExpressionSyntax {
     // Function names are not keywords, so size or if_not_exists can name an attribute.
     private static boolean isName(Token token) {
         return switch (token.type()) {
-            case NAME_REF, FUNCTION -> true;
+            case NAME_REF -> true;
             case IDENTIFIER -> !isSection(token);
             default -> false;
         };

@@ -110,7 +110,7 @@ reference does not say whether the flag covers them, so Floci does not guess. Th
 catalog's `ConnectionPasswordEncryption` setting produces (see Encryption settings below).
 
 `TestConnection` is asynchronous on AWS and returns nothing; Floci checks the request's shape and accepts it
-without opening a socket to the data store, since no job or crawler runs against a connection yet.
+without opening a socket to the data store. A crawler's JDBC target does use the connection (see Crawlers).
 
 #### Resource policy
 
@@ -169,7 +169,7 @@ retroactively.
 | GetJobRuns | Lists a job's runs, newest first. |
 | BatchStopJobRun | Stops running runs of a job and reports the rest in `Errors`. |
 
-Job runs do not execute the job's script. A run follows Glue's state machine and response shape: it
+By default job runs do not execute the job's script (see [Running Spark job scripts](#running-spark-job-scripts)). A run follows Glue's state machine and response shape: it
 takes the job's worker type, worker count, timeout and Glue version unless the request overrides them,
 and `MaxConcurrentRuns` (1 when unset) rejects a start with `ConcurrentRunsExceededException` unless
 `JobRunQueuingEnabled` is set. With the default `job-run-duration-seconds` of 0 a run is `SUCCEEDED` as
@@ -177,6 +177,22 @@ soon as it starts. A positive value keeps each run `RUNNING` for that many secon
 `BatchStopJobRun` (the run ends `STOPPED`) and the concurrency limit; a run whose duration exceeds the job
 timeout ends `TIMEOUT` when the timeout is reached. Queued runs are admitted straight away rather than
 waiting in `WAITING`.
+
+#### Running Spark job scripts
+
+With `FLOCI_SERVICES_GLUE_RUNNER_MODE=docker`, `StartJobRun` runs the script of a Spark job (`Command.Name` `glueetl`) whose
+`ScriptLocation` is in S3, with `spark-submit` in a container of AWS's Glue 5.0 image, which holds the Glue ETL library. The
+script gets the job's `DefaultArguments` with the run's `Arguments` over them, plus `--JOB_NAME` and `--JOB_RUN_ID`, so
+`awsglue.utils.getResolvedOptions` reads them. Its AWS calls reach Floci with the credentials of the job's `Role`.
+
+The run is `RUNNING` while the script runs (or `WAITING` while `JobRunQueuingEnabled` is set and `MaxConcurrentRuns` is in use,
+starting once a slot frees), then `SUCCEEDED` when it exits with 0 or `FAILED` with an `ErrorMessage` when it does not or cannot
+start; `TIMEOUT` when the job's `Timeout` passes; `STOPPED` after `BatchStopJobRun`. Python shell, streaming and Ray jobs, and
+jobs whose script is not in S3, keep the simulation above. The image is large (AWS asks for at least 7 GB of disk) and needs a
+Docker daemon (explicitly mount `/var/run/docker.sock` when running Floci in a container or Testcontainers wrapper with
+`FLOCI_SERVICES_GLUE_RUNNER_MODE=docker`), which is why the mode is off by default. When the Docker daemon is unreachable at
+start, runs fall back to the simulation above; if Docker fails mid-run or Floci restarts while a run is executing or waiting,
+the run is `FAILED`.
 
 #### Crawlers
 
@@ -196,12 +212,39 @@ waiting in `WAITING`.
 | StartCrawlerSchedule | Sets a crawler's schedule to `SCHEDULED`. |
 | StopCrawlerSchedule | Sets a crawler's schedule to `NOT_SCHEDULED`. |
 
-Crawls do not read the data store or write tables. A crawl follows the crawler's state machine:
-`GetCrawler` reports `RUNNING` with `CrawlElapsedTime` while it runs, then `READY` with a `LastCrawl`
-of `SUCCEEDED` (or `CANCELLED` after `StopCrawler`). With the default `crawler-run-duration-seconds` of
-0 a crawl finishes as soon as it starts; a positive value keeps the crawler `RUNNING` that long.
-`GetCrawlerMetrics` reports zero tables created, updated and deleted. Schedules are stored and their
-state can be switched, but a schedule never starts a crawl on its own.
+A crawl follows the crawler's state machine: `GetCrawler` reports `RUNNING` with `CrawlElapsedTime` while
+it runs, then `READY` with a `LastCrawl` of `SUCCEEDED`, `FAILED` with an `ErrorMessage`, or `CANCELLED`
+after `StopCrawler`. With the default `crawler-run-duration-seconds` of 0 a crawl finishes as soon as it
+starts; a positive value keeps the crawler `RUNNING` that long. Schedules are stored and their state can be
+switched, but a schedule never starts a crawl on its own.
+
+S3 and the other non-JDBC targets are not read: their crawls succeed with zero tables created, updated and
+deleted. A `JdbcTarget` whose connection's `JDBC_CONNECTION_URL` names a Redshift cluster or workgroup
+(`jdbc:redshift://<cluster-or-workgroup>.<...>.redshift[-serverless].<...>:<port>/<database>`) is crawled:
+
+- The crawl signs in with the secret in the connection's `AuthenticationConfiguration.SecretArn` or
+  `SECRET_ID` property, otherwise with its `USERNAME` and `PASSWORD` (or `ENCRYPTED_PASSWORD`).
+- `Path` is `database/schema/table` or `database/schema`. `%` stands for any run of characters in the
+  schema or the table, never in the database, and the path is case-sensitive. The database must be the one
+  the connection reaches (`dev` for a cluster, the workgroup's database for a workgroup); another name fails
+  the crawl. `Exclusions` are globs
+  matched against the object path relative to the include path: the table name for `dev/public/%`,
+  `schema/table` for `dev/%`.
+- Each table or view the signed-in user can select from becomes a Data Catalog table named
+  `<TablePrefix><database>_<schema>_<table>` (lowercased, other characters replaced by `_`) in the
+  crawler's `DatabaseName`, with `Location` `database.schema.table`, columns mapped to Hive types, and the
+  `classification` (`redshift`), `connectionName` and `typeOfData` (`table` or `view`) parameters.
+  `EnableAdditionalMetadata` adds `aws:RawType` (`RAWTYPES`) and the comment parameters (`COMMENTS`).
+- A table already in the catalog is updated when its schema changed, unless
+  `SchemaChangePolicy.UpdateBehavior` is `LOG`. Only what the crawler writes is compared and replaced:
+  other table parameters, and the comments and parameters of columns that still exist, are kept. Tables
+  are never deleted, so `TablesDeleted` stays 0.
+- The data store is read in the background, and the crawler stays `RUNNING` until the read finishes. A
+  missing connection or database, an unreachable endpoint, or refused credentials ends the crawl `FAILED`
+  with nothing written. A crawl stopped while it reads writes nothing.
+
+`GetCrawlerMetrics` reports the tables the last crawl created and updated. Other JDBC engines, partitions,
+custom classifiers and `RecrawlPolicy` are not implemented.
 
 #### Triggers
 
@@ -373,6 +416,9 @@ Each table bucket of the account is then a child catalog, `s3tablescatalog/<buck
 |---|---|---|
 | `FLOCI_SERVICES_GLUE_ENABLED` | `true` | Enable or disable the service |
 | `FLOCI_SERVICES_GLUE_JOB_RUN_DURATION_SECONDS` | `0` | Seconds a job run stays `RUNNING` before it succeeds; `0` finishes it as soon as it starts |
+| `FLOCI_SERVICES_GLUE_RUNNER_MODE` | `immediate` | `docker` runs the script of a `glueetl` job in a container; `immediate` runs no script |
+| `FLOCI_SERVICES_GLUE_IMAGE` | `public.ecr.aws/glue/aws-glue-libs:5` | The image a `docker` job run uses |
+| `FLOCI_SERVICES_GLUE_DOCKER_NETWORK` | | Docker network for the job containers; unset uses the global default |
 | `FLOCI_SERVICES_GLUE_CRAWLER_RUN_DURATION_SECONDS` | `0` | Seconds a crawl keeps the crawler `RUNNING` before it succeeds; `0` finishes it as soon as it starts |
 
 ## Integration with Athena

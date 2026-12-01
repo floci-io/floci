@@ -4,9 +4,11 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.emr.model.EmrCluster;
 import io.floci.aws.services.emr.model.EmrStep;
+import io.floci.aws.services.emrserverless.SessionServers;
 import io.floci.aws.services.emrserverless.SparkJobRunner;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.iam.IamService;
@@ -18,10 +20,13 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -85,6 +90,8 @@ final class EmrServiceFixture {
         final List<Set<String>> kept = new ArrayList<>();
         // Each resize asked for: its cluster and the nodes it wants.
         final List<ClusterStorage.Yarn> resizes = new ArrayList<>();
+        // Each cluster whose Trino workers a resize brought to its nodes.
+        final List<String> trinoResizes = new ArrayList<>();
         boolean refuse;
         Runnable whileCreating = () -> { };
         // Whether a cluster's network has an instance metadata relay, as where its steps have a network of Floci's.
@@ -95,6 +102,16 @@ final class EmrServiceFixture {
         final List<List<String>> relays = new ArrayList<>();
         final List<Instance> given = new ArrayList<>();
         final List<String> released = new ArrayList<>();
+        // Where each port of a primary node's web interfaces is reached, once the node is ready.
+        final Map<Integer, ContainerLifecycleManager.EndpointInfo> webInterfaces = new HashMap<>();
+        // The clusters whose history is kept; where each port of a kept history's container is reached, once it
+        // answers; what was asked of the histories, in order; and the clusters each sweep kept.
+        final Set<String> historiesKept = new HashSet<>();
+        final Map<Integer, ContainerLifecycleManager.EndpointInfo> historyInterfaces = new HashMap<>();
+        final List<String> historyEvents = new ArrayList<>();
+        final List<Set<String>> historySweeps = new ArrayList<>();
+        // Whether copying a cluster's event logs into its kept history fails.
+        boolean keepFails;
         // How each cluster's nodes are known as EC2 instances.
         final Map<String, Function<String, Instance>> identities = new HashMap<>();
 
@@ -149,8 +166,55 @@ final class EmrServiceFixture {
         }
 
         @Override
+        public Optional<ContainerLifecycleManager.EndpointInfo> webInterface(String clusterId, int port) {
+            return Optional.ofNullable(webInterfaces.get(port));
+        }
+
+        @Override
+        public boolean keepHistory(String clusterId) {
+            if (keepFails) {
+                historyEvents.add("could not keep " + clusterId);
+                return false;
+            }
+            historyEvents.add("kept " + clusterId + (removed.contains(clusterId) ? " after its removal" : ""));
+            historiesKept.add(clusterId);
+            return true;
+        }
+
+        @Override
+        public boolean historyKept(String clusterId) {
+            return historiesKept.contains(clusterId);
+        }
+
+        @Override
+        public Optional<ContainerLifecycleManager.EndpointInfo> historyInterface(String clusterId, String accountId,
+                String region, Supplier<String> image, Consumer<String> released, String primaryHost, Yarn yarn,
+                int port) {
+            ContainerLifecycleManager.EndpointInfo endpoint = historyInterfaces.get(port);
+            if (endpoint == null) {
+                historyEvents.add("starting " + clusterId + " as " + primaryHost);
+            }
+            return Optional.ofNullable(endpoint);
+        }
+
+        @Override
+        public void stopHistory(String clusterId) {
+            historyEvents.add("stopped " + clusterId);
+        }
+
+        @Override
+        public void removeHistoriesBut(Set<String> kept) {
+            historySweeps.add(Set.copyOf(kept));
+        }
+
+        @Override
         public void resize(String clusterId, Supplier<Yarn> yarn) {
             resizes.add(yarn.get());
+        }
+
+        @Override
+        public void resizeQueryEngine(String clusterId) {
+            trinoResizes.add(clusterId);
         }
 
         @Override
@@ -197,15 +261,19 @@ final class EmrServiceFixture {
     /** Makes no image: answers {@link #IMAGE} for each, or throws {@link #failure} when it is set. */
     static final class RecordingReleaseImages implements ReleaseImages {
         static final String IMAGE = "sha256:" + "3".repeat(64);
-        // Each image asked for: its release, then the two it is made of, then whether it has Hive.
+        // Each image asked for: its release, then the two it is made of, then whether it has Hive, and Pig.
         final List<List<String>> asked = new ArrayList<>();
+        // The Trino image each one asked for has the CLI of, null for none, in the same order.
+        final List<String> trinoImages = new ArrayList<>();
         // Each image released, by id.
         final List<String> released = new ArrayList<>();
         RuntimeException failure;
 
         @Override
-        public String image(String releaseLabel, String sparkImage, String hiveImage, boolean withHive) {
-            asked.add(List.of(releaseLabel, sparkImage, hiveImage, String.valueOf(withHive)));
+        public String image(String releaseLabel, String sparkImage, String hiveImage, boolean withHive,
+                            boolean withPig, EmrQueryEngine engine, String trinoImage) {
+            asked.add(List.of(releaseLabel, sparkImage, hiveImage, String.valueOf(withHive), String.valueOf(withPig)));
+            trinoImages.add(trinoImage);
             if (failure != null) {
                 throw failure;
             }
@@ -227,8 +295,10 @@ final class EmrServiceFixture {
     Target target = event -> { };
     private final List<Wakeup> wakeups = new ArrayList<>();
     private final List<Runnable> deliveries = new ArrayList<>();
-    // The docker runner mode's step threads, not yet run.
-    private final List<Runnable> stepThreads = new ArrayList<>();
+    // The docker runner mode's step threads, not yet run; a session server's thread may add one too.
+    private final List<Runnable> stepThreads = new CopyOnWriteArrayList<>();
+    // Whether the pool refuses what it is handed, as a pool shut down does.
+    volatile boolean threadsRefused;
     private boolean waking;
     final InMemoryStorageFactory storage;
     private final SparkJobRunner runner;
@@ -238,6 +308,8 @@ final class EmrServiceFixture {
     final RecordingReleaseImages releaseImages;
     private final IamService iam;
     private final int[] durations;
+    // How the docker runner mode's session servers are asked whether they answer; null for no session servers.
+    private final SessionServers.Probe sessionProbe;
 
     /** The service as configured by default, every duration 0. */
     EmrServiceFixture() {
@@ -245,8 +317,13 @@ final class EmrServiceFixture {
     }
 
     EmrServiceFixture(int startupDelaySeconds, int stepDurationSeconds, int terminationDelaySeconds) {
-        this(new InMemoryStorageFactory(ACCOUNT), new MutableClock(), null, null, null, null, null,
+        this(new InMemoryStorageFactory(ACCOUNT), new MutableClock(), null, null, null, null, null, null,
                 startupDelaySeconds, stepDurationSeconds, terminationDelaySeconds);
+    }
+
+    /** The service as configured by default, every duration 0, on {@code storage}, so a test can seed its stores. */
+    static EmrServiceFixture on(InMemoryStorageFactory storage) {
+        return new EmrServiceFixture(storage, new MutableClock(), null, null, null, null, null, null, 0, 0, 0);
     }
 
     /** The service in the {@code docker} runner mode, every duration 0, its steps run by {@code runner}. */
@@ -257,12 +334,23 @@ final class EmrServiceFixture {
     /** As {@link #docker(SparkJobRunner, IamService)}, its clusters' bootstrap actions run by {@code bootstrap}. */
     static EmrServiceFixture docker(SparkJobRunner runner, BootstrapRunner bootstrap, IamService iam) {
         return new EmrServiceFixture(new InMemoryStorageFactory(ACCOUNT), new MutableClock(), runner, bootstrap,
-                new RecordingStorage(), new RecordingReleaseImages(), iam, 0, 0, 0);
+                new RecordingStorage(), new RecordingReleaseImages(), iam, null, 0, 0, 0);
+    }
+
+    /**
+     * As {@link #docker(SparkJobRunner, IamService)}, its sessions' Spark Connect servers run by {@code runner} too,
+     * each on a thread of its own, and asked whether they answer by {@code probe}.
+     */
+    static EmrServiceFixture dockerSessions(SparkJobRunner runner, IamService iam, SessionServers.Probe probe) {
+        return new EmrServiceFixture(new InMemoryStorageFactory(ACCOUNT), new MutableClock(), runner, null,
+                new RecordingStorage(), new RecordingReleaseImages(), iam, probe, 0, 0, 0);
     }
 
     private EmrServiceFixture(InMemoryStorageFactory storage, MutableClock clock, SparkJobRunner runner,
                               BootstrapRunner bootstrap, RecordingStorage clusterStorage,
-                              RecordingReleaseImages releaseImages, IamService iam, int... durations) {
+                              RecordingReleaseImages releaseImages, IamService iam,
+                              SessionServers.Probe sessionProbe, int... durations) {
+        this.sessionProbe = sessionProbe;
         this.storage = storage;
         this.clock = clock;
         this.runner = runner;
@@ -285,7 +373,7 @@ final class EmrServiceFixture {
         }).when(eventBridge).publishServiceEvent(eq("aws.emr"), anyString(), anyString(), isNull(), eq(REGION));
         RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
         publisher = new EmrEventPublisher(eventBridge, objectMapper, regionResolver);
-        service = new EmrService(storage, config(false), regionResolver, publisher, clock, new EmrService.Wakeups() {
+        EmrService.Wakeups recorded = new EmrService.Wakeups() {
             @Override
             public void at(Instant due, Runnable task) {
                 wakeups.add(new Wakeup(due, task));
@@ -295,17 +383,25 @@ final class EmrServiceFixture {
             public void deliver(Runnable delivery) {
                 deliveries.add(delivery);
             }
-        }, runner, bootstrap, clusterStorage, releaseImages, stepThreads::add, iam);
+        };
+        service = sessionProbe == null
+                ? new EmrService(storage, config(false), regionResolver, publisher, clock, recorded, runner, bootstrap,
+                        clusterStorage, releaseImages, this::handToThread, iam)
+                : new EmrService(storage, config(false), regionResolver, publisher, clock, recorded, runner, bootstrap,
+                        clusterStorage, releaseImages, this::handToThread, iam,
+                        new SessionServers(SessionServers.Kind.SPARK_CONNECT, runner,
+                                task -> Thread.ofPlatform().daemon().start(task), null, sessionProbe, clock));
     }
 
     /** A new service on the same storage and clock, as after a restart of Floci with persistent storage. */
     EmrServiceFixture restart() {
-        return new EmrServiceFixture(storage, clock, runner, bootstrap, clusterStorage, releaseImages, iam, durations);
+        return new EmrServiceFixture(storage, clock, runner, bootstrap, clusterStorage, releaseImages, iam,
+                sessionProbe, durations);
     }
 
     /** A new service on the same storage and clock, as {@link #restart} builds, in the {@code immediate} mode. */
     EmrServiceFixture restartImmediate() {
-        return new EmrServiceFixture(storage, clock, null, null, null, null, iam, durations);
+        return new EmrServiceFixture(storage, clock, null, null, null, null, iam, null, durations);
     }
 
     /**
@@ -314,7 +410,7 @@ final class EmrServiceFixture {
      */
     EmrService restartReconciling(SparkJobRunner runner, EmrService.Wakeups wakeups) {
         return new EmrService(storage, config(true), new RegionResolver(REGION, ACCOUNT), publisher, clock, wakeups,
-                runner, bootstrap, clusterStorage, releaseImages, stepThreads::add, iam);
+                runner, bootstrap, clusterStorage, releaseImages, this::handToThread, iam);
     }
 
     /**
@@ -325,13 +421,64 @@ final class EmrServiceFixture {
         EmulatorConfig config = config(false);
         when(config.services().emr().hiveImageTemplate()).thenReturn(Optional.of(hiveImageTemplate));
         return new EmrService(storage, config, new RegionResolver(REGION, ACCOUNT), publisher, clock,
-                mock(EmrService.Wakeups.class), runner, bootstrap, clusterStorage, releaseImages, stepThreads::add,
+                mock(EmrService.Wakeups.class), runner, bootstrap, clusterStorage, releaseImages, this::handToThread,
+                iam);
+    }
+
+    /**
+     * A new service on the same storage and clock, as {@link #restart} builds, with Floci's Pig on, its steps' threads
+     * this fixture's, and its events not delivered.
+     */
+    EmrService withPig() {
+        EmulatorConfig config = config(false);
+        when(config.services().emr().pig().enabled()).thenReturn(true);
+        return new EmrService(storage, config, new RegionResolver(REGION, ACCOUNT), publisher, clock,
+                mock(EmrService.Wakeups.class), runner, bootstrap, clusterStorage, releaseImages, this::handToThread,
+                iam);
+    }
+
+    /**
+     * A new service on the same storage and clock, as {@link #restart} builds, with Floci's Trino on at its defaults,
+     * its steps' threads this fixture's, and its events not delivered.
+     */
+    EmrService withTrino() {
+        return withEngines(true, false);
+    }
+
+    /**
+     * A new service on the same storage and clock, as {@link #restart} builds, with Floci's Trino, PrestoDB, both or
+     * neither on at their defaults, its steps' threads this fixture's, and its events not delivered.
+     */
+    EmrService withEngines(boolean trino, boolean presto) {
+        EmulatorConfig config = config(false);
+        when(config.services().emr().trino().enabled()).thenReturn(trino);
+        when(config.services().emr().trino().image()).thenReturn("trinodb/trino:%s");
+        when(config.services().emr().trino().memoryMb()).thenReturn(2048);
+        when(config.services().emr().trino().maxWorkers()).thenReturn(4);
+        when(config.services().emr().trino().workerMemoryMb()).thenReturn(1024);
+        when(config.services().emr().presto().enabled()).thenReturn(presto);
+        when(config.services().emr().presto().image()).thenReturn("prestodb/presto:%s");
+        when(config.services().emr().presto().memoryMb()).thenReturn(2048);
+        when(config.services().emr().presto().maxWorkers()).thenReturn(4);
+        when(config.services().emr().presto().workerMemoryMb()).thenReturn(1024);
+        return new EmrService(storage, config, new RegionResolver(REGION, ACCOUNT), publisher, clock,
+                mock(EmrService.Wakeups.class), runner, bootstrap, clusterStorage, releaseImages, this::handToThread,
+                iam);
+    }
+
+    /** A new service on the same storage and clock, as {@link #restart} builds, with this default release label. */
+    EmrService withDefaultReleaseLabel(String label) {
+        EmulatorConfig config = config(false);
+        when(config.services().emr().defaultReleaseLabel()).thenReturn(label);
+        return new EmrService(storage, config, new RegionResolver(REGION, ACCOUNT), publisher, clock,
+                mock(EmrService.Wakeups.class), runner, bootstrap, clusterStorage, releaseImages, this::handToThread,
                 iam);
     }
 
     private EmulatorConfig config(boolean reconcile) {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().emr().defaultReleaseLabel()).thenReturn("emr-7.5.0");
+        when(config.effectiveBaseUrl()).thenReturn("http://localhost:4566/");
         when(config.services().emr().clusterStartupDelaySeconds()).thenReturn(durations[0]);
         when(config.services().emr().stepDurationSeconds()).thenReturn(durations[1]);
         when(config.services().emr().clusterTerminationDelaySeconds()).thenReturn(durations[2]);
@@ -343,6 +490,13 @@ final class EmrServiceFixture {
         when(config.services().emr().yarnMaxWorkerNodes()).thenReturn(4);
         when(config.services().emr().reconcileContainersOnStartup()).thenReturn(reconcile);
         return config;
+    }
+
+    private void handToThread(Runnable task) {
+        if (threadsRefused) {
+            throw new RejectedExecutionException("The pool takes no more threads");
+        }
+        stepThreads.add(task);
     }
 
     /** Runs the oldest step thread not yet run, as the docker runner mode's pool would. */

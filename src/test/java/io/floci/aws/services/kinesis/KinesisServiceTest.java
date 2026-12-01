@@ -201,6 +201,70 @@ class KinesisServiceTest {
     }
 
     @Test
+    void deleteStream_internalCallerOnMissingStream_isANoOp() {
+        assertDoesNotThrow(() -> kinesisService.deleteStream("never-created", REGION));
+    }
+
+    @Test
+    void deleteStream_internalCallerWithConsumers_deletesStreamAndConsumers() {
+        KinesisStream stream = kinesisService.createStream("cfn-owned", 1, REGION);
+        kinesisService.registerStreamConsumer(stream.getStreamArn(), "c1", REGION);
+
+        kinesisService.deleteStream("cfn-owned", REGION);
+
+        assertTrue(kinesisService.listStreamDetails(REGION).isEmpty());
+        assertTrue(kinesisService.listStreamConsumers(stream.getStreamArn(), REGION).isEmpty());
+    }
+
+    @Test
+    void deleteStream_missingStream_throwsResourceNotFound() {
+        AwsException e = assertThrows(AwsException.class,
+                () -> kinesisService.deleteStream("nope", false, REGION));
+
+        assertEquals("ResourceNotFoundException", e.getErrorCode());
+        assertEquals(400, e.getHttpStatus());
+    }
+
+    @Test
+    void deleteStream_withConsumersAndNoEnforcement_throwsResourceInUseAndKeepsStream() {
+        KinesisStream stream = kinesisService.createStream("with-consumer", 1, REGION);
+        kinesisService.registerStreamConsumer(stream.getStreamArn(), "c1", REGION);
+
+        AwsException e = assertThrows(AwsException.class,
+                () -> kinesisService.deleteStream("with-consumer", false, REGION));
+
+        assertEquals("ResourceInUseException", e.getErrorCode());
+        assertEquals(1, kinesisService.listStreamDetails(REGION).size());
+        assertEquals(1, kinesisService.listStreamConsumers(stream.getStreamArn(), REGION).size());
+    }
+
+    @Test
+    void registerStreamConsumer_deletedStream_throwsResourceNotFoundAndStoresNothing() {
+        KinesisStream stream = kinesisService.createStream("short-lived", 1, REGION);
+        kinesisService.deleteStream("short-lived", false, REGION);
+
+        AwsException e = assertThrows(AwsException.class,
+                () -> kinesisService.registerStreamConsumer(stream.getStreamArn(), "late", REGION));
+
+        assertEquals("ResourceNotFoundException", e.getErrorCode());
+        KinesisStream recreated = kinesisService.createStream("short-lived", 1, REGION);
+        assertTrue(kinesisService.listStreamConsumers(recreated.getStreamArn(), REGION).isEmpty());
+    }
+
+    @Test
+    void deleteStream_withConsumersAndEnforcement_deletesStreamAndConsumers() {
+        KinesisStream stream = kinesisService.createStream("with-consumer", 1, REGION);
+        kinesisService.registerStreamConsumer(stream.getStreamArn(), "c1", REGION);
+
+        kinesisService.deleteStream("with-consumer", true, REGION);
+
+        assertTrue(kinesisService.listStreamDetails(REGION).isEmpty());
+        assertTrue(kinesisService.listStreamConsumers(stream.getStreamArn(), REGION).isEmpty());
+        KinesisStream recreated = kinesisService.createStream("with-consumer", 1, REGION);
+        assertTrue(kinesisService.listStreamConsumers(recreated.getStreamArn(), REGION).isEmpty());
+    }
+
+    @Test
     void putAndGetRecord() {
         kinesisService.createStream("my-stream", 1, REGION);
         String seqNum = kinesisService.putRecord("my-stream",
@@ -274,6 +338,24 @@ class KinesisServiceTest {
             AwsException ex = assertThrows(AwsException.class, () ->
                     kinesisService.getShardIterator("my-stream", "shardId-999999999999", type, "1", 0L, REGION));
             assertEquals("ResourceNotFoundException", ex.getErrorCode(), type);
+        }
+    }
+
+    @Test
+    void getShardIteratorSequenceTypesWithoutStartingSequenceNumberThrow() {
+        kinesisService.createStream("my-stream", 1, REGION);
+        String shardId = kinesisService.describeStream("my-stream", REGION).getShards().getFirst().getShardId();
+        kinesisService.putRecord("my-stream", "msg".getBytes(StandardCharsets.UTF_8), "pk", REGION);
+        for (String type : List.of("AT_SEQUENCE_NUMBER", "AFTER_SEQUENCE_NUMBER")) {
+            for (String missing : new String[] {null, ""}) {
+                AwsException ex = assertThrows(AwsException.class, () ->
+                        kinesisService.getShardIterator("my-stream", shardId, type, missing, REGION));
+                assertEquals("InvalidArgumentException", ex.getErrorCode(), type);
+                assertEquals(400, ex.getHttpStatus(), type);
+                assertEquals("Must either specify (1) AT_SEQUENCE_NUMBER or AFTER_SEQUENCE_NUMBER and "
+                        + "StartingSequenceNumber or (2) TRIM_HORIZON or LATEST and no StartingSequenceNumber. "
+                        + "Request specified " + type + " and no StartingSequenceNumber.", ex.getMessage());
+            }
         }
     }
 

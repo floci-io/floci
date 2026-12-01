@@ -40,6 +40,7 @@ import io.floci.aws.services.redshiftserverless.model.Namespace;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.Secret;
+import io.floci.aws.testing.ParkingStore;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import org.junit.jupiter.api.BeforeEach;
@@ -75,11 +76,13 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static io.floci.aws.testing.InlineMocks.inlineMock;
+import static io.floci.aws.testing.ParkingStoreAssertions.assertOperationWaitsForParkedStore;
 import static io.floci.aws.testing.ThreadStates.awaitBlockedOrDone;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -362,6 +365,8 @@ class RedshiftServiceTest {
         String arn = "arn:aws:redshift:us-east-1:111111111111:cluster:warehouse";
 
         assertTrue(service.findClusterByArn(arn).isPresent());
+        assertTrue(service.findClusterByArn(arn, "us-east-1").isPresent());
+        assertTrue(service.findClusterByArn(arn, "eu-west-1").isEmpty());
         for (String other : List.of("arn:aws:redshift:us-east-1:222222222222:cluster:warehouse",
                 "arn:aws:redshift:eu-west-1:111111111111:cluster:warehouse",
                 "arn:aws:redshift:us-east-1:111111111111:snapshot:warehouse/nightly")) {
@@ -585,6 +590,70 @@ class RedshiftServiceTest {
         service.deleteSnapshotSchedule("nightly");
         verify(snapshotScheduleBackend).delete(regionalKey("nightly"));
         verify(snapshotScheduleBackend, never()).delete(RedshiftService.regionalKey("eu-west-1", "nightly"));
+    }
+
+    /** The default parameter group, which is answered for without being stored, can't be deleted, as on Redshift. */
+    @Test
+    void theDefaultParameterGroupIsNotDeleted() {
+        AwsException refused = assertThrows(AwsException.class,
+                () -> service.deleteClusterParameterGroup("default.redshift-1.0"));
+
+        assertEquals("InvalidParameterValue", refused.getErrorCode());
+        assertEquals("The Cluster Parameter Group cannot be deleted: default.redshift-1.0", refused.getMessage());
+        assertEquals(400, refused.getHttpStatus());
+        verify(parameterGroupBackend, never()).delete(any());
+    }
+
+    /**
+     * A parameter group a cluster of its Region uses is not deleted, with Redshift's fault; a cluster of another
+     * Region, which uses that Region's group of the same name, doesn't keep it.
+     */
+    @Test
+    void aParameterGroupAClusterOfItsRegionUsesIsNotDeleted() {
+        Cluster west = storedCluster("west", "eu-west-1");
+        west.setClusterParameterGroupName("etl");
+        when(clusterBackend.scan(any())).thenReturn(List.of(west));
+        ClusterParameterGroup group = new ClusterParameterGroup("etl", "redshift-1.0", "etl");
+        when(parameterGroupBackend.get(regionalKey("etl"))).thenReturn(Optional.of(group));
+        when(parameterGroupBackend.get(RedshiftService.regionalKey("eu-west-1", "etl"))).thenReturn(Optional.of(group));
+        RedshiftService westService = serviceIn("eu-west-1");
+
+        AwsException refused = assertThrows(AwsException.class, () -> westService.deleteClusterParameterGroup("etl"));
+        assertEquals("InvalidClusterParameterGroupState", refused.getErrorCode());
+        assertEquals("One or more Clusters are still members of this parameter group etl, so the group cannot be deleted",
+                refused.getMessage());
+        assertEquals(400, refused.getHttpStatus());
+        verify(parameterGroupBackend, never()).delete(RedshiftService.regionalKey("eu-west-1", "etl"));
+
+        service.deleteClusterParameterGroup("etl");
+        verify(parameterGroupBackend).delete(regionalKey("etl"));
+    }
+
+    /**
+     * A subnet group a cluster of its Region uses is not deleted, with Redshift's fault naming one such cluster; a
+     * cluster of another Region doesn't keep it.
+     */
+    @Test
+    void aSubnetGroupAClusterOfItsRegionUsesIsNotDeleted() {
+        Cluster second = storedCluster("west-b", "eu-west-1");
+        second.setClusterSubnetGroupName("private");
+        Cluster first = storedCluster("west-a", "eu-west-1");
+        first.setClusterSubnetGroupName("private");
+        when(clusterBackend.scan(any())).thenReturn(List.of(second, first));
+        ClusterSubnetGroup group = new ClusterSubnetGroup("private", "d", "vpc-1", List.of("subnet-1"));
+        when(subnetGroupBackend.get(regionalKey("private"))).thenReturn(Optional.of(group));
+        when(subnetGroupBackend.get(RedshiftService.regionalKey("eu-west-1", "private"))).thenReturn(Optional.of(group));
+        RedshiftService westService = serviceIn("eu-west-1");
+
+        AwsException refused = assertThrows(AwsException.class, () -> westService.deleteClusterSubnetGroup("private"));
+        assertEquals("InvalidClusterSubnetGroupStateFault", refused.getErrorCode());
+        assertEquals("Cannot delete the subnet group 'private' because at least one Cluster: west-a is still using it.",
+                refused.getMessage());
+        assertEquals(400, refused.getHttpStatus());
+        verify(subnetGroupBackend, never()).delete(RedshiftService.regionalKey("eu-west-1", "private"));
+
+        service.deleteClusterSubnetGroup("private");
+        verify(subnetGroupBackend).delete(regionalKey("private"));
     }
 
     @Test
@@ -1651,6 +1720,8 @@ class RedshiftServiceTest {
         Cluster cluster = service.createCluster("event-cluster", "dc2.large", "admin", "password123");
         when(clusterBackend.get("event-cluster")).thenReturn(Optional.of(cluster));
 
+        when(parameterGroupBackend.get(regionalKey("custom-pg")))
+                .thenReturn(Optional.of(new ClusterParameterGroup("custom-pg", "redshift-1.0", "custom pg")));
         service.modifyCluster("event-cluster", null, null, "changedPassword123", "custom-pg", List.of("sg-new"));
         service.rebootCluster("event-cluster");
         service.deleteCluster("event-cluster");
@@ -2950,12 +3021,67 @@ class RedshiftServiceTest {
         cluster.setClusterIdentifier("my-cluster");
         cluster.setMasterUsername("admin");
         when(clusterBackend.get("my-cluster")).thenReturn(Optional.of(cluster));
+        when(parameterGroupBackend.get(regionalKey("custom-pg")))
+                .thenReturn(Optional.of(new ClusterParameterGroup("custom-pg", "redshift-1.0", "custom pg")));
 
         Cluster updated = service.modifyCluster("my-cluster", null, null, null, "custom-pg", List.of("sg-9"));
 
         assertEquals("custom-pg", updated.getClusterParameterGroupName());
         assertEquals(List.of("sg-9"), updated.getVpcSecurityGroupIds());
         verify(cm, never()).alterUserPassword(any(), any(), any(), any());
+    }
+
+    @Test
+    void modifyClusterRefusesAParameterGroupThatDoesNotExist() {
+        Cluster cluster = new Cluster();
+        cluster.setClusterIdentifier("my-cluster");
+        cluster.setMasterUsername("admin");
+        cluster.setClusterParameterGroupName("default.redshift-1.0");
+        when(clusterBackend.get("my-cluster")).thenReturn(Optional.of(cluster));
+        when(parameterGroupBackend.get(regionalKey("deleted-pg"))).thenReturn(Optional.empty());
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> service.modifyCluster("my-cluster", null, null, null, "deleted-pg", null));
+
+        assertEquals("ClusterParameterGroupNotFound", refused.getErrorCode());
+        assertEquals("Cluster parameter group deleted-pg not found", refused.getMessage());
+        assertEquals("default.redshift-1.0", cluster.getClusterParameterGroupName());
+        verify(clusterBackend, never()).put(eq("my-cluster"), any(Cluster.class));
+    }
+
+    @Test
+    void modifyClusterRefusingAParameterGroupLeavesThePasswordAndNodeTypeUntouched() {
+        Cluster cluster = new Cluster();
+        cluster.setClusterIdentifier("my-cluster");
+        cluster.setNodeType("dc2.large");
+        cluster.setMasterUsername("admin");
+        cluster.setMasterPassword("old-pw");
+        cluster.setClusterParameterGroupName("default.redshift-1.0");
+        when(clusterBackend.get("my-cluster")).thenReturn(Optional.of(cluster));
+        when(parameterGroupBackend.get(regionalKey("deleted-pg"))).thenReturn(Optional.empty());
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> service.modifyCluster("my-cluster", "ra3.xlplus", null, "new-pw", "deleted-pg", null));
+
+        assertEquals("ClusterParameterGroupNotFound", refused.getErrorCode());
+        assertEquals("old-pw", cluster.getMasterPassword());
+        assertEquals("dc2.large", cluster.getNodeType());
+        verify(cm, never()).alterUserPassword(any(), any(), any(), any());
+        verify(proxyManager, never()).updateMasterPassword(any(), any());
+        verify(clusterBackend, never()).put(eq("my-cluster"), any(Cluster.class));
+    }
+
+    @Test
+    void modifyClusterTakesTheDefaultParameterGroup() {
+        Cluster cluster = new Cluster();
+        cluster.setClusterIdentifier("my-cluster");
+        cluster.setMasterUsername("admin");
+        cluster.setClusterParameterGroupName("custom-pg");
+        when(clusterBackend.get("my-cluster")).thenReturn(Optional.of(cluster));
+
+        Cluster updated = service.modifyCluster("my-cluster", null, null, null, "default.redshift-1.0", null);
+
+        assertEquals("default.redshift-1.0", updated.getClusterParameterGroupName());
     }
 
     @Test
@@ -3521,6 +3647,9 @@ class RedshiftServiceTest {
         when(secretsManagerService.createSecret(eq("redshift/restored-managed"), anyString(), isNull(),
                 anyString(), eq("alias/restore-key"), anyList(), eq("redshift"), eq("us-east-1"))).thenReturn(secret);
 
+        when(subnetGroupBackend.get(regionalKey("restore-subnets"))).thenReturn(Optional.of(
+                new ClusterSubnetGroup("restore-subnets", "d", "vpc-1", List.of("subnet-1"))));
+
         Cluster cluster = service.restoreFromClusterSnapshot("restored-managed", "managed-backup", "ra3.large",
                 "restore-subnets", true, "alias/restore-key", "us-east-1");
 
@@ -3532,6 +3661,24 @@ class RedshiftServiceTest {
                 anyString(), eq("alias/restore-key"), anyList(), eq("redshift"), eq("us-east-1"));
         assertEquals(cluster.getMasterPassword(), new ObjectMapper().readTree(secretValue.getValue()).path("password").asText());
         verify(cm).alterUserPassword("111111111111", "restored-managed", "admin", cluster.getMasterPassword());
+    }
+
+    @Test
+    void snapshotRestoreRefusesASubnetGroupThatDoesNotExistAndLeavesNoCluster() {
+        useStatefulClusterStorage();
+        Snapshot snapshot = new Snapshot("backup", "deleted-source", "available", 5439, "admin");
+        snapshot.setMasterPassword("Original123");
+        when(snapshotBackend.get("backup")).thenReturn(Optional.of(snapshot));
+        when(cm.start("111111111111", "restored", "admin", "Original123"))
+                .thenReturn(new RedshiftContainerHandle("restored", "restored", "localhost", 5432));
+        when(subnetGroupBackend.get(regionalKey("deleted-subnets"))).thenReturn(Optional.empty());
+
+        AwsException refused = assertThrows(AwsException.class, () -> service.restoreFromClusterSnapshot("restored",
+                "backup", "ra3.large", "deleted-subnets", false, null, "us-east-1"));
+
+        assertEquals("ClusterSubnetGroupNotFoundFault", refused.getErrorCode());
+        assertTrue(service.describeClusters(null).isEmpty());
+        assertTrue(service.getSnapshot("backup").isPresent());
     }
 
     @Test
@@ -4105,6 +4252,61 @@ class RedshiftServiceTest {
     }
 
     @Test
+    void storedTagsAreTheTagsOfTheResourceTheWholeArnNamesInItsAccountAndRegionAndTaggingPutsANewMap() {
+        String account = "111111111111";
+        Cluster cluster = storedCluster("warehouse", "us-east-1");
+        cluster.setTags(new LinkedHashMap<>(Map.of("team", "data")));
+        Snapshot snapshot = snapshotOf("nightly", "warehouse");
+        snapshot.setSnapshotArn("arn:aws:redshift:us-east-1:111111111111:snapshot:warehouse/nightly");
+        snapshot.setTags(new LinkedHashMap<>(Map.of("stage", "prod")));
+        when(snapshotBackend.getForAccount(account, "nightly")).thenReturn(Optional.of(snapshot));
+        ClusterParameterGroup ownGroup = new ClusterParameterGroup();
+        ownGroup.setTags(new LinkedHashMap<>(Map.of("owner", "us")));
+        when(parameterGroupBackend.getForAccount(account, regionalKey("tuned"))).thenReturn(Optional.of(ownGroup));
+        ClusterParameterGroup otherGroup = new ClusterParameterGroup();
+        otherGroup.setTags(new LinkedHashMap<>(Map.of("owner", "them")));
+        when(parameterGroupBackend.getForAccount("222222222222", regionalKey("tuned")))
+                .thenReturn(Optional.of(otherGroup));
+        SnapshotSchedule schedule = new SnapshotSchedule();
+        schedule.setTags(new LinkedHashMap<>(Map.of("cadence", "daily")));
+        when(snapshotScheduleBackend.getForAccount(account, regionalKey("daily"))).thenReturn(Optional.of(schedule));
+        Integration integration = new Integration();
+        integration.setIntegrationArn("arn:aws:redshift:us-east-1:111111111111:integration:abc");
+        integration.setTags(Map.of("feed", "orders"));
+        when(integrationBackend.getForAccount(account, "abc")).thenReturn(Optional.of(integration));
+        when(events.storedTags(account, "us-east-1", "alerts")).thenReturn(Map.of("route", "ops"));
+
+        assertEquals(Map.of("team", "data"),
+                service.storedTags("arn:aws:redshift:us-east-1:111111111111:cluster:warehouse"));
+        assertEquals(Map.of("stage", "prod"),
+                service.storedTags("arn:aws:redshift:us-east-1:111111111111:snapshot:warehouse/nightly"));
+        assertEquals(Map.of("owner", "us"),
+                service.storedTags("arn:aws:redshift:us-east-1:111111111111:parametergroup:tuned"));
+        assertEquals(Map.of("owner", "them"),
+                service.storedTags("arn:aws:redshift:us-east-1:222222222222:parametergroup:tuned"));
+        assertEquals(Map.of("cadence", "daily"),
+                service.storedTags("arn:aws:redshift:us-east-1:111111111111:snapshotschedule:daily"));
+        assertEquals(Map.of("feed", "orders"),
+                service.storedTags("arn:aws:redshift:us-east-1:111111111111:integration:abc"));
+        assertEquals(Map.of("route", "ops"),
+                service.storedTags("arn:aws:redshift:us-east-1:111111111111:eventsubscription:alerts"));
+        // Another Region's cluster of that name, another cluster's snapshot, an ARN whose partition is not its Region's
+        // and a type Floci keeps no record of hold none.
+        assertEquals(Map.of(), service.storedTags("arn:aws:redshift:eu-west-1:111111111111:cluster:warehouse"));
+        assertEquals(Map.of(), service.storedTags("arn:aws:redshift:us-east-1:111111111111:snapshot:other/nightly"));
+        assertEquals(Map.of(), service.storedTags("arn:aws-cn:redshift:us-east-1:111111111111:cluster:warehouse"));
+        assertEquals(Map.of(), service.storedTags("arn:aws:redshift:us-east-1:111111111111:datashare:ns/share"));
+
+        Map<String, String> held = cluster.getTags();
+        service.createTags("arn:aws:redshift:us-east-1:111111111111:cluster:warehouse", Map.of("env", "prod"));
+
+        assertNotSame(held, cluster.getTags());
+        assertEquals(Map.of("team", "data"), held);
+        assertEquals(Map.of("team", "data", "env", "prod"),
+                service.storedTags("arn:aws:redshift:us-east-1:111111111111:cluster:warehouse"));
+    }
+
+    @Test
     void createTagsRejectsNonArnResourceName() {
         assertThrows(AwsException.class, () ->
                 service.createTags("my-cluster", Map.of("env", "test")));
@@ -4178,6 +4380,86 @@ class RedshiftServiceTest {
 
         assertThrows(AwsException.class, () ->
                 service.createClusterSubnetGroup("existing", "d", "vpc-1", List.of("subnet-1")));
+    }
+
+    /** Two creates of one subnet group name at once: the second waits for the first, then finds the name taken. */
+    @Test
+    void twoCreatesOfOneSubnetGroupNameCanNotBothSucceed() throws Exception {
+        ParkingStore<ClusterSubnetGroup> groups = backedByParkingStore(subnetGroupBackend);
+
+        assertOnlyTheFirstCreateSucceeds(groups,
+                () -> service.createClusterSubnetGroup("racy", "d", "vpc-1", List.of("subnet-1")),
+                "ClusterSubnetGroupAlreadyExists");
+
+        assertEquals(Set.of(regionalKey("racy")), groups.keys());
+    }
+
+    /** As above, for a cluster parameter group. */
+    @Test
+    void twoCreatesOfOneParameterGroupNameCanNotBothSucceed() throws Exception {
+        ParkingStore<ClusterParameterGroup> groups = backedByParkingStore(parameterGroupBackend);
+
+        assertOnlyTheFirstCreateSucceeds(groups,
+                () -> service.createClusterParameterGroup("racy", "redshift-1.0", "d"),
+                "ClusterParameterGroupAlreadyExists");
+
+        assertEquals(Set.of(regionalKey("racy")), groups.keys());
+    }
+
+    /** {@code backend}'s reads, writes and deletes, served by a store a test can hold inside its next write. */
+    private static <V> ParkingStore<V> backedByParkingStore(AccountAwareStorageBackend<V> backend) {
+        ParkingStore<V> store = new ParkingStore<>();
+        when(backend.get(anyString())).thenAnswer(call -> store.get(call.getArgument(0)));
+        doAnswer(call -> {
+            store.put(call.getArgument(0), call.getArgument(1));
+            return null;
+        }).when(backend).put(anyString(), any());
+        doAnswer(call -> {
+            store.delete(call.getArgument(0));
+            return null;
+        }).when(backend).delete(anyString());
+        return store;
+    }
+
+    /**
+     * A delete of a subnet group that a modify has read and is writing back waits for that write, then deletes it:
+     * the group stays deleted rather than being put back by the modify.
+     */
+    @Test
+    void aDeleteOfASubnetGroupWaitsForItsModifyAndTheGroupStaysDeleted() throws Exception {
+        ParkingStore<ClusterSubnetGroup> groups = backedByParkingStore(subnetGroupBackend);
+        groups.put(regionalKey("racy"), new ClusterSubnetGroup("racy", "d", "vpc-1", List.of("subnet-1")));
+        groups.parkNextWrite();
+
+        assertOperationWaitsForParkedStore(groups, () -> service.modifyClusterSubnetGroup("racy", "changed", null),
+                () -> service.deleteClusterSubnetGroup("racy"));
+
+        assertEquals(Set.of(), groups.keys());
+    }
+
+    /** As above, for a cluster parameter group. */
+    @Test
+    void aDeleteOfAParameterGroupWaitsForItsModifyAndTheGroupStaysDeleted() throws Exception {
+        ParkingStore<ClusterParameterGroup> groups = backedByParkingStore(parameterGroupBackend);
+        groups.put(regionalKey("racy"), new ClusterParameterGroup("racy", "redshift-1.0", "d"));
+        groups.parkNextWrite();
+
+        assertOperationWaitsForParkedStore(groups, () -> service.modifyClusterParameterGroup("racy",
+                List.of(new Parameter("max_cursor_result_set_size", "1000"))),
+                () -> service.deleteClusterParameterGroup("racy"));
+
+        assertEquals(Set.of(), groups.keys());
+    }
+
+    /**
+     * Holds the first {@code create} inside its write, after its check that the name is free, and runs a second one:
+     * the second must wait for the first, then answer {@code alreadyExists}.
+     */
+    private static void assertOnlyTheFirstCreateSucceeds(ParkingStore<?> store, Runnable create, String alreadyExists)
+            throws Exception {
+        store.parkNextWrite();
+        assertOperationWaitsForParkedStore(store, create,
+                () -> assertEquals(alreadyExists, assertThrows(AwsException.class, create::run).getErrorCode()));
     }
 
     @Test

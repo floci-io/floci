@@ -7,9 +7,11 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.BackupWindows;
+import io.floci.aws.core.common.ContainerTeardown;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.Resettable;
@@ -40,6 +42,7 @@ import io.floci.aws.services.rds.model.DatabaseEngine;
 import io.floci.aws.services.rds.model.DbCluster;
 import io.floci.aws.services.rds.model.DbClusterAutomatedBackup;
 import io.floci.aws.services.rds.model.DbClusterEndpoint;
+import io.floci.aws.services.rds.model.DbClusterMonitoringSettings;
 import io.floci.aws.services.rds.model.DbClusterParameterGroup;
 import io.floci.aws.services.rds.model.DbClusterSnapshot;
 import io.floci.aws.services.rds.model.DbEndpoint;
@@ -60,6 +63,7 @@ import io.floci.aws.services.rds.model.DbSubnetGroup;
 import io.floci.aws.services.rds.model.EventSubscription;
 import io.floci.aws.services.rds.model.GlobalCluster;
 import io.floci.aws.services.rds.model.GlobalClusterMember;
+import io.floci.aws.services.rds.model.LogExportChanges;
 import io.floci.aws.services.rds.model.OptionGroup;
 import io.floci.aws.services.rds.model.OptionGroupOption;
 import io.floci.aws.services.rds.model.PointInTimeRestoreRequest;
@@ -71,7 +75,9 @@ import io.floci.aws.services.rds.proxy.RdsProxyManager;
 import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.Secret;
+import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
@@ -93,6 +99,10 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
@@ -106,7 +116,7 @@ import java.util.stream.Collectors;
  * Starts DB containers and auth proxies on creation.
  */
 @ApplicationScoped
-public class RdsService implements Resettable, ResourceProvider {
+public class RdsService implements ContainerTeardown, Resettable, ResourceProvider {
 
     private static final Logger LOG = Logger.getLogger(RdsService.class);
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -199,13 +209,15 @@ public class RdsService implements Resettable, ResourceProvider {
     private final StorageBackend<String, DbClusterAutomatedBackup> clusterAutomatedBackups;
     private final RdsContainerManager containerManager;
     private final RdsProxyManager proxyManager;
-    // CreateDBCluster/CreateDBInstance register the new resource only after the
-    // backing container is provisioned, and an image pull can hold that window
-    // open long enough for a client-side retry to pass the exists-check again
-    // and provision a second container for the same identifier. The sentinel
-    // serializes creates per identifier so the duplicate fails fast with the
-    // same fault a completed create produces.
+    // Reserve each identifier until its metadata exists, including internal creates that wait for Docker.
     private final Set<String> provisioningIds = ConcurrentHashMap.newKeySet();
+    private final Map<DbInstance, InstanceStartPhase> standaloneStarts = new ConcurrentHashMap<>();
+    private final Object instanceCreationLock = new Object();
+    private final ExecutorService instanceStarts = Executors.newVirtualThreadPerTaskExecutor();
+    private int pendingInstanceStarts;
+    private long instanceStartDeadline;
+    private CountDownLatch instanceStartDrain;
+    private volatile boolean discardLateInstanceStarts;
     private final Ec2Service ec2Service;
     private final RegionResolver regionResolver;
     private final EmulatorConfig config;
@@ -216,8 +228,16 @@ public class RdsService implements Resettable, ResourceProvider {
     private final ResourceGroupsTaggingService taggingService;
     // Null when a test constructs the service without CloudWatch; auto-pause then reports no metrics.
     private final CloudWatchMetricsService metricsService;
+    private final RdsEventPublisher eventPublisher;
+    /** Serves instance endpoints in their VPC with endpoints-in-vpc on; null in tests that build none. */
+    private final RdsEndpointAddresses endpointAddresses;
     private final Set<Integer> usedPorts = ConcurrentHashMap.newKeySet();
     private final Set<String> reportedMemberRelayFailures = ConcurrentHashMap.newKeySet();
+    /**
+     * Held while a cluster's endpoint names are worked out and published, so the last change to a cluster's instances
+     * or custom endpoints is the one its names show: those changes hold different locks.
+     */
+    private final Object clusterNameRoutes = new Object();
     private static final Pattern IMAGE_TAG_VERSION_PATTERN = Pattern.compile("^(\\d+(?:\\.\\d+)*)(.*)$");
     private static final Pattern SAFE_IMAGE_TAG_PATTERN = Pattern.compile("[A-Za-z0-9._-]+");
     private static final int SERVERLESS_V2_DEFAULT_AUTO_PAUSE_SECONDS = 300;
@@ -242,7 +262,8 @@ public class RdsService implements Resettable, ResourceProvider {
             "MYSQL_NATIVE_PASSWORD", "MYSQL_CACHING_SHA2_PASSWORD",
             "POSTGRES_SCRAM_SHA_256", "POSTGRES_MD5", "SQL_SERVER_AUTHENTICATION");
 
-    @Inject
+    private static final String RDS_RESOURCE_RELAY_PREFIX = "rds-resource:";
+
     public RdsService(RdsContainerManager containerManager,
                       RdsProxyManager proxyManager,
                       Ec2Service ec2Service,
@@ -255,6 +276,27 @@ public class RdsService implements Resettable, ResourceProvider {
                       ResourceGroupsTaggingService taggingService,
                       KmsService kmsService,
                       CloudWatchMetricsService metricsService) {
+        this(containerManager, proxyManager, ec2Service, regionResolver, config, storageFactory,
+                secretsManagerService, dockerHostResolver, currentContainerNetworkResolver, taggingService,
+                kmsService, metricsService, null, null, null);
+    }
+
+    @Inject
+    public RdsService(RdsContainerManager containerManager,
+                      RdsProxyManager proxyManager,
+                      Ec2Service ec2Service,
+                      RegionResolver regionResolver,
+                      EmulatorConfig config,
+                      StorageFactory storageFactory,
+                      SecretsManagerService secretsManagerService,
+                      DockerHostResolver dockerHostResolver,
+                      CurrentContainerNetworkResolver currentContainerNetworkResolver,
+                      ResourceGroupsTaggingService taggingService,
+                      KmsService kmsService,
+                      CloudWatchMetricsService metricsService,
+                      RdsEventPublisher eventPublisher,
+                      RdsEndpointAddresses endpointAddresses,
+                      Instance<TagResourceResolver> cdiTagResourceResolvers) {
         this.containerManager = containerManager;
         this.proxyManager = proxyManager;
         this.ec2Service = ec2Service;
@@ -266,6 +308,9 @@ public class RdsService implements Resettable, ResourceProvider {
         this.currentContainerNetworkResolver = currentContainerNetworkResolver;
         this.taggingService = taggingService;
         this.metricsService = metricsService;
+        this.eventPublisher = eventPublisher;
+        this.endpointAddresses = endpointAddresses;
+        this.cdiTagResourceResolvers = cdiTagResourceResolvers;
         this.instances = storageFactory.create("rds", "rds-instances.json",
                 new TypeReference<Map<String, DbInstance>>() {});
         this.eventSubscriptions = storageFactory.create("rds", "rds-event-subscriptions.json",
@@ -419,6 +464,32 @@ public class RdsService implements Resettable, ResourceProvider {
                StorageBackend<String, OptionGroup> optionGroups,
                ResourceGroupsTaggingService taggingService,
                KmsService kmsService) {
+        this(containerManager, proxyManager, ec2Service, regionResolver, config, instances, clusters,
+                parameterGroups, clusterParameterGroups, subnetGroups, secretsManagerService, dockerHostResolver,
+                currentContainerNetworkResolver, proxies, proxyTargetGroups, optionGroups, taggingService,
+                kmsService, null, null);
+    }
+
+    RdsService(RdsContainerManager containerManager,
+               RdsProxyManager proxyManager,
+               Ec2Service ec2Service,
+               RegionResolver regionResolver,
+               EmulatorConfig config,
+               StorageBackend<String, DbInstance> instances,
+               StorageBackend<String, DbCluster> clusters,
+               StorageBackend<String, DbParameterGroup> parameterGroups,
+               StorageBackend<String, DbClusterParameterGroup> clusterParameterGroups,
+               StorageBackend<String, DbSubnetGroup> subnetGroups,
+               SecretsManagerService secretsManagerService,
+               DockerHostResolver dockerHostResolver,
+               CurrentContainerNetworkResolver currentContainerNetworkResolver,
+               StorageBackend<String, DbProxy> proxies,
+               StorageBackend<String, DbProxyTargetGroup> proxyTargetGroups,
+               StorageBackend<String, OptionGroup> optionGroups,
+               ResourceGroupsTaggingService taggingService,
+               KmsService kmsService,
+               RdsEventPublisher eventPublisher,
+               RdsEndpointAddresses endpointAddresses) {
         this.containerManager = containerManager;
         this.proxyManager = proxyManager;
         this.ec2Service = ec2Service;
@@ -438,6 +509,9 @@ public class RdsService implements Resettable, ResourceProvider {
         this.proxyTargetGroups = proxyTargetGroups;
         this.taggingService = taggingService;
         this.metricsService = null;
+        this.eventPublisher = eventPublisher;
+        this.endpointAddresses = endpointAddresses;
+        this.cdiTagResourceResolvers = null;
         this.globalClusters = new InMemoryStorage<>();
         this.snapshots = new InMemoryStorage<>();
         this.clusterSnapshots = new InMemoryStorage<>();
@@ -451,7 +525,15 @@ public class RdsService implements Resettable, ResourceProvider {
         this.clusterAutomatedBackups = new InMemoryStorage<>();
     }
 
+    @PostConstruct
+    void registerForceSslPolicy() {
+        proxyManager.forceSslWhen(this::relayForcesSsl);
+    }
+
     public void restorePersistedRuntime() {
+        if (endpointAddresses != null) {
+            endpointAddresses.recoverRelays();
+        }
         Map<Integer, String> persistedPortOwners = reservePersistedProxyPorts();
         restoreClusters(persistedPortOwners);
         restoreInstances(persistedPortOwners);
@@ -460,6 +542,71 @@ public class RdsService implements Resettable, ResourceProvider {
         backfillInstanceEngineIdentifiers();
     }
 
+    @Override
+    public void beginTeardown() {
+        if (!drainInstanceStarts()) {
+            LOG.warn("RDS instance startup did not finish before teardown");
+        }
+    }
+
+    @Override
+    public void stopManagedContainers() {
+        // EmulatorLifecycle stops the RDS proxy and container managers after preparing all services.
+    }
+
+    public void shutdownInstanceStarts() {
+        synchronized (instanceCreationLock) {
+            instanceStarts.shutdown();
+        }
+        if (!drainInstanceStarts()) {
+            discardLateInstanceStarts = true;
+            instanceStarts.shutdownNow();
+        }
+    }
+
+    @Override
+    public void checkReset() {
+        if (!drainInstanceStarts()) {
+            throw new AwsException("ServiceUnavailable", "RDS instance startup is still in progress. Retry the reset.", 503);
+        }
+    }
+
+    private boolean drainInstanceStarts() {
+        CountDownLatch drain;
+        long remaining;
+        synchronized (instanceCreationLock) {
+            if (instanceStartDrain == null) {
+                instanceStartDrain = new CountDownLatch(pendingInstanceStarts);
+                instanceStartDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+            }
+            drain = instanceStartDrain;
+            remaining = instanceStartDeadline - System.nanoTime();
+        }
+        try {
+            return drain.await(remaining, TimeUnit.NANOSECONDS);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+    }
+
+    @Override
+    public void cancelResetCheck() {
+        resumeInstanceStarts();
+    }
+
+    @Override
+    public void afterReset() {
+        resumeInstanceStarts();
+    }
+
+    private void resumeInstanceStarts() {
+        synchronized (instanceCreationLock) {
+            instanceStartDrain = null;
+        }
+    }
+
+    @Override
     public void clear() {
         usedPorts.clear();
         reportedMemberRelayFailures.clear();
@@ -689,6 +836,57 @@ public class RdsService implements Resettable, ResourceProvider {
                                        Boolean publiclyAccessible,
                                        Integer requestedPort,
                                        Boolean deletionProtection) {
+        return createDbInstance(id, engineParam, engineVersion, masterUsername, masterPassword,
+                dbName, dbInstanceClass, allocatedStorage, iamEnabled, paramGroupName,
+                dbSubnetGroupName, dbClusterIdentifier, availabilityZone, multiAz,
+                manageMasterUserPassword, masterUserSecretKmsKeyId, tags, vpcSecurityGroupIds,
+                optionGroupName, region, autoMinorVersionUpgrade, settings, publiclyAccessible,
+                requestedPort, deletionProtection, false);
+    }
+
+    /** Acknowledges the public CreateDBInstance request after validation and publishes a stable creating response. */
+    public DbInstance beginCreateDbInstance(String id, String engineParam, String engineVersion,
+                                       String masterUsername, String masterPassword,
+                                       String dbName, String dbInstanceClass,
+                                       int allocatedStorage, boolean iamEnabled,
+                                       String paramGroupName, String dbSubnetGroupName,
+                                       String dbClusterIdentifier, String availabilityZone,
+                                       boolean multiAz, boolean manageMasterUserPassword,
+                                       String masterUserSecretKmsKeyId,
+                                       Map<String, String> tags,
+                                       List<String> vpcSecurityGroupIds,
+                                       String optionGroupName,
+                                       String region,
+                                       boolean autoMinorVersionUpgrade,
+                                       DbInstanceSettings settings,
+                                       Boolean publiclyAccessible,
+                                       Integer requestedPort,
+                                       Boolean deletionProtection) {
+        return createDbInstance(id, engineParam, engineVersion, masterUsername, masterPassword,
+                dbName, dbInstanceClass, allocatedStorage, iamEnabled, paramGroupName,
+                dbSubnetGroupName, dbClusterIdentifier, availabilityZone, multiAz,
+                manageMasterUserPassword, masterUserSecretKmsKeyId, tags, vpcSecurityGroupIds,
+                optionGroupName, region, autoMinorVersionUpgrade, settings, publiclyAccessible,
+                requestedPort, deletionProtection, true);
+    }
+
+    private DbInstance createDbInstance(String id, String engineParam, String engineVersion,
+                                       String masterUsername, String masterPassword,
+                                       String dbName, String dbInstanceClass,
+                                       int allocatedStorage, boolean iamEnabled,
+                                       String paramGroupName, String dbSubnetGroupName,
+                                       String dbClusterIdentifier, String availabilityZone,
+                                       boolean multiAz, boolean manageMasterUserPassword,
+                                       String masterUserSecretKmsKeyId,
+                                       Map<String, String> tags,
+                                       List<String> vpcSecurityGroupIds,
+                                       String optionGroupName,
+                                       String region,
+                                       boolean autoMinorVersionUpgrade,
+                                       DbInstanceSettings settings,
+                                       Boolean publiclyAccessible,
+                                       Integer requestedPort,
+                                       Boolean deletionProtection, boolean acknowledgeCreate) {
         validateInstanceSettings(settings);
         String provisioningKey = "instance:" + currentAccountId() + ":"
                 + dbResourceKey(effectiveRegion(region), id);
@@ -702,7 +900,7 @@ public class RdsService implements Resettable, ResourceProvider {
                     paramGroupName, dbSubnetGroupName, dbClusterIdentifier, availabilityZone,
                     multiAz, manageMasterUserPassword, masterUserSecretKmsKeyId, tags,
                     vpcSecurityGroupIds, optionGroupName, region, autoMinorVersionUpgrade,
-                    settings, publiclyAccessible, requestedPort, deletionProtection);
+                    settings, publiclyAccessible, requestedPort, deletionProtection, acknowledgeCreate);
         } finally {
             provisioningIds.remove(provisioningKey);
         }
@@ -723,7 +921,7 @@ public class RdsService implements Resettable, ResourceProvider {
                                           boolean autoMinorVersionUpgrade,
                                           DbInstanceSettings settings,
                                           Boolean publiclyAccessible, Integer requestedPort,
-                                          Boolean deletionProtection) {
+                                          Boolean deletionProtection, boolean acknowledgeCreate) {
         String effectiveRegion = effectiveRegion(region);
         String dbiResourceId = "db-" + UUID.randomUUID().toString()
                 .replace("-", "").substring(0, 24).toUpperCase();
@@ -762,7 +960,9 @@ public class RdsService implements Resettable, ResourceProvider {
         DbInstanceSettings resolvedSettings = withEffectiveWindows(settings, null)
                 .withKmsKeyId(resolveKmsKeyArn(settings.kmsKeyId(), effectiveRegion));
         if (isBlank(dbClusterIdentifier) && !isAuroraEngine(engineParam)) {
+            resolvedSettings = resolvedSettings.withIopsDefaultType();
             resolvedSettings.validateStorageType();
+            resolvedSettings.validateStorageMembers(null);
         } else {
             resolvedSettings = resolvedSettings.withStorageType(null);
         }
@@ -786,8 +986,13 @@ public class RdsService implements Resettable, ResourceProvider {
         String effectiveSecretKmsKeyId = manageInstancePassword
                 ? resolveManagedSecretKmsKeyId(masterUserSecretKmsKeyId, effectiveRegion) : null;
         // Always reserve a unique port (even in mock) so endpoints stay distinct and usedPorts
-        // is consistent; mock mode only skips starting the container and auth proxy.
-        int proxyPort = reserveProxyPort(requestedPort);
+        // is consistent; mock mode only skips starting the container and auth proxy. An endpoint in its
+        // VPC serves its Port at its own address, so its proxy port is any free one: two instances can both
+        // ask for the same Port. A cluster's instance goes in its VPC with its cluster.
+        boolean endpointInVpc = endpointAddresses != null && endpointAddresses.enabled()
+                && (isBlank(dbClusterIdentifier) || clusterInVpc(effectiveRegion, dbClusterIdentifier));
+        int proxyPort = endpointInVpc ? reserveProxyPortBehindVpcEndpoint(requestedPort)
+                : reserveProxyPort(requestedPort);
 
         String backendHost = null;
         int backendPort = 0;
@@ -832,7 +1037,20 @@ public class RdsService implements Resettable, ResourceProvider {
                         resolvedClusterStorageResourceId(cluster));
             }
             instanceStorageResourceId = resolvedClusterStorageResourceId(cluster);
-            placement = PlacementResolution.fromCluster(cluster);
+            if (!isBlank(availabilityZone)) {
+                try {
+                    if (!getDbSubnetGroup(cluster.getDbSubnetGroupName(), effectiveRegion)
+                            .getSubnetAvailabilityZones().containsValue(availabilityZone)) {
+                        throw new AwsException("InvalidVPCNetworkStateFault",
+                                "Availability Zone " + availabilityZone + " is not valid for DB subnet group "
+                                        + cluster.getDbSubnetGroupName() + ".", 400);
+                    }
+                } catch (RuntimeException | Error failure) {
+                    releaseProxyPort(proxyPort);
+                    throw failure;
+                }
+            }
+            placement = PlacementResolution.fromCluster(cluster, availabilityZone);
         } else {
             try {
                 placement = resolvePlacement(dbSubnetGroupName, availabilityZone, multiAz, effectiveRegion);
@@ -870,13 +1088,18 @@ public class RdsService implements Resettable, ResourceProvider {
             throw failure;
         }
 
-        DbEndpoint endpoint;
+        boolean backgroundStart = acknowledgeCreate && isBlank(dbClusterIdentifier) && !mock;
         DbInstance instance;
+        // A cluster member reports its cluster's port, as AWS does, unless it asks for its own.
+        Integer advertisedPort = requestedPort != null || publicationCluster == null
+                ? requestedPort : publicationCluster.getRequestedPort();
         try {
-            endpoint = mock ? new DbEndpoint("localhost", proxyPort) : proxyEndpoint(proxyPort);
+            DbEndpoint endpoint = advertised(mock ? new DbEndpoint("localhost", proxyPort) : proxyEndpoint(proxyPort),
+                    advertisedPort);
             instance = new DbInstance(id, engine, engineVersion, masterUsername, masterPassword,
                     dbName, dbInstanceClass, allocatedStorage, DbInstanceStatus.CREATING,
                     endpoint, iamEnabled, paramGroupName, dbClusterIdentifier, Instant.now(), proxyPort);
+            instance.setRequestedPort(advertisedPort);
             instance.setOptionGroupName(optionGroupName);
             instance.setDbSubnetGroupName(dbSubnetGroupName);
             instance.setContainerId(containerId);
@@ -901,29 +1124,23 @@ public class RdsService implements Resettable, ResourceProvider {
             instance.setDeletionProtection(Boolean.TRUE.equals(deletionProtection));
             instance.setDbiResourceId(dbiResourceId);
             instance.setDbInstanceArn(dbInstanceArn);
+            if (isBlank(dbClusterIdentifier) && !backgroundStart) {
+                placeStandaloneEndpoint(instance, currentAccountId(), effectiveRegion);
+            }
         } catch (RuntimeException | Error failure) {
             releaseProxyPort(proxyPort);
             throw failure;
         }
         String accountId = accountIdFromArn(instance.getDbInstanceArn());
+        if (backgroundStart) {
+            return beginStandaloneInstanceStart(instance, effectiveRegion, instanceImage, instanceEngineParameters,
+                    manageInstancePassword, masterUserSecretKmsKeyId, effectiveSecretKmsKeyId);
+        }
         if (isBlank(dbClusterIdentifier) && !mock) {
             try {
-                RdsContainerHandle handle = containerManager.tryStart(
-                        dbInstanceArn, id, instanceStorageResourceId,
-                        instanceDockerVolumeName, engine, instanceImage,
-                        masterUsername, masterPassword, dbName, instanceEngineParameters);
-                if (handle != null) {
-                    backendHost = handle.getHost();
-                    backendPort = handle.getPort();
-                    instance.setContainerId(handle.getContainerId());
-                    instance.setContainerHost(handle.getHost());
-                    instance.setContainerPort(handle.getPort());
-                } else if (!containerManager.refusedParameterGroup(dbInstanceArn)) {
-                    instance.setBackendNeverStarted(containerManager.getActiveHandle(dbInstanceArn) == null);
-                    LOG.warnv("DB instance {0} created without a backing database container: no "
-                            + "Docker daemon is reachable. Metadata operations work; connections to "
-                            + "the database do not until a daemon appears.", id);
-                }
+                startStandaloneInstanceContainer(instance, instanceImage, instanceEngineParameters);
+                backendHost = instance.getContainerHost();
+                backendPort = instance.getContainerPort();
             } catch (RuntimeException | Error failure) {
                 synchronized (instance) {
                     rollbackFailedStandaloneInstanceCreate(failure, instance, accountId,
@@ -982,6 +1199,9 @@ public class RdsService implements Resettable, ResourceProvider {
             boolean proxyStartAttempted = false;
             boolean memberMutationStarted = false;
             try {
+                if (currentCluster != null) {
+                    placeMemberEndpoint(instance, currentCluster, proxyPort);
+                }
                 if (manageInstancePassword) {
                     attachManagedMasterUserSecret(
                             instance, effectiveRegion, masterUserSecretKmsKeyId, effectiveSecretKmsKeyId);
@@ -990,17 +1210,8 @@ public class RdsService implements Resettable, ResourceProvider {
                 putInstanceForScope(accountId, effectiveRegion, id, instance);
 
                 if (!mock && hasBackend(backendHost, backendPort)) {
-                    final String instanceRegion = regionFromArn(instance.getDbInstanceArn());
-                    InstanceBackendIdentity backendIdentity = instanceBackendIdentity(instance);
                     proxyStartAttempted = true;
-                    proxyManager.startProxy(rdsResourceRelayKey(instance.getDbInstanceArn(), id),
-                            backendIdentity.runtimeId(), engine, iamEnabled, proxyPort,
-                            backendHost, backendPort, instance.getEndpoint().address(),
-                            instance.getMasterUsername(), instance.getMasterPassword(), dbName,
-                            (user, pw) -> validateDbPasswordForScope(
-                                    accountId, instanceRegion, id, user, pw),
-                            proxyBinding(engine, instance.getEndpoint().address(), instance.getEndpoint().port(),
-                                    instanceRegion, accountId, backendIdentity.dbUserResourceId()));
+                    startCreatedInstanceProxy(instance, accountId, effectiveRegion);
                 }
 
                 if (currentCluster != null) {
@@ -1011,6 +1222,7 @@ public class RdsService implements Resettable, ResourceProvider {
                         currentCluster.setClusterWriterIdentifier(currentCluster.resolveWriterIdentifier());
                     }
                     putClusterForScope(accountId, effectiveRegion, dbClusterIdentifier, currentCluster);
+                    routeClusterNames(currentCluster);
                 }
 
                 instance.setStatus(DbInstanceStatus.AVAILABLE);
@@ -1028,9 +1240,206 @@ public class RdsService implements Resettable, ResourceProvider {
                 throw failure;
             }
         }
-        LOG.infov("DB instance {0} created, engine={1}, endpoint={2}:{3}",
-                id, engine, endpoint.address(), String.valueOf(endpoint.port()));
-        return instance;
+        LOG.infov("DB instance {0} created, engine={1}, endpoint={2}:{3}", id, engine,
+                instance.getEndpoint().address(), String.valueOf(instance.getEndpoint().port()));
+        return acknowledgeCreate ? creatingResponse(instance) : instance;
+    }
+
+    private static DbInstance creatingResponse(DbInstance instance) {
+        DbInstance response = RESPONSE_COPIER.convertValue(instance, DbInstance.class);
+        response.setStatus(DbInstanceStatus.CREATING);
+        return response;
+    }
+
+    private enum InstanceStartPhase { QUEUED, STARTING }
+
+    private void placeStandaloneEndpoint(DbInstance instance, String account, String region) {
+        if (endpointAddresses != null && endpointAddresses.assign(instance)) {
+            instance.setEndpoint(instanceEndpoint(instance, instance.getProxyPort()));
+            endpointAddresses.remember(instance, account, region);
+        }
+    }
+
+    private DbInstance beginStandaloneInstanceStart(DbInstance instance, String region, String image,
+                                                    Map<String, String> parameters, boolean managePassword,
+                                                    String kmsKeyId, String effectiveKmsKeyId) {
+        String account = accountIdFromArn(instance.getDbInstanceArn());
+        String id = instance.getDbInstanceIdentifier();
+        synchronized (instanceCreationLock) {
+            try {
+                if (instanceStartDrain != null || instanceStarts.isShutdown()) {
+                    throw new AwsException("ServiceUnavailable", "RDS is not accepting instance starts.", 503);
+                }
+                placeStandaloneEndpoint(instance, account, region);
+            } catch (RuntimeException | Error failure) {
+                releaseProxyPort(instance.getProxyPort());
+                throw failure;
+            }
+            boolean writeStarted = false;
+            try {
+                if (managePassword) {
+                    attachManagedMasterUserSecret(instance, region, kmsKeyId, effectiveKmsKeyId);
+                }
+                DbInstance response = creatingResponse(instance);
+                standaloneStarts.put(instance, InstanceStartPhase.QUEUED);
+                writeStarted = true;
+                putInstanceForScope(account, region, id, instance);
+                instanceStarts.execute(() -> {
+                    try {
+                        RequestScopes.runAs(account, region,
+                                () -> finishStandaloneInstanceStart(instance, account, region, image, parameters));
+                    } finally {
+                        instanceStartFinished(instance);
+                    }
+                });
+                pendingInstanceStarts++;
+                return response;
+            } catch (RuntimeException | Error failure) {
+                standaloneStarts.remove(instance);
+                rollbackFailedStandaloneInstanceCreate(failure, instance, account, region,
+                        writeStarted, false, managePassword, false);
+                throw failure;
+            }
+        }
+    }
+
+    private void instanceStartFinished(DbInstance instance) {
+        synchronized (instanceCreationLock) {
+            standaloneStarts.remove(instance);
+            pendingInstanceStarts--;
+            if (instanceStartDrain != null) {
+                instanceStartDrain.countDown();
+            }
+        }
+    }
+
+    private void finishStandaloneInstanceStart(DbInstance instance, String account, String region,
+                                               String image, Map<String, String> parameters) {
+        String id = instance.getDbInstanceIdentifier();
+        DbInstance starting;
+        synchronized (instance) {
+            if (findInstanceForScope(account, region, id) != instance) {
+                return;
+            }
+            if (instance.getStatus() != DbInstanceStatus.CREATING) {
+                standaloneStarts.remove(instance);
+                finishDeferredInstanceDelete(instance, region);
+                return;
+            }
+            starting = creatingResponse(instance);
+            standaloneStarts.put(instance, InstanceStartPhase.STARTING);
+        }
+        startInstanceRuntime(instance, starting, account, region, image, parameters);
+        if (discardLateInstanceStarts) {
+            stopServingStoppedInVpc(starting);
+            try {
+                proxyManager.stopProxy(rdsResourceRelayKey(starting.getDbInstanceArn(), id));
+            } finally {
+                containerManager.stopByRuntimeId(starting.getDbInstanceArn());
+            }
+            return;
+        }
+        synchronized (instance) {
+            standaloneStarts.remove(instance);
+            if (findInstanceForScope(account, region, id) != instance) {
+                return;
+            }
+            if (instance.getStatus() == DbInstanceStatus.DELETING) {
+                instance.setVpcEndpointAddress(starting.getVpcEndpointAddress());
+                finishDeferredInstanceDelete(instance, region);
+            } else if (instance.getStatus() == DbInstanceStatus.CREATING) {
+                publishStandaloneInstanceStart(instance, starting, account, region);
+            }
+        }
+    }
+
+    private void startInstanceRuntime(DbInstance instance, DbInstance starting, String account, String region,
+                                      String image, Map<String, String> parameters) {
+        try {
+            startStandaloneInstanceContainer(starting, image, parameters);
+            if (!discardLateInstanceStarts && instance.getStatus() == DbInstanceStatus.CREATING
+                    && hasBackend(starting.getContainerHost(), starting.getContainerPort())) {
+                startCreatedInstanceProxy(starting, account, region);
+            }
+            starting.setStatus(DbInstanceStatus.AVAILABLE);
+        } catch (RuntimeException failure) {
+            stopFailedInstanceStart(starting, failure);
+        }
+    }
+
+    private void publishStandaloneInstanceStart(DbInstance instance, DbInstance starting, String account, String region) {
+        copyStartedRuntime(instance, starting);
+        try {
+            putInstanceForScope(account, region, instance.getDbInstanceIdentifier(), instance);
+        } catch (RuntimeException failure) {
+            stopFailedInstanceStart(starting, failure);
+            copyStartedRuntime(instance, starting);
+            try {
+                putInstanceForScope(account, region, instance.getDbInstanceIdentifier(), instance);
+            } catch (RuntimeException persistFailure) {
+                failure.addSuppressed(persistFailure);
+                LOG.errorv(failure, "Could not persist failed DB instance {0}", instance.getDbInstanceArn());
+            }
+        }
+    }
+
+    private static void copyStartedRuntime(DbInstance instance, DbInstance starting) {
+        instance.setContainerId(starting.getContainerId());
+        instance.setContainerHost(starting.getContainerHost());
+        instance.setContainerPort(starting.getContainerPort());
+        instance.setBackendNeverStarted(starting.isBackendNeverStarted());
+        instance.setVpcEndpointAddress(starting.getVpcEndpointAddress());
+        instance.setStatus(starting.getStatus());
+    }
+
+    private void stopFailedInstanceStart(DbInstance starting, RuntimeException failure) {
+        if (hasBackend(starting.getContainerHost(), starting.getContainerPort())) {
+            try {
+                proxyManager.stopProxy(rdsResourceRelayKey(
+                        starting.getDbInstanceArn(), starting.getDbInstanceIdentifier()));
+            } catch (RuntimeException cleanup) {
+                failure.addSuppressed(cleanup);
+            }
+        }
+        try {
+            containerManager.stopByRuntimeId(starting.getDbInstanceArn());
+            starting.setContainerId(null);
+            starting.setContainerHost(null);
+            starting.setContainerPort(0);
+        } catch (RuntimeException cleanup) {
+            failure.addSuppressed(cleanup);
+        }
+        starting.setStatus(DbInstanceStatus.FAILED);
+        LOG.errorv(failure, "Failed to start DB instance {0}", starting.getDbInstanceArn());
+    }
+
+    private void startStandaloneInstanceContainer(DbInstance instance, String image, Map<String, String> parameters) {
+        String arn = instance.getDbInstanceArn();
+        RdsContainerHandle handle = containerManager.tryStart(arn, instance.getDbInstanceIdentifier(),
+                instance.getContainerStorageResourceId(), instance.getDockerVolumeName(), instance.getEngine(), image,
+                instance.getMasterUsername(), instance.getMasterPassword(), instance.getDbName(), parameters);
+        if (handle != null) {
+            instance.setContainerId(handle.getContainerId());
+            instance.setContainerHost(handle.getHost());
+            instance.setContainerPort(handle.getPort());
+        } else if (!containerManager.refusedParameterGroup(arn)) {
+            instance.setBackendNeverStarted(containerManager.getActiveHandle(arn) == null);
+            LOG.warnv("DB instance {0} has no reachable Docker daemon. Metadata is available.", arn);
+        }
+    }
+
+    private void startCreatedInstanceProxy(DbInstance instance, String account, String region) {
+        String id = instance.getDbInstanceIdentifier();
+        InstanceBackendIdentity identity = instanceBackendIdentity(instance);
+        DbEndpoint endpoint = instance.getEndpoint();
+        proxyManager.startProxy(rdsResourceRelayKey(instance.getDbInstanceArn(), id), identity.runtimeId(),
+                instance.getEngine(), instance.isIamDatabaseAuthenticationEnabled(), instance.getProxyPort(),
+                instance.getContainerHost(), instance.getContainerPort(), endpoint.address(), instance.getMasterUsername(),
+                instance.getMasterPassword(), instance.getDbName(),
+                (user, pw) -> validateDbPasswordForScope(account, region, id, user, pw),
+                proxyBinding(instance.getEngine(), endpoint.address(), endpoint.port(), region, account,
+                        identity.dbUserResourceId()));
+        serveInVpc(instance);
     }
 
     private void rollbackFailedStandaloneInstanceCreate(
@@ -1077,8 +1486,10 @@ public class RdsService implements Resettable, ResourceProvider {
                         && !hasFailedWalRollback(rollbackFailure)) {
                     try {
                         if (!scopedKeyExists(instances, accountId, dbResourceKey(region, id))) {
-                            if (clusterRollback != null || cleanupFailedStandaloneResources(
-                                    failure, instance, region, managedPassword, mock)) {
+                            boolean cleaned = clusterRollback != null ? forgetInVpc(failure, instance)
+                                    : cleanupFailedStandaloneResources(
+                                            failure, instance, region, managedPassword, mock);
+                            if (cleaned) {
                                 releaseProxyPort(proxyPort);
                             }
                         }
@@ -1098,6 +1509,7 @@ public class RdsService implements Resettable, ResourceProvider {
                 cluster.getDbClusterMembers().addAll(clusterRollback.originalMembers());
                 cluster.setClusterWriterIdentifier(clusterRollback.originalWriter());
                 putClusterForScope(accountId, region, cluster.getDbClusterIdentifier(), cluster);
+                routeClusterNames(cluster);
             } catch (RuntimeException | Error rollbackFailure) {
                 cleanupComplete = false;
                 addSuppressedUnlessSelf(failure, rollbackFailure);
@@ -1116,6 +1528,8 @@ public class RdsService implements Resettable, ResourceProvider {
 
         if (clusterRollback == null) {
             cleanupComplete = cleanupFailedStandaloneResources(failure, instance, region, managedPassword, mock);
+        } else if (!forgetInVpc(failure, instance)) {
+            cleanupComplete = false;
         }
 
         boolean instanceRemoved = !tombstoneWriteNeeded;
@@ -1134,13 +1548,15 @@ public class RdsService implements Resettable, ResourceProvider {
         boolean releasePort = proxyStopped && instanceRemoved;
         if (!instanceRemoved) {
             DbEndpoint originalEndpoint = instance.getEndpoint();
-            if (proxyStopped) {
+            // A relay Docker did not remove still forwards to the proxy port, so the record keeps it reserved.
+            boolean portFreed = proxyStopped && !servedInVpc(instance);
+            if (portFreed) {
                 instance.setProxyPort(0);
                 instance.setEndpoint(null);
             }
             try {
                 putInstanceForScope(accountId, region, id, instance);
-                releasePort = proxyStopped;
+                releasePort = portFreed;
             } catch (RuntimeException | Error rollbackFailure) {
                 instance.setProxyPort(proxyPort);
                 instance.setEndpoint(originalEndpoint);
@@ -1152,6 +1568,20 @@ public class RdsService implements Resettable, ResourceProvider {
         }
     }
 
+    /**
+     * {@link #forgetInVpc(DbInstance)} for a failed create: false, with the failure noted on {@code failure}, when
+     * the relay still forwards to the instance's proxy port, which the record keeps until a delete removes it.
+     */
+    private boolean forgetInVpc(Throwable failure, DbInstance instance) {
+        try {
+            forgetInVpc(instance);
+            return true;
+        } catch (RuntimeException cleanupFailure) {
+            addSuppressedUnlessSelf(failure, cleanupFailure);
+            return false;
+        }
+    }
+
     private boolean hasFailedWalRollback(Throwable failure) {
         // WalStorage adds suppressed failures only when recovery of an appended record fails.
         return failure instanceof UncheckedIOException ioFailure
@@ -1160,7 +1590,7 @@ public class RdsService implements Resettable, ResourceProvider {
 
     private boolean cleanupFailedStandaloneResources(
             Throwable failure, DbInstance instance, String region, boolean managedPassword, boolean mock) {
-        boolean cleanupComplete = true;
+        boolean cleanupComplete = forgetInVpc(failure, instance);
         if (!mock && instance.getDockerVolumeName() != null) {
             try {
                 if (instance.getContainerId() != null) {
@@ -1346,11 +1776,6 @@ public class RdsService implements Resettable, ResourceProvider {
             throw new AwsException("InvalidDBSnapshotState",
                     "DBSnapshot " + snapshotId + " is not in an available state.", 400);
         }
-        if ((engineVersion == null || engineVersion.isBlank())
-                && (optionGroupName == null || optionGroupName.isBlank())) {
-            throw new AwsException("InvalidParameterCombination",
-                    "At least one snapshot attribute must be specified.", 400);
-        }
         if (engineVersion != null && !engineVersion.isBlank()) {
             snapshot.setEngineVersion(engineVersion);
         }
@@ -1522,7 +1947,7 @@ public class RdsService implements Resettable, ResourceProvider {
                 snapshot.getMasterUsername(), snapshot.getMasterPassword(),
                 snapshot.getDbName(), targetClass, snapshot.getAllocatedStorage(), Boolean.TRUE.equals(iamEnabled),
                 null, dbSubnetGroupName, null, availabilityZone, multiAz, false, null, tags, vpcSecurityGroupIds,
-                null, effectiveRegion, true, restoreSettings, null, requestedPort);
+                null, effectiveRegion, true, restoreSettings, null, portFromSource(requestedPort, snapshot.getPort()));
 
         if (!config.services().rds().mock()) {
             try {
@@ -1640,7 +2065,7 @@ public class RdsService implements Resettable, ResourceProvider {
                 request.autoMinorVersionUpgrade() == null || request.autoMinorVersionUpgrade(),
                 // Deletion protection is turned on only once the copy succeeds, so a failed copy can
                 // still remove the target it created.
-                settings, request.publiclyAccessible(), request.port(), null);
+                settings, request.publiclyAccessible(), portFromSource(request.port(), portOf(source)), null);
 
         if (!config.services().rds().mock()) {
             try {
@@ -1877,7 +2302,7 @@ public class RdsService implements Resettable, ResourceProvider {
         replica.setDbInstanceAutomatedBackupsArn(instanceBackupArn(effectiveRegion, source.getDbiResourceId()));
         replica.setStatus(DbInstanceAutomatedBackup.REPLICATING);
         replica.setInstance(source);
-        replica.setRegion(regionFromArn(source.getDbInstanceArn()));
+        replica.setRegion(regionResolver.regionOf(source.getDbInstanceArn()));
         replica.setEarliestTime(now);
         replica.setLatestTime(now);
         replica.setBackupRetentionPeriod(retention);
@@ -2014,7 +2439,12 @@ public class RdsService implements Resettable, ResourceProvider {
         if (instance.getStatus() == DbInstanceStatus.DELETING && snapshotData.get(dataKey).isPresent()) {
             backup.setDataSaved(true);
         } else {
-            String dump = saveBackupData(instance.getEngine(), instance.getContainerId(), instance.getMasterUsername(),
+            String containerId = instance.getContainerId();
+            if (instance.getDeleteAutomatedBackupsAfterStart() != null
+                    && instance.getEngine() == DatabaseEngine.POSTGRES) {
+                containerId = recoverDeferredBackupContainer(instance);
+            }
+            String dump = saveBackupData(instance.getEngine(), containerId, instance.getMasterUsername(),
                     "DB instance " + instance.getDbInstanceIdentifier(), "InvalidDBInstanceState");
             if (dump != null) {
                 snapshotData.put(dataKey, dump);
@@ -2022,6 +2452,21 @@ public class RdsService implements Resettable, ResourceProvider {
             }
         }
         return backup;
+    }
+
+    /** A delete accepted during startup owns the volume even if the container ID was never persisted. */
+    private String recoverDeferredBackupContainer(DbInstance instance) {
+        if (!config.services().rds().mock()) {
+            RdsContainerHandle handle = containerManager.getActiveHandle(instance.getDbInstanceArn());
+            if (handle == null || !hasBackend(handle.getHost(), handle.getPort())) {
+                handle = startInstanceContainer(instance);
+            }
+            if (handle != null) {
+                return handle.getContainerId();
+            }
+        }
+        throw new AwsException("InvalidDBInstanceState", "Cannot retain the automated backup of DB instance "
+                + instance.getDbInstanceIdentifier() + " until its PostgreSQL database is running.", 400);
     }
 
     private DbClusterAutomatedBackup retainedClusterBackupOf(DbCluster cluster, String region) {
@@ -2070,7 +2515,7 @@ public class RdsService implements Resettable, ResourceProvider {
     private void retainReplicatedBackups(DbInstance instance) {
         Instant now = Instant.now();
         for (String replicaArn : instance.getAutomatedBackupReplicationArns()) {
-            String key = dbResourceKey(regionFromArn(replicaArn), instance.getDbiResourceId());
+            String key = dbResourceKey(regionResolver.regionOf(replicaArn), instance.getDbiResourceId());
             instanceAutomatedBackups.get(key).ifPresent(replica -> {
                 replica.setStatus(DbInstanceAutomatedBackup.RETAINED);
                 replica.setLatestTime(now);
@@ -2181,7 +2626,7 @@ public class RdsService implements Resettable, ResourceProvider {
 
         DbInstance source = resolveReadReplicaSource(sourceRef, effectiveRegion);
         String sourceId = source.getDbInstanceIdentifier();
-        String sourceRegion = regionFromArn(source.getDbInstanceArn());
+        String sourceRegion = regionResolver.regionOf(source.getDbInstanceArn());
         boolean sameRegion = sourceRegion.equals(effectiveRegion);
         if (source.getDbClusterIdentifier() != null && !source.getDbClusterIdentifier().isBlank()) {
             throw new AwsException("InvalidParameterValue",
@@ -2199,8 +2644,11 @@ public class RdsService implements Resettable, ResourceProvider {
                     + "automated backups, use ModifyDBInstance to set the backup retention period "
                     + "to a non-zero value.", 400);
         }
-        if (source.getEngine() != DatabaseEngine.POSTGRES) {
-            // CreateDBSnapshot draws the same line: the point-in-time copy is pg_dumpall based.
+        boolean mysqlFamily = source.getEngine() == DatabaseEngine.MYSQL
+                || source.getEngine() == DatabaseEngine.MARIADB;
+        if (!READ_REPLICA_ENGINES.contains(source.getEngine().name().toLowerCase(Locale.ROOT))) {
+            // The copy is dump based: pg_dumpall for PostgreSQL, mysqldump or mariadb-dump for
+            // MySQL and MariaDB. No dump path exists for the other engines.
             throw new AwsException("InvalidDBInstanceState",
                     "Operation CreateDBInstanceReadReplica is not supported for engine "
                     + source.getEngine() + ".", 400);
@@ -2249,16 +2697,24 @@ public class RdsService implements Resettable, ResourceProvider {
                 dbSubnetGroupName, null, request.availabilityZone(),
                 Boolean.TRUE.equals(request.multiAz()), false, null, tags, vpcSecurityGroupIds,
                 optionGroupName, effectiveRegion, autoMinorVersionUpgrade, settings,
-                request.publiclyAccessible());
+                request.publiclyAccessible(), portFromSource(null, portOf(source)));
 
         linkReadReplica(source, replica);
         if (!config.services().rds().mock()
                 && source.getContainerId() != null && replica.getContainerId() != null) {
             try {
-                String sqlDump = containerManager.createPostgresSnapshot(
-                        source.getContainerId(), source.getMasterUsername());
-                containerManager.restorePostgresSnapshot(
-                        replica.getContainerId(), replica.getMasterUsername(), sqlDump);
+                if (mysqlFamily) {
+                    String sqlDump = containerManager.createMysqlSnapshot(source.getEngine(),
+                            source.getContainerId(), source.getMasterUsername(), source.getMasterPassword());
+                    containerManager.restoreMysqlSnapshot(replica.getEngine(),
+                            replica.getContainerId(), replica.getMasterUsername(),
+                            replica.getMasterPassword(), sqlDump);
+                } else {
+                    String sqlDump = containerManager.createPostgresSnapshot(
+                            source.getContainerId(), source.getMasterUsername());
+                    containerManager.restorePostgresSnapshot(
+                            replica.getContainerId(), replica.getMasterUsername(), sqlDump);
+                }
             } catch (Exception e) {
                 try {
                     deleteDbInstance(id, effectiveRegion);
@@ -2386,7 +2842,7 @@ public class RdsService implements Resettable, ResourceProvider {
 
     /** The other end of a replication link as AWS names it: identifier in-Region, ARN across. */
     private String replicationLinkName(DbInstance from, DbInstance to) {
-        return regionFromArn(from.getDbInstanceArn()).equals(regionFromArn(to.getDbInstanceArn()))
+        return regionResolver.regionOf(from.getDbInstanceArn()).equals(regionResolver.regionOf(to.getDbInstanceArn()))
                 ? to.getDbInstanceIdentifier() : to.getDbInstanceArn();
     }
 
@@ -2395,13 +2851,13 @@ public class RdsService implements Resettable, ResourceProvider {
         replica.setReadReplicationStatus(READ_REPLICATION_REPLICATING);
         replica.setStatus(DbInstanceStatus.CREATING);
         putInstanceForScope(accountIdFromArn(replica.getDbInstanceArn()),
-                regionFromArn(replica.getDbInstanceArn()), replica.getDbInstanceIdentifier(), replica);
+                regionResolver.regionOf(replica.getDbInstanceArn()), replica.getDbInstanceIdentifier(), replica);
         String replicaName = replicationLinkName(source, replica);
         if (!source.getReadReplicaDbInstanceIdentifiers().contains(replicaName)) {
             source.getReadReplicaDbInstanceIdentifiers().add(replicaName);
         }
         putInstanceForScope(accountIdFromArn(source.getDbInstanceArn()),
-                regionFromArn(source.getDbInstanceArn()), source.getDbInstanceIdentifier(), source);
+                regionResolver.regionOf(source.getDbInstanceArn()), source.getDbInstanceIdentifier(), source);
     }
 
     /** Drops the replica's link to its source and the source's link back, if the source exists. */
@@ -2416,7 +2872,7 @@ public class RdsService implements Resettable, ResourceProvider {
         DbInstance source = findLinkedInstance(accountId, replica, sourceRef);
         if (source != null && source.getReadReplicaDbInstanceIdentifiers()
                 .remove(replicationLinkName(source, replica))) {
-            putInstanceForScope(accountId, regionFromArn(source.getDbInstanceArn()),
+            putInstanceForScope(accountId, regionResolver.regionOf(source.getDbInstanceArn()),
                     source.getDbInstanceIdentifier(), source);
         }
     }
@@ -2430,13 +2886,13 @@ public class RdsService implements Resettable, ResourceProvider {
             for (DbInstance candidate : instances.scan(k -> true)) {
                 if (linkName.equalsIgnoreCase(candidate.getDbInstanceArn())
                         && accountId.equals(accountIdFromArn(candidate.getDbInstanceArn()))) {
-                    return findInstanceForScope(accountId, regionFromArn(candidate.getDbInstanceArn()),
+                    return findInstanceForScope(accountId, regionResolver.regionOf(candidate.getDbInstanceArn()),
                             candidate.getDbInstanceIdentifier());
                 }
             }
             return null;
         }
-        return findInstanceForScope(accountId, regionFromArn(from.getDbInstanceArn()), linkName);
+        return findInstanceForScope(accountId, regionResolver.regionOf(from.getDbInstanceArn()), linkName);
     }
 
     /**
@@ -2462,7 +2918,7 @@ public class RdsService implements Resettable, ResourceProvider {
                 replica.setReadReplicaSourceDbInstanceIdentifier(null);
                 replica.setReadReplicationStatus(null);
             }
-            putInstanceForScope(accountId, regionFromArn(replica.getDbInstanceArn()),
+            putInstanceForScope(accountId, regionResolver.regionOf(replica.getDbInstanceArn()),
                     replica.getDbInstanceIdentifier(), replica);
         }
         instance.getReadReplicaDbInstanceIdentifiers().clear();
@@ -2659,7 +3115,7 @@ public class RdsService implements Resettable, ResourceProvider {
             copiedTags.putAll(tags);
         }
         copy.setTags(copiedTags);
-        String sqlDump = snapshotData.get(clusterSnapshotDataKey(effectiveRegion, sourceId)).orElse("");
+        String sqlDump = requireClusterSnapshotData(effectiveRegion, sourceId);
         snapshotData.put(clusterSnapshotDataKey(effectiveRegion, targetSnapshotId), sqlDump);
         putClusterSnapshotForScope(accountId, effectiveRegion, targetSnapshotId, copy);
         LOG.infov("Copied DB cluster snapshot {0} to {1}", sourceId, targetSnapshotId);
@@ -2702,7 +3158,8 @@ public class RdsService implements Resettable, ResourceProvider {
                                                   String engineVersion, Integer port, String databaseName,
                                                   String dbSubnetGroupName, String parameterGroupName,
                                                   String availabilityZone, Boolean iamEnabled, String engineMode,
-                                                  Map<String, String> tags, String region) {
+                                                  boolean deletionProtection, Map<String, String> tags,
+                                                  String region) {
         String effectiveRegion = effectiveRegion(region);
         String accountId = currentAccountId();
         // SnapshotIdentifier takes the snapshot's name or its ARN (API reference).
@@ -2716,19 +3173,21 @@ public class RdsService implements Resettable, ResourceProvider {
             throw new AwsException("InvalidParameterValue",
                     "The snapshot's engine is " + snapshot.getEngineIdentifier() + "; cannot restore it as " + engine + ".", 400);
         }
-        String sqlDump = snapshotData.get(clusterSnapshotDataKey(effectiveRegion, resolvedSnapshotId))
-                .orElseThrow(() -> new AwsException("DBClusterSnapshotNotFoundFault",
-                        "DB cluster snapshot data for " + resolvedSnapshotId + " not found.", 404));
+        String sqlDump = requireClusterSnapshotData(effectiveRegion, resolvedSnapshotId);
 
+        String restoredMode = engineMode != null && !engineMode.isBlank() ? engineMode : snapshot.getEngineMode();
+        // Where its instances serve the port in its VPC, the API reference's default: "The same port as the original
+        // DB cluster". A cluster on the proxy endpoint keeps a free proxy port, as the original may still hold its own.
+        Integer restoredPort = namesResolveToInstances(engine, restoredMode)
+                ? portFromSource(port, snapshot.getPort()) : port;
         DbCluster cluster = createDbClusterWithPort(clusterId, engine,
                 engineVersion != null && !engineVersion.isBlank() ? engineVersion : snapshot.getEngineVersion(),
                 snapshot.getMasterUsername(), snapshot.getMasterPassword(),
                 databaseName != null && !databaseName.isBlank() ? databaseName : snapshot.getDatabaseName(),
                 Boolean.TRUE.equals(iamEnabled),
                 parameterGroupName, dbSubnetGroupName, availabilityZone, false, effectiveRegion,
-                null, null, null, false, null,
-                engineMode != null && !engineMode.isBlank() ? engineMode : snapshot.getEngineMode(),
-                snapshot.isStorageEncrypted(), port);
+                null, null, null, false, null, restoredMode, snapshot.isStorageEncrypted(), restoredPort,
+                deletionProtection);
         if (tags != null && !tags.isEmpty()) {
             cluster.getTags().putAll(tags);
             putClusterForScope(accountId, effectiveRegion, clusterId, cluster);
@@ -2737,11 +3196,7 @@ public class RdsService implements Resettable, ResourceProvider {
             try {
                 containerManager.restorePostgresSnapshot(cluster.getContainerId(), cluster.getMasterUsername(), sqlDump);
             } catch (Exception e) {
-                try {
-                    deleteDbCluster(clusterId, effectiveRegion);
-                } catch (Exception cleanupError) {
-                    e.addSuppressed(cleanupError);
-                }
+                discardCreatedCluster(effectiveRegion, clusterId, deletionProtection, e);
                 AwsException awsEx = new AwsException("InvalidDBClusterSnapshotStateFault",
                         "Failed to restore snapshot: " + e.getMessage(), 400);
                 awsEx.initCause(e);
@@ -2762,7 +3217,7 @@ public class RdsService implements Resettable, ResourceProvider {
                                                    String sourceClusterResourceId, String restoreType,
                                                    Instant restoreToTime, Boolean useLatestRestorableTime,
                                                    Integer port, String dbSubnetGroupName, String parameterGroupName,
-                                                   Boolean iamEnabled, String engineMode,
+                                                   Boolean iamEnabled, String engineMode, boolean deletionProtection,
                                                    Map<String, String> tags, String region) {
         String effectiveRegion = effectiveRegion(region);
         String accountId = currentAccountId();
@@ -2827,7 +3282,7 @@ public class RdsService implements Resettable, ResourceProvider {
                 parameterGroupName, dbSubnetGroupName, null, false, effectiveRegion,
                 null, null, null, false, null,
                 !isBlank(engineMode) ? engineMode : source.getEngineMode(),
-                source.isStorageEncrypted(), port);
+                source.isStorageEncrypted(), port, deletionProtection);
         if (tags != null && !tags.isEmpty()) {
             cluster.getTags().putAll(tags);
             putClusterForScope(accountId, effectiveRegion, clusterId, cluster);
@@ -2846,11 +3301,7 @@ public class RdsService implements Resettable, ResourceProvider {
                 containerManager.restorePostgresSnapshot(
                         cluster.getContainerId(), cluster.getMasterUsername(), sqlDump);
             } catch (Exception e) {
-                try {
-                    deleteDbCluster(clusterId, effectiveRegion);
-                } catch (Exception cleanupError) {
-                    e.addSuppressed(cleanupError);
-                }
+                discardCreatedCluster(effectiveRegion, clusterId, deletionProtection, e);
                 AwsException failure = new AwsException("InvalidDBClusterStateFault",
                         "Failed to restore DB cluster " + sourceId + " to " + clusterId + ": "
                         + e.getMessage(), 400);
@@ -2860,6 +3311,21 @@ public class RdsService implements Resettable, ResourceProvider {
         }
         LOG.infov("DB cluster {0} restored to point in time as {1}", sourceId, clusterId);
         return cluster;
+    }
+
+    public void discardCreatedCluster(String region, String clusterId, boolean deletionProtection, Exception cause) {
+        if (deletionProtection) {
+            try {
+                setDeletionProtection(region, clusterId, false);
+            } catch (Exception unprotectError) {
+                cause.addSuppressed(unprotectError);
+            }
+        }
+        try {
+            deleteDbCluster(clusterId, region);
+        } catch (Exception deleteError) {
+            cause.addSuppressed(deleteError);
+        }
     }
 
     private DbClusterSnapshot clusterSnapshotOf(DbCluster cluster, String snapshotId, String region) {
@@ -2919,6 +3385,12 @@ public class RdsService implements Resettable, ResourceProvider {
         copy.setIamDatabaseAuthenticationEnabled(source.isIamDatabaseAuthenticationEnabled());
         copy.setDbClusterResourceId(source.getDbClusterResourceId());
         return copy;
+    }
+
+    private String requireClusterSnapshotData(String region, String snapshotId) {
+        return snapshotData.get(clusterSnapshotDataKey(region, snapshotId))
+                .orElseThrow(() -> new AwsException("DBClusterSnapshotNotFoundFault",
+                        "DB cluster snapshot data for " + snapshotId + " not found.", 404));
     }
 
     private DbClusterSnapshot requireClusterSnapshot(String accountId, String region, String snapshotId) {
@@ -3025,9 +3497,7 @@ public class RdsService implements Resettable, ResourceProvider {
             }
             DbClusterSnapshot snapshot = requireClusterSnapshot(accountId, effectiveRegion, snapshotId);
             requireExportable(snapshot.getStatus(), snapshot.getEngine(), sourceArn);
-            String sqlDump = snapshotData.get(clusterSnapshotDataKey(effectiveRegion, snapshotId))
-                    .orElseThrow(() -> new AwsException("DBClusterSnapshotNotFoundFault",
-                            "DB cluster snapshot data for " + snapshotId + " not found.", 404));
+            String sqlDump = requireClusterSnapshotData(effectiveRegion, snapshotId);
             return new SnapshotExportSource(snapshot.getDbClusterSnapshotArn(),
                     imageForEngine(snapshot.getEngine(), snapshot.getEngineVersion()),
                     snapshot.getMasterUsername(), snapshot.getMasterPassword(),
@@ -3227,6 +3697,32 @@ public class RdsService implements Resettable, ResourceProvider {
     private record TagHandle(Map<String, String> tags, Consumer<Map<String, String>> save) {}
 
     /**
+     * Resolves tags for an RDS resource type owned outside this service. {@code tags} returns null
+     * only for a missing resource on a stored-only read; otherwise it throws the resource type's
+     * not-found fault.
+     */
+    public interface TagResourceResolver {
+        String resourceType();
+
+        Map<String, String> readTags(String resourceArn, boolean storedOnly);
+
+        void saveTags(String resourceArn, Map<String, String> tags);
+    }
+
+    private final Instance<TagResourceResolver> cdiTagResourceResolvers;
+
+    private TagResourceResolver findTagResourceResolver(String type) {
+        if (cdiTagResourceResolvers != null) {
+            for (TagResourceResolver resolver : cdiTagResourceResolvers) {
+                if (type.equals(resolver.resourceType())) {
+                    return resolver;
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
      * Resolves a tagging ResourceName to its backing resource.
      *
      * RDS tags can be attached to many resource types (DB instances, clusters, subnet groups, ...),
@@ -3280,6 +3776,14 @@ public class RdsService implements Resettable, ResourceProvider {
         String resourceId = id;
         String targetArn = AwsArnUtils.isArn(resourceName) ? resourceName
                 : regionResolver.buildArn("rds", effectiveRegion, type + ":" + resourceId);
+        TagResourceResolver externalResolver = findTagResourceResolver(type);
+        if (externalResolver != null) {
+            Map<String, String> tags = externalResolver.readTags(targetArn, storedOnly);
+            if (tags == null) {
+                return null;
+            }
+            return new TagHandle(tags, updated -> externalResolver.saveTags(targetArn, updated));
+        }
         return switch (type) {
             case "db" -> {
                 DbInstance instance = readTagResource(instances, targetArn, resourceId, DbInstance::getDbInstanceArn)
@@ -3486,7 +3990,7 @@ public class RdsService implements Resettable, ResourceProvider {
 
     private String resourceRegionOrDefault(String resourceName) {
         return AwsArnUtils.isArn(resourceName)
-                ? regionFromArn(resourceName) : regionResolver.getDefaultRegion();
+                ? regionResolver.regionOf(resourceName) : regionResolver.getDefaultRegion();
     }
 
     /**
@@ -3515,7 +4019,7 @@ public class RdsService implements Resettable, ResourceProvider {
                     // The secret's ARN names its own account and region, neither of which a
                     // startup backfill has a request context to infer.
                     secretsManagerService.markOwnedByService(secretArn, MANAGED_SECRET_OWNING_SERVICE);
-                    backfillManagedSecretKey(instance, regionFromArn(instance.getDbInstanceArn()));
+                    backfillManagedSecretKey(instance, regionResolver.regionOf(instance.getDbInstanceArn()));
                 } catch (RuntimeException e) {
                     LOG.debugv(e, "Could not mark master user secret {0} as service-managed", secretArn);
                 }
@@ -3527,7 +4031,7 @@ public class RdsService implements Resettable, ResourceProvider {
                 }
                 try {
                     secretsManagerService.markOwnedByService(secretArn, MANAGED_SECRET_OWNING_SERVICE);
-                    backfillManagedSecretKey(cluster, regionFromArn(cluster.getDbClusterArn()));
+                    backfillManagedSecretKey(cluster, regionResolver.regionOf(cluster.getDbClusterArn()));
                 } catch (RuntimeException e) {
                     LOG.debugv(e, "Could not mark master user secret {0} as service-managed", secretArn);
                 }
@@ -3552,7 +4056,7 @@ public class RdsService implements Resettable, ResourceProvider {
                     continue;
                 }
                 String accountId = accountIdFromArn(instance.getDbInstanceArn());
-                String region = regionFromArn(instance.getDbInstanceArn());
+                String region = regionResolver.regionOf(instance.getDbInstanceArn());
                 String engineIdentifier;
                 String clusterId = instance.getDbClusterIdentifier();
                 if (clusterId != null && !clusterId.isBlank()) {
@@ -3653,7 +4157,7 @@ public class RdsService implements Resettable, ResourceProvider {
         instance.setManagedSecretCleanupRequired(false);
     }
 
-    private static String managedMasterSecretString(DbInstance instance) {
+    private String managedMasterSecretString(DbInstance instance) {
         try {
             return JSON.writeValueAsString(Map.of(
                     "username", instance.getMasterUsername(),
@@ -3662,7 +4166,7 @@ public class RdsService implements Resettable, ResourceProvider {
                             ? instance.getEngineIdentifier().toLowerCase()
                             : instance.getEngine().name().toLowerCase(),
                     "host", instance.getEndpoint().address(),
-                    "port", instance.getEndpoint().port(),
+                    "port", connectablePort(instance),
                     "dbname", instance.getDbName() == null ? "" : instance.getDbName(),
                     "dbInstanceIdentifier", instance.getDbInstanceIdentifier()));
         } catch (JsonProcessingException e) {
@@ -3799,11 +4303,11 @@ public class RdsService implements Resettable, ResourceProvider {
         cluster.setMasterUserSecretKmsKeyId(kmsKeyId);
     }
 
-    private static String managedMasterSecretString(DbCluster cluster) {
+    private String managedMasterSecretString(DbCluster cluster) {
         return managedMasterSecretString(cluster, cluster.getMasterPassword());
     }
 
-    private static String managedMasterSecretString(DbCluster cluster, String password) {
+    private String managedMasterSecretString(DbCluster cluster, String password) {
         try {
             return JSON.writeValueAsString(Map.of(
                     "username", cluster.getMasterUsername(),
@@ -3812,7 +4316,7 @@ public class RdsService implements Resettable, ResourceProvider {
                             ? cluster.getEngineIdentifier().toLowerCase()
                             : cluster.getEngine().name().toLowerCase(),
                     "host", cluster.getEndpoint().address(),
-                    "port", cluster.getEndpoint().port(),
+                    "port", connectablePort(cluster),
                     "dbname", cluster.getDatabaseName() == null ? "" : cluster.getDatabaseName(),
                     "dbClusterIdentifier", cluster.getDbClusterIdentifier()));
         } catch (JsonProcessingException e) {
@@ -3884,7 +4388,7 @@ public class RdsService implements Resettable, ResourceProvider {
         instance.setStatus(DbInstanceStatus.FAILED);
         recordRuntimeFailureEvent(instance);
         String accountId = accountIdFromArn(instance.getDbInstanceArn());
-        String region = regionFromArn(instance.getDbInstanceArn());
+        String region = regionResolver.regionOf(instance.getDbInstanceArn());
         putInstanceForScope(accountId, region, instance.getDbInstanceIdentifier(), instance);
         try {
             proxyManager.stopProxy(rdsResourceRelayKey(
@@ -4062,10 +4566,13 @@ public class RdsService implements Resettable, ResourceProvider {
         validateInstanceSettings(settings);
         String effectiveRegion = effectiveRegion(region);
         DbInstance instance = getDbInstance(id, effectiveRegion);
-        // "You can't modify a stopped DB instance" (user guide, stopping an instance temporarily).
-        if (isStoppedOrInTransit(instance.getStatus())) {
+        DbInstanceStatus status = instance.getStatus();
+        if (status == DbInstanceStatus.CREATING) {
+            throw new AwsException("InvalidDBInstanceState", "Database instance is not in available state.", 400);
+        }
+        if (status == DbInstanceStatus.DELETING || isStoppedOrInTransit(status)) {
             throw new AwsException("InvalidDBInstanceState",
-                    "DB instance " + id + " is in state " + instance.getStatus().name().toLowerCase(Locale.ROOT)
+                    "DB instance " + id + " is in state " + status.name().toLowerCase(Locale.ROOT)
                             + " and cannot be modified.", 400);
         }
         // Resolved before the first setter runs, since the checks it carries read the instance's
@@ -4076,6 +4583,7 @@ public class RdsService implements Resettable, ResourceProvider {
         DbInstanceSettings effective = withEffectiveWindows(settings, instance);
         if (isBlank(instance.getDbClusterIdentifier()) && !isAuroraEngine(engineName(instance))) {
             effective.validateStorageType();
+            effective.validateStorageMembers(instance.getStorageType());
         } else {
             effective = effective.withStorageType(null);
         }
@@ -4137,6 +4645,7 @@ public class RdsService implements Resettable, ResourceProvider {
         if (newSubnetGroup != null) {
             instance.setDbSubnetGroupName(dbSubnetGroupName);
             instance.setVpcId(newSubnetGroup.getVpcId());
+            instance.setSubnetAvailabilityZones(newSubnetGroup.getSubnetAvailabilityZones());
         }
         if (securityGroupIdsAfter != null) {
             instance.setVpcSecurityGroupIds(securityGroupIdsAfter);
@@ -4169,12 +4678,89 @@ public class RdsService implements Resettable, ResourceProvider {
                     rdsResourceRelayKey(instance.getDbInstanceArn(), id), iamEnabled);
         }
 
+        if (newSubnetGroup != null && !clusterMember && endpointAddresses != null
+                && RdsEndpointAddresses.inVpc(instance)) {
+            moveEndpointInVpc(instance, effectiveRegion);
+        }
+
         if (restartForUpgrade) {
             restartForMinorEngineUpgrade(instance, previousEngineVersion, effectiveRegion);
         }
 
         LOG.infov("DB instance {0} modified", id);
         return instance;
+    }
+
+    /**
+     * Moves an instance's endpoint to a subnet of the DB subnet group it moved to, as the instance moves with its
+     * group: a running instance is served there now ({@link #serveInVpc}), and one that is not running when it next
+     * starts. A relay the move leaves that Docker does not confirm removed stays with the instance
+     * ({@link DbInstance#getStaleVpcEndpointIds}), so the proxy port it forwards to is kept until it is gone.
+     */
+    private void moveEndpointInVpc(DbInstance instance, String region) {
+        String accountId = accountIdFromArn(instance.getDbInstanceArn());
+        if (hasBackend(instance.getContainerHost(), instance.getContainerPort())) {
+            serveInVpc(instance);
+        } else {
+            String oldRelayId = instance.getVpcEndpointId();
+            instance.setVpcEndpointId(RdsEndpointAddresses.newRelayId());
+            instance.setVpcEndpointSubnetId(RdsEndpointAddresses.subnetFor(instance));
+            instance.setVpcEndpointAddress(null);
+            endpointAddresses.remember(instance, accountId, region);
+            stopRelayMovedOff(instance, oldRelayId);
+        }
+        putInstanceForScope(accountId, region, instance.getDbInstanceIdentifier(), instance);
+    }
+
+    /**
+     * Serves a running instance's endpoint in a subnet of its DB subnet group in place of the one it is served in,
+     * which belongs to the group it moved off, under a new relay id: the old relay goes once the new one serves. When
+     * the new subnet cannot serve it, the instance keeps the old relay, endpoint and subnet, and the next serve tries
+     * again. A new relay whose start Docker left unclear stays with the instance, as the old one does when Docker
+     * does not confirm it removed.
+     */
+    private void moveServedEndpoint(DbInstance instance, String accountId, String region, int proxyPort) {
+        String oldRelayId = instance.getVpcEndpointId();
+        String oldSubnetId = instance.getVpcEndpointSubnetId();
+        String oldAddress = instance.getVpcEndpointAddress();
+        String newRelayId = RdsEndpointAddresses.newRelayId();
+        instance.setVpcEndpointId(newRelayId);
+        instance.setVpcEndpointSubnetId(RdsEndpointAddresses.subnetFor(instance));
+        instance.setVpcEndpointAddress(null);
+        try {
+            endpointAddresses.serve(instance, accountId, region, proxyPort);
+        } catch (RuntimeException e) {
+            instance.setVpcEndpointId(oldRelayId);
+            instance.setVpcEndpointSubnetId(oldSubnetId);
+            instance.setVpcEndpointAddress(oldAddress);
+            if (endpointAddresses.tracks(newRelayId)) {
+                instance.getStaleVpcEndpointIds().add(newRelayId);
+            }
+            endpointAddresses.remember(instance, accountId, region);
+            LOG.warnv(e, "DB instance {0} keeps its endpoint in subnet {1}: the new subnet cannot serve it yet",
+                    instance.getDbInstanceIdentifier(), oldSubnetId);
+            return;
+        }
+        stopRelayMovedOff(instance, oldRelayId);
+    }
+
+    private void stopRelayMovedOff(DbInstance instance, String relayId) {
+        try {
+            endpointAddresses.stopRelay(relayId);
+        } catch (RuntimeException e) {
+            instance.getStaleVpcEndpointIds().add(relayId);
+            LOG.warnv(e, "DB instance {0} keeps relay {1} until it can be removed",
+                    instance.getDbInstanceIdentifier(), relayId);
+        }
+    }
+
+    /**
+     * Whether the instance's endpoint is still in a subnet of the DB subnet group it moved off: a move that could not
+     * be served when it was made, which the next serve makes.
+     */
+    private static boolean endpointMovePending(DbInstance instance) {
+        Map<String, String> subnets = instance.getSubnetAvailabilityZones();
+        return !subnets.isEmpty() && !subnets.containsKey(instance.getVpcEndpointSubnetId());
     }
 
     private boolean requiresMinorEngineRestart(DbInstance instance, String requestedVersion) {
@@ -4263,13 +4849,20 @@ public class RdsService implements Resettable, ResourceProvider {
     }
 
     /**
-     * The default security group of {@code instance}'s VPC, which describe reports for an instance that
-     * keeps no groups: an Aurora member, whose groups are its cluster's, or one stored before RDS gave
-     * one. No group when its VPC is unknown or gone.
+     * The groups describe reports for an instance that keeps none: an Aurora member reports its
+     * cluster's groups, and otherwise, or for one stored before RDS gave one, the default security
+     * group of its VPC. No group when its VPC is unknown or gone.
      */
     public List<String> defaultVpcSecurityGroupIds(DbInstance instance) {
+        if (!isBlank(instance.getDbClusterIdentifier())) {
+            DbCluster cluster = findClusterForScope(accountIdFromArn(instance.getDbInstanceArn()),
+                    regionResolver.regionOf(instance.getDbInstanceArn()), instance.getDbClusterIdentifier());
+            if (cluster != null && !cluster.getVpcSecurityGroupIds().isEmpty()) {
+                return List.copyOf(cluster.getVpcSecurityGroupIds());
+            }
+        }
         try {
-            return RdsSecurityGroups.vpcDefault(ec2Service, regionFromArn(instance.getDbInstanceArn()),
+            return RdsSecurityGroups.vpcDefault(ec2Service, regionResolver.regionOf(instance.getDbInstanceArn()),
                     instance.getVpcId());
         } catch (AwsException e) {
             LOG.debugv("No default security group to report for DB instance {0} in {1}: {2}",
@@ -4307,6 +4900,13 @@ public class RdsService implements Resettable, ResourceProvider {
         return isBlank(dbSubnetGroupName)
                 ? getDbInstance(instanceId, effectiveRegion).getVpcId()
                 : getDbSubnetGroup(dbSubnetGroupName, effectiveRegion).getVpcId();
+    }
+
+    /** As {@link #defaultVpcSecurityGroupIds(String, String, String)} for a DB cluster. */
+    public List<String> defaultClusterVpcSecurityGroupIds(String region, String clusterId) {
+        String effectiveRegion = effectiveRegion(region);
+        return RdsSecurityGroups.vpcDefault(ec2Service, effectiveRegion,
+                getDbCluster(clusterId, effectiveRegion).getVpcId());
     }
 
     private static void validateInstanceSettings(DbInstanceSettings settings) {
@@ -4351,46 +4951,11 @@ public class RdsService implements Resettable, ResourceProvider {
      * the instance's.
      */
     private static DbInstanceSettings withEffectiveWindows(DbInstanceSettings settings, DbInstance current) {
-        String backup = settings.preferredBackupWindow();
-        String maintenance = settings.preferredMaintenanceWindow();
-        boolean backupGiven = backup != null;
-        boolean maintenanceGiven = maintenance != null;
-        if (current == null) {
-            if (!backupGiven) {
-                backup = maintenanceGiven && DbInstanceSettings.windowsOverlap(
-                        DbInstanceSettings.DEFAULT_BACKUP_WINDOW, maintenance)
-                        ? DbInstanceSettings.backupWindowAfter(maintenance)
-                        : DbInstanceSettings.DEFAULT_BACKUP_WINDOW;
-            }
-            if (!maintenanceGiven) {
-                maintenance = backupGiven && DbInstanceSettings.windowsOverlap(
-                        backup, DbInstanceSettings.DEFAULT_MAINTENANCE_WINDOW)
-                        ? DbInstanceSettings.maintenanceWindowAfter(backup)
-                        : DbInstanceSettings.DEFAULT_MAINTENANCE_WINDOW;
-            }
-            // a derived window is clear unless the given one leaves no 30-minute gap at all
-            if (DbInstanceSettings.windowsOverlap(backup, maintenance)) {
-                if (!maintenanceGiven) {
-                    throw DbInstanceSettings.noRoomForMaintenanceWindow();
-                }
-                if (!backupGiven) {
-                    throw DbInstanceSettings.noRoomForBackupWindow();
-                }
-            }
-        } else {
-            if (!backupGiven) {
-                backup = current.getPreferredBackupWindow() != null
-                        ? current.getPreferredBackupWindow() : DbInstanceSettings.DEFAULT_BACKUP_WINDOW;
-            }
-            if (!maintenanceGiven) {
-                maintenance = current.getPreferredMaintenanceWindow() != null
-                        ? current.getPreferredMaintenanceWindow() : DbInstanceSettings.DEFAULT_MAINTENANCE_WINDOW;
-            }
-        }
-        if (DbInstanceSettings.windowsOverlap(backup, maintenance)) {
-            throw DbInstanceSettings.overlappingWindows();
-        }
-        return settings.withWindows(backup, maintenance);
+        String[] windows = BackupWindows.effectiveWindows(current == null, settings.preferredBackupWindow(),
+                settings.preferredMaintenanceWindow(),
+                current == null ? null : current.getPreferredBackupWindow(),
+                current == null ? null : current.getPreferredMaintenanceWindow());
+        return settings.withWindows(windows[0], windows[1]);
     }
 
     /**
@@ -4538,7 +5103,7 @@ public class RdsService implements Resettable, ResourceProvider {
             throw new AwsException("InvalidDBInstanceState",
                     "DB instance " + id + " is not in available state.", 400);
         }
-        if (!isBlank(instance.getDbClusterIdentifier())) {
+        if (!isBlank(instance.getDbClusterIdentifier()) || isAuroraEngine(engineName(instance))) {
             return List.of();
         }
         int maximum = instance.getEngine() == DatabaseEngine.SQLSERVER ? MAX_SQLSERVER_STORAGE_GIB : MAX_STORAGE_GIB;
@@ -4578,7 +5143,17 @@ public class RdsService implements Resettable, ResourceProvider {
         return stopDbInstance(id, snapshotId, regionResolver.getDefaultRegion());
     }
 
-    public synchronized DbInstance stopDbInstance(String id, String snapshotId, String region) {
+    public DbInstance stopDbInstance(String id, String snapshotId, String region) {
+        try {
+            synchronized (this) {
+                return doStopDbInstance(id, snapshotId, region);
+            }
+        } finally {
+            publishLifecycleEvents();
+        }
+    }
+
+    private DbInstance doStopDbInstance(String id, String snapshotId, String region) {
         String effectiveRegion = effectiveRegion(region);
         String accountId = currentAccountId();
         DbInstance instance = getDbInstance(id, effectiveRegion);
@@ -4602,6 +5177,7 @@ public class RdsService implements Resettable, ResourceProvider {
 
         if (!config.services().rds().mock()) {
             proxyManager.stopProxy(rdsResourceRelayKey(instance.getDbInstanceArn(), id));
+            stopServingStoppedInVpc(instance);
             if (instance.getContainerId() != null) {
                 try {
                     containerManager.stop(buildHandle(instance));
@@ -4618,6 +5194,7 @@ public class RdsService implements Resettable, ResourceProvider {
         }
         instance.setStatus(DbInstanceStatus.STOPPED);
         putInstanceForScope(accountId, effectiveRegion, id, instance);
+        queueLifecycleEvent(instance.getDbInstanceArn(), id, false, false);
         LOG.infov("DB instance {0} stopped", id);
         return response;
     }
@@ -4627,7 +5204,15 @@ public class RdsService implements Resettable, ResourceProvider {
         return startDbInstance(id, regionResolver.getDefaultRegion());
     }
 
-    public synchronized DbInstance startDbInstance(String id, String region) {
+    public DbInstance startDbInstance(String id, String region) {
+        try {
+            return withInstancePublication(id, region, () -> doStartDbInstance(id, region));
+        } finally {
+            publishLifecycleEvents();
+        }
+    }
+
+    private DbInstance doStartDbInstance(String id, String region) {
         String effectiveRegion = effectiveRegion(region);
         String accountId = currentAccountId();
         DbInstance instance = getDbInstance(id, effectiveRegion);
@@ -4639,6 +5224,12 @@ public class RdsService implements Resettable, ResourceProvider {
             throw new AwsException("InvalidDBInstanceState",
                     "DB instance " + id + " is not in stopped state.", 400);
         }
+        if (isDsqlReservedPort(instance.getProxyPort())) {
+            int port = allocateProxyPort();
+            instance.setProxyPort(port);
+            instance.setEndpoint(instanceEndpoint(instance, port));
+        }
+        refreshManagedMasterUserSecret(instance, effectiveRegion);
         instance.setStatus(DbInstanceStatus.STARTING);
         putInstanceForScope(accountId, effectiveRegion, id, instance);
         DbInstance response = RESPONSE_COPIER.convertValue(instance, DbInstance.class);
@@ -4648,6 +5239,7 @@ public class RdsService implements Resettable, ResourceProvider {
         }
         instance.setStatus(DbInstanceStatus.AVAILABLE);
         putInstanceForScope(accountId, effectiveRegion, id, instance);
+        queueLifecycleEvent(instance.getDbInstanceArn(), id, false, true);
         LOG.infov("DB instance {0} started", id);
         return response;
     }
@@ -4686,7 +5278,7 @@ public class RdsService implements Resettable, ResourceProvider {
             String effectiveMasterUser = instance.getMasterUsername() != null
                     ? instance.getMasterUsername() : "root";
             final String accountId = accountIdFromArn(instance.getDbInstanceArn());
-            final String instanceRegion = regionFromArn(instance.getDbInstanceArn());
+            final String instanceRegion = regionResolver.regionOf(instance.getDbInstanceArn());
             proxyManager.startProxy(rdsResourceRelayKey(instance.getDbInstanceArn(), id),
                     instanceBackendIdentity(instance).runtimeId(),
                     instance.getEngine(),
@@ -4697,6 +5289,22 @@ public class RdsService implements Resettable, ResourceProvider {
                     (user, pw) -> validateDbPasswordForScope(accountId, instanceRegion, id, user, pw),
                     proxyBinding(instance.getEngine(), instance.getEndpoint().address(), instance.getEndpoint().port(),
                             instanceRegion, accountId, instance.getDbiResourceId()));
+            try {
+                serveInVpc(instance);
+            } catch (RuntimeException e) {
+                // Started without its endpoint, the instance would report an address nothing serves. It goes back to
+                // stopped, as it was, so a later StartDBInstance tries again.
+                proxyManager.stopProxy(rdsResourceRelayKey(instance.getDbInstanceArn(), id));
+                if (handle != null) {
+                    stopStartedBackend(handle, e);
+                }
+                instance.setContainerId(null);
+                instance.setContainerHost(null);
+                instance.setContainerPort(0);
+                instance.setStatus(DbInstanceStatus.STOPPED);
+                putInstanceForScope(currentAccountId(), effectiveRegion, id, instance);
+                throw e;
+            }
         }
     }
 
@@ -4705,7 +5313,11 @@ public class RdsService implements Resettable, ResourceProvider {
      * every member's proxy with them, and all of them report "stopped" until StartDBCluster.
      */
     public DbCluster stopDbCluster(String id, String region) {
-        return withClusterPublication(id, region, () -> doStopDbCluster(id, region));
+        try {
+            return withClusterPublication(id, region, () -> doStopDbCluster(id, region));
+        } finally {
+            publishLifecycleEvents();
+        }
     }
 
     private DbCluster doStopDbCluster(String id, String region) {
@@ -4728,6 +5340,7 @@ public class RdsService implements Resettable, ResourceProvider {
             }
             if (!mock) {
                 proxyManager.stopProxy(rdsResourceRelayKey(member.getDbInstanceArn(), memberId));
+                stopServingStoppedInVpc(member);
             }
             member.setStatus(DbInstanceStatus.STOPPED);
             member.setContainerHost(null);
@@ -4751,13 +5364,18 @@ public class RdsService implements Resettable, ResourceProvider {
         }
         cluster.setStatus(DbInstanceStatus.STOPPED);
         putClusterForScope(accountId, effectiveRegion, id, cluster);
+        queueClusterLifecycleEvents(cluster, effectiveRegion, false);
         LOG.infov("DB cluster {0} stopped", id);
         return response;
     }
 
     /** Starts a stopped cluster and its members on the cluster's kept volume. */
     public DbCluster startDbCluster(String id, String region) {
-        return withClusterPublication(id, region, () -> doStartDbCluster(id, region));
+        try {
+            return withClusterPublication(id, region, () -> doStartDbCluster(id, region));
+        } finally {
+            publishLifecycleEvents();
+        }
     }
 
     private DbCluster doStartDbCluster(String id, String region) {
@@ -4768,6 +5386,12 @@ public class RdsService implements Resettable, ResourceProvider {
             throw new AwsException("InvalidDBClusterStateFault",
                     "DB cluster " + id + " is not in stopped state.", 400);
         }
+        if (isDsqlReservedPort(cluster.getProxyPort())) {
+            int port = allocateProxyPort();
+            cluster.setProxyPort(port);
+            setClusterEndpoints(cluster, port);
+        }
+        refreshManagedMasterUserSecret(cluster, effectiveRegion);
         cluster.setStatus(DbInstanceStatus.STARTING);
         putClusterForScope(accountId, effectiveRegion, id, cluster);
         DbCluster response = RESPONSE_COPIER.convertValue(cluster, DbCluster.class);
@@ -4778,8 +5402,33 @@ public class RdsService implements Resettable, ResourceProvider {
         cluster.setStatus(DbInstanceStatus.AVAILABLE);
         putClusterForScope(accountId, effectiveRegion, id, cluster);
         restoreClusterMemberBackends(cluster, effectiveRegion, true);
+        queueClusterLifecycleEvents(cluster, effectiveRegion, true);
         LOG.infov("DB cluster {0} started", id);
         return response;
+    }
+
+    private void queueClusterLifecycleEvents(DbCluster cluster, String region, boolean started) {
+        String accountId = accountIdFromArn(cluster.getDbClusterArn());
+        DbInstanceStatus completed = started ? DbInstanceStatus.AVAILABLE : DbInstanceStatus.STOPPED;
+        for (String memberId : cluster.getDbClusterMembers()) {
+            DbInstance member = findInstanceForScope(accountId, region, memberId);
+            if (member != null && member.getStatus() == completed) {
+                queueLifecycleEvent(member.getDbInstanceArn(), memberId, false, started);
+            }
+        }
+        queueLifecycleEvent(cluster.getDbClusterArn(), cluster.getDbClusterIdentifier(), true, started);
+    }
+
+    private void queueLifecycleEvent(String arn, String id, boolean cluster, boolean started) {
+        if (eventPublisher != null) {
+            eventPublisher.queue(arn, id, cluster, started);
+        }
+    }
+
+    private void publishLifecycleEvents() {
+        if (eventPublisher != null) {
+            eventPublisher.publishQueued();
+        }
     }
 
     /** Reboots a cluster: its container and proxies go down and come back on the same volume. */
@@ -4895,7 +5544,7 @@ public class RdsService implements Resettable, ResourceProvider {
         cluster.setContainerPort(handle != null ? handle.getPort() : 0);
         if (handle != null) {
             final String accountId = accountIdFromArn(cluster.getDbClusterArn());
-            final String clusterRegion = regionFromArn(cluster.getDbClusterArn());
+            final String clusterRegion = regionResolver.regionOf(cluster.getDbClusterArn());
             proxyManager.startProxy(rdsResourceRelayKey(cluster.getDbClusterArn(), id),
                     cluster.getDbClusterArn(),
                     cluster.getEngine(), cluster.isIamDatabaseAuthenticationEnabled(), cluster.getProxyPort(),
@@ -4921,6 +5570,15 @@ public class RdsService implements Resettable, ResourceProvider {
         String effectiveRegion = effectiveRegion(region);
         DbInstance instance = getDbInstance(id, effectiveRegion);
 
+        if (instance.getStatus() == DbInstanceStatus.CREATING) {
+            throw new AwsException("InvalidDBInstanceState",
+                    "Can only reboot db instances with state in: available, storage-optimization, "
+                            + "storage-initialization, incompatible-credentials, incompatible-parameters.  "
+                            + "Instance " + id + " has state: creating.", 400);
+        }
+        if (instance.getStatus() == DbInstanceStatus.DELETING) {
+            throw new AwsException("InvalidDBInstanceState", "DB instance " + id + " is not in available state.", 400);
+        }
         instance.setStatus(DbInstanceStatus.REBOOTING);
         putInstanceForScope(currentAccountId(), effectiveRegion, id, instance);
 
@@ -4967,7 +5625,7 @@ public class RdsService implements Resettable, ResourceProvider {
                 String effectiveMasterUser = instance.getMasterUsername() != null
                         ? instance.getMasterUsername() : "root";
                 final String accountId = accountIdFromArn(instance.getDbInstanceArn());
-                final String instanceRegion = regionFromArn(instance.getDbInstanceArn());
+                final String instanceRegion = regionResolver.regionOf(instance.getDbInstanceArn());
                 InstanceBackendIdentity backendIdentity = instanceBackendIdentity(instance);
                 proxyManager.startProxy(rdsResourceRelayKey(instance.getDbInstanceArn(), id),
                         backendIdentity.runtimeId(),
@@ -5052,7 +5710,7 @@ public class RdsService implements Resettable, ResourceProvider {
         String clusterId = instance.getDbClusterIdentifier();
         if (clusterId != null && !clusterId.isBlank()) {
             DbCluster cluster = findClusterForScope(accountIdFromArn(instance.getDbInstanceArn()),
-                    regionFromArn(instance.getDbInstanceArn()), clusterId);
+                    regionResolver.regionOf(instance.getDbInstanceArn()), clusterId);
             if (cluster != null) {
                 return new InstanceBackendIdentity(
                         cluster.getDbClusterArn(), cluster.getDbClusterResourceId());
@@ -5074,8 +5732,15 @@ public class RdsService implements Resettable, ResourceProvider {
                                          String region, String accountId, String resourceId) {
         boolean tokensBoundToEndpoint = engine != DatabaseEngine.POSTGRES
                 || config.services().rds().iamTokenEndpointBinding();
+        if (endpointAddresses == null || !endpointAddresses.enabled()) {
+            return new RdsProxyBinding(advertisedHost, publishedPort, region, accountId, resourceId,
+                    tokensBoundToEndpoint);
+        }
+        // A cluster's endpoint names resolve to its instances in its VPC, so the cluster's proxy and each of its
+        // instances' (whose resource id is the cluster's) take a token generated for any of them; a DB proxy takes one
+        // generated for any of the endpoints added to it.
         return new RdsProxyBinding(advertisedHost, publishedPort, region, accountId, resourceId,
-                tokensBoundToEndpoint);
+                tokensBoundToEndpoint, host -> endpointAddresses.reaches(resourceId, host));
     }
 
     private static boolean hasBackend(String host, int port) {
@@ -5111,7 +5776,9 @@ public class RdsService implements Resettable, ResourceProvider {
     private synchronized DbInstance doEnsureInstanceBackend(String id, String region) {
         String effectiveRegion = effectiveRegion(region);
         DbInstance instance = getDbInstance(id, effectiveRegion);
-        if (config.services().rds().mock()) {
+        if (standaloneStarts.get(instance) == InstanceStartPhase.STARTING
+                || instance.getStatus() == DbInstanceStatus.DELETING
+                || config.services().rds().mock()) {
             return instance;
         }
         if (hasBackend(instance.getContainerHost(), instance.getContainerPort())) {
@@ -5144,16 +5811,17 @@ public class RdsService implements Resettable, ResourceProvider {
         String effectiveMasterUser = instance.getMasterUsername() != null
                 ? instance.getMasterUsername() : "root";
         final String accountId = accountIdFromArn(instance.getDbInstanceArn());
-        final String instanceRegion = regionFromArn(instance.getDbInstanceArn());
+        final String instanceRegion = regionResolver.regionOf(instance.getDbInstanceArn());
         InstanceBackendIdentity backendIdentity = instanceBackendIdentity(instance);
         int relayPort = instance.getProxyPort();
         DbEndpoint relayEndpoint = instance.getEndpoint();
         boolean allocatedRelayPort = false;
+        boolean proxyStarted = false;
         try {
             if (relayEndpoint == null) {
                 relayPort = allocateProxyPort();
                 allocatedRelayPort = true;
-                relayEndpoint = proxyEndpoint(relayPort);
+                relayEndpoint = instanceEndpoint(instance, relayPort);
             }
             proxyManager.startProxy(rdsResourceRelayKey(instance.getDbInstanceArn(), id),
                     backendIdentity.runtimeId(),
@@ -5165,7 +5833,12 @@ public class RdsService implements Resettable, ResourceProvider {
                     proxyBinding(instance.getEngine(), relayEndpoint.address(),
                             relayEndpoint.port(), instanceRegion, accountId,
                             backendIdentity.dbUserResourceId()));
+            proxyStarted = true;
+            serveInVpc(instance, relayPort);
         } catch (RuntimeException e) {
+            if (proxyStarted) {
+                proxyManager.stopProxy(rdsResourceRelayKey(instance.getDbInstanceArn(), id));
+            }
             if (allocatedRelayPort) {
                 releaseProxyPort(relayPort);
             }
@@ -5181,7 +5854,7 @@ public class RdsService implements Resettable, ResourceProvider {
         instance.setContainerPort(backendPort);
         instance.setProxyPort(relayPort);
         instance.setEndpoint(relayEndpoint);
-        if (instance.getStatus() == DbInstanceStatus.FAILED) {
+        if (instance.getStatus() == DbInstanceStatus.FAILED || instance.getStatus() == DbInstanceStatus.CREATING) {
             instance.setStatus(DbInstanceStatus.AVAILABLE);
         }
         putInstanceForScope(currentAccountId(), effectiveRegion, id, instance);
@@ -5194,7 +5867,7 @@ public class RdsService implements Resettable, ResourceProvider {
     private RdsContainerHandle startInstanceContainer(DbInstance instance) {
         boolean neverStarted = instance.isBackendNeverStarted();
         String accountId = accountIdFromArn(instance.getDbInstanceArn());
-        String region = regionFromArn(instance.getDbInstanceArn());
+        String region = regionResolver.regionOf(instance.getDbInstanceArn());
         String id = instance.getDbInstanceIdentifier();
         if (neverStarted) {
             instance.setBackendNeverStarted(false);
@@ -5271,7 +5944,7 @@ public class RdsService implements Resettable, ResourceProvider {
         String effectiveMasterUser = cluster.getMasterUsername() != null
                 ? cluster.getMasterUsername() : "root";
         final String accountId = accountIdFromArn(cluster.getDbClusterArn());
-        final String clusterRegion = regionFromArn(cluster.getDbClusterArn());
+        final String clusterRegion = regionResolver.regionOf(cluster.getDbClusterArn());
         int relayPort = cluster.getProxyPort();
         DbEndpoint relayEndpoint = cluster.getEndpoint();
         boolean allocatedRelayPort = false;
@@ -5279,7 +5952,7 @@ public class RdsService implements Resettable, ResourceProvider {
             if (relayEndpoint == null) {
                 relayPort = allocateProxyPort();
                 allocatedRelayPort = true;
-                relayEndpoint = proxyEndpoint(relayPort);
+                relayEndpoint = clusterEndpoint(cluster, relayPort);
             }
             proxyManager.startProxy(rdsResourceRelayKey(cluster.getDbClusterArn(), id),
                     cluster.getDbClusterArn(),
@@ -5305,7 +5978,7 @@ public class RdsService implements Resettable, ResourceProvider {
         cluster.setProxyPort(relayPort);
         cluster.setEndpoint(relayEndpoint);
         if (cluster.getReaderEndpoint() == null) {
-            cluster.setReaderEndpoint(relayEndpoint);
+            cluster.setReaderEndpoint(clusterReaderEndpoint(cluster, relayPort));
         }
         if (cluster.getStatus() == DbInstanceStatus.FAILED) {
             cluster.setStatus(DbInstanceStatus.AVAILABLE);
@@ -5465,7 +6138,7 @@ public class RdsService implements Resettable, ResourceProvider {
         }
 
         if (isRegisteredProxyTarget(
-                "RDS_INSTANCE", id, regionFromArn(instance.getDbInstanceArn()))) {
+                "RDS_INSTANCE", id, regionResolver.regionOf(instance.getDbInstanceArn()))) {
             throw new AwsException("InvalidDBInstanceState",
                     "DB instance " + id + " is registered with a DB proxy target group.", 400);
         }
@@ -5474,6 +6147,19 @@ public class RdsService implements Resettable, ResourceProvider {
                     "DB instance " + id + " is the source of a blue/green deployment being created.", 400);
         }
 
+        if (standaloneStarts.containsKey(instance)) {
+            // Keep the record, port and runtime identity until the worker can tear down everything it started.
+            if (instance.getDeleteAutomatedBackupsAfterStart() == null) {
+                instance.setDeleteAutomatedBackupsAfterStart(deleteAutomatedBackups);
+            }
+            instance.setBackendCleanupRequired(true);
+            instance.setStatus(DbInstanceStatus.DELETING);
+            putInstanceForScope(currentAccountId(), effectiveRegion, id, instance);
+            return;
+        }
+        if (instance.getDeleteAutomatedBackupsAfterStart() != null) {
+            deleteAutomatedBackups = instance.getDeleteAutomatedBackupsAfterStart();
+        }
         String clusterId = instance.getDbClusterIdentifier();
         // Taken before the instance changes, so a failed copy of its data leaves it as it was.
         DbInstanceAutomatedBackup retained = !deleteAutomatedBackups && isBlank(clusterId)
@@ -5487,6 +6173,9 @@ public class RdsService implements Resettable, ResourceProvider {
         if (!mock || instance.isBackendCleanupRequired()) {
             proxyManager.stopProxy(rdsResourceRelayKey(instance.getDbInstanceArn(), id));
         }
+        // A relay Docker does not confirm removed fails the delete, which keeps the record, its proxy port and the
+        // relay's address until a retry removes it.
+        forgetInVpc(instance);
 
         if (clusterId == null || clusterId.isBlank()) {
             // Standalone, so stop its container and clean up its Docker volume. Current mock mode
@@ -5526,6 +6215,7 @@ public class RdsService implements Resettable, ResourceProvider {
                 cluster.setClusterWriterIdentifier(cluster.resolveWriterIdentifier());
                 putClusterForScope(currentAccountId(), effectiveRegion, clusterId, cluster);
                 dropFromClusterEndpoints(effectiveRegion, clusterId, id);
+                routeClusterNames(cluster);
             }
         }
 
@@ -5642,11 +6332,28 @@ public class RdsService implements Resettable, ResourceProvider {
                                      Integer serverlessV2SecondsUntilAutoPause,
                                      boolean manageMasterUserPassword, String masterUserSecretKmsKeyId,
                                      String engineMode, boolean storageEncrypted, Integer requestedPort) {
+        return createDbCluster(id, engineParam, engineVersion, masterUsername, masterPassword,
+                databaseName, iamEnabled, paramGroupName, dbSubnetGroupName, availabilityZone,
+                multiAz, region, serverlessV2MinCapacity, serverlessV2MaxCapacity,
+                serverlessV2SecondsUntilAutoPause, manageMasterUserPassword, masterUserSecretKmsKeyId,
+                engineMode, storageEncrypted, requestedPort, false);
+    }
+
+    public DbCluster createDbCluster(String id, String engineParam, String engineVersion,
+                                     String masterUsername, String masterPassword,
+                                     String databaseName, boolean iamEnabled,
+                                     String paramGroupName, String dbSubnetGroupName,
+                                     String availabilityZone, boolean multiAz, String region,
+                                     Double serverlessV2MinCapacity, Double serverlessV2MaxCapacity,
+                                     Integer serverlessV2SecondsUntilAutoPause,
+                                     boolean manageMasterUserPassword, String masterUserSecretKmsKeyId,
+                                     String engineMode, boolean storageEncrypted, Integer requestedPort,
+                                     boolean deletionProtection) {
         return createDbClusterWithPort(id, engineParam, engineVersion, masterUsername, masterPassword,
                 databaseName, iamEnabled, paramGroupName, dbSubnetGroupName, availabilityZone,
                 multiAz, region, serverlessV2MinCapacity, serverlessV2MaxCapacity,
                 serverlessV2SecondsUntilAutoPause, manageMasterUserPassword, masterUserSecretKmsKeyId,
-                engineMode, storageEncrypted, requestedPort);
+                engineMode, storageEncrypted, requestedPort, deletionProtection);
     }
 
     private DbCluster createDbClusterWithPort(String id, String engineParam, String engineVersion,
@@ -5657,7 +6364,8 @@ public class RdsService implements Resettable, ResourceProvider {
                                               Double serverlessV2MinCapacity, Double serverlessV2MaxCapacity,
                                               Integer serverlessV2SecondsUntilAutoPause,
                                               boolean manageMasterUserPassword, String masterUserSecretKmsKeyId,
-                                              String engineMode, boolean storageEncrypted, Integer requestedPort) {
+                                              String engineMode, boolean storageEncrypted, Integer requestedPort,
+                                              boolean deletionProtection) {
         String provisioningKey = "cluster:" + currentAccountId() + ":"
                 + dbResourceKey(effectiveRegion(region), id);
         if (!provisioningIds.add(provisioningKey)) {
@@ -5669,7 +6377,7 @@ public class RdsService implements Resettable, ResourceProvider {
                     databaseName, iamEnabled, paramGroupName, dbSubnetGroupName, availabilityZone,
                     multiAz, region, serverlessV2MinCapacity, serverlessV2MaxCapacity,
                     serverlessV2SecondsUntilAutoPause, manageMasterUserPassword, masterUserSecretKmsKeyId,
-                    engineMode, storageEncrypted, requestedPort);
+                    engineMode, storageEncrypted, requestedPort, deletionProtection);
         } finally {
             provisioningIds.remove(provisioningKey);
         }
@@ -5683,7 +6391,8 @@ public class RdsService implements Resettable, ResourceProvider {
                                         Double serverlessV2MinCapacity, Double serverlessV2MaxCapacity,
                                         Integer serverlessV2SecondsUntilAutoPause,
                                         boolean manageMasterUserPassword, String masterUserSecretKmsKeyId,
-                                        String engineMode, boolean storageEncrypted, Integer requestedPort) {
+                                        String engineMode, boolean storageEncrypted, Integer requestedPort,
+                                        boolean deletionProtection) {
         String effectiveRegion = effectiveRegion(region);
         String clusterResourceId = "cluster-" + UUID.randomUUID().toString()
                 .replace("-", "").substring(0, 24).toUpperCase();
@@ -5707,18 +6416,26 @@ public class RdsService implements Resettable, ResourceProvider {
         String effectiveSecretKmsKeyId = manageMasterUserPassword
                 ? resolveManagedSecretKmsKeyId(masterUserSecretKmsKeyId, effectiveRegion) : null;
         // Always reserve a unique port (even in mock) so endpoints stay distinct and usedPorts
-        // is consistent; mock mode only skips starting the container and auth proxy.
-        int proxyPort = reserveProxyPort(requestedPort);
+        // is consistent; mock mode only skips starting the container and auth proxy. With endpoints in
+        // their VPC, a cluster's instances serve its Port at their own addresses, so its proxy port is
+        // any free one, as an instance's is.
+        boolean endpointsInVpc = endpointAddresses != null && endpointAddresses.enabled()
+                && namesResolveToInstances(effectiveEngineName(engineParam), engineMode);
+        int proxyPort = endpointsInVpc ? reserveProxyPortBehindVpcEndpoint(requestedPort)
+                : reserveProxyPort(requestedPort);
         if (manageMasterUserPassword && (masterPassword == null || masterPassword.isBlank())) {
             masterPassword = generatedMasterPassword();
         }
-        DbEndpoint endpoint = mock ? new DbEndpoint("localhost", proxyPort) : proxyEndpoint(proxyPort);
+        DbEndpoint endpoint = advertised(mock ? new DbEndpoint("localhost", proxyPort) : proxyEndpoint(proxyPort),
+                requestedPort);
         DbCluster cluster = new DbCluster(id, engine, engineVersion, masterUsername, masterPassword,
                 databaseName, DbInstanceStatus.AVAILABLE, endpoint, endpoint,
                 iamEnabled, new ArrayList<>(), paramGroupName, Instant.now(), proxyPort);
+        cluster.setRequestedPort(requestedPort);
         cluster.setEngineIdentifier(effectiveEngineName(engineParam).toLowerCase(Locale.ROOT));
         cluster.setEngineMode(engineMode != null && !engineMode.isBlank() ? engineMode : "provisioned");
         cluster.setStorageEncrypted(storageEncrypted);
+        cluster.setDeletionProtection(deletionProtection);
         cluster.setContainerStorageResourceId(clusterResourceId);
         if (!mock) {
             String clusterVolumeId;
@@ -5752,12 +6469,17 @@ public class RdsService implements Resettable, ResourceProvider {
         }
         cluster.setDbSubnetGroupName(placement.dbSubnetGroupName());
         cluster.setVpcId(placement.vpcId());
+        // none named yet: AWS puts the cluster in its VPC's default group; EC2 without one leaves none
+        cluster.setVpcSecurityGroupIds(RdsSecurityGroups.vpcDefault(ec2Service, effectiveRegion, placement.vpcId()));
         cluster.setAvailabilityZone(placement.availabilityZone());
         cluster.setMultiAz(placement.multiAz());
         cluster.setSubnetAvailabilityZones(placement.subnetAvailabilityZones());
 
         cluster.setDbClusterResourceId(clusterResourceId);
         cluster.setDbClusterArn(clusterArn);
+        if (clusterInVpc(cluster)) {
+            setClusterEndpoints(cluster, proxyPort);
+        }
 
         if (manageMasterUserPassword) {
             attachManagedMasterUserSecret(cluster, effectiveRegion, masterUserSecretKmsKeyId, effectiveSecretKmsKeyId);
@@ -5770,7 +6492,7 @@ public class RdsService implements Resettable, ResourceProvider {
             if (!mock && hasBackend(cluster.getContainerHost(), cluster.getContainerPort())) {
                 String effectiveMasterUser = masterUsername != null ? masterUsername : "root";
                 final String accountId = accountIdFromArn(cluster.getDbClusterArn());
-                final String clusterRegion = regionFromArn(cluster.getDbClusterArn());
+                final String clusterRegion = regionResolver.regionOf(cluster.getDbClusterArn());
                 try {
                     proxyManager.startProxy(rdsResourceRelayKey(cluster.getDbClusterArn(), id),
                             cluster.getDbClusterArn(),
@@ -5828,8 +6550,9 @@ public class RdsService implements Resettable, ResourceProvider {
             throw e;
         }
         applyAutoPause(cluster);
-        LOG.infov("DB cluster {0} created (mock={1}), engine={2}, endpoint={3}:{4}",
-                id, String.valueOf(mock), engine, endpoint.address(), String.valueOf(endpoint.port()));
+        routeClusterNames(cluster);
+        LOG.infov("DB cluster {0} created (mock={1}), engine={2}, endpoint={3}:{4}", id, String.valueOf(mock),
+                engine, cluster.getEndpoint().address(), String.valueOf(cluster.getEndpoint().port()));
         return cluster;
     }
 
@@ -5921,7 +6644,7 @@ public class RdsService implements Resettable, ResourceProvider {
                 : null;
         containerManager.configureAutoPause(cluster.getDbClusterArn(), secondsUntilAutoPause,
                 new ClusterAutoPause(accountIdFromArn(cluster.getDbClusterArn()),
-                        regionFromArn(cluster.getDbClusterArn()), cluster.getDbClusterIdentifier()));
+                        regionResolver.regionOf(cluster.getDbClusterArn()), cluster.getDbClusterIdentifier()));
     }
 
     /**
@@ -6412,12 +7135,16 @@ public class RdsService implements Resettable, ResourceProvider {
                 new AwsException("DBClusterNotFoundFault",
                         "DB cluster " + id + " not found.", 404));
 
+        if (cluster.isDeletionProtection()) {
+            throw new AwsException("InvalidParameterCombination",
+                    "Cannot delete protected Cluster, please disable deletion protection and try again.", 400);
+        }
         if (!cluster.getDbClusterMembers().isEmpty()) {
             throw new AwsException("InvalidDBClusterStateFault",
                     "DB cluster " + id + " still has DB instances.", 400);
         }
         if (isRegisteredProxyTarget(
-                "TRACKED_CLUSTER", id, regionFromArn(cluster.getDbClusterArn()))) {
+                "TRACKED_CLUSTER", id, regionResolver.regionOf(cluster.getDbClusterArn()))) {
             throw new AwsException("InvalidDBClusterStateFault",
                     "DB cluster " + id + " is registered with a DB proxy target group.", 400);
         }
@@ -6469,9 +7196,14 @@ public class RdsService implements Resettable, ResourceProvider {
             throw failure;
         }
         releaseProxyPort(cluster.getProxyPort());
-        // Custom endpoints belong to their cluster and go with it.
+        // Custom endpoints belong to their cluster and go with it, and so do its names.
         clusterEndpointsOf(effectiveRegion, id).forEach(endpoint -> clusterEndpoints.delete(
                 clusterEndpointKey(effectiveRegion, endpoint.getDbClusterEndpointIdentifier())));
+        if (endpointAddresses != null && cluster.getDbClusterResourceId() != null) {
+            synchronized (clusterNameRoutes) {
+                endpointAddresses.forgetCluster(cluster.getDbClusterResourceId());
+            }
+        }
         if (retained != null) {
             clusterAutomatedBackups.put(dbResourceKey(effectiveRegion, cluster.getDbClusterResourceId()), retained);
         }
@@ -6479,6 +7211,9 @@ public class RdsService implements Resettable, ResourceProvider {
     }
 
     // ── Global clusters (Aurora global databases) ─────────────────────────────
+
+    /** Engines CreateDBInstanceReadReplica copies; DescribeDBEngineVersions reports the same set. */
+    static final Set<String> READ_REPLICA_ENGINES = Set.of("postgres", "mysql", "mariadb");
 
     static final Set<String> GLOBAL_CLUSTER_ENGINES = Set.of("aurora-mysql", "aurora-postgresql");
 
@@ -6532,7 +7267,7 @@ public class RdsService implements Resettable, ResourceProvider {
             global.setStorageEncrypted(source.isStorageEncrypted());
             global.getMembers().add(new GlobalClusterMember(source.getDbClusterArn(), true));
             source.setGlobalClusterIdentifier(global.getGlobalClusterIdentifier());
-            putClusterForScope(accountId, regionFromArn(source.getDbClusterArn()),
+            putClusterForScope(accountId, regionResolver.regionOf(source.getDbClusterArn()),
                     source.getDbClusterIdentifier(), source);
         } else {
             if (!hasText(engine)) {
@@ -6572,7 +7307,7 @@ public class RdsService implements Resettable, ResourceProvider {
                 masterUsername, masterPassword, databaseName, iamEnabled, paramGroupName,
                 dbSubnetGroupName, availabilityZone, multiAz, region, serverlessV2MinCapacity,
                 serverlessV2MaxCapacity, serverlessV2SecondsUntilAutoPause, manageMasterUserPassword,
-                masterUserSecretKmsKeyId, engineMode, storageEncrypted, null);
+                masterUserSecretKmsKeyId, engineMode, storageEncrypted, null, false);
     }
 
     public DbCluster createDbClusterInGlobalCluster(String globalClusterIdentifier, String id,
@@ -6584,7 +7319,8 @@ public class RdsService implements Resettable, ResourceProvider {
                                                     Double serverlessV2MinCapacity, Double serverlessV2MaxCapacity,
                                                     Integer serverlessV2SecondsUntilAutoPause,
                                                     boolean manageMasterUserPassword, String masterUserSecretKmsKeyId,
-                                                    String engineMode, boolean storageEncrypted, Integer requestedPort) {
+                                                    String engineMode, boolean storageEncrypted, Integer requestedPort,
+                                                    boolean deletionProtection) {
         String effectiveRegion = effectiveRegion(region);
         String accountId = currentAccountId();
         GlobalCluster global = requireGlobalCluster(accountId, globalClusterIdentifier);
@@ -6605,7 +7341,7 @@ public class RdsService implements Resettable, ResourceProvider {
                     paramGroupName, dbSubnetGroupName, availabilityZone, multiAz, effectiveRegion,
                     serverlessV2MinCapacity, serverlessV2MaxCapacity, serverlessV2SecondsUntilAutoPause,
                     manageMasterUserPassword, masterUserSecretKmsKeyId, engineMode,
-                    storageEncrypted || global.isStorageEncrypted(), requestedPort);
+                    storageEncrypted || global.isStorageEncrypted(), requestedPort, deletionProtection);
         } else {
             if (hasText(masterUsername) || hasText(masterPassword) || manageMasterUserPassword) {
                 throw new AwsException("InvalidParameterCombination",
@@ -6615,14 +7351,14 @@ public class RdsService implements Resettable, ResourceProvider {
                 throw new AwsException("InvalidParameterCombination",
                         "Cannot specify database name for cross region replication cluster", 400);
             }
-            String primaryRegion = regionFromArn(primary.getDbClusterArn());
+            String primaryRegion = regionResolver.regionOf(primary.getDbClusterArn());
             if (primaryRegion.equals(effectiveRegion)) {
                 throw new AwsException("InvalidParameterCombination",
                         "A secondary cluster must be in a different Region than the primary cluster "
                         + primary.getDbClusterIdentifier() + " (" + primaryRegion + ").", 400);
             }
             for (GlobalClusterMember member : global.getMembers()) {
-                if (regionFromArn(member.getDbClusterArn()).equals(effectiveRegion)) {
+                if (regionResolver.regionOf(member.getDbClusterArn()).equals(effectiveRegion)) {
                     throw new AwsException("InvalidParameterCombination",
                             "Global cluster " + global.getGlobalClusterIdentifier()
                             + " already has a cluster in " + effectiveRegion + ".", 400);
@@ -6640,7 +7376,7 @@ public class RdsService implements Resettable, ResourceProvider {
                     primary.getDatabaseName(), iamEnabled, paramGroupName, dbSubnetGroupName,
                     availabilityZone, multiAz, effectiveRegion, serverlessV2MinCapacity,
                     serverlessV2MaxCapacity, serverlessV2SecondsUntilAutoPause, false, null,
-                    engineMode, primary.isStorageEncrypted(), requestedPort);
+                    engineMode, primary.isStorageEncrypted(), requestedPort, deletionProtection);
         }
         try {
             attachToGlobalCluster(accountId, global.getGlobalClusterIdentifier(), cluster, primary == null);
@@ -6653,6 +7389,9 @@ public class RdsService implements Resettable, ResourceProvider {
             }
         } catch (Exception e) {
             try {
+                if (deletionProtection) {
+                    setDeletionProtection(effectiveRegion, id, false);
+                }
                 deleteDbCluster(id, effectiveRegion);
             } catch (RuntimeException cleanupError) {
                 e.addSuppressed(cleanupError);
@@ -6717,7 +7456,7 @@ public class RdsService implements Resettable, ResourceProvider {
                 DbCluster cluster = findClusterByArn(accountId, member.getDbClusterArn());
                 if (cluster != null) {
                     cluster.setGlobalClusterIdentifier(newId);
-                    putClusterForScope(accountId, regionFromArn(cluster.getDbClusterArn()),
+                    putClusterForScope(accountId, regionResolver.regionOf(cluster.getDbClusterArn()),
                             cluster.getDbClusterIdentifier(), cluster);
                 }
             }
@@ -6731,7 +7470,7 @@ public class RdsService implements Resettable, ResourceProvider {
                 DbCluster cluster = findClusterByArn(accountId, member.getDbClusterArn());
                 if (cluster != null) {
                     cluster.setEngineVersion(engineVersion);
-                    putClusterForScope(accountId, regionFromArn(cluster.getDbClusterArn()),
+                    putClusterForScope(accountId, regionResolver.regionOf(cluster.getDbClusterArn()),
                             cluster.getDbClusterIdentifier(), cluster);
                 }
             }
@@ -6780,7 +7519,7 @@ public class RdsService implements Resettable, ResourceProvider {
         global.getMembers().remove(member);
         putGlobalCluster(accountId, global);
         cluster.setGlobalClusterIdentifier(null);
-        putClusterForScope(accountId, regionFromArn(cluster.getDbClusterArn()),
+        putClusterForScope(accountId, regionResolver.regionOf(cluster.getDbClusterArn()),
                 cluster.getDbClusterIdentifier(), cluster);
         return global;
     }
@@ -6869,6 +7608,8 @@ public class RdsService implements Resettable, ResourceProvider {
         }
         cluster.setClusterWriterIdentifier(target);
         putClusterForScope(currentAccountId(), effectiveRegion, id, cluster);
+        // The cluster endpoint now resolves to the new writer, as Aurora moves it on failover.
+        routeClusterNames(cluster);
         LOG.infov("DB cluster {0}: {1} is now the writer", id, target);
         return cluster;
     }
@@ -6883,7 +7624,7 @@ public class RdsService implements Resettable, ResourceProvider {
                                        DbCluster cluster, boolean asPrimary) {
         synchronized (this) {
             GlobalCluster global = requireGlobalCluster(accountId, globalClusterIdentifier);
-            String region = regionFromArn(cluster.getDbClusterArn());
+            String region = regionResolver.regionOf(cluster.getDbClusterArn());
             if (asPrimary && global.findPrimary().isPresent()) {
                 throw new AwsException("InvalidParameterCombination",
                         "Global cluster " + global.getGlobalClusterIdentifier()
@@ -6895,7 +7636,7 @@ public class RdsService implements Resettable, ResourceProvider {
                         + " has no primary cluster to replicate from.", 400);
             }
             for (GlobalClusterMember member : global.getMembers()) {
-                if (regionFromArn(member.getDbClusterArn()).equals(region)) {
+                if (regionResolver.regionOf(member.getDbClusterArn()).equals(region)) {
                     throw new AwsException("InvalidParameterCombination",
                             "Global cluster " + global.getGlobalClusterIdentifier()
                             + " already has a cluster in " + region + ".", 400);
@@ -6904,7 +7645,7 @@ public class RdsService implements Resettable, ResourceProvider {
             global.getMembers().add(new GlobalClusterMember(cluster.getDbClusterArn(), asPrimary));
             putGlobalCluster(accountId, global);
             cluster.setGlobalClusterIdentifier(global.getGlobalClusterIdentifier());
-            putClusterForScope(accountId, regionFromArn(cluster.getDbClusterArn()),
+            putClusterForScope(accountId, regionResolver.regionOf(cluster.getDbClusterArn()),
                     cluster.getDbClusterIdentifier(), cluster);
         }
     }
@@ -7029,7 +7770,7 @@ public class RdsService implements Resettable, ResourceProvider {
         for (DbCluster candidate : clusters.scan(k -> true)) {
             if (arn.equalsIgnoreCase(candidate.getDbClusterArn())
                     && accountId.equals(accountIdFromArn(candidate.getDbClusterArn()))) {
-                return findClusterForScope(accountId, regionFromArn(candidate.getDbClusterArn()),
+                return findClusterForScope(accountId, regionResolver.regionOf(candidate.getDbClusterArn()),
                         candidate.getDbClusterIdentifier());
             }
         }
@@ -7090,15 +7831,21 @@ public class RdsService implements Resettable, ResourceProvider {
         }
         String proxyKey = dbProxyKey(effectiveRegion, dbProxyName);
         String accountId = currentAccountId();
+        // A proxy's endpoint hostname is built from its name and DNS names ignore case, so names that differ only
+        // in case would be one hostname.
         if (findDbProxy(dbProxyName, effectiveRegion).isPresent()
-                || scopedKeyExists(proxies, accountId, proxyKey)) {
+                || scopedKeyExists(proxies, accountId, proxyKey)
+                || listDbProxies(null, effectiveRegion).stream()
+                        .anyMatch(existing -> existing.getDbProxyName().equalsIgnoreCase(dbProxyName))) {
             throw new AwsException("DBProxyAlreadyExistsFault",
                     "DB proxy " + dbProxyName + " already exists.", 400);
         }
 
         boolean mock = config.services().rds().mock();
-        // Proxies share a hostname, so each needs its own listener port.
-        int proxyPort = reserveOrAllocateProxyPort(defaultPortForEngineFamily(engineFamily));
+        // Proxies share a hostname, so each needs its own listener port. In their VPC each endpoint serves the engine
+        // family's port at its own address, so the listener's is any free one.
+        int proxyPort = endpointsInVpc() ? allocateProxyPort()
+                : reserveOrAllocateProxyPort(defaultPortForEngineFamily(engineFamily));
         DbProxy proxy = new DbProxy();
         proxy.setDbProxyName(dbProxyName);
         proxy.setEngineFamily(engineFamily.toUpperCase());
@@ -7121,7 +7868,7 @@ public class RdsService implements Resettable, ResourceProvider {
         }
         proxy.setTags(tags);
         proxy.setProxyPort(proxyPort);
-        proxy.setEndpointHost(mock ? "localhost" : proxyEndpointHost());
+        proxy.setEndpointHost(mock ? "localhost" : dbProxyEndpointHost());
         proxy.setStatus("available");
         Instant now = Instant.now();
         proxy.setCreatedAt(now);
@@ -7130,6 +7877,15 @@ public class RdsService implements Resettable, ResourceProvider {
         String resourceId = "prx-" + randomResourceSuffix();
         proxy.setDbProxyResourceId(resourceId);
         proxy.setDbProxyArn(regionResolver.buildArn("rds", effectiveRegion, "db-proxy:" + resourceId));
+        if (assignProxyEndpoint(proxy)) {
+            try {
+                serveProxyInVpc(proxy);
+            } catch (RuntimeException serveFailure) {
+                endpointAddresses.discard(proxy.getVpcEndpointId());
+                releaseProxyPort(proxyPort);
+                throw serveFailure;
+            }
+        }
 
         DbProxyTargetGroup targetGroup = new DbProxyTargetGroup();
         targetGroup.setDbProxyName(dbProxyName);
@@ -7160,6 +7916,9 @@ public class RdsService implements Resettable, ResourceProvider {
                 createFailure.addSuppressed(verificationFailure);
             }
             if (stateRemoved) {
+                if (proxyInVpc(proxy)) {
+                    endpointAddresses.discard(proxy.getVpcEndpointId());
+                }
                 releaseProxyPort(proxyPort);
                 throw createFailure;
             }
@@ -7413,7 +8172,7 @@ public class RdsService implements Resettable, ResourceProvider {
                 String effectiveMasterUser = masterUser != null ? masterUser : "root";
                 final String targetId = target.getRdsResourceId();
                 final boolean isCluster = "TRACKED_CLUSTER".equals(target.getType());
-                final String targetRegion = regionFromArn(proxy.getDbProxyArn());
+                final String targetRegion = regionResolver.regionOf(proxy.getDbProxyArn());
                 proxyManager.startProxy(dbProxyRelayKey(proxy), backendRuntimeId, engine, proxy.isIamAuth(),
                         proxy.getProxyPort(), backendHost, backendPort, proxy.getEndpointHost(),
                         effectiveMasterUser, masterPassword, dbName,
@@ -7422,7 +8181,7 @@ public class RdsService implements Resettable, ResourceProvider {
                                         proxyAccountId, targetRegion, targetId, user, pw)
                                 : validateDbPasswordForScope(
                                         proxyAccountId, targetRegion, targetId, user, pw),
-                        proxyBinding(engine, proxy.getEndpointHost(), proxy.getProxyPort(),
+                        proxyBinding(engine, proxy.getEndpointHost(), proxyPublishedPort(proxy),
                                 targetRegion, proxyAccountId, proxy.getDbProxyResourceId()),
                         RdsAuthProxy.EndpointKind.STANDARD_DB_PROXY);
             }
@@ -7472,7 +8231,7 @@ public class RdsService implements Resettable, ResourceProvider {
         DbProxy proxy = getDbProxy(dbProxyName, effectiveRegion);
         DbProxyTargetGroup targetGroup = getDefaultProxyTargetGroup(
                 dbProxyName, targetGroupName, effectiveRegion);
-        validatePoolConfiguration(proxy, maxConnectionsPercent, maxIdleConnectionsPercent,
+        validatePoolConfiguration(maxConnectionsPercent, maxIdleConnectionsPercent,
                 connectionBorrowTimeout, sessionPinningFilters);
         DbProxyTargetGroup updatedTargetGroup = copyProxyTargetGroup(targetGroup);
         if (maxConnectionsPercent != null) {
@@ -7523,7 +8282,7 @@ public class RdsService implements Resettable, ResourceProvider {
         List<String> instanceIds = dbInstanceIdentifiers != null
                 ? dbInstanceIdentifiers : List.of();
         validateProxyTargetSelection(proxy, clusterIds, instanceIds, effectiveRegion);
-        validatePoolConfiguration(proxy, maxConnectionsPercent, maxIdleConnectionsPercent,
+        validatePoolConfiguration(maxConnectionsPercent, maxIdleConnectionsPercent,
                 connectionBorrowTimeout, sessionPinningFilters);
 
         DbProxyTarget currentTarget = original.getTargets().isEmpty()
@@ -7698,7 +8457,7 @@ public class RdsService implements Resettable, ResourceProvider {
     }
 
     public synchronized void clearDbProxyTargetGroupByArn(String targetGroupArn) {
-        clearDbProxyTargetGroupByArn(targetGroupArn, regionFromArn(targetGroupArn));
+        clearDbProxyTargetGroupByArn(targetGroupArn, regionResolver.regionOf(targetGroupArn));
     }
 
     public synchronized void clearDbProxyTargetGroupByArn(String targetGroupArn, String region) {
@@ -7722,7 +8481,7 @@ public class RdsService implements Resettable, ResourceProvider {
         String effectiveRegion = effectiveRegion(region);
         validateResourceRegion(targetGroupArn, effectiveRegion, "DB proxy target group");
         DbProxyTargetGroup targetGroup = proxyTargetGroups.scan(k -> true).stream()
-                .filter(candidate -> effectiveRegion.equals(regionFromArn(candidate.getTargetGroupArn())))
+                .filter(candidate -> effectiveRegion.equals(regionResolver.regionOf(candidate.getTargetGroupArn())))
                 .filter(candidate -> Objects.equals(targetGroupArn, candidate.getTargetGroupArn()))
                 .findFirst()
                 .orElseThrow(() -> new AwsException("DBProxyTargetGroupNotFoundFault",
@@ -7796,6 +8555,8 @@ public class RdsService implements Resettable, ResourceProvider {
             restartDbProxyRelayAfterFailure(proxy, relayTargetGroup, deleteFailure);
             throw deleteFailure;
         }
+        // Gone with the records: a relay Docker keeps still holds the port it forwards to from other databases.
+        discardProxyRelays(proxy, endpoints);
         releaseProxyPort(proxy.getProxyPort());
         LOG.infov("DB proxy {0} deleted", name);
     }
@@ -7864,7 +8625,7 @@ public class RdsService implements Resettable, ResourceProvider {
      * override applies only to instances created after it.
      */
     public InstanceCertificate instanceCertificate(DbInstance instance) {
-        String region = regionFromArn(instance.getDbInstanceArn());
+        String region = regionResolver.regionOf(instance.getDbInstanceArn());
         String identifier = instance.getCaCertificateIdentifier() != null
                 ? instance.getCaCertificateIdentifier() : RdsCaCertificates.DEFAULT_FOR_NEW_LAUNCHES;
         return RdsCaCertificates.find(region, identifier)
@@ -7940,7 +8701,7 @@ public class RdsService implements Resettable, ResourceProvider {
                     "DB proxy " + proxy.getDbProxyName() + " is not available.", 400);
         }
         String key = proxyEndpointKey(effectiveRegion, name);
-        if (DEFAULT_PROXY_ENDPOINT_NAME.equals(name) || proxyEndpoints.get(key).isPresent()) {
+        if (proxyEndpointNameTaken(effectiveRegion, name, null)) {
             throw new AwsException("DBProxyEndpointAlreadyExistsFault",
                     "DB proxy endpoint " + name + " already exists.", 400);
         }
@@ -7969,7 +8730,22 @@ public class RdsService implements Resettable, ResourceProvider {
         endpoint.setTargetRole(role);
         endpoint.setEndpointNetworkType(networkType);
         endpoint.setTags(tags);
-        proxyEndpoints.put(key, endpoint);
+        if (assignProxyEndpoint(proxy, endpoint)) {
+            try {
+                serveProxyInVpc(proxy, endpoint);
+            } catch (RuntimeException serveFailure) {
+                endpointAddresses.discard(endpoint.getVpcEndpointId());
+                throw serveFailure;
+            }
+        }
+        try {
+            proxyEndpoints.put(key, endpoint);
+        } catch (RuntimeException storeFailure) {
+            if (proxyEndpointInVpc(endpoint)) {
+                endpointAddresses.discard(endpoint.getVpcEndpointId());
+            }
+            throw storeFailure;
+        }
         return withProxyHost(endpoint, proxy);
     }
 
@@ -8018,19 +8794,38 @@ public class RdsService implements Resettable, ResourceProvider {
         String name = isBlank(newName) ? endpoint.getDbProxyEndpointName()
                 : requireProxyEndpointName(newName, "NewDBProxyEndpointName");
         boolean renamed = !name.equals(endpoint.getDbProxyEndpointName());
-        if (renamed && (DEFAULT_PROXY_ENDPOINT_NAME.equals(name)
-                || proxyEndpoints.get(proxyEndpointKey(effectiveRegion, name)).isPresent())) {
+        if (renamed && proxyEndpointNameTaken(effectiveRegion, name, endpoint)) {
             throw new AwsException("DBProxyEndpointAlreadyExistsFault",
                     "DB proxy endpoint " + name + " already exists.", 400);
         }
-        String oldKey = proxyEndpointKey(effectiveRegion, endpoint.getDbProxyEndpointName());
+        String oldName = endpoint.getDbProxyEndpointName();
+        List<String> oldGroups = endpoint.getVpcSecurityGroupIds();
+        String oldKey = proxyEndpointKey(effectiveRegion, oldName);
+        String newKey = proxyEndpointKey(effectiveRegion, name);
         endpoint.setDbProxyEndpointName(name);
         if (vpcSecurityGroupIds != null) {
             endpoint.setVpcSecurityGroupIds(vpcSecurityGroupIds);
         }
-        proxyEndpoints.put(proxyEndpointKey(effectiveRegion, name), endpoint);
-        if (renamed) {
-            proxyEndpoints.delete(oldKey);
+        try {
+            proxyEndpoints.put(newKey, endpoint);
+            if (renamed) {
+                proxyEndpoints.delete(oldKey);
+            }
+        } catch (RuntimeException storeFailure) {
+            // The endpoint keeps the name it had, the one its DNS entry and IAM tokens still name.
+            endpoint.setDbProxyEndpointName(oldName);
+            endpoint.setVpcSecurityGroupIds(oldGroups);
+            if (renamed) {
+                attemptRollback(storeFailure, () -> proxyEndpoints.delete(newKey));
+            }
+            attemptRollback(storeFailure, () -> proxyEndpoints.put(oldKey, endpoint));
+            throw storeFailure;
+        }
+        if (renamed && proxyEndpointInVpc(endpoint)) {
+            // The relay and address stay; the endpoint answers by its new name only.
+            String host = proxyEndpointHost(proxy, endpoint);
+            endpointAddresses.remember(host, endpoint.getVpcEndpointId(), proxy.getDbProxyResourceId());
+            coverTlsHost(host);
         }
         return withProxyHost(endpoint, proxy);
     }
@@ -8040,6 +8835,9 @@ public class RdsService implements Resettable, ResourceProvider {
         String effectiveRegion = effectiveRegion(region);
         DbProxyEndpoint endpoint = requireProxyEndpoint(effectiveRegion, endpointName);
         proxyEndpoints.delete(proxyEndpointKey(effectiveRegion, endpoint.getDbProxyEndpointName()));
+        if (proxyEndpointInVpc(endpoint)) {
+            endpointAddresses.discard(endpoint.getVpcEndpointId());
+        }
         endpoint.setStatus("deleting");
         return withProxyHost(endpoint, getDbProxy(endpoint.getDbProxyName(), effectiveRegion));
     }
@@ -8063,9 +8861,13 @@ public class RdsService implements Resettable, ResourceProvider {
         return name;
     }
 
-    /** Reports the proxy's current host, which a restore can change after the endpoint was created. */
-    private static DbProxyEndpoint withProxyHost(DbProxyEndpoint endpoint, DbProxy proxy) {
-        endpoint.setEndpoint(proxy.getEndpoint());
+    /**
+     * Reports the endpoint's host: its own name in its VPC, otherwise the proxy's current host, which a restore can
+     * change after the endpoint was created.
+     */
+    private DbProxyEndpoint withProxyHost(DbProxyEndpoint endpoint, DbProxy proxy) {
+        endpoint.setEndpoint(endpoint.getVpcEndpointId() != null ? proxyEndpointHost(proxy, endpoint)
+                : proxy.getEndpoint());
         return endpoint;
     }
 
@@ -8099,6 +8901,122 @@ public class RdsService implements Resettable, ResourceProvider {
 
     private String proxyEndpointKey(String region, String endpointName) {
         return effectiveRegion(region) + "::" + endpointName;
+    }
+
+    /**
+     * Whether {@code name} is the default endpoint's or another endpoint's of the Region, ignoring case: an endpoint's
+     * hostname is built from its name and DNS names ignore case, so names that differ only in case would be one
+     * hostname. {@code self}, an endpoint being renamed, does not count.
+     */
+    private boolean proxyEndpointNameTaken(String region, String name, DbProxyEndpoint self) {
+        if (DEFAULT_PROXY_ENDPOINT_NAME.equalsIgnoreCase(name)) {
+            return true;
+        }
+        String prefix = effectiveRegion(region) + "::";
+        return proxyEndpoints.scan(key -> key.startsWith(prefix)).stream()
+                .filter(endpoint -> self == null
+                        || !endpoint.getDbProxyEndpointName().equals(self.getDbProxyEndpointName()))
+                .anyMatch(endpoint -> endpoint.getDbProxyEndpointName().equalsIgnoreCase(name));
+    }
+
+    /** Whether endpoints go in their VPC, as a new proxy's and its endpoints' do. */
+    private boolean endpointsInVpc() {
+        return endpointAddresses != null && endpointAddresses.enabled();
+    }
+
+    /** Whether the proxy's endpoints are in its VPC, each served at its own address. */
+    private boolean proxyInVpc(DbProxy proxy) {
+        return endpointAddresses != null && proxy.getVpcEndpointId() != null;
+    }
+
+    /** Whether an endpoint added to a proxy is in its VPC, served at its own address. */
+    private boolean proxyEndpointInVpc(DbProxyEndpoint endpoint) {
+        return endpointAddresses != null && endpoint.getVpcEndpointId() != null;
+    }
+
+    /**
+     * The port a proxy's endpoints serve in its VPC: its engine family's, as "all proxies listen on port 5432 for
+     * PostgreSQL" and "on port 3306 for MySQL" (RDS user guide); SQL Server's 1433, which the guide does not name.
+     */
+    private int proxyServedPort(DbProxy proxy) {
+        return defaultPortForEngineFamily(proxy.getEngineFamily());
+    }
+
+    /** The port an IAM token for the proxy names, which its listener checks: the one its endpoints serve. */
+    private int proxyPublishedPort(DbProxy proxy) {
+        return proxyInVpc(proxy) ? proxyServedPort(proxy) : proxy.getProxyPort();
+    }
+
+    /**
+     * Gives a proxy its default endpoint in its VPC, served in the first of its subnets under the name RDS gives it,
+     * when endpoints go in their VPC; false, leaving the proxy as it was, otherwise.
+     */
+    private boolean assignProxyEndpoint(DbProxy proxy) {
+        if (!endpointsInVpc() || proxy.getVpcSubnetIds().isEmpty()) {
+            return false;
+        }
+        proxy.setVpcEndpointId(RdsEndpointAddresses.newRelayId());
+        proxy.setVpcEndpointSubnetId(proxy.getVpcSubnetIds().getFirst());
+        proxy.setVpcEndpointAddress(null);
+        proxy.setEndpointHost(AwsEndpoints.rdsProxyHost(proxy.getDbProxyName(),
+                accountIdFromArn(proxy.getDbProxyArn()), regionResolver.regionOf(proxy.getDbProxyArn())));
+        return true;
+    }
+
+    /** {@link #assignProxyEndpoint(DbProxy)} for an endpoint added to a proxy, in the first of its own subnets. */
+    private boolean assignProxyEndpoint(DbProxy proxy, DbProxyEndpoint endpoint) {
+        if (!proxyInVpc(proxy) || endpoint.getVpcSubnetIds().isEmpty()) {
+            return false;
+        }
+        endpoint.setVpcEndpointId(RdsEndpointAddresses.newRelayId());
+        endpoint.setVpcEndpointSubnetId(endpoint.getVpcSubnetIds().getFirst());
+        endpoint.setVpcEndpointAddress(null);
+        return true;
+    }
+
+    /** The name of an endpoint added to a proxy, in its VPC. */
+    private String proxyEndpointHost(DbProxy proxy, DbProxyEndpoint endpoint) {
+        return AwsEndpoints.rdsProxyEndpointHost(endpoint.getDbProxyEndpointName(),
+                accountIdFromArn(proxy.getDbProxyArn()), regionResolver.regionOf(proxy.getDbProxyArn()));
+    }
+
+    /**
+     * Serves the proxy's default endpoint at its address, relayed to the proxy's listener, records the address and
+     * makes the name known. Nothing listens until a target is registered, as an RDS proxy without one takes no
+     * connections.
+     *
+     * @throws IllegalStateException when the subnet has no address to give
+     */
+    private void serveProxyInVpc(DbProxy proxy) {
+        String accountId = accountIdFromArn(proxy.getDbProxyArn());
+        endpointAddresses.remember(proxy.getEndpointHost(), proxy.getVpcEndpointId(), proxy.getDbProxyResourceId());
+        proxy.setVpcEndpointAddress(endpointAddresses.serve(proxy.getVpcEndpointId(), accountId,
+                regionResolver.regionOf(proxy.getDbProxyArn()), proxy.getVpcId(), proxy.getVpcEndpointSubnetId(),
+                proxyServedPort(proxy), proxy.getProxyPort(), "DB proxy " + proxy.getDbProxyName(),
+                proxy.getVpcEndpointAddress()));
+    }
+
+    /**
+     * {@link #serveProxyInVpc(DbProxy)} for an endpoint added to the proxy, in its own VPC. An IAM token generated
+     * for its name is good at the proxy, and the proxies' certificate covers the name.
+     */
+    private void serveProxyInVpc(DbProxy proxy, DbProxyEndpoint endpoint) {
+        String host = proxyEndpointHost(proxy, endpoint);
+        endpointAddresses.remember(host, endpoint.getVpcEndpointId(), proxy.getDbProxyResourceId());
+        coverTlsHost(host);
+        endpoint.setVpcEndpointAddress(endpointAddresses.serve(endpoint.getVpcEndpointId(),
+                accountIdFromArn(proxy.getDbProxyArn()), regionResolver.regionOf(proxy.getDbProxyArn()),
+                endpoint.getVpcId(), endpoint.getVpcEndpointSubnetId(), proxyServedPort(proxy), proxy.getProxyPort(),
+                "DB proxy endpoint " + endpoint.getDbProxyEndpointName(), endpoint.getVpcEndpointAddress()));
+    }
+
+    /** Discards the relays of a proxy's endpoints and its default endpoint ({@link RdsEndpointAddresses#discard}). */
+    private void discardProxyRelays(DbProxy proxy, List<DbProxyEndpoint> endpoints) {
+        endpoints.stream().filter(this::proxyEndpointInVpc)
+                .forEach(endpoint -> endpointAddresses.discard(endpoint.getVpcEndpointId()));
+        if (proxyInVpc(proxy)) {
+            endpointAddresses.discard(proxy.getVpcEndpointId());
+        }
     }
 
     // ── DB Subnet Groups ──────────────────────────────────────────────────────
@@ -9127,11 +10045,41 @@ public class RdsService implements Resettable, ResourceProvider {
         int base = config.services().rds().proxyBasePort();
         int max = config.services().rds().proxyMaxPort();
         if (requestedPort >= base && requestedPort <= max) {
-            if (!usedPorts.add(requestedPort)) {
+            if (!reserveAvailableProxyPort(requestedPort)) {
                 throw new AwsException("InvalidParameterValue",
-                        "Port " + requestedPort + " is already in use by another RDS resource.", 400);
+                        "Port " + requestedPort + " is already reserved by another database service resource.", 400);
             }
             return requestedPort;
+        }
+        return allocateProxyPort();
+    }
+
+    /**
+     * The Port an instance made from a source takes in its VPC when its request names none: RDS gives a restore "the
+     * same port as the original DB instance" and a read replica the port it "inherits ... from the source DB
+     * instance" (the API reference's defaults), and a green instance is made from its blue one. A cluster restored
+     * from a snapshot takes "the same port as the original DB cluster", the one its snapshot reports. Outside a VPC
+     * the Port stays as the request gave it, which leaves the proxy endpoint as it was.
+     */
+    private Integer portFromSource(Integer requested, Integer sourcePort) {
+        if (requested != null || endpointAddresses == null || !endpointAddresses.enabled()) {
+            return requested;
+        }
+        return sourcePort != null && sourcePort > 0 ? sourcePort : null;
+    }
+
+    /** The Port a source instance serves, or was created with, for {@link #portFromSource}. */
+    private static Integer portOf(DbInstance source) {
+        if (RdsEndpointAddresses.inVpc(source)) {
+            return RdsEndpointAddresses.servedPort(source);
+        }
+        return source.getRequestedPort();
+    }
+
+    /** A free proxy port for an endpoint in its VPC, which serves {@code requestedPort} itself; the Port is checked. */
+    private int reserveProxyPortBehindVpcEndpoint(Integer requestedPort) {
+        if (requestedPort != null && (requestedPort < 1150 || requestedPort > 65535)) {
+            throw new AwsException("InvalidParameterValue", "Port must be between 1150 and 65535.", 400);
         }
         return allocateProxyPort();
     }
@@ -9140,7 +10088,7 @@ public class RdsService implements Resettable, ResourceProvider {
         int base = config.services().rds().proxyBasePort();
         int max = config.services().rds().proxyMaxPort();
         for (int port = base; port <= max; port++) {
-            if (usedPorts.add(port)) {
+            if (reserveAvailableProxyPort(port)) {
                 return port;
             }
         }
@@ -9148,8 +10096,348 @@ public class RdsService implements Resettable, ResourceProvider {
                 "No available proxy ports in range " + base + "-" + max, 503);
     }
 
+    private boolean reserveAvailableProxyPort(int port) {
+        return !isDsqlReservedPort(port) && !relayTargets(port) && usedPorts.add(port);
+    }
+
+    /**
+     * Reserves a port a stored resource already owns, as a restart does: a relay that still forwards to it is that
+     * resource's own, so it does not keep the port from its owner.
+     */
+    private boolean reserveOwnedProxyPort(int port) {
+        return !isDsqlReservedPort(port) && usedPorts.add(port);
+    }
+
+    /**
+     * Whether a relay of an endpoint in a VPC that may still run forwards to {@code port}: one Docker did not confirm
+     * removed outlives its instance's hold on the port, and a database given the port would get its clients.
+     */
+    private boolean relayTargets(int port) {
+        return endpointAddresses != null && endpointAddresses.targetsPort(port);
+    }
+
+    private boolean isDsqlReservedPort(int port) {
+        EmulatorConfig.DsqlServiceConfig dsql = config.services().dsql();
+        return dsql != null && dsql.enabled() && !dsql.mock() && dsql.port() == port;
+    }
+
     private void releaseProxyPort(int port) {
         usedPorts.remove(port);
+    }
+
+    /**
+     * The endpoint a standalone instance on {@code proxyPort} reports: its endpoint in its VPC when it has one,
+     * otherwise the proxy endpoint.
+     */
+    private DbEndpoint instanceEndpoint(DbInstance instance, int proxyPort) {
+        if (RdsEndpointAddresses.inVpc(instance)) {
+            return RdsEndpointAddresses.endpoint(instance, accountIdFromArn(instance.getDbInstanceArn()),
+                    regionResolver.regionOf(instance.getDbInstanceArn()));
+        }
+        return advertised(proxyEndpoint(proxyPort), instance.getRequestedPort());
+    }
+
+    /**
+     * The cluster endpoint a cluster on {@code proxyPort} reports: its name in its VPC when its endpoints are there,
+     * otherwise the proxy endpoint.
+     */
+    private DbEndpoint clusterEndpoint(DbCluster cluster, int proxyPort) {
+        if (clusterInVpc(cluster)) {
+            return RdsEndpointAddresses.clusterEndpoint(cluster, accountIdFromArn(cluster.getDbClusterArn()),
+                    regionResolver.regionOf(cluster.getDbClusterArn()));
+        }
+        return advertised(proxyEndpoint(proxyPort), cluster.getRequestedPort());
+    }
+
+    /** The reader endpoint a cluster on {@code proxyPort} reports; outside its VPC, the cluster endpoint. */
+    private DbEndpoint clusterReaderEndpoint(DbCluster cluster, int proxyPort) {
+        if (clusterInVpc(cluster)) {
+            return RdsEndpointAddresses.readerEndpoint(cluster, accountIdFromArn(cluster.getDbClusterArn()),
+                    regionResolver.regionOf(cluster.getDbClusterArn()));
+        }
+        return clusterEndpoint(cluster, proxyPort);
+    }
+
+    private void setClusterEndpoints(DbCluster cluster, int proxyPort) {
+        cluster.setEndpoint(clusterEndpoint(cluster, proxyPort));
+        cluster.setReaderEndpoint(clusterReaderEndpoint(cluster, proxyPort));
+    }
+
+    /** {@link #clusterInVpc(DbCluster)} for the cluster of the request's account named {@code clusterId}. */
+    private boolean clusterInVpc(String region, String clusterId) {
+        DbCluster cluster = findClusterForScope(currentAccountId(), region, clusterId);
+        return cluster != null && clusterInVpc(cluster);
+    }
+
+    /** Whether the cluster's endpoints are in its VPC, where its instances serve them. */
+    private boolean clusterInVpc(DbCluster cluster) {
+        return endpointAddresses != null
+                && namesResolveToInstances(cluster.getEngineIdentifier(), cluster.getEngineMode())
+                && endpointAddresses.inVpc(cluster);
+    }
+
+    /**
+     * Whether a cluster's endpoint names have instances to resolve to: an Aurora cluster's do, the instances
+     * CreateDBInstance adds to it. A Multi-AZ DB cluster, whose instances Floci does not create, and an Aurora
+     * Serverless v1 cluster ({@code EngineMode} {@code serverless}), which has none, keep the proxy endpoint, where
+     * their database is reached.
+     */
+    private static boolean namesResolveToInstances(String engineIdentifier, String engineMode) {
+        return isAuroraEngine(engineIdentifier) && !"serverless".equalsIgnoreCase(engineMode);
+    }
+
+    /** Whether the cluster reports the endpoint names of its VPC, as a restart that turned the setting off finds. */
+    private boolean namedInVpc(DbCluster cluster) {
+        if (cluster.getEndpoint() == null || cluster.getDbClusterArn() == null) {
+            return false;
+        }
+        return cluster.getEndpoint().address().equals(RdsEndpointAddresses.clusterEndpoint(cluster,
+                accountIdFromArn(cluster.getDbClusterArn()), regionResolver.regionOf(cluster.getDbClusterArn()))
+                .address());
+    }
+
+    /**
+     * Makes a cluster's endpoint names resolve to its instances as they stand now, as Aurora points them: the cluster
+     * endpoint at the writer, the reader endpoint at the other instances, or at the writer when there are none, and
+     * each custom endpoint at the instances it holds. Called whenever the instances, the writer or a custom endpoint
+     * change; outside its VPC the cluster has no such names. The proxies' certificate covers the names, which TLS
+     * clients check the instances' certificate against.
+     */
+    private void routeClusterNames(DbCluster cluster) {
+        if (endpointAddresses == null || cluster.getDbClusterResourceId() == null) {
+            return;
+        }
+        Collection<String> hosts;
+        synchronized (clusterNameRoutes) {
+            hosts = publishClusterNames(cluster);
+        }
+        hosts.forEach(this::coverTlsHost);
+    }
+
+    /** Puts {@code host} on the proxies' certificate, which TLS clients check a name they connect by against. */
+    private void coverTlsHost(String host) {
+        try {
+            proxyManager.coverTlsHost(host);
+        } catch (RuntimeException e) {
+            // The name still resolves; only a client that checks the certificate's names refuses it.
+            LOG.warnv(e, "The RDS proxies' certificate does not cover {0}", host);
+        }
+    }
+
+    /** Publishes the cluster's endpoint names as {@link #routeClusterNames} describes, and returns them. */
+    private Collection<String> publishClusterNames(DbCluster cluster) {
+        String resourceId = cluster.getDbClusterResourceId();
+        if (!clusterInVpc(cluster)) {
+            endpointAddresses.forgetCluster(resourceId);
+            return List.of();
+        }
+        String accountId = accountIdFromArn(cluster.getDbClusterArn());
+        String region = regionResolver.regionOf(cluster.getDbClusterArn());
+        String writer = cluster.resolveWriterIdentifier();
+        List<String> members = List.copyOf(cluster.getDbClusterMembers());
+        Function<List<String>, List<String>> hostsOf = ids -> ids.stream()
+                .map(id -> AwsEndpoints.rdsInstanceHost(id, accountId, region))
+                .toList();
+        List<String> writerHosts = hostsOf.apply(writer == null ? List.of() : List.of(writer));
+        Map<String, RdsEndpointAddresses.ClusterName> names = new LinkedHashMap<>();
+        names.put(RdsEndpointAddresses.clusterEndpoint(cluster, accountId, region).address(),
+                new RdsEndpointAddresses.ClusterName(resourceId, writerHosts, List.of()));
+        names.put(RdsEndpointAddresses.readerEndpoint(cluster, accountId, region).address(),
+                new RdsEndpointAddresses.ClusterName(resourceId,
+                        hostsOf.apply(members.stream().filter(member -> !member.equals(writer)).toList()),
+                        writerHosts));
+        // In the cluster's account, which a restart reads outside any request.
+        List<DbClusterEndpoint> customs = RequestScopes.callAs(accountId, region,
+                () -> clusterEndpointsOf(region, cluster.getDbClusterIdentifier()));
+        for (DbClusterEndpoint custom : customs) {
+            String host = RdsEndpointAddresses.customEndpointHost(custom.getDbClusterEndpointIdentifier(), accountId,
+                    region);
+            names.put(host, new RdsEndpointAddresses.ClusterName(resourceId,
+                    hostsOf.apply(customEndpointMembers(custom, members, writer)), List.of()));
+        }
+        endpointAddresses.route(resourceId, names);
+        return names.keySet();
+    }
+
+    /**
+     * Gives an instance of a cluster whose endpoints are in its VPC its own endpoint there, as a standalone instance
+     * gets one: it serves the cluster's port, as the API reference says an Aurora instance's port "is managed by the
+     * cluster", and the cluster's names resolve to it.
+     */
+    private void placeMemberEndpoint(DbInstance member, DbCluster cluster, int proxyPort) {
+        if (!clusterInVpc(cluster)) {
+            return;
+        }
+        member.setRequestedPort(cluster.getRequestedPort());
+        if (endpointAddresses.assign(member)) {
+            member.setEndpoint(instanceEndpoint(member, proxyPort));
+            // Known from now on, so the name resolves to no address rather than to Floci until it is served.
+            endpointAddresses.remember(member, accountIdFromArn(member.getDbInstanceArn()),
+                    regionResolver.regionOf(member.getDbInstanceArn()));
+        }
+    }
+
+    /**
+     * The instances a custom endpoint holds now: for one with an exclusion list, every instance it does not exclude,
+     * as the API reference says of ExcludedMembers ("All other eligible instances are reachable through the custom
+     * endpoint"); otherwise its static members, and none once deletes have taken them all. A {@code READER} endpoint
+     * leaves out the writer.
+     */
+    static List<String> customEndpointMembers(DbClusterEndpoint endpoint, List<String> members, String writer) {
+        boolean readerOnly = "READER".equals(endpoint.getCustomEndpointType());
+        List<String> excluded = endpoint.getExcludedMembers();
+        boolean exclusionList = endpoint.isExclusionList() || !excluded.isEmpty();
+        return members.stream()
+                .filter(member -> exclusionList ? !excluded.contains(member)
+                        : endpoint.getStaticMembers().contains(member))
+                .filter(member -> !readerOnly || !member.equals(writer))
+                .toList();
+    }
+
+    /** Serves a standalone instance's endpoint in its VPC, relayed to its running proxy, when it has one there. */
+    private void serveInVpc(DbInstance instance) {
+        serveInVpc(instance, instance.getProxyPort());
+    }
+
+    /**
+     * Serves the endpoint, first making a move to another DB subnet group that could not be served when it was made:
+     * a relay that still serves in the old subnet gives way only once one in the new subnet serves
+     * ({@link #moveServedEndpoint}), and an endpoint no relay serves takes a subnet of the group it is in now.
+     */
+    private void serveInVpc(DbInstance instance, int proxyPort) {
+        if (endpointAddresses == null || !RdsEndpointAddresses.inVpc(instance) || !endpointAddresses.enabled()) {
+            return;
+        }
+        String accountId = accountIdFromArn(instance.getDbInstanceArn());
+        String region = regionResolver.regionOf(instance.getDbInstanceArn());
+        if (endpointMovePending(instance)) {
+            if (endpointAddresses.serving(instance)) {
+                moveServedEndpoint(instance, accountId, region, proxyPort);
+                return;
+            }
+            instance.setVpcEndpointSubnetId(RdsEndpointAddresses.subnetFor(instance));
+            instance.setVpcEndpointAddress(null);
+        }
+        endpointAddresses.serve(instance, accountId, region, proxyPort);
+    }
+
+    /**
+     * Stops serving an instance's endpoint in its VPC; the record keeps the address for the next start.
+     *
+     * @throws IllegalStateException when Docker does not confirm the relay removed
+     */
+    private void stopServingInVpc(DbInstance instance) {
+        if (endpointAddresses != null && RdsEndpointAddresses.inVpc(instance)) {
+            endpointAddresses.stop(instance);
+        }
+    }
+
+    /** Stops serving the endpoint of an instance that stops, which stops all the same when Docker keeps the relay. */
+    private void stopServingStoppedInVpc(DbInstance instance) {
+        try {
+            stopServingInVpc(instance);
+        } catch (RuntimeException e) {
+            // Still tracked, the relay forwards to the port the stopped instance keeps; the next start or a
+            // delete removes it.
+            LOG.warnv(e, "DB instance {0} stops with its relay still present", instance.getDbInstanceIdentifier());
+        }
+    }
+
+    /**
+     * Whether a relay of the instance's endpoint in its VPC may still run, forwarding to its proxy port: one that
+     * serves, or one whose start Docker left unclear. A new instance has no relay it moved off.
+     */
+    private boolean servedInVpc(DbInstance instance) {
+        return endpointAddresses != null && RdsEndpointAddresses.inVpc(instance) && endpointAddresses.serving(instance);
+    }
+
+    /**
+     * Stops serving an instance's endpoint in its VPC for good, as the instance goes.
+     *
+     * @throws IllegalStateException when Docker does not confirm the relay removed: the relay still forwards to the
+     *                               instance's proxy port, so the caller keeps the record and the port
+     */
+    private void forgetInVpc(DbInstance instance) {
+        if (endpointAddresses != null && RdsEndpointAddresses.inVpc(instance)) {
+            endpointAddresses.forget(instance);
+        }
+    }
+
+    /**
+     * Puts a restored instance's endpoint in its VPC, or takes it out, as {@code endpoints-in-vpc} now says: the
+     * setting may have changed across the restart. An instance of a cluster goes in with its cluster.
+     */
+    private void placeRestoredEndpoint(DbInstance instance) {
+        if (endpointAddresses == null) {
+            return;
+        }
+        DbCluster cluster = isBlank(instance.getDbClusterIdentifier()) ? null
+                : findClusterForScope(accountIdFromArn(instance.getDbInstanceArn()),
+                        regionResolver.regionOf(instance.getDbInstanceArn()), instance.getDbClusterIdentifier());
+        boolean wanted = cluster != null ? clusterInVpc(cluster)
+                : isBlank(instance.getDbClusterIdentifier()) && endpointAddresses.enabled();
+        endpointAddresses.removeStaleRelays(instance);
+        if (RdsEndpointAddresses.inVpc(instance) && !wanted) {
+            try {
+                endpointAddresses.unassign(instance);
+            } catch (RuntimeException e) {
+                LOG.warnv(e, "DB instance {0} keeps its endpoint in its VPC until its relay can be removed",
+                        instance.getDbInstanceIdentifier());
+            }
+        } else if (!RdsEndpointAddresses.inVpc(instance) && wanted) {
+            if (cluster != null) {
+                instance.setRequestedPort(cluster.getRequestedPort());
+            }
+            endpointAddresses.assign(instance);
+        }
+        if (RdsEndpointAddresses.inVpc(instance)) {
+            // Its name is known whatever comes of serving it, with no address until it is served.
+            endpointAddresses.remember(instance, accountIdFromArn(instance.getDbInstanceArn()),
+                    regionResolver.regionOf(instance.getDbInstanceArn()));
+        }
+    }
+
+    /**
+     * With {@code advertise-requested-port} on, reports the Port the client asked for instead of the
+     * proxy port. The proxy still listens on its own port; real clients connect there.
+     */
+    private DbEndpoint advertised(DbEndpoint endpoint, Integer requestedPort) {
+        return advertises(requestedPort) ? new DbEndpoint(endpoint.address(), requestedPort) : endpoint;
+    }
+
+    private boolean advertises(Integer requestedPort) {
+        return requestedPort != null && config.services().rds().advertiseRequestedPort();
+    }
+
+    /**
+     * The port a client connects to {@code instance} on, which a connection secret must carry: its endpoint's, unless
+     * the endpoint advertises the requested Port, which nothing listens on. An endpoint in its VPC serves the port it
+     * reports.
+     */
+    public int connectablePort(DbInstance instance) {
+        if (RdsEndpointAddresses.inVpc(instance) && instance.getEndpoint() != null) {
+            return instance.getEndpoint().port();
+        }
+        return advertises(instance.getRequestedPort())
+                ? connectablePort(instance.getProxyPort()) : instance.getEndpoint().port();
+    }
+
+    /** {@link #connectablePort(DbInstance)} for a cluster. */
+    public int connectablePort(DbCluster cluster) {
+        if (clusterInVpc(cluster) && cluster.getEndpoint() != null) {
+            return cluster.getEndpoint().port();
+        }
+        return advertises(cluster.getRequestedPort())
+                ? connectablePort(cluster.getProxyPort()) : cluster.getEndpoint().port();
+    }
+
+    private int connectablePort(int proxyPort) {
+        return config.services().rds().mock() ? proxyPort : proxyEndpoint(proxyPort).port();
+    }
+
+    /** The port an endpoint on {@code proxyPort} reports under the current setting. */
+    private int reportedPort(int proxyPort, Integer requestedPort) {
+        return advertises(requestedPort) ? requestedPort : connectablePort(proxyPort);
     }
 
     private DbEndpoint proxyEndpoint(int proxyPort) {
@@ -9167,6 +10455,13 @@ public class RdsService implements Resettable, ResourceProvider {
 
     private String proxyEndpointHost() {
         return dockerHostResolver != null ? dockerHostResolver.resolve() : "localhost";
+    }
+
+    /** The host a DB proxy advertises: the configured endpoint host when set, as for instances. */
+    private String dbProxyEndpointHost() {
+        return config.services().rds().endpointHost()
+                .filter(host -> !host.isBlank())
+                .orElseGet(this::proxyEndpointHost);
     }
 
     private void validateDbProxyCreate(String name, String engineFamily, String roleArn,
@@ -9495,10 +10790,6 @@ public class RdsService implements Resettable, ResourceProvider {
         return effectiveRegion(region) + "::" + dbProxyName;
     }
 
-    private String regionFromArn(String arn) {
-        return AwsArnUtils.regionOrDefault(arn, regionResolver.getDefaultRegion());
-    }
-
     private void validateProxyTargetScope(
             String targetArn, String proxyAccountId, String proxyRegion,
             String resourceType, String resourceId) {
@@ -9596,12 +10887,12 @@ public class RdsService implements Resettable, ResourceProvider {
 
     private void validatePoolConfiguration(Integer maxConnectionsPercent,
                                            Integer maxIdleConnectionsPercent) {
-        validatePoolConfiguration(null, maxConnectionsPercent, maxIdleConnectionsPercent,
+        validatePoolConfiguration(maxConnectionsPercent, maxIdleConnectionsPercent,
                 null, null);
     }
 
     private void validatePoolConfiguration(
-            DbProxy proxy, Integer maxConnectionsPercent, Integer maxIdleConnectionsPercent,
+            Integer maxConnectionsPercent, Integer maxIdleConnectionsPercent,
             Integer connectionBorrowTimeout, List<String> sessionPinningFilters) {
         if (maxConnectionsPercent != null) {
             validatePercent("MaxConnectionsPercent", maxConnectionsPercent, 1, 100);
@@ -9618,10 +10909,6 @@ public class RdsService implements Resettable, ResourceProvider {
             validatePercent("ConnectionBorrowTimeout", connectionBorrowTimeout, 0, 300);
         }
         if (sessionPinningFilters != null && !sessionPinningFilters.isEmpty()) {
-            if (proxy == null || !"MYSQL".equals(proxy.getEngineFamily())) {
-                throw new AwsException("InvalidParameterValue",
-                        "SessionPinningFilters are supported only for MYSQL DB proxies.", 400);
-            }
             if (sessionPinningFilters.stream()
                     .anyMatch(filter -> !"EXCLUDE_VARIABLE_SETS".equals(filter))) {
                 throw new AwsException("InvalidParameterValue",
@@ -9678,6 +10965,9 @@ public class RdsService implements Resettable, ResourceProvider {
                 ? source.getTargetConnectionNetworkType() : "IPV4");
         copy.setVpcSubnetIds(source.getVpcSubnetIds());
         copy.setVpcSecurityGroupIds(source.getVpcSecurityGroupIds());
+        copy.setVpcEndpointId(source.getVpcEndpointId());
+        copy.setVpcEndpointSubnetId(source.getVpcEndpointSubnetId());
+        copy.setVpcEndpointAddress(source.getVpcEndpointAddress());
         copy.setAuth(source.getAuth().stream().map(this::copyDbProxyAuth).toList());
         copy.setTags(source.getTags());
         return copy;
@@ -9731,7 +11021,7 @@ public class RdsService implements Resettable, ResourceProvider {
                     400);
         }
         String accountId = accountIdFromArn(proxy.getDbProxyArn());
-        String proxyRegion = regionFromArn(proxy.getDbProxyArn());
+        String proxyRegion = regionResolver.regionOf(proxy.getDbProxyArn());
         if (!"TRACKED_CLUSTER".equals(target.getType())
                 && !"RDS_INSTANCE".equals(target.getType())) {
             throw new AwsException("InvalidDBProxyStateFault",
@@ -9792,7 +11082,7 @@ public class RdsService implements Resettable, ResourceProvider {
                                 accountId, proxyRegion, targetId, user, password)
                         : validateDbPasswordForScope(
                                 accountId, proxyRegion, targetId, user, password),
-                proxyBinding(engine, proxy.getEndpointHost(), proxy.getProxyPort(),
+                proxyBinding(engine, proxy.getEndpointHost(), proxyPublishedPort(proxy),
                         proxyRegion, accountId, proxy.getDbProxyResourceId()),
                 RdsAuthProxy.EndpointKind.STANDARD_DB_PROXY);
     }
@@ -9832,28 +11122,92 @@ public class RdsService implements Resettable, ResourceProvider {
         };
     }
 
+    private void refreshManagedMasterUserSecret(DbInstance instance, String region) {
+        synchronized (instance) {
+            try {
+                refreshManagedMasterUserSecret(instance.getMasterUserSecretArn(), instance.getEndpoint(),
+                        connectablePort(instance), accountIdFromArn(instance.getDbInstanceArn()), region);
+            } catch (RuntimeException e) {
+                LOG.warnv(e, "Failed to refresh managed secret endpoint for RDS instance {0}",
+                        instance.getDbInstanceIdentifier());
+            }
+        }
+    }
+
+    private void refreshManagedMasterUserSecret(DbCluster cluster, String region) {
+        synchronized (cluster) {
+            try {
+                refreshManagedMasterUserSecret(cluster.getMasterUserSecretArn(), cluster.getEndpoint(),
+                        connectablePort(cluster), accountIdFromArn(cluster.getDbClusterArn()), region);
+            } catch (RuntimeException e) {
+                LOG.warnv(e, "Failed to refresh managed secret endpoint for RDS cluster {0}",
+                        cluster.getDbClusterIdentifier());
+            }
+        }
+    }
+
+    private void refreshManagedMasterUserSecret(String secretArn, DbEndpoint endpoint, int port,
+                                                String accountId, String region) {
+        if (secretArn == null || secretsManagerService == null) {
+            return;
+        }
+        RequestScopes.runAs(accountId, region, () -> {
+            String current = secretsManagerService.getSecretValue(secretArn, null, null, region).getSecretString();
+            try {
+                Map<String, Object> fields = JSON.readValue(current, new TypeReference<Map<String, Object>>() {});
+                if (Objects.equals(fields.get("host"), endpoint.address())
+                        && fields.get("port") instanceof Number number && number.intValue() == port) {
+                    return;
+                }
+                fields.put("host", endpoint.address());
+                fields.put("port", port);
+                secretsManagerService.putSecretValue(secretArn, JSON.writeValueAsString(fields),
+                        null, null, region, null);
+            } catch (JsonProcessingException e) {
+                throw new IllegalStateException("Unable to update managed RDS secret endpoint");
+            }
+        });
+    }
+
     private void restoreClusters(Map<Integer, String> persistedPortOwners) {
         for (DbCluster cluster : allClusters()) {
             if (cluster.getStatus() == DbInstanceStatus.DELETING) {
                 continue;
             }
             if (cluster.getStatus() == DbInstanceStatus.STOPPED) {
-                // A stopped cluster stays stopped across an emulator restart; StartDBCluster
-                // brings its container back. Its endpoint keeps its port when that port is free.
-                int port = claimRestoredProxyPort(
-                        persistedPortOwners, cluster.getDbClusterArn(), cluster.getProxyPort());
-                if (port != cluster.getProxyPort()) {
-                    cluster.setProxyPort(port);
-                    DbEndpoint endpoint = proxyEndpoint(port);
-                    cluster.setEndpoint(endpoint);
-                    cluster.setReaderEndpoint(endpoint);
-                    putClusterForScope(accountIdFromArn(cluster.getDbClusterArn()),
-                            regionFromArn(cluster.getDbClusterArn()), cluster.getDbClusterIdentifier(), cluster);
+                try {
+                    // A stopped cluster stays stopped across an emulator restart; StartDBCluster
+                    // brings its container back. Its endpoint keeps its port when that port is free.
+                    int port = claimRestoredProxyPort(
+                            persistedPortOwners, cluster.getDbClusterArn(), cluster.getProxyPort());
+                    // endpoints-in-vpc may have changed across the restart, which moves the names in or out.
+                    if (port != cluster.getProxyPort() || clusterInVpc(cluster) || namedInVpc(cluster)) {
+                        cluster.setProxyPort(port);
+                        setClusterEndpoints(cluster, port);
+                        putClusterForScope(accountIdFromArn(cluster.getDbClusterArn()),
+                                regionResolver.regionOf(cluster.getDbClusterArn()), cluster.getDbClusterIdentifier(),
+                                cluster);
+                    } else if (cluster.getEndpoint() != null
+                            && cluster.getEndpoint().port() != reportedPort(port, cluster.getRequestedPort())) {
+                        // advertise-requested-port changed across the restart: report the port it names now, at the
+                        // address clients know.
+                        DbEndpoint endpoint = new DbEndpoint(cluster.getEndpoint().address(),
+                                reportedPort(port, cluster.getRequestedPort()));
+                        cluster.setEndpoint(endpoint);
+                        cluster.setReaderEndpoint(endpoint);
+                        putClusterForScope(accountIdFromArn(cluster.getDbClusterArn()),
+                                regionResolver.regionOf(cluster.getDbClusterArn()), cluster.getDbClusterIdentifier(),
+                                cluster);
+                    }
+                    refreshManagedMasterUserSecret(cluster, regionResolver.regionOf(cluster.getDbClusterArn()));
+                    routeClusterNames(cluster);
+                } catch (RuntimeException e) {
+                    LOG.warnv(e, "Failed to restore stopped RDS cluster {0}", cluster.getDbClusterIdentifier());
                 }
                 continue;
             }
             String accountId = accountIdFromArn(cluster.getDbClusterArn());
-            String clusterRegion = regionFromArn(cluster.getDbClusterArn());
+            String clusterRegion = regionResolver.regionOf(cluster.getDbClusterArn());
             String storageResourceId = resolvedClusterStorageResourceId(cluster);
             String dockerVolumeName = resolvedClusterDockerVolumeName(cluster);
             cluster.setContainerStorageResourceId(storageResourceId);
@@ -9868,16 +11222,19 @@ public class RdsService implements Resettable, ResourceProvider {
                 portReserved = true;
                 cluster.setProxyPort(proxyPort);
                 if (config.services().rds().mock()) {
-                    cluster.setEndpoint(new DbEndpoint("localhost", proxyPort));
-                    cluster.setReaderEndpoint(new DbEndpoint("localhost", proxyPort));
+                    DbEndpoint mockEndpoint = advertised(new DbEndpoint("localhost", proxyPort), cluster.getRequestedPort());
+                    cluster.setEndpoint(mockEndpoint);
+                    cluster.setReaderEndpoint(mockEndpoint);
+                    refreshManagedMasterUserSecret(cluster, clusterRegion);
                     cluster.setStatus(DbInstanceStatus.AVAILABLE);
                     putClusterForScope(accountId, clusterRegion,
                             cluster.getDbClusterIdentifier(), cluster);
                     continue;
                 }
-                DbEndpoint endpoint = proxyEndpoint(proxyPort);
-                cluster.setEndpoint(endpoint);
-                cluster.setReaderEndpoint(endpoint);
+                setClusterEndpoints(cluster, proxyPort);
+                refreshManagedMasterUserSecret(cluster, clusterRegion);
+                // Known whatever comes of the backend, so the names resolve to the instances once they are served.
+                routeClusterNames(cluster);
                 String image = imageForEngine(cluster.getEngine(), cluster.getEngineVersion());
                 restoredHandle = containerManager.tryStart(
                         cluster.getDbClusterArn(), cluster.getDbClusterIdentifier(),
@@ -9948,25 +11305,61 @@ public class RdsService implements Resettable, ResourceProvider {
         }
     }
 
+    private void finishDeferredInstanceDelete(DbInstance instance, String region) {
+        Boolean deleteBackups = instance.getDeleteAutomatedBackupsAfterStart();
+        if (deleteBackups != null) {
+            try {
+                deleteDbInstance(instance.getDbInstanceIdentifier(), region, deleteBackups);
+            } catch (RuntimeException failure) {
+                LOG.warnv(failure, "Could not finish deleting DB instance {0}", instance.getDbInstanceArn());
+            }
+        }
+    }
+
     private void restoreInstances(Map<Integer, String> persistedPortOwners) {
         for (DbInstance instance : allInstances()) {
             if (instance.getStatus() == DbInstanceStatus.DELETING) {
+                if (instance.getDeleteAutomatedBackupsAfterStart() != null) {
+                    String region = regionResolver.regionOf(instance.getDbInstanceArn());
+                    RequestScopes.runAs(accountIdFromArn(instance.getDbInstanceArn()), region,
+                            () -> finishDeferredInstanceDelete(instance, region));
+                }
                 continue;
             }
+            boolean previouslyUnready = instance.getStatus() == DbInstanceStatus.CREATING
+                    || instance.getStatus() == DbInstanceStatus.FAILED;
+            boolean wasInVpc = RdsEndpointAddresses.inVpc(instance);
+            placeRestoredEndpoint(instance);
+            boolean inVpc = RdsEndpointAddresses.inVpc(instance);
             if (instance.getStatus() == DbInstanceStatus.STOPPED) {
-                // Stays stopped across a restart; StartDBInstance brings the container back.
-                int port = claimRestoredProxyPort(
-                        persistedPortOwners, instance.getDbInstanceArn(), instance.getProxyPort());
-                if (port != instance.getProxyPort()) {
-                    instance.setProxyPort(port);
-                    instance.setEndpoint(proxyEndpoint(port));
-                    putInstanceForScope(accountIdFromArn(instance.getDbInstanceArn()),
-                            regionFromArn(instance.getDbInstanceArn()), instance.getDbInstanceIdentifier(), instance);
+                try {
+                    // Stays stopped across a restart; StartDBInstance brings the container back.
+                    int port = claimRestoredProxyPort(
+                            persistedPortOwners, instance.getDbInstanceArn(), instance.getProxyPort());
+                    if (port != instance.getProxyPort() || inVpc || wasInVpc) {
+                        instance.setProxyPort(port);
+                        instance.setEndpoint(instanceEndpoint(instance, port));
+                        putInstanceForScope(accountIdFromArn(instance.getDbInstanceArn()),
+                                regionResolver.regionOf(instance.getDbInstanceArn()), instance.getDbInstanceIdentifier(),
+                                instance);
+                    } else if (instance.getEndpoint() != null
+                            && instance.getEndpoint().port() != reportedPort(port, instance.getRequestedPort())) {
+                        // advertise-requested-port changed across the restart: report the port it names now, at the
+                        // address clients know.
+                        instance.setEndpoint(new DbEndpoint(instance.getEndpoint().address(),
+                                reportedPort(port, instance.getRequestedPort())));
+                        putInstanceForScope(accountIdFromArn(instance.getDbInstanceArn()),
+                                regionResolver.regionOf(instance.getDbInstanceArn()), instance.getDbInstanceIdentifier(),
+                                instance);
+                    }
+                    refreshManagedMasterUserSecret(instance, regionResolver.regionOf(instance.getDbInstanceArn()));
+                } catch (RuntimeException e) {
+                    LOG.warnv(e, "Failed to restore stopped RDS instance {0}", instance.getDbInstanceIdentifier());
                 }
                 continue;
             }
             String accountId = accountIdFromArn(instance.getDbInstanceArn());
-            String instanceRegion = regionFromArn(instance.getDbInstanceArn());
+            String instanceRegion = regionResolver.regionOf(instance.getDbInstanceArn());
             String clusterId = instance.getDbClusterIdentifier();
             if (clusterId != null && !clusterId.isBlank()) {
                 DbCluster owningCluster = findClusterForScope(accountId, instanceRegion, clusterId);
@@ -9990,13 +11383,15 @@ public class RdsService implements Resettable, ResourceProvider {
                 portReserved = true;
                 instance.setProxyPort(proxyPort);
                 if (config.services().rds().mock()) {
-                    instance.setEndpoint(new DbEndpoint("localhost", proxyPort));
+                    instance.setEndpoint(advertised(new DbEndpoint("localhost", proxyPort), instance.getRequestedPort()));
+                    refreshManagedMasterUserSecret(instance, instanceRegion);
                     instance.setStatus(DbInstanceStatus.AVAILABLE);
                     putInstanceForScope(accountId, instanceRegion,
                             instance.getDbInstanceIdentifier(), instance);
                     continue;
                 }
-                instance.setEndpoint(proxyEndpoint(proxyPort));
+                instance.setEndpoint(instanceEndpoint(instance, proxyPort));
+                refreshManagedMasterUserSecret(instance, instanceRegion);
                 String backendHost;
                 int backendPort;
                 if (clusterId != null && !clusterId.isBlank()) {
@@ -10044,6 +11439,7 @@ public class RdsService implements Resettable, ResourceProvider {
                             proxyBinding(instance.getEngine(), instance.getEndpoint().address(),
                                     instance.getEndpoint().port(), instanceRegion, accountId,
                                     backendIdentity.dbUserResourceId()));
+                    serveInVpc(instance);
                 }
                 instance.setStatus(DbInstanceStatus.AVAILABLE);
                 putInstanceForScope(accountId, instanceRegion,
@@ -10053,6 +11449,11 @@ public class RdsService implements Resettable, ResourceProvider {
                     try {
                         proxyManager.stopProxy(rdsResourceRelayKey(
                                 instance.getDbInstanceArn(), instance.getDbInstanceIdentifier()));
+                    } catch (RuntimeException stopFailure) {
+                        e.addSuppressed(stopFailure);
+                    }
+                    try {
+                        stopServingInVpc(instance);
                     } catch (RuntimeException stopFailure) {
                         e.addSuppressed(stopFailure);
                     }
@@ -10068,7 +11469,7 @@ public class RdsService implements Resettable, ResourceProvider {
                     instance.setProxyPort(0);
                     instance.setEndpoint(null);
                 }
-                instance.setStatus(portReserved ? DbInstanceStatus.AVAILABLE : DbInstanceStatus.FAILED);
+                instance.setStatus(portReserved && !previouslyUnready ? DbInstanceStatus.AVAILABLE : DbInstanceStatus.FAILED);
                 String retainedContainerId = !containerCleaned && cleanupHandle != null
                         ? cleanupHandle.getContainerId()
                         : restoredHandle == null ? persistedContainerId : null;
@@ -10129,7 +11530,7 @@ public class RdsService implements Resettable, ResourceProvider {
                     && Objects.equals(proxyAccountId, defaultAccountId())) {
                 try {
                     proxy.setVpcId(resolveDbProxyVpc(
-                            proxy.getVpcSubnetIds(), regionFromArn(proxy.getDbProxyArn())));
+                            proxy.getVpcSubnetIds(), regionResolver.regionOf(proxy.getDbProxyArn())));
                 } catch (AwsException migrationFailure) {
                     LOG.warnv(migrationFailure,
                             "Could not derive VPC for persisted RDS proxy {0}; preserving existing state",
@@ -10144,12 +11545,14 @@ public class RdsService implements Resettable, ResourceProvider {
                 proxy.setProxyPort(proxyPort);
                 if (config.services().rds().mock()) {
                     proxy.setEndpointHost("localhost");
+                    placeRestoredProxy(proxy);
                     proxy.setStatus("available");
                     persistRestoredProxy(proxy);
                     ensureRestoredDefaultTargetGroup(proxy);
                     continue;
                 }
-                proxy.setEndpointHost(proxyEndpointHost());
+                proxy.setEndpointHost(dbProxyEndpointHost());
+                placeRestoredProxy(proxy);
                 persistRestoredProxy(proxy);
                 DbProxyTargetGroup targetGroup = ensureRestoredDefaultTargetGroup(proxy);
                 if (targetGroup.getTargets().isEmpty()) {
@@ -10189,9 +11592,70 @@ public class RdsService implements Resettable, ResourceProvider {
         }
     }
 
+    /**
+     * Puts a restored proxy's endpoints in its VPC, or takes them out, as {@code endpoints-in-vpc} now says: the
+     * setting may have changed across the restart. Those in it are served again at the addresses they had; one whose
+     * relay cannot be served keeps its name, with no address.
+     */
+    private void placeRestoredProxy(DbProxy proxy) {
+        if (endpointAddresses == null) {
+            return;
+        }
+        String accountId = accountIdFromArn(proxy.getDbProxyArn());
+        String region = regionResolver.regionOf(proxy.getDbProxyArn());
+        // In the proxy's account, which a restart reads outside any request.
+        List<DbProxyEndpoint> endpoints = RequestScopes.callAs(accountId, region,
+                () -> proxyEndpointsOf(region, proxy.getDbProxyName()));
+        if (!endpointsInVpc()) {
+            if (!proxyInVpc(proxy) && endpoints.stream().noneMatch(this::proxyEndpointInVpc)) {
+                return;
+            }
+            // Out of the VPC whatever Docker says: a relay it keeps stays tracked until it is removed.
+            discardProxyRelays(proxy, endpoints);
+            proxy.setVpcEndpointId(null);
+            proxy.setVpcEndpointSubnetId(null);
+            proxy.setVpcEndpointAddress(null);
+            for (DbProxyEndpoint endpoint : endpoints) {
+                endpoint.setVpcEndpointId(null);
+                endpoint.setVpcEndpointSubnetId(null);
+                endpoint.setVpcEndpointAddress(null);
+            }
+            persistRestoredProxyEndpoints(accountId, region, endpoints);
+            return;
+        }
+        if (proxyInVpc(proxy)) {
+            proxy.setEndpointHost(AwsEndpoints.rdsProxyHost(proxy.getDbProxyName(), accountId, region));
+        } else if (!assignProxyEndpoint(proxy)) {
+            return;
+        }
+        try {
+            serveProxyInVpc(proxy);
+        } catch (RuntimeException e) {
+            LOG.warnv(e, "DB proxy {0} is known by its name with no address until its relay can be served",
+                    proxy.getDbProxyName());
+        }
+        for (DbProxyEndpoint endpoint : endpoints) {
+            if (!proxyEndpointInVpc(endpoint)) {
+                assignProxyEndpoint(proxy, endpoint);
+            }
+            try {
+                serveProxyInVpc(proxy, endpoint);
+            } catch (RuntimeException e) {
+                LOG.warnv(e, "DB proxy endpoint {0} is known by its name with no address until its relay can be "
+                        + "served", endpoint.getDbProxyEndpointName());
+            }
+        }
+        persistRestoredProxyEndpoints(accountId, region, endpoints);
+    }
+
+    private void persistRestoredProxyEndpoints(String accountId, String region, List<DbProxyEndpoint> endpoints) {
+        RequestScopes.runAs(accountId, region, () -> endpoints.forEach(endpoint -> proxyEndpoints.put(
+                proxyEndpointKey(region, endpoint.getDbProxyEndpointName()), endpoint)));
+    }
+
     private void persistRestoredProxy(DbProxy proxy) {
         String accountId = AwsArnUtils.accountOrDefault(proxy.getDbProxyArn(), defaultAccountId());
-        String proxyKey = dbProxyKey(regionFromArn(proxy.getDbProxyArn()), proxy.getDbProxyName());
+        String proxyKey = dbProxyKey(regionResolver.regionOf(proxy.getDbProxyArn()), proxy.getDbProxyName());
         if (proxies instanceof AccountAwareStorageBackend<DbProxy> aware) {
             Optional<DbProxy> canonical = aware.getForAccount(accountId, proxyKey);
             if (canonical.isPresent() && !sameProxyScope(canonical.get(), proxy)) {
@@ -10236,7 +11700,7 @@ public class RdsService implements Resettable, ResourceProvider {
     private DbProxyTargetGroup ensureRestoredDefaultTargetGroup(DbProxy proxy) {
         String defaultAccountId = defaultAccountId();
         String accountId = AwsArnUtils.accountOrDefault(proxy.getDbProxyArn(), defaultAccountId);
-        String region = regionFromArn(proxy.getDbProxyArn());
+        String region = regionResolver.regionOf(proxy.getDbProxyArn());
         String proxyKey = dbProxyKey(region, proxy.getDbProxyName());
         Predicate<DbProxyTargetGroup> legacyOwner = candidate ->
                 targetGroupCanMigrateToProxy(candidate, proxy);
@@ -10399,7 +11863,7 @@ public class RdsService implements Resettable, ResourceProvider {
     private DbCluster getClusterForRestore(DbProxy proxy, String clusterId) {
         DbCluster cluster = findClusterForScope(
                 accountIdFromArn(proxy.getDbProxyArn()),
-                regionFromArn(proxy.getDbProxyArn()), clusterId);
+                regionResolver.regionOf(proxy.getDbProxyArn()), clusterId);
         if (cluster == null) {
             throw new AwsException("DBClusterNotFoundFault",
                     "DB cluster " + clusterId + " not found.", 404);
@@ -10410,7 +11874,7 @@ public class RdsService implements Resettable, ResourceProvider {
     private DbInstance getInstanceForRestore(DbProxy proxy, String instanceId) {
         DbInstance instance = findInstanceForScope(
                 accountIdFromArn(proxy.getDbProxyArn()),
-                regionFromArn(proxy.getDbProxyArn()), instanceId);
+                regionResolver.regionOf(proxy.getDbProxyArn()), instanceId);
         if (instance == null) {
             throw new AwsException("DBInstanceNotFoundFault",
                     "DB instance " + instanceId + " not found.", 404);
@@ -10599,7 +12063,7 @@ public class RdsService implements Resettable, ResourceProvider {
     /** The overrides of a standalone instance's DB parameter group, which its engine runs with. */
     private Map<String, String> instanceEngineParameters(DbInstance instance) {
         return instanceEngineParameters(accountIdFromArn(instance.getDbInstanceArn()),
-                regionFromArn(instance.getDbInstanceArn()), instance.getParameterGroupName());
+                regionResolver.regionOf(instance.getDbInstanceArn()), instance.getParameterGroupName());
     }
 
     /**
@@ -10635,14 +12099,14 @@ public class RdsService implements Resettable, ResourceProvider {
         String writerId = cluster.resolveWriterIdentifier();
         DbInstance writer = writerId == null ? null : findInstanceForScope(
                 accountIdFromArn(cluster.getDbClusterArn()),
-                effectiveRegion(regionFromArn(cluster.getDbClusterArn())), writerId);
+                effectiveRegion(regionResolver.regionOf(cluster.getDbClusterArn())), writerId);
         return clusterEngineParameters(cluster, writer == null ? null : writer.getParameterGroupName());
     }
 
     private Map<String, String> clusterEngineParameters(
             DbCluster cluster, String writerParameterGroupName) {
         String accountId = accountIdFromArn(cluster.getDbClusterArn());
-        String region = regionFromArn(cluster.getDbClusterArn());
+        String region = regionResolver.regionOf(cluster.getDbClusterArn());
         Map<String, String> parameters = new HashMap<>(
                 clusterEngineParameters(accountId, region, cluster.getParameterGroupName()));
         parameters.putAll(instanceEngineParameters(accountId, region, writerParameterGroupName));
@@ -10975,7 +12439,38 @@ public class RdsService implements Resettable, ResourceProvider {
         if (identity == null || identity.isBlank()) {
             identity = currentAccountId() + ":" + resourceId;
         }
-        return "rds-resource:" + identity;
+        return RDS_RESOURCE_RELAY_PREFIX + identity;
+    }
+
+    private boolean relayForcesSsl(String relayKey) {
+        if (!relayKey.startsWith(RDS_RESOURCE_RELAY_PREFIX)) {
+            return false;
+        }
+        String arn = relayKey.substring(RDS_RESOURCE_RELAY_PREFIX.length());
+        return AwsArnUtils.resourceIfArnFor(arn, "rds")
+                .map(resource -> relayEngineParameters(arn, resource))
+                .map(parameters -> "1".equals(parameters.get("rds.force_ssl")))
+                .orElse(false);
+    }
+
+    private Map<String, String> relayEngineParameters(String arn, String resource) {
+        String accountId = accountIdFromArn(arn);
+        String region = effectiveRegion(regionResolver.regionOf(arn));
+        DbCluster cluster;
+        if (resource.startsWith("cluster:")) {
+            cluster = findClusterForScope(accountId, region, resource.substring("cluster:".length()));
+        } else {
+            DbInstance instance = findInstanceByArnOrNull(accountId, region, arn);
+            if (instance == null) {
+                return Map.of();
+            }
+            if (instance.getDbClusterIdentifier() == null) {
+                return instanceEngineParameters(instance);
+            }
+            cluster = findClusterForScope(accountId, region, instance.getDbClusterIdentifier());
+        }
+        return cluster == null ? Map.of()
+                : clusterEngineParameters(accountId, region, cluster.getParameterGroupName());
     }
 
     private Collection<DbCluster> allClusters() {
@@ -11135,7 +12630,7 @@ public class RdsService implements Resettable, ResourceProvider {
     }
 
     private void reservePersistedProxyPort(Map<Integer, String> owners, String ownerArn, int port) {
-        if (port > 0 && ownerArn != null && !owners.containsKey(port) && usedPorts.add(port)) {
+        if (port > 0 && ownerArn != null && !owners.containsKey(port) && reserveOwnedProxyPort(port)) {
             owners.put(port, ownerArn);
         }
     }
@@ -11147,9 +12642,13 @@ public class RdsService implements Resettable, ResourceProvider {
         return allocateProxyPort();
     }
 
-    private int reserveOrAllocateProxyPort(int persistedPort) {
-        if (persistedPort > 0 && usedPorts.add(persistedPort)) {
-            return persistedPort;
+    /**
+     * {@code preferredPort} when it is free, as a new proxy's engine-default port, otherwise a free port of the range.
+     * A port a relay that may still run forwards to is not free, whoever it served.
+     */
+    private int reserveOrAllocateProxyPort(int preferredPort) {
+        if (preferredPort > 0 && reserveAvailableProxyPort(preferredPort)) {
+            return preferredPort;
         }
         return allocateProxyPort();
     }
@@ -11418,11 +12917,11 @@ public class RdsService implements Resettable, ResourceProvider {
 
     private record PlacementResolution(String dbSubnetGroupName, String vpcId, String availabilityZone,
                                        boolean multiAz, Map<String, String> subnetAvailabilityZones) {
-        private static PlacementResolution fromCluster(DbCluster cluster) {
+        private static PlacementResolution fromCluster(DbCluster cluster, String availabilityZone) {
             return new PlacementResolution(
                     cluster.getDbSubnetGroupName(),
                     cluster.getVpcId(),
-                    cluster.getAvailabilityZone(),
+                    isBlank(availabilityZone) ? cluster.getAvailabilityZone() : availabilityZone,
                     cluster.isMultiAz(),
                     cluster.getSubnetAvailabilityZones());
         }
@@ -11777,6 +13276,152 @@ public class RdsService implements Resettable, ResourceProvider {
                 cluster.getDbClusterIdentifier());
         return RESPONSE_COPIER.convertValue(cluster, DbCluster.class);
     }
+
+    public synchronized DbCluster setDeletionProtection(String region, String clusterId, boolean deletionProtection) {
+        String effectiveRegion = effectiveRegion(region);
+        DbCluster cluster = getDbCluster(clusterId, effectiveRegion);
+        cluster.setDeletionProtection(deletionProtection);
+        putClusterForScope(currentAccountId(), effectiveRegion, cluster.getDbClusterIdentifier(), cluster);
+        return RESPONSE_COPIER.convertValue(cluster, DbCluster.class);
+    }
+
+    public synchronized DbCluster setClusterSnapshotAndLogSettings(String region, String clusterId,
+            Boolean copyTagsToSnapshot, List<String> exports, LogExportChanges changes) {
+        String effectiveRegion = effectiveRegion(region);
+        DbCluster cluster = getDbCluster(clusterId, effectiveRegion);
+        if (copyTagsToSnapshot != null) {
+            cluster.setCopyTagsToSnapshot(copyTagsToSnapshot);
+        }
+        if (exports != null) {
+            cluster.setEnabledCloudwatchLogsExports(exports);
+        }
+        if (changes != null) {
+            cluster.setEnabledCloudwatchLogsExports(changes.applyTo(cluster.getEnabledCloudwatchLogsExports()));
+        }
+        putClusterForScope(currentAccountId(), effectiveRegion, cluster.getDbClusterIdentifier(), cluster);
+        return RESPONSE_COPIER.convertValue(cluster, DbCluster.class);
+    }
+
+    public static void validatePromotionTier(Integer tier) {
+        if (tier != null && (tier < 0 || tier > 15)) {
+            throw new AwsException("InvalidParameterValue", "PromotionTier must be between 0 and 15.", 400);
+        }
+    }
+
+    public synchronized DbInstance setInstancePromotionTier(String region, String instanceId, int tier) {
+        validatePromotionTier(tier);
+        String effectiveRegion = effectiveRegion(region);
+        DbInstance instance = getDbInstance(instanceId, effectiveRegion);
+        instance.setPromotionTier(tier);
+        putInstanceForScope(currentAccountId(), effectiveRegion, instance.getDbInstanceIdentifier(), instance);
+        return RESPONSE_COPIER.convertValue(instance, DbInstance.class);
+    }
+
+    public int clusterMemberPromotionTier(DbCluster cluster, String memberId) {
+        DbInstance member = findInstanceForScope(accountIdFromArn(cluster.getDbClusterArn()),
+                AwsArnUtils.regionOrDefault(cluster.getDbClusterArn(), regionResolver.getDefaultRegion()), memberId);
+        return member == null ? 1 : member.getPromotionTier();
+    }
+
+    /**
+     * Refuses {@code vpcSecurityGroupIds} unless each names a security group of the cluster's Region in
+     * the cluster's VPC, as CreateDBCluster and ModifyDBCluster do. A null or empty list passes.
+     */
+    public void requireClusterSecurityGroups(String region, String clusterId, List<String> vpcSecurityGroupIds) {
+        if (vpcSecurityGroupIds == null || vpcSecurityGroupIds.isEmpty()) {
+            return;
+        }
+        String effectiveRegion = effectiveRegion(region);
+        RdsSecurityGroups.requireInVpc(ec2Service, effectiveRegion, vpcSecurityGroupIds,
+                getDbCluster(clusterId, effectiveRegion).getVpcId());
+    }
+
+    /**
+     * Applies the Enhanced Monitoring, Performance Insights and Database Insights members of a
+     * CreateDBCluster ({@code create} true) or ModifyDBCluster request. On create a member left out
+     * takes the AWS default (no monitoring, Database Insights {@code standard}); on modify it keeps
+     * the cluster's value. The monitoring pair and the Database Insights mode are judged on the
+     * values in effect after the request.
+     */
+    public synchronized DbCluster setClusterMonitoringSettings(String region, String clusterId,
+                                                               DbClusterMonitoringSettings settings, boolean create) {
+        String effectiveRegion = effectiveRegion(region);
+        DbCluster cluster = getDbCluster(clusterId, effectiveRegion);
+        applyClusterMonitoringSettings(cluster, settings, create);
+        putClusterForScope(currentAccountId(), effectiveRegion, cluster.getDbClusterIdentifier(), cluster);
+        return RESPONSE_COPIER.convertValue(cluster, DbCluster.class);
+    }
+
+    /**
+     * Runs the checks of {@link #setClusterMonitoringSettings} against the cluster as it stands, storing
+     * nothing, so a ModifyDBCluster can refuse the request before any of its other changes is stored.
+     */
+    public synchronized void validateClusterMonitoringSettings(String region, String clusterId,
+                                                               DbClusterMonitoringSettings settings) {
+        DbCluster copy = RESPONSE_COPIER.convertValue(getDbCluster(clusterId, effectiveRegion(region)),
+                DbCluster.class);
+        applyClusterMonitoringSettings(copy, settings, false);
+    }
+
+    private static void applyClusterMonitoringSettings(DbCluster cluster, DbClusterMonitoringSettings settings,
+                                                       boolean create) {
+        settings.validate();
+        int interval = settings.monitoringInterval() != null
+                ? settings.monitoringInterval() : cluster.getMonitoringInterval();
+        String role = settings.monitoringRoleArn() != null
+                ? settings.monitoringRoleArn() : cluster.getMonitoringRoleArn();
+        if (create) {
+            DbInstanceSettings.validateMonitoringPairOnCreate(interval, role);
+        } else if (interval != 0 && (role == null || role.isBlank())) {
+            throw new AwsException("InvalidParameterCombination",
+                    "A MonitoringRoleArn value is required if you specify a MonitoringInterval value "
+                            + "other than 0.", 400);
+        }
+        boolean insightsEnabled = settings.performanceInsightsEnabled() != null
+                ? settings.performanceInsightsEnabled() : cluster.isPerformanceInsightsEnabled();
+        Integer retention = settings.performanceInsightsRetentionPeriod() != null
+                ? settings.performanceInsightsRetentionPeriod() : cluster.getPerformanceInsightsRetentionPeriod();
+        if (insightsEnabled && retention == null) {
+            retention = 7;
+        }
+        String mode = settings.databaseInsightsMode() != null
+                ? settings.databaseInsightsMode() : cluster.getDatabaseInsightsMode();
+        if (create && mode == null) {
+            mode = DbClusterMonitoringSettings.DATABASE_INSIGHTS_STANDARD;
+        }
+        if (DbClusterMonitoringSettings.DATABASE_INSIGHTS_ADVANCED.equals(mode)
+                && (!insightsEnabled || retention < 465)) {
+            throw new AwsException("InvalidParameterCombination",
+                    "Database Insights advanced mode requires Performance Insights to be enabled "
+                            + "with a retention period of at least 465 days.", 400);
+        }
+        cluster.setMonitoringInterval(interval);
+        cluster.setMonitoringRoleArn(role);
+        cluster.setPerformanceInsightsEnabled(insightsEnabled);
+        cluster.setPerformanceInsightsRetentionPeriod(insightsEnabled ? retention : null);
+        cluster.setDatabaseInsightsMode(mode);
+    }
+
+    /** Stores what a Create/ModifyDBCluster request carries; a null argument leaves that field as it is. */
+    public synchronized DbCluster setDbClusterRequestSettings(String id, String region,
+            List<String> vpcSecurityGroupIds, String backupWindow, String maintenanceWindow) {
+        String effectiveRegion = effectiveRegion(region);
+        DbCluster cluster = getDbCluster(id, effectiveRegion);
+        BackupWindows.effectiveWindows(false, backupWindow, maintenanceWindow,
+                cluster.getPreferredBackupWindow(), cluster.getPreferredMaintenanceWindow());
+        if (vpcSecurityGroupIds != null) {
+            cluster.setVpcSecurityGroupIds(vpcSecurityGroupIds);
+        }
+        if (backupWindow != null) {
+            cluster.setPreferredBackupWindow(backupWindow);
+        }
+        if (maintenanceWindow != null) {
+            cluster.setPreferredMaintenanceWindow(BackupWindows.lowerCase(maintenanceWindow));
+        }
+        putClusterForScope(currentAccountId(), effectiveRegion, id, cluster);
+        return RESPONSE_COPIER.convertValue(cluster, DbCluster.class);
+    }
+
     private static final Set<String> DATA_API_ENGINES = Set.of("aurora-postgresql", "aurora-mysql");
 
     /**
@@ -12130,15 +13775,17 @@ public class RdsService implements Resettable, ResourceProvider {
         endpoint.setDbClusterIdentifier(cluster.getDbClusterIdentifier());
         endpoint.setDbClusterEndpointResourceIdentifier("cluster-endpoint-"
                 + UUID.randomUUID().toString().replace("-", "").substring(0, 24).toLowerCase(Locale.ROOT));
-        endpoint.setEndpoint(clusterEndpointHost(cluster));
+        endpoint.setEndpoint(customEndpointHost(cluster, id));
         endpoint.setStatus("available");
         endpoint.setEndpointType("CUSTOM");
         endpoint.setCustomEndpointType(customType);
         endpoint.setStaticMembers(staticMembers != null ? new ArrayList<>(staticMembers) : new ArrayList<>());
         endpoint.setExcludedMembers(excludedMembers != null ? new ArrayList<>(excludedMembers) : new ArrayList<>());
+        endpoint.setExclusionList(staticMembers == null || staticMembers.isEmpty());
         endpoint.setDbClusterEndpointArn(regionResolver.buildArn("rds", effectiveRegion, "cluster-endpoint:" + id));
         endpoint.setTags(tags != null ? new LinkedHashMap<>(tags) : new LinkedHashMap<>());
         clusterEndpoints.put(key, endpoint);
+        routeClusterNames(cluster);
         return endpoint;
     }
 
@@ -12164,7 +13811,11 @@ public class RdsService implements Resettable, ResourceProvider {
         endpoint.setCustomEndpointType(customType);
         endpoint.setStaticMembers(newStatic != null ? new ArrayList<>(newStatic) : new ArrayList<>());
         endpoint.setExcludedMembers(newExcluded != null ? new ArrayList<>(newExcluded) : new ArrayList<>());
+        if (listsGiven) {
+            endpoint.setExclusionList(newStatic == null || newStatic.isEmpty());
+        }
         clusterEndpoints.put(clusterEndpointKey(effectiveRegion, endpoint.getDbClusterEndpointIdentifier()), endpoint);
+        routeClusterNames(cluster);
         return currentView(endpoint, cluster);
     }
 
@@ -12173,8 +13824,11 @@ public class RdsService implements Resettable, ResourceProvider {
         String effectiveRegion = effectiveRegion(region);
         DbClusterEndpoint endpoint = requireClusterEndpoint(effectiveRegion, endpointId);
         clusterEndpoints.delete(clusterEndpointKey(effectiveRegion, endpoint.getDbClusterEndpointIdentifier()));
-        DbClusterEndpoint deleted = currentView(endpoint,
-                findClusterForScope(currentAccountId(), effectiveRegion, endpoint.getDbClusterIdentifier()));
+        DbCluster cluster = findClusterForScope(currentAccountId(), effectiveRegion, endpoint.getDbClusterIdentifier());
+        if (cluster != null) {
+            routeClusterNames(cluster);
+        }
+        DbClusterEndpoint deleted = currentView(endpoint, cluster);
         deleted.setStatus("deleting");
         return deleted;
     }
@@ -12246,11 +13900,12 @@ public class RdsService implements Resettable, ResourceProvider {
     }
 
     /**
-     * A custom endpoint as it stands now. Its address follows the cluster's endpoint, which a
-     * restart can move to another proxy port. A READER endpoint leaves out the cluster's current
-     * writer, as Aurora adjusts READER membership on failover and promotion (user guide).
+     * A custom endpoint as it stands now. Its address is its own name in the cluster's VPC, and
+     * otherwise follows the cluster's endpoint, which a restart can move to another proxy port. A
+     * READER endpoint leaves out the cluster's current writer, as Aurora adjusts READER membership
+     * on failover and promotion (user guide).
      */
-    private static DbClusterEndpoint currentView(DbClusterEndpoint stored, DbCluster cluster) {
+    private DbClusterEndpoint currentView(DbClusterEndpoint stored, DbCluster cluster) {
         DbClusterEndpoint view = new DbClusterEndpoint();
         view.setDbClusterEndpointIdentifier(stored.getDbClusterEndpointIdentifier());
         view.setDbClusterIdentifier(stored.getDbClusterIdentifier());
@@ -12264,7 +13919,8 @@ public class RdsService implements Resettable, ResourceProvider {
         List<String> staticMembers = new ArrayList<>(stored.getStaticMembers());
         String host = stored.getEndpoint();
         if (cluster != null) {
-            host = clusterEndpointHost(cluster) != null ? clusterEndpointHost(cluster) : host;
+            String current = customEndpointHost(cluster, stored.getDbClusterEndpointIdentifier());
+            host = current != null ? current : host;
             String writer = cluster.resolveWriterIdentifier();
             if ("READER".equals(stored.getCustomEndpointType()) && writer != null) {
                 staticMembers.removeIf(writer::equalsIgnoreCase);
@@ -12294,6 +13950,18 @@ public class RdsService implements Resettable, ResourceProvider {
 
     private static String clusterEndpointHost(DbCluster cluster) {
         return cluster.getEndpoint() != null ? cluster.getEndpoint().address() : null;
+    }
+
+    /**
+     * A custom endpoint's address: its own name in its cluster's VPC, where it resolves to the instances it holds;
+     * otherwise the cluster's endpoint host, which reaches the cluster's database.
+     */
+    private String customEndpointHost(DbCluster cluster, String endpointId) {
+        if (clusterInVpc(cluster)) {
+            return RdsEndpointAddresses.customEndpointHost(endpointId, accountIdFromArn(cluster.getDbClusterArn()),
+                    regionResolver.regionOf(cluster.getDbClusterArn()));
+        }
+        return clusterEndpointHost(cluster);
     }
 
     private DbClusterEndpoint requireClusterEndpoint(String region, String endpointId) {
@@ -12366,6 +14034,7 @@ public class RdsService implements Resettable, ResourceProvider {
                 .filter(e -> clusterId.equals(e.getDbClusterIdentifier()))
                 .toList();
     }
+
 
     /** A deleted instance drops out of the static and exclusion lists that name it. */
     private void dropFromClusterEndpoints(String region, String clusterId, String instanceId) {
@@ -12518,7 +14187,7 @@ public class RdsService implements Resettable, ResourceProvider {
                 blue.getDbSubnetGroupName(), null, blue.getAvailabilityZone(), blue.isMultiAz(),
                 false, null, blue.getTags(), blue.getVpcSecurityGroupIds(), blue.getOptionGroupName(),
                 region, blue.isAutoMinorVersionUpgrade(), settings, blue.isPubliclyAccessible(),
-                null, false);
+                portFromSource(null, portOf(blue)), false);
 
         linkReadReplica(blue, green);
         if (!config.services().rds().mock()
@@ -12616,10 +14285,16 @@ public class RdsService implements Resettable, ResourceProvider {
 
         DbEndpoint blueEndpoint = blue.getEndpoint();
         int bluePort = blue.getProxyPort();
+        // The Port an endpoint advertises moves with it, so a rebuilt endpoint keeps reporting it.
+        Integer blueRequestedPort = blue.getRequestedPort();
         blue.setEndpoint(green.getEndpoint());
         blue.setProxyPort(green.getProxyPort());
+        blue.setRequestedPort(green.getRequestedPort());
         green.setEndpoint(blueEndpoint);
         green.setProxyPort(bluePort);
+        green.setRequestedPort(blueRequestedPort);
+        // An endpoint in the VPC moves too: its relay forwards to the proxy port that moved with it.
+        swapVpcEndpoints(blue, green);
 
         // Blue moves off its ARN first, so it is free when green takes it.
         deleteInstanceForScope(accountId, effectiveRegion, blueId);
@@ -12631,6 +14306,15 @@ public class RdsService implements Resettable, ResourceProvider {
         green.setDbInstanceIdentifier(blueId);
         green.setDbInstanceArn(blueArn);
         green.setTags(new LinkedHashMap<>(blue.getTags()));
+        // An endpoint in the VPC is named after its instance, so each takes the name of its new identifier.
+        for (DbInstance member : new DbInstance[] {blue, green}) {
+            if (RdsEndpointAddresses.inVpc(member)) {
+                member.setEndpoint(instanceEndpoint(member, member.getProxyPort()));
+                if (endpointAddresses != null) {
+                    endpointAddresses.remember(member, accountId, effectiveRegion);
+                }
+            }
+        }
         putInstanceForScope(accountId, effectiveRegion, oldId, blue);
         putInstanceForScope(accountId, effectiveRegion, blueId, green);
 
@@ -12649,6 +14333,21 @@ public class RdsService implements Resettable, ResourceProvider {
         LOG.infov("Blue/green deployment {0} switched over: {1} is now {2}, {3} is now {1}",
                 deployment.getBlueGreenDeploymentIdentifier(), blueId, oldId, greenId);
         return deployment;
+    }
+
+    private static void swapVpcEndpoints(DbInstance blue, DbInstance green) {
+        String blueId = blue.getVpcEndpointId();
+        String blueSubnetId = blue.getVpcEndpointSubnetId();
+        String blueAddress = blue.getVpcEndpointAddress();
+        blue.setVpcEndpointId(green.getVpcEndpointId());
+        blue.setVpcEndpointSubnetId(green.getVpcEndpointSubnetId());
+        blue.setVpcEndpointAddress(green.getVpcEndpointAddress());
+        green.setVpcEndpointId(blueId);
+        green.setVpcEndpointSubnetId(blueSubnetId);
+        green.setVpcEndpointAddress(blueAddress);
+        List<String> blueStale = blue.getStaleVpcEndpointIds();
+        blue.setStaleVpcEndpointIds(green.getStaleVpcEndpointIds());
+        green.setStaleVpcEndpointIds(blueStale);
     }
 
     /**
@@ -12922,7 +14621,7 @@ public class RdsService implements Resettable, ResourceProvider {
         String id = instance.getDbInstanceIdentifier();
         String effectiveMasterUser = instance.getMasterUsername() != null ? instance.getMasterUsername() : "root";
         String accountId = accountIdFromArn(instance.getDbInstanceArn());
-        String instanceRegion = regionFromArn(instance.getDbInstanceArn());
+        String instanceRegion = regionResolver.regionOf(instance.getDbInstanceArn());
         InstanceBackendIdentity backendIdentity = instanceBackendIdentity(instance);
         proxyManager.startProxy(rdsResourceRelayKey(instance.getDbInstanceArn(), id),
                 backendIdentity.runtimeId(),

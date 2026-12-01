@@ -2,6 +2,7 @@ package io.floci.aws.core.common.docker;
 
 import com.github.dockerjava.api.model.Bind;
 import com.github.dockerjava.api.model.DeviceRequest;
+import com.github.dockerjava.api.model.HealthCheck;
 import com.github.dockerjava.api.model.LogConfig;
 import com.github.dockerjava.api.model.Mount;
 import com.github.dockerjava.api.model.VolumesFrom;
@@ -55,6 +56,8 @@ import java.util.regex.Pattern;
  *        containers there reach it by that name (null = Docker's own)
  * @param joinedNetworks Further user-defined networks the container joins before it starts, with no alias of its own
  *        there (empty = none)
+ * @param healthCheck Health check that replaces the image's HEALTHCHECK; a test of {@code NONE} turns it off
+ *        (null = the image's own)
  */
 public record ContainerSpec(
         String image,
@@ -89,7 +92,8 @@ public record ContainerSpec(
         LinuxOptions linuxOptions,
         boolean javaTrustStore,
         String dnsName,
-        List<String> joinedNetworks
+        List<String> joinedNetworks,
+        HealthCheck healthCheck
 ) {
     private static final Pattern LINK_LOCAL_IPV4 = Pattern.compile("^169\\.254\\.(\\d{1,3})\\.(\\d{1,3})$");
     private static final Set<String> NETWORKS_WITHOUT_ENDPOINT_IPAM = Set.of("bridge", "default", "host", "none");
@@ -115,6 +119,52 @@ public record ContainerSpec(
                 List.of(), List.of(), List.of(), List.of(), Map.of(), null, false, null, List.of(),
                 null, null, List.of(), List.of(), null, null, false, List.of(), Map.of(), false, LinuxOptions.NONE,
                 false, null, List.of());
+    }
+
+    /**
+     * Backward-compatible constructor that leaves the health check to the image, so callers that predate
+     * {@code healthCheck} keep their existing behaviour.
+     */
+    public ContainerSpec(
+            String image,
+            String name,
+            List<String> env,
+            List<String> cmd,
+            List<String> entrypoint,
+            Long memoryBytes,
+            Map<Integer, Integer> portBindings,
+            List<Integer> loopbackPortBindings,
+            List<Integer> exposedPorts,
+            String networkMode,
+            List<Mount> mounts,
+            List<Bind> binds,
+            List<VolumesFrom> volumesFrom,
+            List<String> extraHosts,
+            Map<String, String> labels,
+            LogConfig logConfig,
+            boolean privileged,
+            String cgroupnsMode,
+            List<String> dnsServers,
+            String workingDir,
+            String user,
+            List<String> groupAdd,
+            List<DeviceRequest> deviceRequests,
+            Long nanoCpus,
+            Integer cpuShares,
+            boolean readonlyRootfs,
+            List<String> linkLocalIps,
+            Map<Integer, String> portBindingHostIps,
+            boolean init,
+            LinuxOptions linuxOptions,
+            boolean javaTrustStore,
+            String dnsName,
+            List<String> joinedNetworks
+    ) {
+        this(image, name, env, cmd, entrypoint, memoryBytes, portBindings, loopbackPortBindings,
+                exposedPorts, networkMode, mounts, binds, volumesFrom, extraHosts, labels, logConfig,
+                privileged, cgroupnsMode, dnsServers, workingDir, user, groupAdd, deviceRequests,
+                nanoCpus, cpuShares, readonlyRootfs, linkLocalIps, portBindingHostIps, init, linuxOptions,
+                javaTrustStore, dnsName, joinedNetworks, null);
     }
 
     /**
@@ -435,9 +485,18 @@ public record ContainerSpec(
         return deviceRequests != null && !deviceRequests.isEmpty();
     }
 
+    /**
+     * Whether a container on this network can be given a link-local address: only a user-defined
+     * network can, never Docker's default bridge, {@code host}, {@code none} or another container's
+     * namespace.
+     */
+    public static boolean acceptsLinkLocalIps(String networkMode) {
+        return networkMode != null && !networkMode.isBlank()
+                && !NETWORKS_WITHOUT_ENDPOINT_IPAM.contains(networkMode) && !networkMode.startsWith("container:");
+    }
+
     private static void requireUserDefinedNetwork(String networkMode) {
-        if (networkMode == null || networkMode.isBlank()
-                || NETWORKS_WITHOUT_ENDPOINT_IPAM.contains(networkMode) || networkMode.startsWith("container:")) {
+        if (!acceptsLinkLocalIps(networkMode)) {
             throw new IllegalArgumentException(
                     "Link-local addresses need a user-defined Docker network, but the network is '"
                             + networkMode + "'");

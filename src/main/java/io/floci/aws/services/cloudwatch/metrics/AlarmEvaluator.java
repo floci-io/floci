@@ -1,5 +1,7 @@
 package io.floci.aws.services.cloudwatch.metrics;
 
+import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricAlarm;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.annotation.PostConstruct;
@@ -76,12 +78,15 @@ public class AlarmEvaluator {
      * ScheduledExecutorService#scheduleAtFixedRate} silently stops all future executions
      * forever if the submitted task throws, so a transient failure fetching the alarm list
      * itself (not just evaluating one alarm) must not be allowed to kill every future tick.
+     * Each alarm is evaluated as the account that owns it, in its region, so its metric, its
+     * state change and its actions are that account's.
      */
     void evaluateAll() {
         try {
-            for (MetricAlarm alarm : metricsService.allAlarms()) {
+            for (AccountAwareStorageBackend.AccountEntry<MetricAlarm> entry : metricsService.metricAlarmsInEveryAccount()) {
+                MetricAlarm alarm = entry.value();
                 try {
-                    evaluate(alarm);
+                    RequestScopes.runAs(entry.accountId(), alarm.getRegion(), () -> evaluate(alarm));
                 } catch (Exception e) {
                     LOG.warnv("Alarm evaluation failed for {0}: {1}", alarm.getAlarmName(), e.getMessage());
                 }
@@ -119,7 +124,7 @@ public class AlarmEvaluator {
         long lastCompleteBucket = nowBucket - period;
         long oldestBucket = lastCompleteBucket - (long) period * (range - 1);
         Instant start = Instant.ofEpochSecond(oldestBucket);
-        Instant end = Instant.ofEpochSecond(lastCompleteBucket + period - 1);
+        Instant end = Instant.ofEpochSecond(lastCompleteBucket + period);
 
         List<CloudWatchMetricsService.Datapoint> retrieved = metricsService.getMetricStatistics(
                 alarm.getNamespace(), alarm.getMetricName(), alarm.getDimensions(),
@@ -282,6 +287,7 @@ public class AlarmEvaluator {
                 && alarm.getMetrics().isEmpty()
                 && alarm.getNamespace() != null && !alarm.getNamespace().isBlank()
                 && alarm.getMetricName() != null && !alarm.getMetricName().isBlank()
+                && alarm.getStatistic() != null && !alarm.getStatistic().isBlank()
                 && alarm.getPeriod() != null && alarm.getPeriod() > 0
                 && alarm.getEvaluationPeriods() > 0
                 && alarm.getComparisonOperator() != null;

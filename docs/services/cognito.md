@@ -241,11 +241,15 @@ certificate as soon as it is created, so `https://<domain>` verifies without a r
 `amazoncognito.com` on AWS, not by Floci, and is left alone.
 
 Custom domains are not available in AWS GovCloud (US)
-([GovCloud guide](https://docs.aws.amazon.com/govcloud-us/latest/UserGuide/govcloud-cog.html)) or in
+([GovCloud guide](https://docs.aws.amazon.com/govcloud-us/latest/UserGuide/govcloud-cog.html)), in
 the AWS European Sovereign Cloud
-([EUSC guide](https://docs.aws.eu/esc/latest/userguide/cognito.html)), so `CreateUserPoolDomain` and
-`UpdateUserPoolDomain` refuse a `CustomDomainConfig` in a GovCloud or EUSC region with
-`InvalidParameterException`. Prefix domains work there. See
+([EUSC guide](https://docs.aws.eu/esc/latest/userguide/cognito.html)) or in the China Regions, where
+user pools are not available
+([China Cognito guide](https://docs.amazonaws.cn/en_us/aws/latest/userguide/cognito.html)) and
+CloudFront does not take ACM certificates
+([China CloudFront guide](https://docs.amazonaws.cn/en_us/aws/latest/userguide/cloudfront.html)). So
+`CreateUserPoolDomain` and `UpdateUserPoolDomain` refuse a `CustomDomainConfig` in a GovCloud, EUSC
+or China region with `InvalidParameterException`. Prefix domains work there. See
 [AWS Partitions](../configuration/partitions.md).
 
 ### Log Delivery
@@ -321,9 +325,9 @@ further divergences, both deliberate:
 - **`SUPPRESS`** sends nothing. **`RESEND`** sets the request's `TemporaryPassword`, or a
   generated one, and sends the invitation again.
 - **Delivery failure** returns `CodeDeliveryFailureException`, as `SignUp` does. The invitation is
-  sent before anything is stored, so a failed one creates no user, leaves a resent user's previous
-  temporary password working, and leaves a `ForceAliasCreation` alias with its holder. When one
-  medium fails and another delivers, the request succeeds.
+  sent before anything is stored, so a failed one creates no user and leaves a resent user's
+  previous temporary password working. When one medium fails and another delivers, the request
+  succeeds.
 - **CloudFormation:** `AWS::Cognito::UserPoolUser` has no `TemporaryPassword`, so its user gets a
   generated one, and the template's `DesiredDeliveryMediums`, `ValidationData` and `ClientMetadata`
   are passed on.
@@ -577,7 +581,7 @@ the stored or returned value. A client that signs in with `USER_PASSWORD_AUTH`, 
 
 With the app client's `PreventUserExistenceErrors` set to `ENABLED`, password authentication
 (`USER_PASSWORD_AUTH`, `ADMIN_USER_PASSWORD_AUTH` and the legacy `ADMIN_NO_SRP_AUTH`) returns
-`NotAuthorizedException` with `Incorrect username or password` for both an unknown username and
+`NotAuthorizedException` with `Incorrect username or password.` for both an unknown username and
 an incorrect password. With `LEGACY`, or when the setting is omitted, an unknown username returns
 `UserNotFoundException`. See [AWS's user-existence error behavior](https://docs.aws.amazon.com/cognito/latest/developerguide/cognito-user-pool-managing-errors.html).
 
@@ -977,9 +981,9 @@ Floci follows real Cognito semantics for pools created with `UsernameAttributes`
   verifier, which has to use the `USER_ID_FOR_SRP` of the challenge, as AWS documents.
 - `AdminUpdateUserAttributes` can change the email; afterwards sign-in works with the new email and
   fails with the old one, while `Username`/`sub` stay fixed.
-- Duplicate email/phone on `AdminCreateUser`: `UsernameExistsException` when the incoming alias is
-  unverified, `AliasExistsException` when it is verified (`email_verified=true`); pass
-  `ForceAliasCreation=true` to migrate a verified alias off the previous owner. On
+- Duplicate email/phone on `AdminCreateUser`: `UsernameExistsException` ("User account already
+  exists"), as on AWS, whether or not either address is verified. `ForceAliasCreation=true` does not
+  move the address off the previous owner, because it is that user's username. On
   `AdminUpdateUserAttributes`, changing to an in-use alias throws `AliasExistsException`.
 
 Pools **without** `UsernameAttributes` (classic pools, and pools using `AliasAttributes`) keep the

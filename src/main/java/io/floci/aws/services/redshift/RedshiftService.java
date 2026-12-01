@@ -756,7 +756,7 @@ public class RedshiftService implements ManagedSecretRotator {
         }
 
         boolean nameTaken = integrations.scan(k -> true).stream()
-                .filter(existing -> region.equals(integrationRegion(existing)))
+                .filter(existing -> region.equals(regionResolver.regionOf(existing.getIntegrationArn())))
                 .anyMatch(existing -> integrationName.equals(existing.getIntegrationName()));
         if (nameTaken) {
             throw new AwsException("IntegrationAlreadyExistsFault",
@@ -1207,6 +1207,11 @@ public class RedshiftService implements ManagedSecretRotator {
 
     /** The caller's cluster an ARN names, when the ARN is exactly that cluster's in this Region. */
     public Optional<Cluster> findClusterByArn(String clusterArn) {
+        return findClusterByArn(clusterArn, regionResolver.getRegion());
+    }
+
+    /** The caller's cluster an ARN names, when the ARN is exactly that cluster's in {@code region}. */
+    public Optional<Cluster> findClusterByArn(String clusterArn, String region) {
         if (!AwsArnUtils.looksLikeArn(clusterArn)) {
             return Optional.empty();
         }
@@ -1214,8 +1219,12 @@ public class RedshiftService implements ManagedSecretRotator {
         if (!"redshift".equals(arn.service()) || !arn.resource().startsWith("cluster:")) {
             return Optional.empty();
         }
+        String effectiveRegion = region != null && !region.isBlank() ? region : regionResolver.getRegion();
         String identifier = arn.resource().substring("cluster:".length());
-        return regionalCluster(identifier).filter(cluster -> clusterArn.equals(clusterArn(identifier)));
+        String expectedArn = regionResolver.buildArn("redshift", effectiveRegion, "cluster:" + identifier);
+        return clusters.get(identifier)
+                .filter(cluster -> clusterRegion(cluster).equals(effectiveRegion))
+                .filter(cluster -> clusterArn.equals(expectedArn));
     }
 
     /** Sets, or with {@code null} removes, the resource policy of the caller's cluster an ARN names. */
@@ -1388,9 +1397,12 @@ public class RedshiftService implements ManagedSecretRotator {
         rejectPausedCluster(cluster);
         validateAutomatedRetention(nodeType == null ? cluster.getNodeType() : nodeType,
                 automatedRetention == null ? cluster.getAutomatedSnapshotRetentionPeriod() : automatedRetention);
+        boolean parameterGroupChanged = clusterParameterGroupName != null && !clusterParameterGroupName.isBlank();
+        if (parameterGroupChanged) {
+            requireParameterGroup(clusterParameterGroupName);
+        }
 
         boolean passwordChanged = masterUserPassword != null && !masterUserPassword.isBlank();
-        boolean parameterGroupChanged = clusterParameterGroupName != null && !clusterParameterGroupName.isBlank();
         boolean securityGroupsChanged = vpcSecurityGroupIds != null && !vpcSecurityGroupIds.isEmpty();
         // alterUserPassword runs before any mutation of the cluster object (a live reference
         // from HybridStorage, not a copy); if it throws, no metadata has been changed yet.
@@ -1410,7 +1422,7 @@ public class RedshiftService implements ManagedSecretRotator {
         if (nodeType != null && !nodeType.isBlank()) {
             cluster.setNodeType(nodeType);
         }
-        if (clusterParameterGroupName != null && !clusterParameterGroupName.isBlank()) {
+        if (parameterGroupChanged) {
             cluster.setClusterParameterGroupName(clusterParameterGroupName);
             cluster.setUserActivityLoggingEnabled(userActivityLoggingEnabled(clusterParameterGroupName));
         }
@@ -2361,12 +2373,7 @@ public class RedshiftService implements ManagedSecretRotator {
     }
 
     private boolean isInRequestRegion(Integration integration) {
-        return integrationRegion(integration).equals(regionResolver.getRegion());
-    }
-
-    /** The Region an integration was created in, which its ARN names. */
-    private String integrationRegion(Integration integration) {
-        return AwsArnUtils.regionOrDefault(integration.getIntegrationArn(), regionResolver.getDefaultRegion());
+        return regionResolver.inRequestRegion(integration.getIntegrationArn());
     }
 
     /**
@@ -2745,7 +2752,16 @@ public class RedshiftService implements ManagedSecretRotator {
                     Cluster cluster = restoreSnapshot(clusterIdentifier, snapshotIdentifier, null, nodeType,
                             clusters.accountId());
                     try {
-                        cluster.setClusterSubnetGroupName(clusterSubnetGroupName);
+                        // Under the lock the subnet group's delete takes, so the group is either refused here or
+                        // seen by the delete's in-use check once the cluster is stored with it.
+                        mutate(() -> {
+                            if (clusterSubnetGroupName != null && !clusterSubnetGroupName.isBlank()) {
+                                requireSubnetGroup(clusterSubnetGroupName);
+                            }
+                            cluster.setClusterSubnetGroupName(clusterSubnetGroupName);
+                            storeCluster(cluster);
+                            return cluster;
+                        });
                         if (manageMasterPassword) {
                             String password = RandomPasswordGenerator.generate(objectMapper.createObjectNode());
                             modifyCluster(clusterIdentifier, null, null, password, null, List.of());
@@ -2894,16 +2910,21 @@ public class RedshiftService implements ManagedSecretRotator {
         if (DEFAULT_PARAMETER_GROUP_NAME.equals(parameterGroupName)) {
             throw new AwsException("InvalidParameterValue", "The default parameter group name is reserved.", 400);
         }
-        if (parameterGroups.get(regionalKey(parameterGroupName)).isPresent()) {
-            throw new AwsException("ClusterParameterGroupAlreadyExists", "Cluster parameter group " + parameterGroupName + " already exists", 400);
-        }
-
         ClusterParameterGroup group = new ClusterParameterGroup(parameterGroupName, parameterGroupFamily, description);
         if (tags != null) {
             group.setTags(new LinkedHashMap<>(tags));
         }
-        parameterGroups.put(regionalKey(parameterGroupName), group);
-        parameterGroups.flush();
+        // The free-name check and the write under the service's lock (mutate), so two creates of one name can't both
+        // pass the check; the event is emitted after it.
+        mutate(() -> {
+            if (parameterGroups.get(regionalKey(parameterGroupName)).isPresent()) {
+                throw new AwsException("ClusterParameterGroupAlreadyExists",
+                        "Cluster parameter group " + parameterGroupName + " already exists", 400);
+            }
+            parameterGroups.put(regionalKey(parameterGroupName), group);
+            parameterGroups.flush();
+            return group;
+        });
         emitEvent(RedshiftEventCatalog.PARAMETER_GROUP_CREATED, parameterGroupName,
                 "Cluster parameter group '" + parameterGroupName + "' was created.");
         return group;
@@ -3072,6 +3093,24 @@ public class RedshiftService implements ManagedSecretRotator {
         }
     }
 
+    /**
+     * Refuses a parameter group name this Region holds no group of, as Redshift refuses a cluster naming one; the
+     * default group, which Describe lists, is always there. Callers check under {@link #mutate}, the lock the
+     * group's delete takes, so a group deleted meanwhile is either refused here or kept by the delete's in-use check.
+     */
+    private void requireParameterGroup(String name) {
+        if (!DEFAULT_PARAMETER_GROUP_NAME.equals(name) && parameterGroups.get(regionalKey(name)).isEmpty()) {
+            throw new AwsException("ClusterParameterGroupNotFound", "Cluster parameter group " + name + " not found", 404);
+        }
+    }
+
+    /** As {@link #requireParameterGroup}, for a subnet group. */
+    private void requireSubnetGroup(String name) {
+        if (subnetGroups.get(regionalKey(name)).isEmpty()) {
+            throw new AwsException("ClusterSubnetGroupNotFoundFault", "Cluster subnet group " + name + " not found", 400);
+        }
+    }
+
     private void requireMutableParameterGroup(String name) {
         if (name == null || name.isBlank()) {
             throw new AwsException("InvalidParameterValue", "ParameterGroupName is required", 400);
@@ -3097,13 +3136,29 @@ public class RedshiftService implements ManagedSecretRotator {
     }
 
     public ClusterParameterGroup deleteClusterParameterGroup(String parameterGroupName) {
-        Optional<ClusterParameterGroup> groupOpt = parameterGroups.get(regionalKey(parameterGroupName));
-        if (groupOpt.isEmpty()) {
-            throw new AwsException("ClusterParameterGroupNotFound", "Cluster parameter group " + parameterGroupName + " not found", 404);
-        }
-        ClusterParameterGroup group = groupOpt.get();
-        parameterGroups.delete(regionalKey(parameterGroupName));
-        parameterGroups.flush();
+        // The read and the delete under the service's lock (mutate), which modifyClusterParameterGroup and
+        // resetClusterParameterGroup hold from their read to their write, so a delete can't land in between and be
+        // undone by their write; the event is emitted after it.
+        ClusterParameterGroup group = mutate(() -> {
+            // As Redshift answers (measured on AWS): the default group, which is answered for without being stored,
+            // can't be deleted (a custom group an older Floci stored under its name stays deletable, as it stays
+            // modifiable), and a group a cluster of the Region still uses is refused, checked under the lock cluster
+            // changes hold too.
+            Optional<ClusterParameterGroup> stored = parameterGroups.get(regionalKey(parameterGroupName));
+            if (stored.isEmpty() && DEFAULT_PARAMETER_GROUP_NAME.equals(parameterGroupName)) {
+                throw new AwsException("InvalidParameterValue",
+                        "The Cluster Parameter Group cannot be deleted: " + parameterGroupName, 400);
+            }
+            ClusterParameterGroup found = stored.orElseThrow(() -> new AwsException("ClusterParameterGroupNotFound",
+                    "Cluster parameter group " + parameterGroupName + " not found", 404));
+            if (regionalClusters().stream().anyMatch(c -> parameterGroupName.equals(c.getClusterParameterGroupName()))) {
+                throw new AwsException("InvalidClusterParameterGroupState", "One or more Clusters are still members of "
+                        + "this parameter group " + parameterGroupName + ", so the group cannot be deleted", 400);
+            }
+            parameterGroups.delete(regionalKey(parameterGroupName));
+            parameterGroups.flush();
+            return found;
+        });
         emitEvent(RedshiftEventCatalog.PARAMETER_GROUP_DELETED, parameterGroupName,
                 "Cluster parameter group '" + parameterGroupName + "' was deleted at " + eventTime() + ".");
         return group;
@@ -3193,17 +3248,28 @@ public class RedshiftService implements ManagedSecretRotator {
 
     public ClusterSubnetGroup createClusterSubnetGroup(String name, String description, String vpcId,
                                                        List<String> subnetIds, Map<String, String> tags) {
-        if (subnetGroups.get(regionalKey(name)).isPresent()) {
-            throw new AwsException("ClusterSubnetGroupAlreadyExists", "Cluster subnet group " + name + " already exists", 400);
-        }
+        // A name taken already is refused before EC2 is asked about the subnets, as before.
+        requireFreeSubnetGroupName(name);
         ClusterSubnetGroup group = new ClusterSubnetGroup(name, description, vpcId, subnetIds);
         if (tags != null) {
             group.setTags(new LinkedHashMap<>(tags));
         }
         resolveSubnets(group);
-        subnetGroups.put(regionalKey(name), group);
-        subnetGroups.flush();
-        return group;
+        // The free-name check again, with the write, under the service's lock (mutate), so two creates of one name
+        // can't both pass it; EC2 is asked about the subnets before it.
+        return mutate(() -> {
+            requireFreeSubnetGroupName(name);
+            subnetGroups.put(regionalKey(name), group);
+            subnetGroups.flush();
+            return group;
+        });
+    }
+
+    private void requireFreeSubnetGroupName(String name) {
+        if (subnetGroups.get(regionalKey(name)).isPresent()) {
+            throw new AwsException("ClusterSubnetGroupAlreadyExists",
+                    "Cluster subnet group " + name + " already exists", 400);
+        }
     }
 
     /**
@@ -3251,11 +3317,23 @@ public class RedshiftService implements ManagedSecretRotator {
     }
 
     public ClusterSubnetGroup deleteClusterSubnetGroup(String name) {
-        ClusterSubnetGroup group = subnetGroups.get(regionalKey(name))
-                .orElseThrow(() -> new AwsException("ClusterSubnetGroupNotFoundFault", "Cluster subnet group " + name + " not found", 400));
-        subnetGroups.delete(regionalKey(name));
-        subnetGroups.flush();
-        return group;
+        // The read and the delete under the service's lock (mutate), which modifyClusterSubnetGroup holds from its
+        // read to its write, so a delete can't land in between and be undone by that write.
+        return mutate(() -> {
+            ClusterSubnetGroup group = subnetGroups.get(regionalKey(name))
+                    .orElseThrow(() -> new AwsException("ClusterSubnetGroupNotFoundFault",
+                            "Cluster subnet group " + name + " not found", 400));
+            // A group a cluster of the Region still uses is refused, naming one such cluster, as Redshift answers
+            // (measured on AWS).
+            regionalClusters().stream().filter(c -> name.equals(c.getClusterSubnetGroupName()))
+                    .map(Cluster::getClusterIdentifier).sorted().findFirst().ifPresent(cluster -> {
+                        throw new AwsException("InvalidClusterSubnetGroupStateFault", "Cannot delete the subnet group '"
+                                + name + "' because at least one Cluster: " + cluster + " is still using it.", 400);
+                    });
+            subnetGroups.delete(regionalKey(name));
+            subnetGroups.flush();
+            return group;
+        });
     }
 
     // ── Snapshot Copy Grant Operations ───────────────────────────────────────
@@ -4048,6 +4126,73 @@ public class RedshiftService implements ManagedSecretRotator {
         return Map.copyOf(resolveTagHandle(resourceName).tags());
     }
 
+    /**
+     * The tags held on the cluster, snapshot, parameter group, subnet group, snapshot copy grant, snapshot schedule,
+     * event subscription or integration stored under {@code arn}, in the account and Region it names, read in place
+     * and matched on the whole ARN; empty for an ARN naming nothing stored.
+     */
+    public Map<String, String> storedTags(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, "redshift")) {
+            return Map.of();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        String resource = parsed.resource();
+        int sep = resource.indexOf(':');
+        if (sep < 0 || !arn.equals(AwsArnUtils.Arn.of("redshift", parsed.region(), parsed.accountId(), resource)
+                .toString())) {
+            return Map.of();
+        }
+        String account = parsed.accountId();
+        String region = parsed.region();
+        String id = resource.substring(sep + 1);
+        Map<String, String> tags = switch (resource.substring(0, sep)) {
+            case "cluster" -> AccountAwareStorageBackend.readInAccount(clusters, account, id)
+                    .filter(cluster -> clusterRegion(cluster).equals(region)).map(Cluster::getTags).orElse(null);
+            case "snapshot" -> storedSnapshot(arn, account, region, id).map(Snapshot::getTags).orElse(null);
+            case "parametergroup" -> AccountAwareStorageBackend.readInAccount(parameterGroups, account,
+                    regionalKey(region, id)).map(ClusterParameterGroup::getTags).orElse(null);
+            case "subnetgroup" -> AccountAwareStorageBackend.readInAccount(subnetGroups, account,
+                    regionalKey(region, id)).map(ClusterSubnetGroup::getTags).orElse(null);
+            case "snapshotcopygrant" -> AccountAwareStorageBackend.readInAccount(snapshotCopyGrants, account,
+                    regionalKey(region, id)).map(SnapshotCopyGrant::getTags).orElse(null);
+            case "snapshotschedule" -> AccountAwareStorageBackend.readInAccount(snapshotSchedules, account,
+                    regionalKey(region, id)).map(SnapshotSchedule::getTags).orElse(null);
+            case "eventsubscription" -> events == null ? null : events.storedTags(account, region, id);
+            case "integration" -> AccountAwareStorageBackend.readInAccount(integrations, account, id)
+                    .filter(integration -> arn.equals(integration.getIntegrationArn()))
+                    .map(Integration::getTags).orElse(null);
+            default -> null;
+        };
+        Map<String, String> held = new LinkedHashMap<>();
+        if (tags != null) {
+            tags.forEach((key, value) -> {
+                if (key != null && value != null) {
+                    held.put(key, value);
+                }
+            });
+        }
+        return held;
+    }
+
+    /**
+     * The snapshot {@code <cluster>/<name>} names in {@code account}, read in place: the copy kept in {@code region}
+     * before the snapshot itself, as tagging finds it, each only when its ARN is {@code arn} (one recording none, from
+     * before snapshots did, when it is of that cluster).
+     */
+    private Optional<Snapshot> storedSnapshot(String arn, String account, String region, String id) {
+        int slash = id.indexOf('/');
+        if (slash < 0) {
+            return Optional.empty();
+        }
+        String cluster = id.substring(0, slash);
+        String name = id.substring(slash + 1);
+        Predicate<Snapshot> named = snapshot -> snapshot.getSnapshotArn() == null
+                ? cluster.equals(snapshot.getClusterIdentifier()) : arn.equals(snapshot.getSnapshotArn());
+        return AccountAwareStorageBackend.readInAccount(snapshotCopies, account, regionalKey(region, name))
+                .filter(named)
+                .or(() -> AccountAwareStorageBackend.readInAccount(snapshots, account, name).filter(named));
+    }
+
     public synchronized void createTags(String resourceName, Map<String, String> tags) {
         String subscriptionName = eventSubscriptionTagName(resourceName);
         if (subscriptionName != null) {
@@ -4148,7 +4293,8 @@ public class RedshiftService implements ManagedSecretRotator {
         return resource.substring(0, sep);
     }
 
-    private String clusterArn(String clusterIdentifier) {
+    /** The ARN of a cluster of the request's account and Region, as Redshift's tag calls take it. */
+    public String clusterArn(String clusterIdentifier) {
         return regionResolver.buildArn("redshift", regionResolver.getRegion(), "cluster:" + clusterIdentifier);
     }
 
@@ -4157,11 +4303,13 @@ public class RedshiftService implements ManagedSecretRotator {
                 "snapshot:" + clusterIdentifier + "/" + snapshotIdentifier);
     }
 
-    private String parameterGroupArn(String parameterGroupName) {
+    /** The ARN of a cluster parameter group of the request's account and Region, as the tag calls take it. */
+    public String parameterGroupArn(String parameterGroupName) {
         return regionResolver.buildArn("redshift", regionResolver.getRegion(), "parametergroup:" + parameterGroupName);
     }
 
-    private String subnetGroupArn(String name) {
+    /** The ARN of a cluster subnet group of the request's account and Region, as the tag calls take it. */
+    public String subnetGroupArn(String name) {
         return regionResolver.buildArn("redshift", regionResolver.getRegion(), "subnetgroup:" + name);
     }
 

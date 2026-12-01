@@ -1,6 +1,7 @@
 package io.floci.aws.services.elasticache;
 
 import com.fasterxml.jackson.core.type.TypeReference;
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.Resettable;
@@ -244,6 +245,35 @@ public class ElastiCacheServerlessService implements Resettable {
         }
     }
 
+    /**
+     * The tags of the serverless cache the ARN names, in the caller's account and the ARN's Region, as
+     * {@code ListTagsForResource} reads them; empty for an ARN of another account or kind, or naming no serverless
+     * cache this service holds as that ARN. The cache is the one the handlers find under the name, which they read in
+     * lower case, so a request spelling it in another case is checked with its tags. Read in place, never moving a
+     * pre-multi-account entry into the caller's
+     * account as the handlers' lookup does. A tag change stores a new map, so the copy read is of one whole set.
+     */
+    public Map<String, String> storedTags(String arn) {
+        AwsArnUtils.Arn parsed;
+        try {
+            parsed = AwsArnUtils.parse(arn);
+        } catch (IllegalArgumentException expected) {
+            // Not an ARN: it names no serverless cache.
+            return Map.of();
+        }
+        String resource = parsed.resource();
+        if (!"elasticache".equals(parsed.service()) || !resource.startsWith("serverlesscache:")
+                || !resolver.getAccountId().equals(parsed.accountId())) {
+            return Map.of();
+        }
+        // The handlers find a cache by its name in lower case, whatever case a request spells it in.
+        String name = resource.substring("serverlesscache:".length()).toLowerCase(Locale.ROOT);
+        return AccountAwareStorageBackend.readInAccount(caches, parsed.accountId(), key(parsed.region(), name))
+                .filter(cache -> arn.equalsIgnoreCase(cache.getArn()))
+                .map(ServerlessCache::getTags)
+                .orElse(Map.of());
+    }
+
     public Map<String, String> addTagsToResource(String resourceArn, Map<String, String> tags, String region) {
         TagResourceRef ref = parseTagResourceArn(resourceArn, region);
         synchronized (lockFor(ref.id())) {
@@ -352,7 +382,11 @@ public class ElastiCacheServerlessService implements Resettable {
     }
 
     private String key(String name) {
-        return resolver.getRegion() + "/" + name;
+        return key(resolver.getRegion(), name);
+    }
+
+    private static String key(String region, String name) {
+        return region + "/" + name;
     }
 
     private Object lockFor(String name) {

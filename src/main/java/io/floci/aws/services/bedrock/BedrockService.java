@@ -15,8 +15,11 @@ import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.bedrock.model.ApplicationInferenceProfile;
+import io.floci.aws.services.bedrock.model.EnforcedGuardrailConfiguration;
 import io.floci.aws.services.bedrock.model.Guardrail;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsKey;
@@ -74,7 +77,14 @@ public class BedrockService implements ResourceProvider {
     private static final List<String> CUSTOMIZATION_TYPES = List.of("FINE_TUNING", "CONTINUED_PRE_TRAINING", "DISTILLATION");
     private static final String FOUNDATION_MODEL_PREFIX = "foundation-model/";
     private static final String INFERENCE_PROFILE_PREFIX = "inference-profile/";
+    private static final String APPLICATION_INFERENCE_PROFILE_PREFIX = "application-inference-profile/";
     private static final List<String> INFERENCE_PROFILE_TYPES = List.of("SYSTEM_DEFINED", "APPLICATION");
+    private static final Pattern APPLICATION_PROFILE_NAME_PATTERN =
+            Pattern.compile("([0-9a-zA-Z][ _-]?)+");
+    private static final Pattern APPLICATION_PROFILE_DESCRIPTION_PATTERN =
+            Pattern.compile("([0-9a-zA-Z:.][ _-]?)+");
+    private static final Pattern IDEMPOTENCY_TOKEN_PATTERN =
+            Pattern.compile("[a-zA-Z0-9]([-a-zA-Z0-9]{0,254}[a-zA-Z0-9])?");
 
     /** {@code TagList} from the AWS model: at most 200 items on one request. */
     private static final int TAG_LIST_MAX = 200;
@@ -123,6 +133,18 @@ public class BedrockService implements ResourceProvider {
     /** What {@code GetResourcePolicy} answers for a guardrail profile holding no policy under the called Region. */
     private static final String EMPTY_POLICY = "{}";
 
+    /** {@code AccountEnforcedGuardrailConfigurationId} from the AWS model. */
+    private static final Pattern ENFORCED_CONFIG_ID_PATTERN = Pattern.compile("[a-z0-9]+");
+
+    /**
+     * {@code AccountEnforcedGuardrailsOutputConfiguration} lists at most one item, so
+     * {@code ListEnforcedGuardrailsConfiguration} returns one configuration per page.
+     */
+    private static final int ENFORCED_CONFIGS_PER_PAGE = 1;
+
+    /** {@code SelectiveGuardingMode} from the AWS model. */
+    private static final Set<String> SELECTIVE_GUARDING_MODES = Set.of("SELECTIVE", "COMPREHENSIVE");
+
     private final StorageBackend<String, Guardrail> guardrails;
     /**
      * Guardrail-profile policies, keyed by the Region whose endpoint stored them and the profile ARN. A
@@ -130,6 +152,8 @@ public class BedrockService implements ResourceProvider {
      * Region that received {@code PutResourcePolicy}, so one ARN can hold a different policy per Region.
      */
     private final StorageBackend<String, String> guardrailProfilePolicies;
+    private final StorageBackend<String, ApplicationInferenceProfile> applicationInferenceProfiles;
+    private final StorageBackend<String, EnforcedGuardrailConfiguration> enforcedGuardrailConfigurations;
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
     private final KmsService kmsService;
@@ -141,14 +165,23 @@ public class BedrockService implements ResourceProvider {
                         new TypeReference<Map<String, Guardrail>>() {}),
                 storageFactory.create("bedrock", "bedrock-guardrail-profile-policies.json",
                         new TypeReference<Map<String, String>>() {}),
+                storageFactory.create("bedrock", "bedrock-application-inference-profiles.json",
+                        new TypeReference<Map<String, ApplicationInferenceProfile>>() {}),
+                storageFactory.create("bedrock", "bedrock-enforced-guardrail-configurations.json",
+                        new TypeReference<Map<String, EnforcedGuardrailConfiguration>>() {}),
                 regionResolver, objectMapper, kmsService);
     }
 
     BedrockService(StorageBackend<String, Guardrail> guardrails,
-                   StorageBackend<String, String> guardrailProfilePolicies, RegionResolver regionResolver,
+                   StorageBackend<String, String> guardrailProfilePolicies,
+                   StorageBackend<String, ApplicationInferenceProfile> applicationInferenceProfiles,
+                   StorageBackend<String, EnforcedGuardrailConfiguration> enforcedGuardrailConfigurations,
+                   RegionResolver regionResolver,
                    ObjectMapper objectMapper, KmsService kmsService) {
         this.guardrails = guardrails;
         this.guardrailProfilePolicies = guardrailProfilePolicies;
+        this.applicationInferenceProfiles = applicationInferenceProfiles;
+        this.enforcedGuardrailConfigurations = enforcedGuardrailConfigurations;
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
         this.kmsService = kmsService;
@@ -238,6 +271,7 @@ public class BedrockService implements ResourceProvider {
                         "guardrailVersion must be a numerical version.", 400);
             }
             getGuardrail(guardrailId, version, region);
+            rejectEnforcedGuardrailDeletion(guardrailId, version, region);
             guardrails.delete(storageKey(region, guardrailId, version));
             LOG.infov("Deleted Bedrock guardrail {0} version {1}", guardrailId, version);
             return;
@@ -247,10 +281,22 @@ public class BedrockService implements ResourceProvider {
             throw new AwsException("ResourceNotFoundException",
                     "Guardrail " + guardrailId + " does not exist.", 404);
         }
+        rejectEnforcedGuardrailDeletion(guardrailId, null, region);
         for (Guardrail guardrail : versions) {
             guardrails.delete(storageKey(region, guardrailId, guardrail.getVersion()));
         }
         LOG.infov("Deleted Bedrock guardrail: {0}", guardrailId);
+    }
+
+    private void rejectEnforcedGuardrailDeletion(String guardrailId, String version, String region) {
+        boolean enforced = enforcedGuardrailConfigurations.scan(key -> key.startsWith(region + "::")).stream()
+                .anyMatch(configuration -> guardrailId.equals(configuration.getGuardrailId())
+                        && (version == null || version.equals(configuration.getGuardrailVersion())));
+        if (enforced) {
+            throw new AwsException("ValidationException",
+                    "The guardrail cannot be deleted because it is associated with an account-level "
+                            + "or organization-level default guardrail configuration.", 400);
+        }
     }
 
     /**
@@ -308,25 +354,194 @@ public class BedrockService implements ResourceProvider {
         throw invalidModelIdentifier();
     }
 
-    public PaginatedResult<BedrockModelCatalog.InferenceProfile> listInferenceProfiles(String typeEquals,
-                                                                                    Integer maxResults,
-                                                                                    String nextToken, String region) {
-        requireOneOf("typeEquals", typeEquals, INFERENCE_PROFILE_TYPES);
-        // Only system-defined profiles exist: application inference profiles cannot be created yet.
-        List<BedrockModelCatalog.InferenceProfile> profiles = "APPLICATION".equals(typeEquals)
-                ? List.of()
-                : BedrockModelCatalog.profilesFrom(region);
-        return Pagination.paginate(profiles, BedrockModelCatalog.InferenceProfile::inferenceProfileId,
-                maxResults, nextToken, MAX_PAGE, "ValidationException");
+    public record InferenceProfileView(String inferenceProfileId, String inferenceProfileArn,
+                                       String inferenceProfileName, String description, List<String> models,
+                                       Instant createdAt, Instant updatedAt, String type) {
     }
 
-    public BedrockModelCatalog.InferenceProfile getInferenceProfile(String inferenceProfileIdentifier, String region) {
+    public synchronized ApplicationInferenceProfile createApplicationInferenceProfile(
+            String name, String description, String copyFrom, Map<String, String> tags, String region) {
+        return createApplicationInferenceProfile(name, description, copyFrom, tags, null, region);
+    }
+
+    public synchronized ApplicationInferenceProfile createApplicationInferenceProfile(
+            String name, String description, String copyFrom, Map<String, String> tags,
+            String clientRequestToken, String region) {
+        if (clientRequestToken != null) {
+            if (clientRequestToken.length() > 256 || !IDEMPOTENCY_TOKEN_PATTERN.matcher(clientRequestToken).matches()) {
+                throw new AwsException("ValidationException", "clientRequestToken is invalid.", 400);
+            }
+            Optional<ApplicationInferenceProfile> previous = applicationsIn(region).stream()
+                    .filter(profile -> clientRequestToken.equals(profile.getClientRequestToken()))
+                    .findFirst();
+            if (previous.isPresent()) {
+                return previous.get();
+            }
+        }
+        if (name == null || name.length() > 64 || !APPLICATION_PROFILE_NAME_PATTERN.matcher(name).matches()) {
+            throw new AwsException("ValidationException", "inferenceProfileName is invalid.", 400);
+        }
+        if (description != null && (description.length() > 200
+                || !APPLICATION_PROFILE_DESCRIPTION_PATTERN.matcher(description).matches())) {
+            throw new AwsException("ValidationException", "description is invalid.", 400);
+        }
+        List<String> models = modelsFromSource(copyFrom, region);
+        if (applicationsIn(region).stream().anyMatch(profile -> name.equals(profile.getInferenceProfileName()))) {
+            throw new AwsException("ConflictException", "Inference profile " + name + " already exists.", 400);
+        }
+
+        String id = UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+        String arn = regionResolver.buildArn("bedrock", region, APPLICATION_INFERENCE_PROFILE_PREFIX + id);
+        Map<String, String> initialTags = tags == null ? Map.of() : Map.copyOf(tags);
+        if (initialTags.size() > TAGS_PER_RESOURCE_MAX) {
+            throw tooManyTags(arn, initialTags.size());
+        }
+        Instant now = Instant.now();
+        ApplicationInferenceProfile profile = new ApplicationInferenceProfile();
+        profile.setInferenceProfileId(id);
+        profile.setInferenceProfileArn(arn);
+        profile.setInferenceProfileName(name);
+        profile.setDescription(description);
+        profile.setModels(models);
+        profile.setCreatedAt(now);
+        profile.setUpdatedAt(now);
+        profile.setTags(initialTags);
+        profile.setAccountId(regionResolver.getAccountId());
+        profile.setRegion(region);
+        profile.setClientRequestToken(clientRequestToken);
+        applicationInferenceProfiles.put(applicationProfileKey(region, id), profile);
+        LOG.infov("Created Bedrock application inference profile: {0}", id);
+        return profile;
+    }
+
+    public ApplicationInferenceProfile getApplicationInferenceProfile(String identifier, String region) {
+        String id = applicationProfileIdOf(identifier, region);
+        return applicationInferenceProfiles.get(applicationProfileKey(region, id))
+                .orElseThrow(() -> profileNotFound(identifier));
+    }
+
+    public synchronized void deleteApplicationInferenceProfile(String identifier, String region) {
+        ApplicationInferenceProfile profile = getApplicationInferenceProfile(identifier, region);
+        applicationInferenceProfiles.delete(applicationProfileKey(region, profile.getInferenceProfileId()));
+        LOG.infov("Deleted Bedrock application inference profile: {0}", profile.getInferenceProfileId());
+    }
+
+    public PaginatedResult<InferenceProfileView> listInferenceProfiles(String typeEquals,
+                                                                       Integer maxResults,
+                                                                       String nextToken, String region) {
+        requireOneOf("typeEquals", typeEquals, INFERENCE_PROFILE_TYPES);
+        List<InferenceProfileView> profiles = new ArrayList<>();
+        if (!"APPLICATION".equals(typeEquals)) {
+            BedrockModelCatalog.profilesFrom(region).stream()
+                    .map(profile -> systemProfileView(profile, region)).forEach(profiles::add);
+        }
+        if (!"SYSTEM_DEFINED".equals(typeEquals)) {
+            applicationsIn(region).stream().map(BedrockService::applicationProfileView).forEach(profiles::add);
+        }
+        String scope = "bedrock-inference-profiles:" + regionResolver.getAccountId() + ":" + region + ":"
+                + (typeEquals == null ? "ALL" : typeEquals);
+        return Pagination.paginate(profiles, InferenceProfileView::inferenceProfileId,
+                maxResults, nextToken, MAX_PAGE, MAX_PAGE, 2048, "ValidationException", scope, true);
+    }
+
+    public InferenceProfileView getInferenceProfile(String inferenceProfileIdentifier, String region) {
+        AwsArnUtils.Arn arn = arnOf(inferenceProfileIdentifier);
+        if (arn != null && arn.resource().startsWith(APPLICATION_INFERENCE_PROFILE_PREFIX)) {
+            return applicationProfileView(getApplicationInferenceProfile(inferenceProfileIdentifier, region));
+        }
+        if (arn == null) {
+            Optional<ApplicationInferenceProfile> application = applicationInferenceProfiles.get(
+                    applicationProfileKey(region, inferenceProfileIdentifier));
+            if (application.isPresent()) {
+                return applicationProfileView(application.get());
+            }
+        }
         String profileId = inferenceProfileIdOf(inferenceProfileIdentifier, region);
         return BedrockModelCatalog.profilesFrom(region).stream()
                 .filter(profile -> profile.inferenceProfileId().equals(profileId))
+                .map(profile -> systemProfileView(profile, region))
                 .findFirst()
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                        "The inference profile " + inferenceProfileIdentifier + " was not found.", 404));
+                .orElseThrow(() -> profileNotFound(inferenceProfileIdentifier));
+    }
+
+    private List<String> modelsFromSource(String copyFrom, String region) {
+        AwsArnUtils.Arn arn = arnOf(copyFrom);
+        if (arn == null || !isBedrockArnIn(arn, region)) {
+            throw new AwsException("ValidationException", "modelSource.copyFrom must be a Bedrock ARN in this Region.", 400);
+        }
+        if (arn.resource().startsWith(FOUNDATION_MODEL_PREFIX) && arn.accountId().isEmpty()) {
+            String modelId = arn.resource().substring(FOUNDATION_MODEL_PREFIX.length());
+            getFoundationModel(copyFrom, region);
+            if (BedrockModelCatalog.MODELS.stream().noneMatch(model -> model.modelId().equals(modelId)
+                    && model.servedInRegion(region))) {
+                throw new AwsException("ValidationException", "The foundation model is not served in this Region.", 400);
+            }
+            return List.of(copyFrom);
+        }
+        if (arn.resource().startsWith(INFERENCE_PROFILE_PREFIX)
+                && arn.accountId().equals(regionResolver.getAccountId())) {
+            String profileId = arn.resource().substring(INFERENCE_PROFILE_PREFIX.length());
+            BedrockModelCatalog.InferenceProfile profile = BedrockModelCatalog.profilesFrom(region).stream()
+                    .filter(candidate -> candidate.inferenceProfileId().equals(profileId))
+                    .findFirst().orElseThrow(() -> profileNotFound(copyFrom));
+            return systemProfileModelArns(profile, region);
+        }
+        throw new AwsException("ValidationException", "modelSource.copyFrom must name a foundation model "
+                + "or system-defined inference profile.", 400);
+    }
+
+    private InferenceProfileView systemProfileView(BedrockModelCatalog.InferenceProfile profile, String region) {
+        return new InferenceProfileView(profile.inferenceProfileId(), regionResolver.buildArn("bedrock", region,
+                INFERENCE_PROFILE_PREFIX + profile.inferenceProfileId()), profile.inferenceProfileName(),
+                null, systemProfileModelArns(profile, region), profile.createdAt(), profile.createdAt(),
+                "SYSTEM_DEFINED");
+    }
+
+    private List<String> systemProfileModelArns(BedrockModelCatalog.InferenceProfile profile, String region) {
+        return profile.routes().get(region).stream()
+                .map(destination -> foundationModelArn(profile.modelId(), destination)).toList();
+    }
+
+    public String foundationModelArn(String modelId, String region) {
+        return regionResolver.buildArn("bedrock", region, "", FOUNDATION_MODEL_PREFIX + modelId);
+    }
+
+    private static InferenceProfileView applicationProfileView(ApplicationInferenceProfile profile) {
+        return new InferenceProfileView(profile.getInferenceProfileId(), profile.getInferenceProfileArn(),
+                profile.getInferenceProfileName(), profile.getDescription(), profile.getModels(),
+                profile.getCreatedAt(), profile.getUpdatedAt(), "APPLICATION");
+    }
+
+    private List<ApplicationInferenceProfile> applicationsIn(String region) {
+        String prefix = regionResolver.getAccountId() + "::" + region + "::";
+        return applicationInferenceProfiles.scan(key -> key.startsWith(prefix));
+    }
+
+    private String applicationProfileKey(String region, String id) {
+        return regionResolver.getAccountId() + "::" + region + "::" + id;
+    }
+
+    private String applicationProfileIdOf(String identifier, String region) {
+        AwsArnUtils.Arn arn = arnOf(identifier);
+        if (arn == null) {
+            return identifier;
+        }
+        if (!"bedrock".equals(arn.service()) || arn.accountId().isEmpty()) {
+            throw new AwsException("ValidationException", "The provided inference profile identifier is invalid.", 400);
+        }
+        if (!arn.accountId().equals(regionResolver.getAccountId())) {
+            throw new AwsException("AccessDeniedException",
+                    "You don't have access to the inference profile " + identifier + ".", 403);
+        }
+        if (!isBedrockArnIn(arn, region) || !arn.resource().startsWith(APPLICATION_INFERENCE_PROFILE_PREFIX)) {
+            throw profileNotFound(identifier);
+        }
+        return arn.resource().substring(APPLICATION_INFERENCE_PROFILE_PREFIX.length());
+    }
+
+    private static AwsException profileNotFound(String identifier) {
+        return new AwsException("ResourceNotFoundException",
+                "The inference profile " + identifier + " was not found.", 404);
     }
 
     /**
@@ -463,9 +678,143 @@ public class BedrockService implements ResourceProvider {
         LOG.infov("Deleted resource policy of Bedrock guardrail: {0}", guardrail.getGuardrailId());
     }
 
+    // Account-level enforced guardrail configurations
+
+    /**
+     * Creates a configuration when {@code configId} is absent and replaces the named one when it is
+     * present. The guardrail must hold the numerical version the request names; a DRAFT cannot be
+     * enforced because {@code guardrailVersion} is a {@code GuardrailNumericalVersion}.
+     *
+     * @param callerArn the identity making the call, recorded as {@code updatedBy}, and as
+     *                  {@code createdBy} when the configuration is new
+     */
+    public synchronized EnforcedGuardrailConfiguration putEnforcedGuardrailConfiguration(JsonNode request, String callerArn,
+                                                                            String region) {
+        JsonNode inferenceConfig = request.path("guardrailInferenceConfig").deepCopy();
+        if (!inferenceConfig.isObject()) {
+            throw new AwsException("ValidationException", "guardrailInferenceConfig is required", 400);
+        }
+        String version = requiredText(inferenceConfig, "guardrailVersion");
+        if (!NUMERICAL_VERSION_PATTERN.matcher(version).matches()) {
+            throw new AwsException("ValidationException",
+                    "guardrailVersion must be a numerical version.", 400);
+        }
+        String identifier = requiredText(inferenceConfig, "guardrailIdentifier");
+        Guardrail guardrail = getGuardrail(identifier, version, region);
+        if (AwsArnUtils.looksLikeArn(identifier) && !identifier.equals(guardrail.getGuardrailArn())) {
+            throw new AwsException("ResourceNotFoundException",
+                    "Guardrail " + identifier + " version " + version + " does not exist.", 404);
+        }
+        JsonNode selectiveContentGuarding = selectiveContentGuarding(inferenceConfig.get("selectiveContentGuarding"));
+        JsonNode modelEnforcement = modelEnforcement(inferenceConfig.get("modelEnforcement"));
+
+        String configId = textOrNull(request, "configId");
+        EnforcedGuardrailConfiguration configuration = configId == null
+                ? newEnforcedGuardrailConfiguration(callerArn)
+                : copyOf(getEnforcedGuardrailConfiguration(configId, region,
+                        "Enforced guardrail configuration " + configId + " does not exist."));
+        configuration.setGuardrailId(guardrail.getGuardrailId());
+        configuration.setGuardrailArn(guardrail.getGuardrailArn());
+        configuration.setGuardrailVersion(version);
+        configuration.setSelectiveContentGuarding(selectiveContentGuarding);
+        configuration.setModelEnforcement(modelEnforcement);
+        configuration.setUpdatedAt(Instant.now());
+        configuration.setUpdatedBy(callerArn);
+
+        enforcedGuardrailConfigurations.put(enforcedConfigKey(region, configuration.getConfigId()), configuration);
+        LOG.infov("Put Bedrock enforced guardrail configuration {0} for guardrail {1} version {2}",
+                configuration.getConfigId(), guardrail.getGuardrailId(), version);
+        return copyOf(configuration);
+    }
+
+    public PaginatedResult<EnforcedGuardrailConfiguration> listEnforcedGuardrailConfigurations(String nextToken,
+                                                                                               String region) {
+        String prefix = region + "::";
+        List<EnforcedGuardrailConfiguration> configurations =
+                enforcedGuardrailConfigurations.scan(key -> key.startsWith(prefix)).stream()
+                        .map(this::copyOf).toList();
+        return Pagination.paginate(configurations, EnforcedGuardrailConfiguration::getConfigId, null, nextToken,
+                ENFORCED_CONFIGS_PER_PAGE, "ValidationException");
+    }
+
+    public synchronized void deleteEnforcedGuardrailConfiguration(String configId, String region) {
+        getEnforcedGuardrailConfiguration(configId, region,
+                "No default guardrail configuration found for the specified config identifier.");
+        enforcedGuardrailConfigurations.delete(enforcedConfigKey(region, configId));
+        LOG.infov("Deleted Bedrock enforced guardrail configuration {0}", configId);
+    }
+
+    private EnforcedGuardrailConfiguration newEnforcedGuardrailConfiguration(String callerArn) {
+        EnforcedGuardrailConfiguration configuration = new EnforcedGuardrailConfiguration();
+        configuration.setConfigId(newGuardrailId());
+        configuration.setCreatedAt(Instant.now());
+        configuration.setCreatedBy(callerArn);
+        return configuration;
+    }
+
+    private EnforcedGuardrailConfiguration getEnforcedGuardrailConfiguration(String configId, String region,
+                                                                              String missingMessage) {
+        if (!ENFORCED_CONFIG_ID_PATTERN.matcher(configId).matches()) {
+            throw new AwsException("ValidationException", "configId must match [a-z0-9]+.", 400);
+        }
+        return enforcedGuardrailConfigurations.get(enforcedConfigKey(region, configId))
+                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
+                        missingMessage, 404));
+    }
+
+    private JsonNode selectiveContentGuarding(JsonNode guarding) {
+        if (guarding == null || guarding.isNull()) {
+            return null;
+        }
+        if (!guarding.isObject()) {
+            throw new AwsException("ValidationException", "selectiveContentGuarding must be an object.", 400);
+        }
+        for (String member : List.of("system", "messages")) {
+            JsonNode mode = guarding.get(member);
+            if (mode != null && !mode.isNull() && !SELECTIVE_GUARDING_MODES.contains(mode.asText())) {
+                throw new AwsException("ValidationException",
+                        "selectiveContentGuarding." + member + " must be SELECTIVE or COMPREHENSIVE.", 400);
+            }
+        }
+        return guarding;
+    }
+
+    /**
+     * {@code ModelEnforcement} requires both lists, and {@code includedModels} holds at least one
+     * entry. Leaving the structure out records the default all-model selection.
+     */
+    private JsonNode modelEnforcement(JsonNode enforcement) {
+        if (enforcement == null || enforcement.isNull()) {
+            return null;
+        }
+        JsonNode included = enforcement.get("includedModels");
+        JsonNode excluded = enforcement.get("excludedModels");
+        if (included == null || !included.isArray() || included.isEmpty()
+                || excluded == null || !excluded.isArray()) {
+            throw new AwsException("ValidationException",
+                    "modelEnforcement needs a non-empty includedModels list and an excludedModels list.", 400);
+        }
+        for (JsonNode models : List.of(included, excluded)) {
+            for (JsonNode model : models) {
+                if (!model.isTextual()) {
+                    throw new AwsException("ValidationException", "modelEnforcement model lists must contain strings.", 400);
+                }
+            }
+        }
+        return enforcement;
+    }
+
+    private static String enforcedConfigKey(String region, String configId) {
+        return region + "::" + configId;
+    }
+
     // Tags
 
     public Map<String, String> listTags(String resourceArn, String region) {
+        if (isApplicationProfileResource(resourceArn, region)) {
+            ApplicationInferenceProfile profile = getApplicationInferenceProfile(resourceArn, region);
+            return profile.getTags() != null ? Map.copyOf(profile.getTags()) : Map.of();
+        }
         Guardrail guardrail = findByArn(resourceArn, region);
         return guardrail.getTags() != null ? guardrail.getTags() : Map.of();
     }
@@ -476,6 +825,17 @@ public class BedrockService implements ResourceProvider {
      * the value of a key already present does not add to that total.
      */
     public synchronized void tagResource(String resourceArn, Map<String, String> tags, String region) {
+        if (isApplicationProfileResource(resourceArn, region)) {
+            ApplicationInferenceProfile profile = getApplicationInferenceProfile(resourceArn, region);
+            Map<String, String> merged = new HashMap<>(profile.getTags() != null ? profile.getTags() : Map.of());
+            merged.putAll(tags);
+            if (merged.size() > TAGS_PER_RESOURCE_MAX) {
+                throw tooManyTags(profile.getInferenceProfileArn(), merged.size());
+            }
+            applicationInferenceProfiles.put(applicationProfileKey(region, profile.getInferenceProfileId()),
+                    applicationProfileWithTags(profile, merged));
+            return;
+        }
         Guardrail guardrail = findByArn(resourceArn, region);
         Map<String, String> merged = guardrail.getTags() == null
                 ? new HashMap<>()
@@ -489,11 +849,46 @@ public class BedrockService implements ResourceProvider {
     }
 
     public synchronized void untagResource(String resourceArn, List<String> tagKeys, String region) {
-        Guardrail guardrail = findByArn(resourceArn, region);
-        if (guardrail.getTags() != null && tagKeys != null) {
-            tagKeys.forEach(guardrail.getTags()::remove);
+        if (isApplicationProfileResource(resourceArn, region)) {
+            ApplicationInferenceProfile profile = getApplicationInferenceProfile(resourceArn, region);
+            Map<String, String> remaining = new HashMap<>(profile.getTags() != null ? profile.getTags() : Map.of());
+            if (tagKeys != null) {
+                tagKeys.forEach(remaining::remove);
+            }
+            applicationInferenceProfiles.put(applicationProfileKey(region, profile.getInferenceProfileId()),
+                    applicationProfileWithTags(profile, remaining));
+            return;
         }
+        Guardrail guardrail = findByArn(resourceArn, region);
+        Map<String, String> remaining = new HashMap<>(guardrail.getTags() != null ? guardrail.getTags() : Map.of());
+        if (tagKeys != null) {
+            tagKeys.forEach(remaining::remove);
+        }
+        guardrail.setTags(remaining);
         guardrails.put(storageKey(region, guardrail.getGuardrailId(), DRAFT_VERSION), guardrail);
+    }
+
+    /**
+     * The tags of the guardrail or application inference profile whose ARN is {@code arn} in {@code account}, read in
+     * place under the key the tag handlers read, in the ARN's Region, and matched on the whole ARN it records; none
+     * when there is no such resource. Tag calls give the resource a new map, so the read is of one whole set.
+     */
+    Map<String, String> tagsInAccount(String account, String arn) {
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        String resource = parsed.resource();
+        Optional<Map<String, String>> tags = Optional.empty();
+        if (resource.startsWith(GUARDRAIL_RESOURCE_PREFIX)) {
+            tags = AccountAwareStorageBackend.readInAccount(guardrails, account,
+                            storageKey(parsed.region(), resource.substring(GUARDRAIL_RESOURCE_PREFIX.length()), DRAFT_VERSION))
+                    .filter(guardrail -> arn.equals(guardrail.getGuardrailArn())).map(Guardrail::getTags);
+        } else if (resource.startsWith(APPLICATION_INFERENCE_PROFILE_PREFIX)) {
+            tags = AccountAwareStorageBackend.readInAccount(applicationInferenceProfiles, account,
+                            applicationProfileKey(parsed.region(),
+                                    resource.substring(APPLICATION_INFERENCE_PROFILE_PREFIX.length())))
+                    .filter(profile -> arn.equals(profile.getInferenceProfileArn()))
+                    .map(ApplicationInferenceProfile::getTags);
+        }
+        return tags.orElse(Map.of());
     }
 
     // Resource discovery (Resource Groups Tagging API, Resource Explorer)
@@ -512,12 +907,50 @@ public class BedrockService implements ResourceProvider {
                     guardrail.getCreatedAt() != null ? guardrail.getCreatedAt() : Instant.now(),
                     guardrail.getTags() != null ? guardrail.getTags() : Map.of())));
         }
+        for (String key : applicationInferenceProfiles.keys()) {
+            applicationInferenceProfiles.get(key).ifPresent(profile -> resources.add(new ExplorerResource(
+                    profile.getInferenceProfileArn(), "bedrock:application-inference-profile", "bedrock",
+                    profile.getRegion(), profile.getAccountId(), profile.getCreatedAt(),
+                    profile.getTags() != null ? profile.getTags() : Map.of())));
+        }
         return resources;
     }
 
     @Override
     public Set<SupportedResourceType> getSupportedResourceTypes() {
-        return Set.of(new SupportedResourceType("bedrock:guardrail", "bedrock", true));
+        return Set.of(new SupportedResourceType("bedrock:guardrail", "bedrock", true),
+                new SupportedResourceType("bedrock:application-inference-profile", "bedrock", true));
+    }
+
+    private boolean isApplicationProfileResource(String identifier, String region) {
+        if (identifier == null) {
+            return false;
+        }
+        if (!AwsArnUtils.looksLikeArn(identifier)) {
+            return applicationInferenceProfiles.get(applicationProfileKey(region, identifier)).isPresent();
+        }
+        try {
+            return AwsArnUtils.parse(identifier).resource().startsWith(APPLICATION_INFERENCE_PROFILE_PREFIX);
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+    }
+
+    private static ApplicationInferenceProfile applicationProfileWithTags(ApplicationInferenceProfile source,
+                                                                          Map<String, String> tags) {
+        ApplicationInferenceProfile updated = new ApplicationInferenceProfile();
+        updated.setInferenceProfileId(source.getInferenceProfileId());
+        updated.setInferenceProfileArn(source.getInferenceProfileArn());
+        updated.setInferenceProfileName(source.getInferenceProfileName());
+        updated.setDescription(source.getDescription());
+        updated.setModels(source.getModels());
+        updated.setCreatedAt(source.getCreatedAt());
+        updated.setUpdatedAt(source.getUpdatedAt());
+        updated.setTags(Map.copyOf(tags));
+        updated.setAccountId(source.getAccountId());
+        updated.setRegion(source.getRegion());
+        updated.setClientRequestToken(source.getClientRequestToken());
+        return updated;
     }
 
     // Helpers
@@ -559,6 +992,23 @@ public class BedrockService implements ResourceProvider {
         details.put("guardrailProfileArn",
                 regionResolver.buildArn("bedrock", region, GUARDRAIL_PROFILE_RESOURCE_PREFIX + profileId));
         return details;
+    }
+
+    private EnforcedGuardrailConfiguration copyOf(EnforcedGuardrailConfiguration source) {
+        EnforcedGuardrailConfiguration copy = new EnforcedGuardrailConfiguration();
+        copy.setConfigId(source.getConfigId());
+        copy.setGuardrailId(source.getGuardrailId());
+        copy.setGuardrailArn(source.getGuardrailArn());
+        copy.setGuardrailVersion(source.getGuardrailVersion());
+        copy.setSelectiveContentGuarding(source.getSelectiveContentGuarding() == null
+                ? null : source.getSelectiveContentGuarding().deepCopy());
+        copy.setModelEnforcement(source.getModelEnforcement() == null
+                ? null : source.getModelEnforcement().deepCopy());
+        copy.setCreatedAt(source.getCreatedAt());
+        copy.setCreatedBy(source.getCreatedBy());
+        copy.setUpdatedAt(source.getUpdatedAt());
+        copy.setUpdatedBy(source.getUpdatedBy());
+        return copy;
     }
 
     private Guardrail copyOf(Guardrail source) {
@@ -904,10 +1354,7 @@ public class BedrockService implements ResourceProvider {
         if (tagsNode == null || !tagsNode.isArray()) {
             return tags;
         }
-        if (tagsNode.size() > TAG_LIST_MAX) {
-            throw new AwsException("ValidationException",
-                    "tags must have at most " + TAG_LIST_MAX + " items.", 400);
-        }
+        validateTagListSize(tagsNode, "ValidationException", "tags");
         for (JsonNode tag : tagsNode) {
             JsonNode key = tag.get("key");
             JsonNode value = tag.get("value");
@@ -916,6 +1363,13 @@ public class BedrockService implements ResourceProvider {
             }
         }
         return tags;
+    }
+
+    public static void validateTagListSize(JsonNode tagsNode, String errorCode, String propertyName) {
+        if (tagsNode.size() > TAG_LIST_MAX) {
+            throw new AwsException(errorCode,
+                    propertyName + " must have at most " + TAG_LIST_MAX + " items.", 400);
+        }
     }
 
     private static AwsException tooManyTags(String resourceArn, int total) {

@@ -1,5 +1,7 @@
 package io.floci.aws.services.apigatewayv2.websocket;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.ContainerCaBundle;
@@ -87,19 +89,8 @@ public class WebSocketIntegrationInvoker {
         this.serviceRouter = serviceRouter;
         this.objectMapper = objectMapper;
         this.vtlEngine = vtlEngine;
-        this.httpClient = backendClient(sslContext);
+        this.httpClient = ContainerCaBundle.httpClientBuilder(sslContext).build();
         this.addressResolver = addressResolver;
-    }
-
-    // The client HTTP and HTTP_PROXY integrations reach https:// backends with. sslContext, when
-    // given, adds the extra CAs in floci.tls.extra-ca-path, and Floci's CA when TLS is on, to the
-    // JVM's roots.
-    private static HttpClient backendClient(SSLContext sslContext) {
-        HttpClient.Builder builder = HttpClient.newBuilder();
-        if (sslContext != null) {
-            builder.sslContext(sslContext);
-        }
-        return builder.build();
     }
 
     @FunctionalInterface
@@ -271,7 +262,7 @@ public class WebSocketIntegrationInvoker {
 
         // Apply response template transformation
         if (body != null) {
-            body = applyResponseTemplate(body, effectiveResponseTemplates,
+            body = applyResponseTemplate(eventJson, body, effectiveResponseTemplates,
                     integration.getTemplateSelectionExpression(), stageVariables, statusCode);
         }
 
@@ -345,7 +336,7 @@ public class WebSocketIntegrationInvoker {
 
             // Apply response template transformation (Requirement 3.2)
             if (body != null) {
-                body = applyResponseTemplate(body, effectiveResponseTemplates,
+                body = applyResponseTemplate(eventJson, body, effectiveResponseTemplates,
                         integration.getTemplateSelectionExpression(), stageVariables, statusCode);
             }
 
@@ -467,11 +458,12 @@ public class WebSocketIntegrationInvoker {
     }
 
     /**
-     * Apply a request template (VTL) to transform the event payload.
+     * Apply a request template (VTL). {@code $input} is the event's message body and {@code $context} its
+     * request context: the proxy event itself is a Lambda contract that mapping templates never see.
      * Uses templateSelectionExpression to select which template to apply.
      * Falls back to the first available template if no match is found.
      *
-     * @param eventJson                    the original event JSON
+     * @param eventJson                    the proxy event JSON
      * @param requestTemplates             the request templates map (keyed by content type or selection key)
      * @param templateSelectionExpression   expression to select which template to use
      * @param stageVariables               stage variables for VTL context
@@ -489,27 +481,25 @@ public class WebSocketIntegrationInvoker {
             return eventJson;
         }
 
-        VtlTemplateEngine.VtlContext vtlCtx = new VtlTemplateEngine.VtlContext(
-                eventJson, Map.of(), Map.of(), Map.of(), "", "", "", "", "000000000000",
-                stageVariables != null ? stageVariables : Map.of(), null);
-
-        VtlTemplateEngine.EvaluateResult result = vtlEngine.evaluate(template, vtlCtx);
-        return result.body();
+        JsonNode event = readEvent(eventJson);
+        return evaluate(template, event.path("body").asText(""), event, stageVariables);
     }
 
     /**
-     * Apply a response template (VTL) to transform the Lambda response.
+     * Apply a response template (VTL) to transform the integration response. {@code $input} is that
+     * response and {@code $context} the request context the request template saw.
      * Uses templateSelectionExpression to select which template to apply.
      * Falls back to matching by status code, then the first available template.
      *
-     * @param responseBody                 the Lambda response body
+     * @param eventJson                    the proxy event JSON
+     * @param responseBody                 the integration response body
      * @param responseTemplates            the response templates map (keyed by status code or selection key)
      * @param templateSelectionExpression   expression to select which template to use
      * @param stageVariables               stage variables for VTL context
      * @param statusCode                   the response status code
      * @return the transformed response body, or the original if no template applies
      */
-    private String applyResponseTemplate(String responseBody, Map<String, String> responseTemplates,
+    private String applyResponseTemplate(String eventJson, String responseBody, Map<String, String> responseTemplates,
                                          String templateSelectionExpression,
                                          Map<String, String> stageVariables, int statusCode) {
         if (responseTemplates == null || responseTemplates.isEmpty()) {
@@ -529,12 +519,24 @@ public class WebSocketIntegrationInvoker {
             return responseBody;
         }
 
-        VtlTemplateEngine.VtlContext vtlCtx = new VtlTemplateEngine.VtlContext(
-                responseBody, Map.of(), Map.of(), Map.of(), "", "", "", "", "000000000000",
-                stageVariables != null ? stageVariables : Map.of(), null);
+        return evaluate(template, responseBody, readEvent(eventJson), stageVariables);
+    }
 
-        VtlTemplateEngine.EvaluateResult result = vtlEngine.evaluate(template, vtlCtx);
-        return result.body();
+    private String evaluate(String template, String input, JsonNode event, Map<String, String> stageVariables) {
+        Map<String, Object> requestContext = objectMapper.convertValue(
+                event.path("requestContext"), new TypeReference<Map<String, Object>>() {});
+        VtlTemplateEngine.VtlContext vtlCtx = new VtlTemplateEngine.VtlContext(
+                input, Map.of(), Map.of(), Map.of(), "", "", "", "", "000000000000",
+                stageVariables != null ? stageVariables : Map.of(), null, requestContext);
+        return vtlEngine.evaluate(template, vtlCtx).body();
+    }
+
+    private JsonNode readEvent(String eventJson) {
+        try {
+            return objectMapper.readTree(eventJson);
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("Unreadable WebSocket proxy event", e);
+        }
     }
 
     /**

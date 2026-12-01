@@ -126,6 +126,22 @@ public interface EmulatorConfig {
 
     ProtocolsConfig protocols();
 
+    /** The opt-in log of every request and response, one JSON object per line, for debugging. */
+    RequestLogConfig requestLog();
+
+    interface RequestLogConfig {
+        /** Write each request and its response to {@link #file()}. Env: FLOCI_REQUEST_LOG_ENABLED */
+        @WithDefault("false")
+        boolean enabled();
+
+        /**
+         * Where the log is written, one JSON object per line (JSONL); {@code ./floci-requests.jsonl} when unset. It
+         * holds request and response bodies as plain text, which can include secrets: known secret headers and query
+         * parameters are redacted, but a secret inside a body is not. Env: FLOCI_REQUEST_LOG_FILE
+         */
+        Optional<String> file();
+    }
+
     interface NetworkConfig {
         SecurityGroupEnforcementConfig securityGroupEnforcement();
     }
@@ -897,6 +913,7 @@ public interface EmulatorConfig {
         SsoAdminServiceConfig ssoadmin();
         SsoOidcServiceConfig ssooidc();
         Macie2ServiceConfig macie2();
+        KinesisVideoServiceConfig kinesisvideo();
         AccountServiceConfig account();
         AccessAnalyzerServiceConfig accessanalyzer();
         IdentityStoreServiceConfig identitystore();
@@ -1050,6 +1067,11 @@ public interface EmulatorConfig {
         boolean enabled();
     }
 
+    interface KinesisVideoServiceConfig {
+        @WithDefault("true")
+        boolean enabled();
+    }
+
     interface AccountServiceConfig {
         @WithDefault("true")
         boolean enabled();
@@ -1189,13 +1211,59 @@ public interface EmulatorConfig {
         boolean enabled();
 
         /**
-         * How long a job run stays RUNNING before it completes; 0, the default, completes a job run as
-         * soon as it is submitted. Floci follows the job run states without running Spark on Kubernetes.
+         * How long a job run stays RUNNING before it completes in the {@code immediate} runner mode; 0, the default,
+         * completes a job run as soon as it is submitted.
          *
          * Env var: FLOCI_SERVICES_EMRCONTAINERS_JOB_RUN_DURATION_SECONDS
          */
         @WithDefault("0")
         int jobRunDurationSeconds();
+
+        /**
+         * {@code immediate} follows the job run states without running anything; {@code docker} runs each job run's
+         * Spark job, its {@code spark-submit} or {@code spark-sql}, in a container of its release's EMR on EKS image.
+         *
+         * Env var: FLOCI_SERVICES_EMRCONTAINERS_RUNNER_MODE
+         */
+        @WithDefault("immediate")
+        String runnerMode();
+
+        /**
+         * The Docker network a {@code docker} job run's container joins; the global default when omitted.
+         *
+         * Env var: FLOCI_SERVICES_EMRCONTAINERS_DOCKER_NETWORK
+         */
+        Optional<String> dockerNetwork();
+
+        /**
+         * The image a {@code docker} job run uses when it names no custom image, with {@code %s} standing for its
+         * release's container image tag, {@code emr-7.2.0:20240610} for {@code emr-7.2.0-20240610}, for example
+         * "registry.internal/emr-on-eks/spark/%s". If omitted, Floci uses the release's base image on Amazon ECR
+         * Public.
+         *
+         * Env var: FLOCI_SERVICES_EMRCONTAINERS_IMAGE_TEMPLATE
+         */
+        Optional<String> imageTemplate();
+
+        /**
+         * The image a managed endpoint's Jupyter Enterprise Gateway and its kernels run in, in the {@code docker}
+         * runner mode, with {@code %s} standing for its release's container image tag, for example
+         * "registry.internal/emr-on-eks/notebook-spark/%s". If omitted, Floci uses the release's
+         * {@code notebook-spark} image on Amazon ECR Public.
+         *
+         * Env var: FLOCI_SERVICES_EMRCONTAINERS_GATEWAY_IMAGE_TEMPLATE
+         */
+        Optional<String> gatewayImageTemplate();
+
+        /**
+         * When true, Floci removes, in the {@code docker} runner mode, every EMR on EKS driver a previous run of
+         * <em>this same</em> Floci left on the daemon before its first job run starts. Turn it off when two Floci
+         * instances share a daemon with the same port and no resource namespace.
+         *
+         * Env var: FLOCI_SERVICES_EMRCONTAINERS_RECONCILE_CONTAINERS_ON_STARTUP
+         */
+        @WithDefault("true")
+        boolean reconcileContainersOnStartup();
     }
 
     interface EmrServerlessServiceConfig {
@@ -1370,6 +1438,14 @@ public interface EmulatorConfig {
     interface FisServiceConfig {
         @WithDefault("true")
         boolean enabled();
+
+        /**
+         * Whether the {@code aws:fis:inject-api-*} actions take any service namespace instead of only the
+         * {@code ec2} and {@code kinesis} ones AWS supports, so they can inject errors into the other services Floci
+         * emulates ({@code FLOCI_SERVICES_FIS_INJECT_API_ANY_SERVICE}).
+         */
+        @WithDefault("false")
+        boolean injectApiAnyService();
     }
 
     interface Route53ServiceConfig {
@@ -1617,6 +1693,15 @@ public interface EmulatorConfig {
         @WithDefault("false")
         boolean globalBucketNamespace();
 
+        /**
+         * Answer a SigV4 request signed for a Region other than its bucket's with S3's
+         * {@code 301 PermanentRedirect} and the bucket's Region in {@code x-amz-bucket-region}.
+         * When off, every bucket is served from every Region.
+         * Env: FLOCI_SERVICES_S3_REGION_REDIRECT
+         */
+        @WithDefault("true")
+        boolean regionRedirect();
+
         /** Seconds before RestoreObject reports a completed temporary copy. */
         @WithDefault("0")
         long restoreCompletionDelaySeconds();
@@ -1668,6 +1753,65 @@ public interface EmulatorConfig {
          */
         @WithDefault("300")
         int latestRestorableLagSeconds();
+
+        /**
+         * Open shards in each DynamoDB stream of the native engine. An item's changes always go to the shard its
+         * partition key picks, so they stay in order. AWS gives each table partition a shard of its own.
+         * Env: FLOCI_SERVICES_DYNAMODB_STREAM_SHARD_COUNT
+         */
+        @WithDefault("1")
+        int streamShardCount();
+
+        /**
+         * Seconds a stream shard of the native engine stays open before it closes and a child shard, which names it
+         * as its parent, takes its keys. 0 keeps shards open until the stream is disabled.
+         * Env: FLOCI_SERVICES_DYNAMODB_STREAM_SHARD_ROLLOVER_SECONDS
+         */
+        @WithDefault("0")
+        long streamShardRolloverSeconds();
+
+        /**
+         * Expire a stream shard iterator 15 minutes after it is returned, as AWS does.
+         * Env: FLOCI_SERVICES_DYNAMODB_STREAM_ITERATOR_EXPIRY_ENABLED
+         */
+        @WithDefault("false")
+        boolean streamIteratorExpiryEnabled();
+
+        /**
+         * Keep stream records, and shards after they close, for 24 hours as AWS does, and refuse a shard iterator
+         * for a sequence number the shard no longer holds or never held.
+         * Env: FLOCI_SERVICES_DYNAMODB_STREAM_RETENTION_ENABLED
+         */
+        @WithDefault("false")
+        boolean streamRetentionEnabled();
+
+        /**
+         * The most records a DynamoDB stream of the native engine keeps across its shards; the oldest goes first.
+         * AWS limits a stream by age rather than by count, so raise this when a consumer can fall far behind.
+         * Env: FLOCI_SERVICES_DYNAMODB_STREAM_MAX_RECORDS
+         */
+        @WithDefault("1000")
+        int streamMaxRecords();
+
+        /**
+         * Emulates the transaction conflicts DynamoDB reports under contention: a TransactWriteItems keeps its
+         * items busy for a few milliseconds, so a PutItem, UpdateItem or DeleteItem on one fails with
+         * TransactionConflictException and another TransactWriteItems or a TransactGetItems is cancelled with
+         * TransactionConflict. Off, overlapping transactions serialize instead. The native backend only.
+         * Env: FLOCI_SERVICES_DYNAMODB_TRANSACTION_CONFLICTS_ENABLED.
+         */
+        @WithDefault("false")
+        boolean transactionConflictsEnabled();
+
+        /**
+         * Whether the operations that AWS answers in a new order on each call do the same: the
+         * ReturnValues of PutItem, UpdateItem and DeleteItem, the Item of a failed condition check,
+         * TransactGetItems and the Item of a TransactWriteItems cancellation reason. Map keys and
+         * top-level attributes come back shuffled. False keeps the stored order. The native backend only.
+         * Env: FLOCI_SERVICES_DYNAMODB_RANDOMIZE_ATTRIBUTE_ORDER
+         */
+        @WithDefault("true")
+        boolean randomizeAttributeOrder();
 
         /** The engine behind the DynamoDB API: {@code native} or {@code local}. Env: FLOCI_SERVICES_DYNAMODB_BACKEND. */
         @WithDefault("native")
@@ -1721,11 +1865,29 @@ public interface EmulatorConfig {
         boolean seedDeployerPrincipal();
 
         /**
+         * Access key ID of the seeded deployer's key. The default {@code floci} is shorter than
+         * the 16 characters IAM requires of an AccessKeyId, so DeleteAccessKey and UpdateAccessKey
+         * refuse it; an ID of 16 to 128 word characters lets the key be retired like any other.
+         * Seeding refuses to start with any other value outside that format.
+         */
+        @WithDefault("floci")
+        String seedDeployerAccessKeyId();
+
+        /**
          * Alias to seed for the default account at startup, so callers that read the account
          * alias find one without creating it first. Unset means the account has no alias, which
          * is the AWS default.
          */
         Optional<String> accountAlias();
+
+        /**
+         * UUID to fix the default account's outbound web identity federation issuer on, so a relying
+         * party can be configured with that issuer, and with the key set route the same UUID keys,
+         * before it is asked to check a token. Unset, which is what AWS does for a new account, mints
+         * a fresh UUID the first time the feature is enabled. IAM mints a lowercase UUID and a relying
+         * party compares {@code iss} exactly, so only that form is accepted.
+         */
+        Optional<String> outboundFederationIssuerId();
 
         /**
          * A file holding the permissions boundaries AWS registers for a delegation partner out of
@@ -1841,6 +2003,27 @@ public interface EmulatorConfig {
 
         @WithDefault("memcached:1.6")
         String defaultMemcachedImage();
+
+        /**
+         * Start and snapshot the backend of a Redis or Valkey replication group the way an image
+         * with no shell and no CLI needs: server flags go to the container as arguments instead of
+         * the {@code VALKEY_EXTRA_FLAGS} hook, and a snapshot is taken with {@code SAVE} over the
+         * RESP connection and read out of the container through the Docker archive API. Off by
+         * default and never inferred from the image name: the default image keeps the
+         * {@code VALKEY_EXTRA_FLAGS} and CLI path. Either way a snapshot is restored by placing its
+         * file in the data directory before the server starts, so no {@code DEBUG} command is involved.
+         */
+        @WithDefault("false")
+        boolean shellLessBackend();
+
+        /**
+         * Name of the snapshot file the server loads from its data directory at startup. A restore
+         * places the snapshot under this name on either path, and with {@link #shellLessBackend()} a
+         * snapshot export falls back to it when the server does not report {@code dbfilename}.
+         * Set it to the name the image's server uses ({@code dump.rdb} for Redis and Valkey).
+         */
+        @WithDefault("dump.rdb")
+        String shellLessBackendDbfilename();
 
         /** Docker network to attach ElastiCache containers to. Empty = default bridge. */
         Optional<String> dockerNetwork();
@@ -1970,6 +2153,21 @@ public interface EmulatorConfig {
         @WithDefault("7099")
         int proxyMaxPort();
 
+        /** When true, Describe* reports the Port a client requested instead of the proxy port.
+         *  The proxy still listens in the proxy port range; connect there. */
+        @WithDefault("false")
+        boolean advertiseRequestedPort();
+
+        /**
+         * When true, a DB instance in a subnet with a Docker-backed VPC network gets its own address there and
+         * serves the Port it was created with, or its engine's default, under the endpoint name RDS gives it,
+         * which Floci's DNS server answers. A DB cluster's instances serve its port the same way, and its cluster,
+         * reader and custom endpoint names resolve to them; a DB proxy's endpoints serve its engine family's port
+         * at their own addresses. Off, every endpoint is Floci's address and a proxy port.
+         */
+        @WithDefault("false")
+        boolean endpointsInVpc();
+
         /** Empty when Floci should adapt its built-in image to the requested engine version. */
         Optional<String> defaultPostgresImage();
 
@@ -2057,6 +2255,45 @@ public interface EmulatorConfig {
 
         /** Docker network for the database containers. Defaults to Floci's own network. */
         Optional<String> dockerNetwork();
+
+        /**
+         * Where cluster databases live: {@code docker} runs a PostgreSQL container per cluster,
+         * {@code external} uses one PostgreSQL server that already runs, see {@link External}. Any
+         * other value fails Floci's start.
+         */
+        @WithDefault("docker")
+        Backend backend();
+
+        /** The PostgreSQL server of the {@code external} backend. */
+        External external();
+
+        /** Kinds of backend {@link #backend()} accepts. */
+        enum Backend { DOCKER, EXTERNAL }
+
+        interface External {
+            /** Host of the PostgreSQL server. Required with the {@code external} backend. */
+            Optional<String> host();
+
+            @WithDefault("5432")
+            int port();
+
+            /**
+             * Maintenance database Floci connects to in order to create, and later drop, each
+             * cluster's own database and roles.
+             */
+            @WithDefault("postgres")
+            String database();
+
+            /**
+             * Role Floci connects as. It must be a superuser: Floci installs event triggers and
+             * creates each cluster's database and roles.
+             */
+            @WithDefault("postgres")
+            String username();
+
+            /** Password of {@link #username()}; none when the server trusts the connection. */
+            Optional<String> password();
+        }
     }
 
     interface RdsDataServiceConfig {
@@ -2250,6 +2487,15 @@ public interface EmulatorConfig {
         @WithDefault("4")
         int yarnMaxWorkerNodes();
 
+        /** Apache Pig for a {@code docker} cluster's Pig steps, which no AWS image carries; off unless enabled. */
+        EmrPigConfig pig();
+
+        /** Trino on a {@code docker} cluster's primary node, which no AWS image carries; off unless enabled. */
+        EmrTrinoConfig trino();
+
+        /** PrestoDB on a {@code docker} cluster's primary node, which no AWS image carries; off unless enabled. */
+        EmrPrestoConfig presto();
+
         /**
          * When true, Floci removes, in the {@code docker} runner mode, every EMR step driver and bootstrap
          * container a previous run of <em>this same</em> Floci left on the daemon (matched by the
@@ -2261,6 +2507,131 @@ public interface EmulatorConfig {
          */
         @WithDefault("true")
         boolean reconcileContainersOnStartup();
+    }
+
+    interface EmrPigConfig {
+        /**
+         * When true, a {@code docker} cluster whose {@code Applications} name Pig has Apache Pig in the image its steps
+         * run in, downloaded from {@link #urls()} when Floci makes that image, and its Pig steps run it. Off by default,
+         * as the download is Apache's, not AWS's, and about 470 MB.
+         *
+         * Env var: FLOCI_SERVICES_EMR_PIG_ENABLED
+         */
+        @WithDefault("false")
+        boolean enabled();
+
+        /**
+         * Where Floci downloads Apache Pig's binary distribution from, the first that answers: Apache's download CDN,
+         * which serves current releases, then its archive, which keeps every release.
+         *
+         * Env var: FLOCI_SERVICES_EMR_PIG_URLS
+         */
+        @WithDefault("https://dlcdn.apache.org/pig/pig-0.18.0/pig-0.18.0.tar.gz,"
+                + "https://archive.apache.org/dist/pig/pig-0.18.0/pig-0.18.0.tar.gz")
+        List<String> urls();
+
+        /**
+         * The SHA-256 of the distribution {@link #urls()} name; one downloaded with another fails the step, and no
+         * image is made of it.
+         *
+         * Env var: FLOCI_SERVICES_EMR_PIG_SHA256
+         */
+        @WithDefault("6845adb936a3c3bcc71451765953cae4103e410ba2f6c5a47cc9becade0a434a")
+        String sha256();
+    }
+
+    interface EmrTrinoConfig {
+        /**
+         * When true, a {@code docker} cluster whose {@code Applications} name Trino runs Trino's coordinator on its
+         * primary node, from {@link #image()}, and its steps run {@code trino-cli}. Off by default, as the image is the
+         * Trino project's, not AWS's, about 1 GB to pull, and its container takes {@link #memoryMb()}.
+         *
+         * Env var: FLOCI_SERVICES_EMR_TRINO_ENABLED
+         */
+        @WithDefault("false")
+        boolean enabled();
+
+        /**
+         * The image Trino runs from, {@code %s} the Trino version of the cluster's release as the Release Guide gives
+         * it, without AWS's build suffix. One with no {@code %s} serves every release.
+         *
+         * Env var: FLOCI_SERVICES_EMR_TRINO_IMAGE
+         */
+        @WithDefault("trinodb/trino:%s")
+        String image();
+
+        /**
+         * The memory, in MiB, of the container Trino's coordinator runs in, 80% of which its image gives Trino's heap.
+         *
+         * Env var: FLOCI_SERVICES_EMR_TRINO_MEMORY_MB
+         */
+        @WithDefault("2048")
+        int memoryMb();
+
+        /**
+         * The most Trino workers a cluster runs: one on each of its core and task nodes, as EMR's do, of those Floci
+         * runs ({@code yarn-max-worker-nodes}), up to this many, core nodes first; 0 runs none, the coordinator then
+         * running the queries itself.
+         *
+         * Env var: FLOCI_SERVICES_EMR_TRINO_MAX_WORKERS
+         */
+        @WithDefault("4")
+        int maxWorkers();
+
+        /**
+         * The memory, in MiB, of the container each Trino worker runs in, 80% of which its image gives Trino's heap.
+         *
+         * Env var: FLOCI_SERVICES_EMR_TRINO_WORKER_MEMORY_MB
+         */
+        @WithDefault("2048")
+        int workerMemoryMb();
+    }
+
+    interface EmrPrestoConfig {
+        /**
+         * When true, a {@code docker} cluster whose {@code Applications} name Presto runs PrestoDB's coordinator on its
+         * primary node, from {@link #image()}, and its steps run {@code presto-cli}. Off by default, as the image is the
+         * Presto project's, not AWS's, about 4.2 GB to pull, and its container takes {@link #memoryMb()}.
+         *
+         * Env var: FLOCI_SERVICES_EMR_PRESTO_ENABLED
+         */
+        @WithDefault("false")
+        boolean enabled();
+
+        /**
+         * The image PrestoDB runs from, {@code %s} the Presto version of the cluster's release as the Release Guide
+         * gives it, without AWS's build suffix. One with no {@code %s} serves every release.
+         *
+         * Env var: FLOCI_SERVICES_EMR_PRESTO_IMAGE
+         */
+        @WithDefault("prestodb/presto:%s")
+        String image();
+
+        /**
+         * The memory, in MiB, of the container PrestoDB's coordinator runs in, 80% of which Floci gives PrestoDB's heap.
+         *
+         * Env var: FLOCI_SERVICES_EMR_PRESTO_MEMORY_MB
+         */
+        @WithDefault("2048")
+        int memoryMb();
+
+        /**
+         * The most PrestoDB workers a cluster runs: one on each of its core and task nodes, as EMR's do, of those Floci
+         * runs ({@code yarn-max-worker-nodes}), up to this many, core nodes first; 0 runs none, the coordinator then
+         * running the queries itself.
+         *
+         * Env var: FLOCI_SERVICES_EMR_PRESTO_MAX_WORKERS
+         */
+        @WithDefault("4")
+        int maxWorkers();
+
+        /**
+         * The memory, in MiB, of the container each PrestoDB worker runs in, 80% of which Floci gives PrestoDB's heap.
+         *
+         * Env var: FLOCI_SERVICES_EMR_PRESTO_WORKER_MEMORY_MB
+         */
+        @WithDefault("2048")
+        int workerMemoryMb();
     }
 
     interface WafV2ServiceConfig {
@@ -2317,6 +2688,17 @@ public interface EmulatorConfig {
     interface CloudWatchMetricsServiceConfig {
         @WithDefault("true")
         boolean enabled();
+
+        /**
+         * Upper bound on the datapoints kept per account in each namespace a service publishes by
+         * itself, such as AWS/SQS. Every datapoint is its own entry in a store that is held in memory
+         * and written out whole, and those services add some for each resource every minute, so
+         * without a bound the store outgrows the heap long before the 15 days AWS keeps one-minute
+         * data. Oldest datapoints are dropped first once exceeded; 0 or less keeps them all. Other
+         * namespaces, where only a client's PutMetricData writes, are never cut back.
+         */
+        @WithDefault("100000")
+        int maxStoredDatapoints();
     }
 
     interface PaymentCryptographyServiceConfig {
@@ -2550,6 +2932,20 @@ public interface EmulatorConfig {
         /** How long a crawl keeps the crawler RUNNING before it succeeds; 0 = a crawl finishes as soon as it starts. */
         @WithDefault("0")
         int crawlerRunDurationSeconds();
+
+        /**
+         * How a Spark ({@code glueetl}) job run executes: {@code immediate} follows Glue's state machine and runs no
+         * script; {@code docker} runs the job's script in a container of {@link #image()}, which needs a Docker daemon
+         * and about 7 GB of disk for the image.
+         */
+        @WithDefault("immediate")
+        String runnerMode();
+
+        /** The image a {@code docker} job run uses: AWS's image for running Glue 5.0 jobs locally. */
+        @WithDefault("public.ecr.aws/glue/aws-glue-libs:5") // partition-literal: configurable; ECR Public exists only in the commercial partition
+        String image();
+
+        Optional<String> dockerNetwork();
     }
 
     interface SesServiceConfig {
@@ -2649,6 +3045,15 @@ public interface EmulatorConfig {
         /** Host interface for published awsvpc task ports, including firewall namespaces. */
         @WithDefault("127.0.0.1")
         String hostPortBindAddress();
+
+        /**
+         * Opt-in: the containers of an {@code awsvpc} task share one network namespace, held by a helper
+         * container as the ECS agent's pause container holds it, so they reach each other on {@code localhost}
+         * as on Fargate. Applies while security-group enforcement is off, which already gives a task one
+         * namespace. Off by default: each container keeps a namespace and address of its own.
+         */
+        @WithDefault("false")
+        boolean sharedTaskNetwork();
 
         Optional<String> dockerNetwork();
 
@@ -3099,7 +3504,7 @@ public interface EmulatorConfig {
         @WithDefault("true")
         boolean enabled();
 
-        @WithDefault("floci/floci-ui:0.7.0")
+        @WithDefault("floci/floci-ui:0.9.0")
         String image();
 
         @WithDefault("floci-ui")
@@ -3258,6 +3663,22 @@ public interface EmulatorConfig {
         boolean preferLocalImages();
 
         Optional<String> dockerNetwork();
+
+        /**
+         * Run the background sweep that applies repository lifecycle policies, expiring the images their rules
+         * select. When off, policies are checked and stored but nothing expires.
+         * Env: FLOCI_SERVICES_ECR_LIFECYCLE_SWEEP_ENABLED
+         */
+        @WithDefault("true")
+        boolean lifecycleSweepEnabled();
+
+        /**
+         * How often the lifecycle sweep runs, in seconds. ECR expires an image within 24 hours of it meeting a
+         * rule, so the interval only bounds how late Floci is.
+         * Env: FLOCI_SERVICES_ECR_LIFECYCLE_SWEEP_INTERVAL_SECONDS
+         */
+        @WithDefault("60")
+        long lifecycleSweepIntervalSeconds();
     }
 
     interface LambdaServiceConfig {
@@ -3400,15 +3821,16 @@ public interface EmulatorConfig {
          * Maximum idle (warm) containers kept across all functions. When a release would push
          * the total past this, the least-recently-used idle container of any function is
          * stopped first, so the container that just ran (the most likely to run again) stays
-         * warm. {@code 0} disables the bound; a negative value is ignored with a warning and
-         * also leaves it unbounded. This bounds idle containers only, emulator-wide. Busy
+         * warm. The default, 128, keeps a stack of many functions from accumulating one warm
+         * container per function touched. {@code 0} disables the bound; a negative value is ignored
+         * with a warning and also leaves it unbounded. This bounds idle containers only, emulator-wide. Busy
          * containers are not counted: their ceiling is {@code region-concurrency-limit}, which
          * applies independently in each region, so peak container count is this cap plus the
          * in-flight invocations across every active region.
          *
          * Env var: FLOCI_SERVICES_LAMBDA_WARM_POOL_MAX_TOTAL
          */
-        @WithDefault("0")
+        @WithDefault("128")
         int warmPoolMaxTotal();
 
         /** Docker network to attach Lambda containers to. Empty = default bridge. */
@@ -3507,7 +3929,9 @@ public interface EmulatorConfig {
         /**
          * Execution backend for Lambda environments: {@code docker} (default) runs each
          * environment as a Docker container, {@code kubernetes} runs it as a pod in the
-         * cluster Floci is configured against (in-cluster config or local kubeconfig).
+         * cluster Floci is configured against (in-cluster config or local kubeconfig), and
+         * {@code process} runs a {@code provided.*} function's bootstrap as a process on the
+         * machine Floci runs on, for local development without Docker.
          *
          * Env var: FLOCI_SERVICES_LAMBDA_EXECUTOR
          */
@@ -3534,6 +3958,25 @@ public interface EmulatorConfig {
             Optional<List<String>> labels();
 
             /**
+             * Node selector of Lambda pods, as {@code key=value} entries with label syntax.
+             *
+             * Env var: FLOCI_SERVICES_LAMBDA_KUBERNETES_NODE_SELECTOR (comma-separated)
+             */
+            Optional<List<String>> nodeSelector();
+
+            /**
+             * Tolerations of Lambda pods, each written as the taint it tolerates in
+             * {@code kubectl taint} syntax: {@code key=value:Effect} tolerates that taint
+             * (operator {@code Equal}), {@code key:Effect} tolerates every value of the key
+             * (operator {@code Exists}), and an entry without {@code :Effect} tolerates every
+             * effect. Effects are {@code NoSchedule}, {@code PreferNoSchedule} and
+             * {@code NoExecute}.
+             *
+             * Env var: FLOCI_SERVICES_LAMBDA_KUBERNETES_TOLERATIONS (comma-separated)
+             */
+            Optional<List<String>> tolerations();
+
+            /**
              * Host or IP that Lambda pods use to reach Floci (the Runtime API port range
              * and the main port). When unset, Floci auto-detects its own pod address if
              * running in-cluster; when running outside the cluster this must be set to an
@@ -3551,6 +3994,20 @@ public interface EmulatorConfig {
              */
             @WithDefault("busybox:1.36")
             String initImage();
+
+            /**
+             * Seconds a Lambda pod the scheduler marks Unschedulable may stay that way before
+             * its cold start is failed, so a cluster autoscaler has time to add a node. The
+             * grace is measured from when this launcher first observes the Unschedulable
+             * reason (the PodScheduled condition's lastTransitionTime records status
+             * transitions only, so a SchedulingGated to Unschedulable flip keeps the older
+             * timestamp), and {@code 0}, the default, keeps failing the cold start the
+             * moment the pod is reported Unschedulable.
+             *
+             * Env var: FLOCI_SERVICES_LAMBDA_KUBERNETES_UNSCHEDULABLE_GRACE_SECONDS
+             */
+            @WithDefault("0")
+            int unschedulableGraceSeconds();
         }
 
         HotReload hotReload();
@@ -3988,8 +4445,9 @@ public interface EmulatorConfig {
         /**
          * When true (and ECR is enabled), each new k3s cluster gets a generated
          * {@code /etc/rancher/k3s/registries.yaml} that mirrors every ECR repository URI the
-         * emulator can mint to the registry container's in-network endpoint, so pods can pull
-         * images pushed to Floci ECR without any manual containerd configuration.
+         * emulator can mint, and the cluster's and default account's registry hosts as AWS names
+         * them, to the registry container's in-network endpoint, so pods can pull images pushed to
+         * Floci ECR without any manual containerd configuration.
          */
         @WithDefault("true")
         boolean ecrRegistryMirror();
@@ -4019,6 +4477,19 @@ public interface EmulatorConfig {
         boolean defaultStorageClass();
 
         /**
+         * The local-path provisioner image that serves EKS Auto Mode block storage: while a cluster's
+         * {@code storageConfig.blockStorage} is enabled, claims of a StorageClass whose provisioner is
+         * {@code ebs.csi.eks.amazonaws.com} are provisioned from the node's disk by it. The default is the version
+         * k3s v1.36.0+k3s1 bundles.
+         */
+        @WithDefault("rancher/local-path-provisioner:v0.0.35")
+        String blockStorageProvisionerImage();
+
+        /** The image of the helper pods that {@link #blockStorageProvisionerImage()} runs to create and remove volumes. */
+        @WithDefault("rancher/mirrored-library-busybox:1.37.0")
+        String blockStorageHelperImage();
+
+        /**
          * When true, exposes an IMDS link-local proxy (169.254.169.254:80) inside the cluster container's
          * network namespace that relays to Floci's EC2 metadata service.
          */
@@ -4031,6 +4502,22 @@ public interface EmulatorConfig {
          */
         @WithDefault("false")
         boolean imdsPodNetwork();
+
+        /**
+         * When true, pods get addresses from IPv4 /28 prefixes of their node's subnet, which the node holds on its network
+         * interface, as the Amazon VPC CNI plugin's prefix delegation assigns them, instead of k3s's own pod network. A
+         * node needs an address in a Docker-backed subnet for it.
+         */
+        @WithDefault("false")
+        boolean vpcPodNetwork();
+
+        /**
+         * How many /28 prefixes a node holds with {@link #vpcPodNetwork()}: two, as a node running pods holds under the
+         * VPC CNI's default {@code WARM_PREFIX_TARGET} of one. With {@link #vpcPodNetwork()} on, Floci refuses to start
+         * unless it is between 1 and 16.
+         */
+        @WithDefault("2")
+        int vpcPodPrefixes();
 
         /**
          * When true, configures k3s with the cluster's per-cluster OIDC signing keypair and
@@ -4219,12 +4706,20 @@ public interface EmulatorConfig {
         String dockerHost();
 
         /**
+         * Opt-in: allow an {@code ssh://} Docker host (from {@code docker-host}, {@code DOCKER_HOST},
+         * or the active Docker context). Off by default, because each Docker connection runs an
+         * {@code ssh} process on the Floci host; an {@code ssh://} endpoint is refused at startup
+         * until this is set to {@code true}.
+         */
+        @WithDefault("false")
+        boolean allowSshHost();
+
+        /**
          * Size of the connection pool behind the shared Docker client. Every short Docker call
-         * leases a connection from it, and a few streams hold one for as long as they run:
-         * CodeBuild phase execs, EKS audit followers and ECS Exec sessions. The streams a Lambda
-         * container holds for its whole lifetime live in the separate streaming pool. Once
-         * long-lived connections fill this pool, create, start, stop and remove wait for a free
-         * connection, including the calls that would release one, so the emulator stalls.
+         * leases a connection from it; streams that stay open while a container or a command runs
+         * live in the separate streaming pool. Once this pool is full, create, start, stop and
+         * remove wait for a free connection, including the calls that would release one, so the
+         * emulator stalls.
          *
          * <p>1024 rather than the former hard-coded 100. Connections are opened on demand, so a
          * small stack never approaches the limit.
@@ -4234,18 +4729,22 @@ public interface EmulatorConfig {
 
         /**
          * Connection pool size for the {@code @StreamingDocker} DockerClient, sized for the
-         * long-lived streams that occupy a slot for a container's entire lifetime: container log
-         * follow, and for each Lambda container its exit watcher and one exec per extension.
+         * long-lived streams that occupy a slot for a container's entire lifetime or a long
+         * command's run: container log follow, for each Lambda container its exit watcher and one
+         * exec per extension, and the output of each CodeBuild phase, SSM command, ECS Exec
+         * session, EKS audit follower, ECR garbage collection, user data script and EMR bootstrap
+         * action.
          * Total live containers is unbounded across distinct functions (each {@code WarmPool}
          * caps only per-function), so this pool is sized generously rather than tied to any
          * single function's warm-pool cap.
          *
-         * <p>2048 covers the 500 containers the runtime API port range
+         * <p>3072 covers the 500 containers the runtime API port range
          * ({@link LambdaServiceConfig#runtimeApiBasePort}) allows, each with its log follow, its
-         * exit watcher and two extensions. Connections are opened on demand, so a small stack
-         * never approaches the limit.
+         * exit watcher and two extensions (2000), and leaves about 1000 for the other containers'
+         * log follows and the long-running commands above. Connections are opened on demand, so a
+         * small stack never approaches the limit.
          */
-        @WithDefault("2048")
+        @WithDefault("3072")
         int streamingMaxConnections();
 
         /**
@@ -4259,8 +4758,9 @@ public interface EmulatorConfig {
 
         /**
          * How long a Docker call waits for the daemon's response before it fails, in seconds, for
-         * both pools. The limit is per attempt: a control-plane request that is safe to repeat is
-         * tried up to six times. Requests that hold a stream open for as long as a container runs (container
+         * both pools. It bounds the whole call: a request that is safe to repeat is retried after a
+         * transient connection error only while no retry would start past the limit, counted from
+         * the first attempt. Requests that hold a stream open for as long as a container runs (container
          * waits, exec and attach output, followed logs, streamed stats, events, image pulls and
          * builds) are exempt, since they can stay silent while healthy.
          */
@@ -4275,6 +4775,85 @@ public interface EmulatorConfig {
          */
         @WithDefault("300")
         int imagePullTimeoutSeconds();
+
+        /**
+         * Seconds between the log lines that report how busy the Docker connection pools are: each
+         * pool's leased, available and pending connections against its limit, its open long-lived
+         * streams by kind, and the docker-java stream threads. A line is written only while a pool is in
+         * use, so an idle emulator logs nothing. 0 turns the lines off.
+         */
+        @WithDefault("60")
+        int poolGaugeIntervalSeconds();
+
+        /**
+         * Consecutive Docker call attempts that must fail at the transport (an I/O error or an
+         * unusable socket, never an HTTP response) before Floci pings the daemon and, when the ping
+         * fails too, fails every Docker call at once until the daemon answers again. Each retry of a
+         * call is an attempt, so one call the retry layer replays can reach the threshold alone; the
+         * ping keeps that from opening the breaker over a daemon that answers. 0 turns this off.
+         */
+        @WithDefault("3")
+        int breakerFailureThreshold();
+
+        /** Seconds between the pings that check whether an unreachable Docker daemon is back. */
+        @WithDefault("5")
+        int breakerProbeIntervalSeconds();
+
+        /**
+         * Most container creates and starts sent to the Docker daemon at once; more wait, up to
+         * {@link #connectionRequestTimeoutSeconds}, for one to finish. 0 means twice the CPUs Floci
+         * sees, and at least 4. Image pulls, stops, removes and every other call are not limited here.
+         */
+        @WithDefault("0")
+        int maxConcurrentLaunches();
+
+        /**
+         * Whether Lambda containers' exits are seen through one Docker events subscription for the whole
+         * daemon rather than one {@code /wait} stream per container, which saves each running container a
+         * streaming connection and a thread. Off by default while it proves itself.
+         */
+        @WithDefault("false")
+        boolean eventsExitDetection();
+
+        /**
+         * Most containers a service may run at once, keyed by its {@code io.floci.service} label
+         * ({@code lambda}, {@code rds}, {@code elasticache}, ...). A create past it fails at once with the
+         * capacity or limit error that service's API declares (Lambda's {@code TooManyRequestsException},
+         * RDS's {@code InsufficientDBInstanceCapacity}). A service not listed is not limited; none is by default.
+         */
+        Map<String, Integer> serviceMaxContainers();
+
+        /**
+         * Milliseconds between the reads of a long-lived service container's log (a database, a broker, a
+         * registry), which Floci reads on a timer instead of holding a follow stream open for the
+         * container's life. A line reaches the console and CloudWatch Logs up to this long after the
+         * container writes it. At least 100.
+         */
+        @WithDefault("1000")
+        int logPollIntervalMillis();
+
+        /**
+         * Opt-in: long-lived service containers send their logs to Floci through Docker's {@code gelf}
+         * log driver instead of being read on a timer, so they hold no Docker connection at all. Needs a
+         * daemon that can reach Floci (Docker Desktop, or a daemon on Floci's host), not Docker-in-Docker
+         * or a remote daemon.
+         */
+        @WithDefault("false")
+        boolean logDriverMode();
+
+        /**
+         * The host the daemon dials to reach Floci's log listener in the log-driver mode. Unset, it is
+         * {@code host.docker.internal} on Docker Desktop and {@code 127.0.0.1} otherwise.
+         */
+        Optional<String> logDriverHost();
+
+        /**
+         * The port Floci's log listener takes in the log-driver mode. It is fixed because Docker keeps the
+         * address in each container's log configuration and dials it on every start, including a start of a
+         * container Floci adopts after a restart. The default is GELF's standard port.
+         */
+        @WithDefault("12201")
+        int logDriverPort();
 
         /**
          * Optional namespace inserted into Floci-managed child container and volume names.

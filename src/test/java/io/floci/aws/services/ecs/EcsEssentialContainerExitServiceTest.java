@@ -12,9 +12,12 @@ import io.floci.aws.services.ecs.model.EcsServiceModel;
 import io.floci.aws.services.ecs.model.EcsTask;
 import io.floci.aws.services.ecs.model.LaunchType;
 import io.floci.aws.testing.InMemoryStorageFactory;
+import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -27,14 +30,12 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Queue;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.TimeUnit;
 
+import static io.floci.aws.services.ecs.EcsTestExecutors.queuedExecutor;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doAnswer;
@@ -44,6 +45,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class EcsEssentialContainerExitServiceTest {
 
     private static final String REGION = "us-east-1";
@@ -279,6 +281,34 @@ class EcsEssentialContainerExitServiceTest {
         verify(manager, times(1)).releaseTaskNetwork(task, REGION);
     }
 
+    @Test
+    void aNamespaceHelperDockerKeptAfterTheContainersExitedIsRetried() {
+        EcsTask task = runningTask(false);
+        when(manager.getExitCodeIfStopped("app-id")).thenReturn(9);
+        when(manager.getExitCodeIfStopped("sidecar-id")).thenReturn(0);
+        doAnswer(invocation -> {
+            EcsTaskHandle stopped = invocation.getArgument(0);
+            stopped.getContainerIds().keySet().forEach(stopped::recordContainerRemoved);
+            stopped.recordNamespaceHelperPending(true);
+            return null;
+        }).when(manager).cleanupStoppedTask(any());
+        when(manager.stopTaskAndCollectExitCodes(any())).thenAnswer(invocation -> {
+            handle.recordNamespaceHelperPending(false);
+            return completeDockerStop();
+        });
+
+        service.reconcile();
+        service.reconcile();
+        assertEquals("STOPPED", task.getLastStatus());
+        verify(manager, times(1)).cleanupStoppedTask(handle);
+
+        // The helper still holds the task's host ports and link-local address, so its removal is retried
+        // until Docker lets it go, and not after.
+        service.reconcile();
+        service.reconcile();
+        verify(manager, times(1)).stopTaskAndCollectExitCodes(handle);
+    }
+
     private EcsTask runningTask(boolean explicitEssential) {
         ContainerDefinition app = new ContainerDefinition();
         app.setName("app");
@@ -331,15 +361,5 @@ class EcsEssentialContainerExitServiceTest {
 
     private int runningTasksCount() {
         return service.describeClusters(List.of(CLUSTER), REGION).getFirst().getRunningTasksCount();
-    }
-
-    private ExecutorService queuedExecutor(Queue<Runnable> queue) throws InterruptedException {
-        ExecutorService executor = mock(ExecutorService.class);
-        doAnswer(invocation -> {
-            queue.add(invocation.getArgument(0));
-            return null;
-        }).when(executor).execute(any(Runnable.class));
-        when(executor.awaitTermination(anyLong(), any(TimeUnit.class))).thenReturn(true);
-        return executor;
     }
 }

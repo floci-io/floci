@@ -70,12 +70,12 @@ Release images are signed with [cosign](https://docs.sigstore.dev/) in keyless m
 
 ```sh
 cosign verify \
-  --certificate-identity-regexp '^https://github\.com/floci-io/floci/\.github/workflows/release\.yml@refs/tags/' \
+  --certificate-identity-regexp '^https://github\.com/floci-io/floci/\.github/workflows/release\.yml@refs/(tags/[0-9]+\.[0-9]+\.[0-9]+|heads/main)$' \
   --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
   floci/floci:x.y.z
 ```
 
-The signing identity is the release workflow's own ref, so the regexp above accepts any release tag. To accept exactly one release, drop the regexp and pin the identity:
+The signing identity is the release workflow's own ref: the release tag for the run the tag started, or `main` for a release whose images were copied or signed again later by a run from `main` (the 2.6.0 images were). The regexp above accepts both, and nothing else. To accept exactly one release signed by its tag run, drop the regexp and pin the identity:
 
 ```sh
 --certificate-identity 'https://github.com/floci-io/floci/.github/workflows/release.yml@refs/tags/x.y.z'
@@ -98,7 +98,7 @@ List the attached manifests and verify one by its own digest:
 docker buildx imagetools inspect floci/floci:x.y.z --format '{{json .Manifest}}'
 
 cosign verify \
-  --certificate-identity-regexp '^https://github\.com/floci-io/floci/\.github/workflows/release\.yml@refs/tags/' \
+  --certificate-identity-regexp '^https://github\.com/floci-io/floci/\.github/workflows/release\.yml@refs/(tags/[0-9]+\.[0-9]+\.[0-9]+|heads/main)$' \
   --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
   floci/floci@sha256:<attestation-manifest-digest>
 ```

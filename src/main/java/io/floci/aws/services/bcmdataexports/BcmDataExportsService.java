@@ -109,6 +109,23 @@ public class BcmDataExportsService {
         return incoming;
     }
 
+    /**
+     * The tags of the caller's export the ARN names, the {@code ResourceTags} its create gave it, read in place; empty
+     * for an ARN of another account or naming no export this service holds. Every change stores a new export record,
+     * so the copy read is of one whole set.
+     */
+    public Map<String, String> storedTags(String exportArn) {
+        String account = regionResolver.getAccountId();
+        if (!AwsArnUtils.isArnFor(exportArn, "bcm-data-exports")
+                || !account.equals(AwsArnUtils.parse(exportArn).accountId())) {
+            return Map.of();
+        }
+        return AccountAwareStorageBackend.readInAccount(exportStore, account, exportKey(exportArn))
+                .map(Export::getResourceTags)
+                .<Map<String, String>>map(LinkedHashMap::new)
+                .orElse(Map.of());
+    }
+
     /** {@code GetExport} — returns the {@link Export} matching {@code exportArn}. */
     public Export getExport(String exportArn) {
         requireNonEmpty(exportArn, "ExportArn");

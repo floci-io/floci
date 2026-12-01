@@ -17,10 +17,12 @@ import io.floci.aws.services.eks.model.CreateFargateProfileRequest;
 import io.floci.aws.services.eks.model.CreateNodeGroupRequest;
 import io.floci.aws.services.eks.model.CreatePodIdentityAssociationRequest;
 import io.floci.aws.services.eks.model.FargateProfile;
+import io.floci.aws.services.eks.model.KubernetesNetworkConfig;
 import io.floci.aws.services.eks.model.Nodegroup;
 import io.floci.aws.services.eks.model.PodIdentityAssociation;
 import io.floci.aws.services.eks.model.Update;
 import io.floci.aws.services.eks.model.UpdateAddonRequest;
+import io.floci.aws.services.eks.model.UpdateClusterConfigRequest;
 import io.floci.aws.services.eks.model.UpdatePodIdentityAssociationRequest;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
@@ -37,6 +39,7 @@ import jakarta.ws.rs.core.Response;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * EKS REST-JSON controller.
@@ -55,25 +58,34 @@ public class EksController {
      * ARN after {@code access-policies} makes a DELETE a disassociate, so an entry whose IAM path holds an
      * {@code access-policies} segment can still be deleted.
      */
-    public static final String ACCESS_POLICY_ARN = "arn(?::|%3[aA])[a-z-]+(?::|%3[aA])eks(?::|%3[aA])(?::|%3[aA])"
+    private static final String ACCESS_POLICY_ARN = "arn(?::|%3[aA])[a-z-]+(?::|%3[aA])eks(?::|%3[aA])(?::|%3[aA])"
             + "aws(?::|%3[aA])cluster-access-policy(?:/|%2[fF])[^/]+";
 
+
+    private static final List<String> UPDATE_CONFIG_FAMILIES =
+            List.of("resourcesVpcConfig", "logging", "accessConfig", "upgradePolicy");
+    /** The members that together make one EKS Auto Mode update. */
+    private static final List<String> AUTO_MODE_MEMBERS = List.of("computeConfig", "storageConfig", "kubernetesNetworkConfig");
+    private static final Set<String> UPDATE_CONFIG_MEMBERS = Set.of("name", "clientRequestToken", "resourcesVpcConfig",
+            "logging", "accessConfig", "upgradePolicy", "computeConfig", "storageConfig", "kubernetesNetworkConfig");
 
     private final EksService eksService;
     private final EksAccessEntryService accessEntries;
     private final EksPodIdentityAssociationService podIdentityAssociations;
     private final EksAddonService addons;
     private final ObjectMapper objectMapper;
+    private final EksClusterManager clusterManager;
 
     @Inject
     public EksController(EksService eksService, EksAccessEntryService accessEntries,
                          EksPodIdentityAssociationService podIdentityAssociations,
-                         EksAddonService addons, ObjectMapper objectMapper) {
+                         EksAddonService addons, ObjectMapper objectMapper, EksClusterManager clusterManager) {
         this.eksService = eksService;
         this.accessEntries = accessEntries;
         this.podIdentityAssociations = podIdentityAssociations;
         this.addons = addons;
         this.objectMapper = objectMapper;
+        this.clusterManager = clusterManager;
     }
 
     /**
@@ -93,7 +105,7 @@ public class EksController {
                 throw new AwsException("SerializationException", e.getOriginalMessage(), 400);
             }
         }
-        Cluster cluster = eksService.createCluster(request);
+        Cluster cluster = eksService.createCluster(request, body);
         return Response.ok(Map.of("cluster", toClusterResponse(cluster))).build();
     }
 
@@ -129,9 +141,11 @@ public class EksController {
      */
     private Cluster toClusterResponse(Cluster cluster) {
         if (cluster == null || (!cluster.isExplicitVersion() && cluster.getNodeInstanceType() == null
-                && cluster.getNodePrivateIp() == null
+                && cluster.getNodePrivateIp() == null && cluster.getNodePodPrefixes() == null
                 && cluster.getClusterArgs() == null && cluster.getDefaultStorageClass() == null
-                && cluster.getJoinedInstanceIds() == null && cluster.getDockerNameRegion() == null)) {
+                && cluster.getJoinedInstanceIds() == null && cluster.getDockerNameRegion() == null
+                && cluster.getCreateRequest() == null && cluster.getClientRequestToken() == null
+                && cluster.getCreatedWithAutoModeCompute() == null)) {
             return cluster;
         }
         Cluster response = cluster.copy();
@@ -139,9 +153,13 @@ public class EksController {
         response.setExplicitVersion(false);
         response.setNodeInstanceType(null);
         response.setNodePrivateIp(null);
+        response.setNodePodPrefixes(null);
         response.setClusterArgs(null);
         response.setDefaultStorageClass(null);
         response.setJoinedInstanceIds(null);
+        response.setCreateRequest(null);
+        response.setClientRequestToken(null);
+        response.setCreatedWithAutoModeCompute(null);
         return response;
     }
 
@@ -302,6 +320,10 @@ public class EksController {
     public Response createAddon(@PathParam("name") String name, CreateAddonRequest request) {
         Cluster cluster = eksService.requireClusterInRequestRegion(name);
         Addon addon = addons.create(cluster, request);
+        // After the add-on is stored and outside the add-on service's lock: the node is changed by an exec.
+        if (isPodIdentityAgent(addon)) {
+            clusterManager.podIdentityAgentChanged(cluster);
+        }
         return Response.ok(Map.of("addon", addon)).build();
     }
 
@@ -337,6 +359,74 @@ public class EksController {
         return Response.ok(Map.of("update", update)).build();
     }
 
+    /**
+     * The body is checked against its botocore shape as {@link #createCluster} checks its own. A member floci does
+     * not apply is refused rather than dropped. The service applies every family the request names; this endpoint
+     * refuses more than one, as EKS does.
+     */
+    @POST
+    @Path("/clusters/{name}/update-config")
+    public Response updateClusterConfig(@PathParam("name") String name, JsonNode body) {
+        UpdateClusterConfigRequest request = null;
+        if (body != null) {
+            EksRequestShapes.check("UpdateClusterConfig", body);
+            for (String member : (Iterable<String>) body::fieldNames) {
+                if (!UPDATE_CONFIG_MEMBERS.contains(member)) {
+                    throw new AwsException("InvalidParameterException",
+                            "Floci does not support updating " + member + " through UpdateClusterConfig yet", 400);
+                }
+            }
+            JsonNode network = body.path("kubernetesNetworkConfig");
+            for (String member : (Iterable<String>) network::fieldNames) {
+                // The Terraform AWS provider sends the cluster's current ipFamily and serviceIpv4Cidr with
+                // elasticLoadBalancing, as EKS accepts them unchanged; only a change is one Floci doesn't apply.
+                if (!"elasticLoadBalancing".equals(member)
+                        && !unchangedNetworkMember(name, member, network.get(member))) {
+                    throw new AwsException("InvalidParameterException",
+                            "Floci does not support updating kubernetesNetworkConfig." + member
+                                    + " through UpdateClusterConfig yet", 400);
+                }
+            }
+            for (String member : (Iterable<String>) network.path("elasticLoadBalancing")::fieldNames) {
+                if (!"enabled".equals(member)) {
+                    throw new AwsException("InvalidParameterException",
+                            "Floci does not support updating kubernetesNetworkConfig.elasticLoadBalancing." + member
+                                    + " through UpdateClusterConfig yet", 400);
+                }
+            }
+            long families = UPDATE_CONFIG_FAMILIES.stream().filter(body::has).count()
+                    + (AUTO_MODE_MEMBERS.stream().anyMatch(body::has) ? 1 : 0);
+            if (families > 1) {
+                throw new AwsException("InvalidParameterException", "Only one type of update can be allowed.", 400);
+            }
+            try {
+                request = objectMapper.treeToValue(body, UpdateClusterConfigRequest.class);
+            } catch (JsonProcessingException e) {
+                throw new AwsException("SerializationException", e.getOriginalMessage(), 400);
+            }
+        }
+        return Response.ok(Map.of("update", eksService.updateClusterConfig(name, request).get(0))).build();
+    }
+
+    /**
+     * Whether an UpdateClusterConfig {@code kubernetesNetworkConfig} member other than {@code elasticLoadBalancing}
+     * names the cluster's current value: {@code ipFamily} (case aside) or {@code serviceIpv4Cidr}.
+     */
+    private boolean unchangedNetworkMember(String name, String member, JsonNode value) {
+        if (!value.isTextual()) {
+            return false;
+        }
+        KubernetesNetworkConfig current = eksService.requireClusterInRequestRegion(name).getKubernetesNetworkConfig();
+        if (current == null) {
+            return false;
+        }
+        return switch (member) {
+            case "ipFamily" -> value.asText().equalsIgnoreCase(current.getIpFamily());
+            case "serviceIpv4Cidr" -> value.asText().equals(current.getServiceIpv4Cidr());
+            default -> false;
+        };
+    }
+
     @GET
     @Path("/clusters/{name}/updates/{updateId}")
     public Response describeUpdate(@PathParam("name") String name,
@@ -355,6 +445,10 @@ public class EksController {
                                 @QueryParam("preserve") Boolean preserve) {
         Cluster cluster = eksService.requireClusterInRequestRegion(name);
         Addon addon = addons.delete(cluster, addonName, Boolean.TRUE.equals(preserve));
+        // With preserve, EKS leaves the add-on's software running on the cluster, and so its answers.
+        if (isPodIdentityAgent(addon) && !Boolean.TRUE.equals(preserve)) {
+            clusterManager.podIdentityAgentChanged(cluster);
+        }
         return Response.ok(Map.of("addon", addon)).build();
     }
 
@@ -438,5 +532,9 @@ public class EksController {
         Cluster cluster = eksService.requireClusterInRequestRegion(name);
         PodIdentityAssociation association = podIdentityAssociations.delete(cluster, associationId);
         return Response.ok(Map.of("association", association)).build();
+    }
+
+    private static boolean isPodIdentityAgent(Addon addon) {
+        return EksPodIdentityWebhook.POD_IDENTITY_ADDON.equalsIgnoreCase(addon.addonName());
     }
 }

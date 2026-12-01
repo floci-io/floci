@@ -2,6 +2,7 @@ package io.floci.aws.core.common;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
+import io.floci.aws.testing.MockQueryRequests;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.MultivaluedHashMap;
@@ -22,6 +23,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -52,6 +54,24 @@ class RequestResourcesTest {
     };
 
     @Test
+    void detachFindsBothAttachmentEndpointsAndKeepsTypedMissingFallbacks() {
+        String prefix = "arn:aws:ec2:us-east-1:000000000000:";
+        StoredResourceArns stored = mock(StoredResourceArns.class);
+        // The reader asks with the members' paths too, which a service finding by the values alone leaves to them.
+        when(stored.findByMembers(any(), any(), any(), any())).thenCallRealMethod();
+        when(stored.findByMembers("instance", List.of("eni-attach-one"), "us-east-1"))
+                .thenReturn(Optional.of(prefix + "instance/i-one"));
+        when(stored.findByMembers("network-interface", List.of("eni-attach-one"), "us-east-1"))
+                .thenReturn(Optional.of(prefix + "network-interface/eni-one"));
+        assertEquals(List.of(prefix + "instance/i-one", prefix + "network-interface/eni-one"),
+                of("ec2:DetachNetworkInterface", form("AttachmentId=eni-attach-one"), stored));
+        List<String> missing = List.of(prefix + "instance/*", prefix + "network-interface/*");
+        assertEquals(missing, of("ec2:DetachNetworkInterface", form("AttachmentId=eni-attach-missing"), stored));
+        assertEquals(missing, of("ec2:DetachNetworkInterface", form("AttachmentId=eni-attach-one")));
+        assertEquals(missing, of("ec2:DetachNetworkInterface", json("{\"AttachmentId\":\"eni-attach-missing\"}"), stored));
+    }
+
+    @Test
     void ec2ListsUseSdkWireNamesAndIgnoreForgedQuerySpellings() {
         String prefix = "arn:aws:ec2:us-east-1:000000000000:";
         List<String> expected = List.of(prefix + "network-interface/*", prefix + "security-group/sg-one",
@@ -61,6 +81,39 @@ class RequestResourcesTest {
                 + "&Groups.member.1=sg-forged&Groups.2=sg-forged&Groups=sg-forged")));
         assertEquals(expected, of("ec2:CreateNetworkInterface", json("""
                 {"SubnetId":"subnet-one","Groups":["sg-one","sg-two"]}
+                """)));
+    }
+
+    @Test
+    void vpcEndpointModificationChecksAddedAndRemovedResources() {
+        String prefix = "arn:aws:ec2:us-east-1:000000000000:";
+        List<String> expected = List.of(prefix + "route-table/rtb-add", prefix + "security-group/sg-add",
+                prefix + "subnet/subnet-add", prefix + "vpc-endpoint/vpce-one",
+                prefix + "route-table/rtb-remove", prefix + "security-group/sg-remove",
+                prefix + "subnet/subnet-remove");
+        assertEquals(expected, of("ec2:ModifyVpcEndpoint", form("VpcEndpointId=vpce-one"
+                + "&AddRouteTableId.1=rtb-add&RemoveRouteTableId.1=rtb-remove"
+                + "&AddSecurityGroupId.1=sg-add&RemoveSecurityGroupId.1=sg-remove"
+                + "&AddSubnetId.1=subnet-add&RemoveSubnetId.1=subnet-remove")));
+        assertEquals(expected, of("ec2:ModifyVpcEndpoint", json("""
+                {"VpcEndpointId":"vpce-one","AddRouteTableIds":["rtb-add"],
+                 "RemoveRouteTableIds":["rtb-remove"],"AddSecurityGroupIds":["sg-add"],
+                 "RemoveSecurityGroupIds":["sg-remove"],"AddSubnetIds":["subnet-add"],
+                 "RemoveSubnetIds":["subnet-remove"]}
+                """)));
+    }
+
+    @Test
+    void transitGatewayModificationChecksRemovedSubnetsWithItsDistinctWireSpelling() {
+        String prefix = "arn:aws:ec2:us-east-1:000000000000:";
+        List<String> expected = List.of(prefix + "subnet/subnet-add",
+                prefix + "transit-gateway-attachment/tgw-attach-one", prefix + "subnet/subnet-remove");
+        assertEquals(expected, of("ec2:ModifyTransitGatewayVpcAttachment", form(
+                "TransitGatewayAttachmentId=tgw-attach-one&AddSubnetIds.1=subnet-add"
+                        + "&RemoveSubnetIds.1=subnet-remove&RemoveSubnetId.1=subnet-forged")));
+        assertEquals(expected, of("ec2:ModifyTransitGatewayVpcAttachment", json("""
+                {"TransitGatewayAttachmentId":"tgw-attach-one","AddSubnetIds":["subnet-add"],
+                 "RemoveSubnetIds":["subnet-remove"]}
                 """)));
     }
 
@@ -163,6 +216,35 @@ class RequestResourcesTest {
     }
 
     @Test
+    void endpointTagTargetsRetainTheCallerPartitionAndEachResource() throws Exception {
+        for (String operation : List.of("ec2:CreateTags", "ec2:DeleteTags")) {
+            List<String> expected = List.of(
+                    "arn:aws-us-gov:ec2:us-gov-west-1:111111111111:network-interface/eni-11111111",
+                    "arn:aws-us-gov:ec2:us-gov-west-1:111111111111:vpc-endpoint/vpce-22222222");
+            assertEquals(expected, RequestResources.ofBody(operation,
+                    new ObjectMapper().readTree("{\"Resources\":[\"eni-11111111\",\"vpce-22222222\"]}"),
+                    "aws-us-gov", "us-gov-west-1", "111111111111", null));
+            assertEquals(expected, RequestResources.of(operation,
+                    form("ResourceId.1=eni-11111111&ResourceId.2=vpce-22222222"),
+                    "aws-us-gov", "us-gov-west-1", "111111111111", null));
+            assertEquals(List.of("*", "*"), of(operation,
+                    form("ResourceId.1=vpce-svc-22222222&ResourceId.2=eni-attach-11111111")));
+        }
+    }
+
+    @Test
+    void endpointDeletionReadsDistinctEndpointsUsingItsActualQueryListName() throws Exception {
+        List<String> expected = List.of(
+                "arn:aws:ec2:us-east-1:000000000000:vpc-endpoint/vpce-11111111",
+                "arn:aws:ec2:us-east-1:000000000000:vpc-endpoint/vpce-22222222");
+        assertEquals(expected, of("ec2:DeleteVpcEndpoints", form("VpcEndpointId.1=vpce-11111111"
+                + "&VpcEndpointId.2=vpce-22222222&VpcEndpointId.3=vpce-11111111&ResourceId.1=vpce-33333333")));
+        assertEquals(expected, RequestResources.ofBody("ec2:DeleteVpcEndpoints", new ObjectMapper().readTree(
+                "{\"VpcEndpointIds\":[\"vpce-11111111\",\"vpce-22222222\",\"vpce-11111111\"]}"),
+                "aws", "us-east-1", "000000000000", null));
+    }
+
+    @Test
     void generatedIdTargetsReadModelListsAndSerializedQueryNamesInOrder() throws Exception {
         String instance = "arn:aws:ec2:us-east-1:000000000000:instance/i-one";
         for (String operation : List.of("ec2:CreateTags", "ec2:DeleteTags")) {
@@ -194,6 +276,18 @@ class RequestResourcesTest {
         assertFalse(arns.stream().anyMatch(arn -> arn.contains("document/arn:")), arns.toString());
     }
 
+    @Test
+    void startSessionChecksTheTargetAndTheDefaultDocumentForAnOmittedName() {
+        String target = "i-0123456789abcdef0";
+        String instance = "arn:aws:ec2:us-east-1:000000000000:instance/" + target;
+        String document = "arn:aws:ssm:us-east-1:000000000000:document/SSM-SessionManagerRunShell";
+        StoredResourceArns stored = mock(StoredResourceArns.class);
+        when(stored.through("Target", target, "us-east-1")).thenReturn(List.of(instance));
+        when(stored.findDefault("document", "us-east-1")).thenReturn(Optional.of(document));
+        assertEquals(List.of(document, instance),
+                of("ssm:StartSession", json("{\"Target\":\"" + target + "\"}"), stored));
+    }
+
     /**
      * DynamoDB is built by hand, but the table reads {@code ListTables}: AWS was measured to check it on the literal
      * {@code table/*} of the request's partition, Region and account, whatever table its request names, though the
@@ -202,7 +296,8 @@ class RequestResourcesTest {
     @Test
     void listTablesIsCheckedOnTheTableCollectionAwsWasMeasuredToCheck() {
         assertTrue(RequestResources.reads("dynamodb:ListTables"));
-        assertFalse(RequestResources.reads("dynamodb:DescribeLimits"));
+        assertEquals(List.of(), RequestResources.of("dynamodb:DescribeLimits", json("{}"), "aws-us-gov",
+                "us-gov-west-1", "111122223333"));
         for (String body : List.of("{}", "{\"TableName\":\"ignored\",\"ExclusiveStartTableName\":\"cursor\"}")) {
             assertEquals(List.of("arn:aws-us-gov:dynamodb:us-gov-west-1:111122223333:table/*"),
                     RequestResources.of("dynamodb:ListTables", json(body), "aws-us-gov", "us-gov-west-1",
@@ -258,7 +353,8 @@ class RequestResourcesTest {
     /**
      * An ARN naming another account whose service acts on that account's resource for the caller (the sink an OAM
      * link is made to, a RAM invitation sent to it) is that resource alone, never the caller's of that name too; one
-     * the service holds no such resource under is still checked as the caller's own too.
+     * the service holds no such resource under is still checked as the caller's own too. The link {@code CreateLink}
+     * makes is the caller's.
      */
     @Test
     void anArnOfAnotherAccountItsServiceActsOnThereIsCheckedAsGivenAlone() {
@@ -267,13 +363,15 @@ class RequestResourcesTest {
         String link = "{\"SinkIdentifier\":\"" + sink + "\",\"LabelTemplate\":\"$AccountName\"}";
         String accept = "{\"resourceShareInvitationArn\":\"" + invitation + "\"}";
 
-        assertEquals(List.of(sink), RequestResources.of("oam:CreateLink", json(link), "aws", "us-east-1",
+        String made = "arn:aws:oam:us-east-1:000000000000:link/*";
+        assertEquals(List.of(sink, made), RequestResources.of("oam:CreateLink", json(link), "aws", "us-east-1",
                 "000000000000", reaching("oam", sink)));
         assertEquals(List.of(invitation), RequestResources.of("ram:AcceptResourceShareInvitation", json(accept), "aws",
                 "us-east-1", "000000000000", reaching("ram", invitation)));
-        assertEquals(List.of(sink, "arn:aws:oam:us-east-1:000000000000:sink/abc"), RequestResources.of("oam:CreateLink",
-                json(link), "aws", "us-east-1", "000000000000", reaching("oam", "arn:aws:oam:us-east-1:111122223333:sink/x")));
-        assertEquals(List.of(sink, "arn:aws:oam:us-east-1:000000000000:sink/abc"), of("oam:CreateLink", json(link)));
+        String own = "arn:aws:oam:us-east-1:000000000000:sink/abc";
+        assertEquals(List.of(sink, own, made), RequestResources.of("oam:CreateLink", json(link), "aws", "us-east-1",
+                "000000000000", reaching("oam", "arn:aws:oam:us-east-1:111122223333:sink/x")));
+        assertEquals(List.of(sink, own, made), of("oam:CreateLink", json(link)));
     }
 
     /**
@@ -352,6 +450,18 @@ class RequestResourcesTest {
                 "servicediscovery:TagResource", namespace, "aws", "us-east-1", "000000000000", Map.of()));
         assertEquals(List.of("arn:aws:servicediscovery:us-east-1:000000000000:namespace/*"),
                 created("servicediscovery:CreateHttpNamespace", namespace));
+    }
+
+    /**
+     * A create whose action acts on other types tags the resource it makes when its request names it: MemoryDB's
+     * {@code CreateCluster} tags its new cluster, not the multi-Region cluster it may join.
+     */
+    @Test
+    void aCreateActingOnOtherTypesTagsTheResourceItMakes() {
+        ContainerRequestContext cluster = json("{\"ClusterName\":\"cache\",\"MultiRegionClusterName\":\"global\","
+                + "\"ACLName\":\"open-access\",\"Tags\":[{\"Key\":\"team\",\"Value\":\"a\"}]}");
+        assertEquals(List.of("arn:aws:memorydb:us-east-1:000000000000:cluster/cache"),
+                created("memorydb:CreateCluster", cluster));
     }
 
     /** A namespace's stored ARNs that find nothing, and act on the resource {@code arn} names in its own account. */
@@ -488,13 +598,18 @@ class RequestResourcesTest {
     }
 
     /**
-     * ECR's {@code registryId} selects the registry its handler acts in, so the repositories are that account's;
-     * one that is no account id names none.
+     * ECR's {@code registryId} selects the registry its handler acts in, so the repositories are that account's, and
+     * the caller's of that name too, as another account's resource is named, unless the service says it acts on that
+     * account's there, as ECR does; one that is no account id names none.
      */
     @Test
     void aRepositoryIsInTheRegistryTheRequestNames() {
-        assertEquals(List.of("arn:aws:ecr:us-east-1:111122223333:repository/web"), of("ecr:DescribeRepositories",
-                json("{\"registryId\":\"111122223333\",\"repositoryNames\":[\"web\"]}")));
+        String other = "arn:aws:ecr:us-east-1:111122223333:repository/web";
+        assertEquals(List.of(other, "arn:aws:ecr:us-east-1:000000000000:repository/web"),
+                of("ecr:DescribeRepositories",
+                        json("{\"registryId\":\"111122223333\",\"repositoryNames\":[\"web\"]}")));
+        assertEquals(List.of(other), of("ecr:DescribeRepositories",
+                json("{\"registryId\":\"111122223333\",\"repositoryNames\":[\"web\"]}"), reaching("ecr", other)));
         assertEquals(List.of("arn:aws:ecr:us-east-1:000000000000:repository/web"), of("ecr:DescribeRepositories",
                 json("{\"repositoryNames\":[\"web\"]}")));
         assertEquals(List.of(), of("ecr:DescribeRepositories",
@@ -1229,6 +1344,49 @@ class RequestResourcesTest {
     }
 
     /**
+     * A DDL statement Athena runs against the Glue Data Catalog makes, as the caller, the Glue requests the table gives
+     * it from the permissions Athena's user guide gives each statement: each action on the catalog, the database and
+     * the table the statement names, in the request's partition, Region and account, partition actions only for a
+     * partitioned table, and none for a statement the guide gives no permissions.
+     */
+    @Test
+    void aStatementMakesTheRequestsTheVendoredPermissionsGiveItOnWhatItNames() {
+        String operation = "athena:StartQueryExecution";
+        String glue = "arn:aws-cn:glue:cn-north-1:111122223333:";
+        Map<String, String> names = Map.of("database", "sales", "table", "orders");
+        List<RequestResources.StatementRequest> drop = RequestResources.statementRequests(operation, "DROP TABLE",
+                names, false, "aws-cn", "cn-north-1", "111122223333");
+        assertEquals(List.of(
+                new RequestResources.StatementRequest("glue:GetDatabase", glue + "catalog"),
+                new RequestResources.StatementRequest("glue:GetDatabase", glue + "database/sales"),
+                new RequestResources.StatementRequest("glue:GetTable", glue + "catalog"),
+                new RequestResources.StatementRequest("glue:GetTable", glue + "database/sales"),
+                new RequestResources.StatementRequest("glue:GetTable", glue + "table/sales/orders"),
+                new RequestResources.StatementRequest("glue:DeleteTable", glue + "catalog"),
+                new RequestResources.StatementRequest("glue:DeleteTable", glue + "database/sales"),
+                new RequestResources.StatementRequest("glue:DeleteTable", glue + "table/sales/orders")), drop);
+        List<String> partitioned = RequestResources.statementRequests(operation, "DROP TABLE", names, true, "aws-cn",
+                "cn-north-1", "111122223333").stream().map(RequestResources.StatementRequest::action).distinct().toList();
+        assertEquals(List.of("glue:GetDatabase", "glue:GetTable", "glue:DeleteTable", "glue:GetPartitions",
+                "glue:GetPartition", "glue:DeletePartition"), partitioned);
+
+        // A wildcard of the guide's policy stays open; the database a statement creates is named by its name.
+        assertTrue(RequestResources.statementRequests(operation, "SHOW TABLES", names, false, "aws", "us-east-1",
+                "000000000000").contains(new RequestResources.StatementRequest("glue:GetTables",
+                "arn:aws:glue:us-east-1:000000000000:table/sales/*")));
+        assertEquals(List.of("arn:aws:glue:us-east-1:000000000000:catalog",
+                        "arn:aws:glue:us-east-1:000000000000:database/sales"),
+                RequestResources.statementRequests(operation, "CREATE DATABASE", Map.of("database", "sales"), false,
+                        "aws", "us-east-1", "000000000000").stream()
+                        .filter(request -> request.action().equals("glue:CreateDatabase"))
+                        .map(RequestResources.StatementRequest::resource).toList());
+        assertEquals(List.of(), RequestResources.statementRequests(operation, "VACUUM", names, false, "aws",
+                "us-east-1", "000000000000"));
+        assertEquals(List.of(), RequestResources.statementRequests("athena:GetWorkGroup", "DROP TABLE", names, false,
+                "aws", "us-east-1", "000000000000"));
+    }
+
+    /**
      * An ECS request names its cluster by name or ARN, and the default cluster, which ECS gives, when it names none; a
      * service or a task given by its own ARN is that resource, and by its name in the cluster the request names too
      * when that is another, as a handler may read the one or the other; and a task definition is the revision ECS
@@ -1404,14 +1562,49 @@ class RequestResourcesTest {
                         form("Action=GetClusterCredentials&ClusterIdentifier=prod&DbUser=analyst&DbName=dev")));
     }
 
+    /**
+     * A restore's {@code OwnerAccount} puts the snapshot in that account, and the caller's of that name is named too
+     * unless Redshift says it restores that account's snapshot there.
+     */
+    /**
+     * A resource the request names by members is named as the service reads it when the service resolves the ARN to
+     * one it stores under another spelling (an AppConfig environment by its name, a PyPI package by a name CodeArtifact
+     * normalizes), and as rendered otherwise.
+     */
+    @Test
+    void aResourceIsNamedAsItsServiceReadsTheArnTheRequestsMembersGive() {
+        StoredResourceArns lowerCasing = new StoredResourceArns() {
+            @Override
+            public String namespace() {
+                return "ecr";
+            }
+
+            @Override
+            public Optional<String> find(String type, List<String> names, String region) {
+                return Optional.empty();
+            }
+
+            @Override
+            public Optional<String> resolveStoredArn(String arn) {
+                return arn.endsWith("/Web") ? Optional.of(arn.replace("/Web", "/web")) : Optional.empty();
+            }
+        };
+        assertEquals(List.of("arn:aws:ecr:us-east-1:000000000000:repository/web",
+                "arn:aws:ecr:us-east-1:000000000000:repository/api"), of("ecr:DescribeRepositories",
+                json("{\"repositoryNames\":[\"Web\",\"api\"]}"), lowerCasing));
+    }
+
     @Test
     void redshiftRestoreFromClusterSnapshotUsesOwnerAccountForSourceSnapshot() {
         String own = "arn:aws:redshift:us-east-1:000000000000:";
         String owner = "arn:aws:redshift:us-east-1:111122223333:";
+        String restore = "Action=RestoreFromClusterSnapshot&ClusterIdentifier=restored&SnapshotIdentifier=snap"
+                + "&SnapshotClusterIdentifier=source&OwnerAccount=111122223333";
+        assertEquals(List.of(own + "cluster:restored", owner + "snapshot:source/snap", own + "snapshot:source/snap"),
+                of("redshift:RestoreFromClusterSnapshot", form(restore)));
         assertEquals(List.of(own + "cluster:restored", owner + "snapshot:source/snap"),
-                of("redshift:RestoreFromClusterSnapshot",
-                        form("Action=RestoreFromClusterSnapshot&ClusterIdentifier=restored&SnapshotIdentifier=snap"
-                                + "&SnapshotClusterIdentifier=source&OwnerAccount=111122223333")));
+                of("redshift:RestoreFromClusterSnapshot", form(restore),
+                        reaching("redshift", owner + "snapshot:source/snap")));
         assertEquals(List.of(own + "cluster:restored", own + "snapshot:source/snap"),
                 of("redshift:RestoreFromClusterSnapshot",
                         form("Action=RestoreFromClusterSnapshot&ClusterIdentifier=restored&SnapshotIdentifier=snap"
@@ -1556,7 +1749,7 @@ class RequestResourcesTest {
     }
 
     private static ContainerRequestContext form(String body) {
-        return request("application/x-www-form-urlencoded", body);
+        return MockQueryRequests.postedToRoot(request("application/x-www-form-urlencoded", body));
     }
 
     /** The JSON body as EventBridge's JSON 1.1 handler serves it. */
