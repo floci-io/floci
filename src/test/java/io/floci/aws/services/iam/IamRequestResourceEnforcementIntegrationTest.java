@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
+import io.floci.aws.services.redshift.TempCredential;
 import io.floci.aws.services.redshift.model.Endpoint;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessRuntime;
 import io.floci.aws.testing.AwsTestClients;
@@ -33,6 +34,7 @@ import java.io.UncheckedIOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
@@ -52,6 +54,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.when;
 
 /**
@@ -2495,6 +2498,32 @@ class IamRequestResourceEnforcementIntegrationTest {
         redshiftServerless(user, "GetWorkgroup", "{\"workgroupName\":\"" + tagged + "\"}").statusCode(200);
         refusedJson(redshiftServerless(user, "GetWorkgroup", "{\"workgroupName\":\"" + other + "\"}"),
                 "redshift-serverless:GetWorkgroup");
+    }
+
+    /**
+     * {@code GetCredentials} is checked on the workgroup its {@code workgroupName} names, and not also on the Express
+     * workgroup, {@code workgroup/express/express-default}, the other resource type AWS lists for it, which the request
+     * does not name: a caller allowed it on one workgroup alone gets that workgroup's credentials, and is refused
+     * another's.
+     */
+    @Test
+    void redshiftServerlessCredentialsAreCheckedOnTheWorkgroupTheRequestNamesAlone() {
+        when(runtime.start(any(String.class), any(String.class), any(String.class), any(String.class),
+                any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any()))
+                .thenReturn(new RedshiftServerlessRuntime.Backend("127.0.0.1", 55432));
+        when(runtime.issueCredential(any(), any(), any(), any(), anyInt()))
+                .thenAnswer(invocation -> new TempCredential("admin", "temporary-password",
+                        Instant.now().plusSeconds(900), List.of()));
+        String mine = "res-cred-rss-" + suffix();
+        String other = "res-cred-rss-" + suffix();
+        String arn = createWorkgroup(mine);
+        createWorkgroup(other);
+
+        User user = user("res-rss-creds");
+        user.policy(allowOn("redshift-serverless:GetCredentials", arn));
+        redshiftServerless(user, "GetCredentials", "{\"workgroupName\":\"" + mine + "\"}").statusCode(200);
+        refusedJson(redshiftServerless(user, "GetCredentials", "{\"workgroupName\":\"" + other + "\"}"),
+                "redshift-serverless:GetCredentials");
     }
 
     /** Creates a serverless workgroup and its namespace as the admin, both tagged with the team. */

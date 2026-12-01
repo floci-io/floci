@@ -4367,6 +4367,20 @@ def test_the_types_under_a_parent_the_source_names_inherit_its_tags(tmp_path, mo
         r.tag_parents(formats, {})
 
 
+def test_an_s3_object_is_under_the_bucket_the_s3_source_names(tmp_path, monkeypatch):
+    """The S3 source names the bucket, and an object's path continues its bucket's, so the object has its bucket as
+    its tag parent; no other type is under it."""
+    source = tmp_path / "s3-tag-inheritance.json"
+    source.write_text(json.dumps({"_source": {"fetcher": "tools/aws/fetch_s3_tag_inheritance.py"},
+                                  "parents": [{"type": "bucket"}]}), encoding="utf-8")
+    monkeypatch.setattr(r, "TAG_INHERITANCE_SOURCES", {"s3": source})
+    formats = {"s3": {"bucket": "arn:${Partition}:s3:::${BucketName}",
+                      "object": "arn:${Partition}:s3:::${BucketName}/${ObjectName}",
+                      "accesspoint": "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}"}}
+    assert r.tag_parents(formats, {}) == {"s3": {"object": {"type": "bucket",
+                                                            "arn": "arn:${Partition}:s3:::${BucketName}"}}}
+
+
 def test_a_built_document_gives_the_nested_formats_and_the_check_derives_them_again(isolated, tmp_path):
     """The table gives each type the types whose formats lie within its own, and the check derives them again from
     the formats, reporting a file that gives others."""
@@ -4498,3 +4512,23 @@ def test_a_create_aws_answers_with_a_minted_arn_leaves_what_it_makes_open(tmp_pa
     assert r.with_recorded_mints([made], "elasticache:CreateReplicationInstance") == [made]
     r._recorded_creates.cache_clear()
 
+
+
+def test_a_fixed_format_within_another_types_is_that_types_resource_and_named_only_by_naming_it():
+    # A pool of a fixed name, as Redshift Serverless's Express workgroup is a workgroup: beside the pool the request
+    # names, it is not the account's one, which every request would name.
+    formats = dict(FORMATS, **{"default-pool": "arn:${Partition}:svc:${Region}:${Account}:pool/default/main"})
+    assert r.resources_for("svc:GetPoolCredentials", ["default-pool", "pool"], formats, members("PoolId")) == [
+        {"type": "pool", "fill": {"PoolId": "PoolId"}}]
+    # Alone, it is what the action acts on, as the account's one is.
+    assert r.resources_for("svc:GetDefaultPool", ["default-pool"], formats, {}) == [
+        {"type": "default-pool", "fill": {}}]
+    # A fixed format within none of the action's other types is still the account's one.
+    assert {"type": "catalog", "fill": {}} in r.resources_for("svc:CreatePool", ["catalog", "pool"], FORMATS,
+                                                              members("Description"))
+
+
+def test_redshift_serverless_get_credentials_is_checked_on_the_workgroup_it_names_alone():
+    table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    assert table["operations"]["redshift-serverless:GetCredentials"]["resources"] == [
+        {"type": "workgroup", "fill": {}, "find": ["workgroupName"], "apis": ["json/2021-04-21"]}]
