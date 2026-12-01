@@ -364,7 +364,11 @@ public class SsmService implements ResourceProvider, StoredResourceArns {
 
         long version = (existing != null) ? existing.getVersion() + 1 : 1;
 
-        Parameter parameter = new Parameter(name, value, type != null ? type : "String");
+        // AWS requires a type only when a parameter is created: an overwrite without one keeps the stored type.
+        if (type == null) {
+            type = existing != null && existing.getType() != null ? existing.getType() : "String";
+        }
+        Parameter parameter = new Parameter(name, value, type);
         parameter.setVersion(version);
         parameter.setDescription(description);
         parameter.setKeyId(keyIdOf(parameter.getType(), keyId));
