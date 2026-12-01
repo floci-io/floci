@@ -325,6 +325,9 @@ Blueprints are not emulated.
 Definitions belong to the calling account and Region and use the configured Glue storage mode.
 Floci stores the pattern for these configuration calls. With IAM enforcement enabled, each call needs its
 corresponding Glue action on `*`. Creating a definition with tags also needs `glue:TagResource`.
+Use `GetTags`, `TagResource` and `UntagResource` with the definition's `customEntityType/<name>` ARN.
+Tag changes apply to list filters and to `aws:ResourceTag` conditions on the tagging calls. Deleting
+and recreating a definition starts it with the tags from the new request.
 
 #### Data quality rulesets
 

@@ -7,11 +7,9 @@ import java.util.List;
 import java.util.Map;
 
 @RegisterForReflection
-public record CustomEntityType(String name, String regexString, List<String> contextWords,
-                               Map<String, String> tags) {
+public record CustomEntityType(String name, String regexString, List<String> contextWords) {
     public CustomEntityType {
         contextWords = contextWords == null ? null : List.copyOf(contextWords);
-        tags = tags == null ? Map.of() : Map.copyOf(tags);
     }
 
     public Map<String, Object> response() {

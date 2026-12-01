@@ -117,6 +117,31 @@ class GlueCustomEntityIamIntegrationTest {
         }
     }
 
+    @Test
+    void getTagsChecksTheCurrentResourceTagOnTheDefinitionArn() {
+        String account = "000000000000";
+        String userName = "custom-tag-reader-" + UUID.randomUUID();
+        String name = "custom-tagged-" + UUID.randomUUID();
+        String arn = "arn:aws:glue:us-east-1:" + account + ":customEntityType/" + name;
+        try (GlueClient root = AwsTestClients.create(GlueClient.builder(), account, Region.US_EAST_1)) {
+            EnforcementFixtures.UserCredentials credentials = EnforcementFixtures.createUser(
+                    cleanup, RestAssured.port, auth(account, "iam"), userName);
+            EnforcementFixtures.putUserPolicy(RestAssured.port, auth(account, "iam"), userName, "read-tags", """
+                    {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"glue:GetTags",
+                      "Resource":"%s","Condition":{"StringEquals":{"aws:ResourceTag/team":"catalog"}}}]}
+                    """.formatted(arn));
+            root.createCustomEntityType(r -> r.name(name).regexString("[A-Z]+").tags(Map.of("team", "catalog")));
+            try (GlueClient user = AwsTestClients.create(GlueClient.builder(),
+                    credentials.accessKeyId(), credentials.secretAccessKey(), Region.US_EAST_1)) {
+                assertEquals(Map.of("team", "catalog"), user.getTags(r -> r.resourceArn(arn)).tags());
+                root.tagResource(r -> r.resourceArn(arn).tagsToAdd(Map.of("team", "analytics")));
+                forbidden(() -> user.getTags(r -> r.resourceArn(arn)));
+            } finally {
+                root.deleteCustomEntityType(r -> r.name(name));
+            }
+        }
+    }
+
     private void policy(String account, String user, String action) {
         EnforcementFixtures.putUserPolicy(RestAssured.port, auth(account, "iam"), user, "custom-pattern-actions", """
                 {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"glue:%s","Resource":"*"}]}

@@ -1,17 +1,15 @@
 package io.floci.aws.services.glue;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.HybridStorage;
-import io.floci.aws.core.storage.PersistentStorage;
-import io.floci.aws.core.storage.StorageBackend;
-import io.floci.aws.core.storage.WalStorage;
-import io.floci.aws.services.glue.model.CustomEntityType;
+import io.floci.aws.core.common.ServiceConfigAccess;
+import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
@@ -24,121 +22,116 @@ import java.util.Map;
 import static io.floci.aws.services.glue.GlueCustomEntityFixtures.json;
 import static io.floci.aws.services.glue.GlueCustomEntityFixtures.named;
 import static io.floci.aws.services.glue.GlueCustomEntityFixtures.pattern;
+import static io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingFixtures.usingStorage;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.*;
 
 class GlueCustomEntityPersistenceTest {
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT = "111111111111";
+    private static final String TARGET = "arn:aws:glue:us-east-1:111111111111:customEntityType/target";
+
+    @TempDir
+    Path directory;
 
     @ParameterizedTest
     @ValueSource(strings = {"persistent", "hybrid", "wal"})
-    void definitionsTagsAndDeletesSurviveCloseAndReload(String mode, @TempDir Path directory) {
-        Path snapshot = directory.resolve("custom_entity_types.json");
-        StorageBackend<String, CustomEntityType> backend = open(mode, snapshot);
-        try {
-            service(backend).create(json("""
-                    {"Name":"saved","RegexString":"[A-Z]+","ContextWords":["invoice","case"],"Tags":{"group":"kept"}}
+    void definitionsTagsAndDeletesSurviveCloseAndReload(String mode) {
+        try (Stores stores = open(mode)) {
+            stores.entities.create(json("""
+                    {"Name":"target","RegexString":"[A-Z]+","ContextWords":["invoice","case"],"Tags":{"group":"kept"}}
                     """), REGION);
-        } finally {
-            close(backend);
         }
-        backend = open(mode, snapshot);
-        try {
-            GlueCustomEntityService service = service(backend);
-            assertEquals(Map.of("Name", "saved", "RegexString", "[A-Z]+", "ContextWords", List.of("invoice", "case")),
-                    service.get(named("saved"), REGION));
-            assertEquals(1, ((List<?>) service.list(json("{\"Tags\":{\"group\":\"kept\"}}"), REGION)
-                    .get("CustomEntityTypes")).size());
-            service.delete(named("saved"), REGION);
-        } finally {
-            close(backend);
+        try (Stores stores = open(mode)) {
+            assertEquals(Map.of("Name", "target", "RegexString", "[A-Z]+", "ContextWords", List.of("invoice", "case")),
+                    stores.entities.get(named("target"), REGION));
+            assertEquals(Map.of("group", "kept"), stores.tagging.storedTags(ACCOUNT, REGION, TARGET));
+            assertEquals(1, ((List<?>) stores.entities.list(json("""
+                    {"Tags":{"group":"kept"}}
+                    """), REGION).get("CustomEntityTypes")).size());
+            stores.entities.delete(named("target"), REGION);
         }
-        backend = open(mode, snapshot);
-        try {
-            GlueCustomEntityService service = service(backend);
-            assertThrows(AwsException.class, () -> service.get(named("saved"), REGION));
-            service.create(pattern("saved", "replacement"), REGION);
-        } finally {
-            close(backend);
+        try (Stores stores = open(mode)) {
+            assertMissing(stores.entities);
+            assertTrue(stores.tagging.storedTags(ACCOUNT, REGION, TARGET).isEmpty());
+            stores.entities.create(pattern("target", "replacement"), REGION);
         }
-        backend = open(mode, snapshot);
-        try {
-            assertEquals(Map.of("Name", "saved", "RegexString", "replacement"),
-                    service(backend).get(named("saved"), REGION));
-            assertTrue(((List<?>) service(backend).list(json("{\"Tags\":{\"group\":\"kept\"}}"), REGION)
-                    .get("CustomEntityTypes")).isEmpty());
-        } finally {
-            close(backend);
+        try (Stores stores = open(mode)) {
+            assertEquals(Map.of("Name", "target", "RegexString", "replacement"), stores.entities.get(named("target"), REGION));
+            assertTrue(stores.entities.getTags(TARGET, REGION).isEmpty());
         }
     }
 
     @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void refusedAtomicCreateOrDeletePreservesThePreviouslyCommittedState(boolean delete,
-                                                                        @TempDir Path directory) throws IOException {
-        Path snapshot = directory.resolve("custom_entity_types.json");
-        StorageBackend<String, CustomEntityType> backend = open("persistent", snapshot);
-        GlueCustomEntityService service = service(backend);
-        service.create(pattern("sibling", "preserved"), REGION);
-        if (delete) {
-            service.create(pattern("target", "old"), REGION);
-        }
-        byte[] committed = Files.readAllBytes(snapshot);
-        Path blockedWrite = Files.createDirectory(snapshot.resolveSibling("custom_entity_types.json.tmp"));
-        try {
-            assertThrows(UncheckedIOException.class, () -> {
-                if (delete) {
-                    service.delete(named("target"), REGION);
+    @CsvSource({
+            "custom_entity_types.json, false", "custom_entity_types.json, true",
+            "tagging-resource-mappings.json, false", "tagging-resource-mappings.json, true"
+    })
+    void refusedCreateOrDeletePreservesDefinitionsAndTags(String file, boolean deleting) throws IOException {
+        try (Stores stores = open("persistent")) {
+            stores.entities.create(pattern("sibling", "preserved"), REGION);
+            if (deleting) {
+                stores.entities.create(json("""
+                        {"Name":"target","RegexString":"old","Tags":{"group":"old"}}
+                        """), REGION);
+            }
+            Path blocked = Files.createDirectory(directory.resolve(file + ".tmp"));
+            try {
+                if (deleting) {
+                    assertThrows(UncheckedIOException.class, () -> stores.entities.delete(named("target"), REGION));
                 } else {
-                    service.create(pattern("target", "new"), REGION);
+                    assertThrows(UncheckedIOException.class, () -> stores.entities.create(json("""
+                            {"Name":"target","RegexString":"new","Tags":{"group":"new"}}
+                            """), REGION));
                 }
-            });
-            assertEquals("preserved", service.get(named("sibling"), REGION).get("RegexString"));
-            if (delete) {
-                assertEquals("old", service.get(named("target"), REGION).get("RegexString"));
-            } else {
-                assertThrows(AwsException.class, () -> service.get(named("target"), REGION));
+                assertPriorState(stores, deleting);
+            } finally {
+                Files.delete(blocked);
             }
-        } finally {
-            Files.delete(blockedWrite);
-        }
-        StorageBackend<String, CustomEntityType> reloaded = open("persistent", snapshot);
-        try {
-            if (delete) {
-                assertEquals("old", service(reloaded).get(named("target"), REGION).get("RegexString"));
-            } else {
-                assertThrows(AwsException.class, () -> service(reloaded).get(named("target"), REGION));
+            // Read the disk state before the original service flushes on shutdown.
+            try (Stores reloaded = open("persistent")) {
+                assertPriorState(reloaded, deleting);
             }
-            assertArrayEquals(committed, Files.readAllBytes(snapshot));
-        } finally {
-            close(reloaded);
         }
     }
 
-    private static GlueCustomEntityService service(StorageBackend<String, CustomEntityType> backend) {
-        return new GlueCustomEntityService(new AccountAwareStorageBackend<>(backend, null, ACCOUNT),
-                new RegionResolver(REGION, ACCOUNT), new ObjectMapper());
-    }
-
-    private static StorageBackend<String, CustomEntityType> open(String mode, Path snapshot) {
-        TypeReference<Map<String, CustomEntityType>> type = new TypeReference<>() {};
-        StorageBackend<String, CustomEntityType> backend = switch (mode) {
-            case "persistent" -> new PersistentStorage<>(snapshot, type);
-            case "hybrid" -> new HybridStorage<>(snapshot, type, 60_000);
-            case "wal" -> new WalStorage<>(snapshot, snapshot.resolveSibling("custom_entity_types.wal"), type, 60_000);
-            default -> throw new IllegalArgumentException(mode);
-        };
-        backend.load();
-        return backend;
-    }
-
-    private static void close(StorageBackend<String, CustomEntityType> backend) {
-        if (backend instanceof HybridStorage<?, ?> hybrid) {
-            hybrid.shutdown();
-        } else if (backend instanceof WalStorage<?, ?> wal) {
-            wal.shutdown();
+    private static void assertPriorState(Stores stores, boolean deleting) {
+        assertEquals("preserved", stores.entities.get(named("sibling"), REGION).get("RegexString"));
+        if (deleting) {
+            assertEquals("old", stores.entities.get(named("target"), REGION).get("RegexString"));
+            assertEquals(Map.of("group", "old"), stores.tagging.storedTags(ACCOUNT, REGION, TARGET));
         } else {
-            backend.flush();
+            assertMissing(stores.entities);
+            assertTrue(stores.tagging.storedTags(ACCOUNT, REGION, TARGET).isEmpty());
+        }
+    }
+
+    private static void assertMissing(GlueCustomEntityService entities) {
+        assertEquals("EntityNotFoundException", assertThrows(AwsException.class,
+                () -> entities.get(named("target"), REGION)).getErrorCode());
+    }
+
+    private Stores open(String mode) {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.defaultAccountId()).thenReturn(ACCOUNT);
+        when(config.storage().persistentPath()).thenReturn(directory.toString());
+        when(config.storage().wal().compactionIntervalMs()).thenReturn(60_000L);
+        ServiceConfigAccess services = mock(ServiceConfigAccess.class);
+        when(services.storageMode(anyString())).thenReturn(mode);
+        when(services.storageFlushInterval(anyString())).thenReturn(60_000L);
+        StorageFactory storage = new StorageFactory(config, services);
+        ResourceGroupsTaggingService tagging = usingStorage(storage);
+        GlueCustomEntityService entities = new GlueCustomEntityService(storage, new RegionResolver(REGION, ACCOUNT),
+                new ObjectMapper(), tagging);
+        return new Stores(storage, entities, tagging);
+    }
+
+    private record Stores(StorageFactory storage, GlueCustomEntityService entities,
+                          ResourceGroupsTaggingService tagging) implements AutoCloseable {
+        @Override
+        public void close() {
+            storage.shutdownAll();
         }
     }
 }

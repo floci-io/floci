@@ -142,6 +142,8 @@ class GlueServiceTest {
         tableVersionStore = new InMemoryStorage<>();
         columnStatisticsStore = new InMemoryStorage<>();
         partitionStore = partitions;
+        ResourceGroupsTaggingService tagging = new ResourceGroupsTaggingService(null);
+        GlueCustomEntityService customEntities = new GlueCustomEntityService(storageFactory, regionResolver, new ObjectMapper(), tagging);
         glueService = new GlueService(
                 databaseStore,
                 tableStore,
@@ -161,7 +163,7 @@ class GlueServiceTest {
                 new InMemoryStorage<String, DataQualityRuleset>(),
                 new InMemoryStorage<String, Trigger>(),
                 new InMemoryStorage<String, Workflow>(),
-                schemaRegistryService, regionResolver, new ResourceGroupsTaggingService(null), kmsService);
+                schemaRegistryService, customEntities, regionResolver, tagging, kmsService);
         glueService.createDatabase(new Database("db1"));
     }
 

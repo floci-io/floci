@@ -6,6 +6,7 @@ import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.glue.GlueClient;
@@ -61,6 +62,35 @@ class GlueCustomEntityIntegrationTest {
         }
     }
 
+    @ParameterizedTest
+    @CsvSource({"us-east-1, aws", "cn-north-1, aws-cn", "us-gov-west-1, aws-us-gov"})
+    void tagChangesAreVisibleThroughGetTagsAndListFilters(String region, String partition) {
+        String name = "custom-tags-" + UUID.randomUUID();
+        String arn = "arn:%s:glue:%s:111111111111:customEntityType/%s".formatted(partition, region, name);
+        Map<String, String> initial = Map.of("fixture", name, "stage", "initial");
+        Map<String, String> updated = Map.of("fixture", name, "stage", "review");
+        try (GlueClient glue = AwsTestClients.create(GlueClient.builder(), "111111111111", Region.of(region))) {
+            try {
+                glue.createCustomEntityType(r -> r.name(name).regexString("[0-9]+").tags(initial));
+                assertEquals(initial, glue.getTags(r -> r.resourceArn(arn)).tags());
+                glue.tagResource(r -> r.resourceArn(arn).tagsToAdd(Map.of("stage", "review")));
+                assertEquals(updated, glue.getTags(r -> r.resourceArn(arn)).tags());
+                assertTrue(glue.listCustomEntityTypes(r -> r.tags(initial)).customEntityTypes().isEmpty());
+                assertEquals(List.of(name), glue.listCustomEntityTypes(r -> r.tags(updated))
+                        .customEntityTypes().stream().map(CustomEntityType::name).toList());
+                glue.untagResource(r -> r.resourceArn(arn).tagsToRemove("stage"));
+                assertEquals(Map.of("fixture", name), glue.getTags(r -> r.resourceArn(arn)).tags());
+                assertTrue(glue.listCustomEntityTypes(r -> r.tags(updated)).customEntityTypes().isEmpty());
+                glue.deleteCustomEntityType(r -> r.name(name));
+                assertThrows(EntityNotFoundException.class, () -> glue.getTags(r -> r.resourceArn(arn)));
+                glue.createCustomEntityType(r -> r.name(name).regexString("replacement"));
+                assertTrue(glue.getTags(r -> r.resourceArn(arn)).tags().isEmpty());
+            } finally {
+                remove(glue, name);
+            }
+        }
+    }
+
     @Test
     void equalNamesAreSeparateAcrossAccountsAndRegions() {
         String name = "custom-isolated-" + UUID.randomUUID();
@@ -76,6 +106,10 @@ class GlueCustomEntityIntegrationTest {
                 assertEquals("first", first.getCustomEntityType(r -> r.name(name)).regexString());
                 assertEquals("account", otherAccount.getCustomEntityType(r -> r.name(name)).regexString());
                 assertEquals("region", otherRegion.getCustomEntityType(r -> r.name(name)).regexString());
+                String arn = "arn:aws:glue:us-east-1:111111111111:customEntityType/" + name;
+                first.tagResource(r -> r.resourceArn(arn).tagsToAdd(Map.of("owner", "first")));
+                assertThrows(EntityNotFoundException.class, () -> otherAccount.getTags(r -> r.resourceArn(arn)));
+                assertThrows(EntityNotFoundException.class, () -> otherRegion.getTags(r -> r.resourceArn(arn)));
                 otherAccount.deleteCustomEntityType(r -> r.name(name));
                 assertEquals("first", first.getCustomEntityType(r -> r.name(name)).regexString());
             } finally {

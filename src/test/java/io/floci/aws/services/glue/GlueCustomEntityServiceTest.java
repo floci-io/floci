@@ -7,6 +7,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.glue.model.CustomEntityType;
+import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -30,10 +31,11 @@ class GlueCustomEntityServiceTest {
     private static final String REGION = "us-east-1";
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private final AccountAwareStorageBackend<CustomEntityType> store = AccountAwareStorageBackend.inMemory(ACCOUNT);
+    private final ResourceGroupsTaggingService tagging = new ResourceGroupsTaggingService(null);
     private final GlueCustomEntityService service = service(ACCOUNT);
 
     private GlueCustomEntityService service(String account) {
-        return new GlueCustomEntityService(store, new RegionResolver(REGION, account), MAPPER);
+        return new GlueCustomEntityService(store, new RegionResolver(REGION, account), MAPPER, tagging);
     }
 
     @Test
