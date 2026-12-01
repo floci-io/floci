@@ -401,8 +401,10 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
                 vpc.setEndpointPublicAccess(publicAccess);
                 vpc.setEndpointPrivateAccess(privateAccess);
                 vpc.setPublicAccessCidrs(cidrs);
-                vpc.setSubnetIds(subnets);
-                vpc.setSecurityGroupIds(securityGroups);
+                // UpdateClusterConfig records a list it is named as its own update and refuses it beside an
+                // endpoint change, so an unchanged list is left out.
+                vpc.setSubnetIds(differs(subnets, current.getSubnetIds()) ? subnets : null);
+                vpc.setSecurityGroupIds(differs(securityGroups, current.getSecurityGroupIds()) ? securityGroups : null);
             }
         }
         if (changed(changes, "Logging")) {
@@ -531,8 +533,9 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
             }
             snapshot.set("endpoint", endpoint);
         }
-        if (request.logging() != null && live.getLogging() != null) {
-            snapshot.set("logging", MAPPER.valueToTree(live.getLogging()));
+        // A cluster that never set logging reports the default, which is what a rollback puts back.
+        if (request.logging() != null) {
+            snapshot.set("logging", MAPPER.valueToTree(EksService.withReportedDefaults(live).getLogging()));
         }
         if (request.accessConfig() != null && live.getAccessConfig() != null
                 && live.getAccessConfig().authenticationMode() != null) {
