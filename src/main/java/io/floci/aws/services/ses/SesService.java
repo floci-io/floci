@@ -1774,18 +1774,15 @@ public class SesService {
             throw new AwsException("InvalidParameterValue", "Source email is required.", 400);
         }
         requireBulkDestinationCount(sizeOf(request.entries()));
-        // SendBulkEmail refuses a DISABLED tenant before it looks up the configuration set, unlike
-        // SendEmail, and a request in which no entry names a recipient skips the gate altogether,
-        // even for an unknown tenant: each entry is answered on its own instead (probe-confirmed).
-        Tenant tenant = anyBulkRecipient(request.entries())
-                ? requireSendingTenant(request.tenantName(), request.region(), null, () -> null)
-                : null;
-        // SendBulkEmail answers a request in which no entry names a recipient entry by entry even
-        // when its configuration set is unknown or paused (probe-confirmed). SendBulkTemplatedEmail
-        // has not been probed there and keeps looking the configuration set up first.
-        if (!request.configurationSetBeforeEmptyDestinations() && !anyBulkRecipient(request.entries())) {
+        // A request in which no entry names a recipient is answered entry by entry, whatever its
+        // tenant and even when its configuration set is unknown or paused (probe-confirmed on
+        // SendBulkEmail, and for the configuration set on SendBulkTemplatedEmail too).
+        if (!anyBulkRecipient(request.entries())) {
             return emptyDestinationResults(request);
         }
+        // SendBulkEmail refuses a DISABLED tenant before it looks up the configuration set, unlike
+        // SendEmail (probe-confirmed).
+        Tenant tenant = requireSendingTenant(request.tenantName(), request.region(), null, () -> null);
         // A bulk send looks the configuration set up here and refuses a paused one only after the
         // sender check, unlike a single send (probe-confirmed).
         configSetService.requireExistsForSending(request.configurationSetName(), request.region());
@@ -1800,12 +1797,6 @@ public class SesService {
             }
         }
 
-        // SendBulkTemplatedEmail with no recipient checks no sender, so its paused configuration
-        // set is still refused (unprobed).
-        if (!anyBulkRecipient(request.entries())) {
-            configSetService.requireSendingNotPaused(request.configurationSetName(), request.region());
-            return emptyDestinationResults(request);
-        }
         if (request.templateName() != null) {
             SesTemplateService.requireSendTemplateName(request.templateName());
         }
