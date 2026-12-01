@@ -1084,6 +1084,44 @@ class IamConditionContextResolverTest {
         assertEquals(List.of("blue"), reading.resourceTags(bucket + "/reports/q1.csv").get("aws:ResourceTag/team"));
         assertEquals(List.of("blue"), reading.resourceTags(bucket).get("aws:ResourceTag/team"));
         assertNull(reading.resourceTags("arn:aws:s3:::red-bucket/reports/q1.csv"));
+        // s3:BucketTag is the bucket's tags, on the bucket and on each of its objects.
+        assertEquals(List.of("blue"), reading.resourceTags(bucket).get("s3:BucketTag/team"));
+        assertEquals(List.of("blue"), reading.resourceTags(bucket + "/reports/q1.csv").get("s3:BucketTag/team"));
+    }
+
+    /**
+     * A key named after the type a resource lies in reads that resource's tags while {@code aws:ResourceTag} reads its
+     * own: an S3 Tables table's {@code s3tables:TableBucketTag} "acts on the tags applied to the table bucket that
+     * contains that table".
+     */
+    @Test
+    void aTablesTableBucketTagIsItsTableBucketsAndItsResourceTagItsOwn() {
+        String tableBucket = "arn:aws:s3tables:us-east-1:123456789012:bucket/analytics";
+        String table = tableBucket + "/table/t-1";
+        IamConditionContextResolver reading = resolverReading(new StoredResourceArns() {
+            @Override
+            public String namespace() {
+                return "s3tables";
+            }
+
+            @Override
+            public Optional<String> find(String type, List<String> names, String region) {
+                return Optional.empty();
+            }
+
+            @Override
+            public Map<String, String> storedTags(String arn) {
+                return tableBucket.equals(arn) ? Map.of("team", "blue") : table.equals(arn) ? Map.of("team", "red")
+                        : Map.of();
+            }
+        });
+
+        Map<String, List<String>> tableKeys = reading.resourceTags(table);
+        assertEquals(List.of("red"), tableKeys.get("aws:ResourceTag/team"));
+        assertEquals(List.of("blue"), tableKeys.get("s3tables:TableBucketTag/team"));
+        Map<String, List<String>> bucketKeys = reading.resourceTags(tableBucket);
+        assertEquals(List.of("blue"), bucketKeys.get("aws:ResourceTag/team"));
+        assertEquals(List.of("blue"), bucketKeys.get("s3tables:TableBucketTag/team"));
     }
 
     @Test

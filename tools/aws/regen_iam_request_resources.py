@@ -126,7 +126,11 @@ examples supply a missing VPC endpoint prefix. Each generated
 resolved ARNs use the corresponding target's condition context. Every other request of those namespaces is read by
 the ordinary rules, its EC2 Query wire names (`ec2Query`) from botocore. `resourceTagKeys` gives every type of the
 namespaces read its Service Reference resource-tag condition keys (`aws:ResourceTag/`, `secretsmanager:ResourceTag/`),
-which the condition resolver fills with the tags the type's service holds on the resource an ARN names, and, for those
+which the condition resolver fills with the tags the type's service holds on the resource an ARN names;
+`containerTagKeys` gives a type each such key the reference names after another type whose resource path its own
+continues, with that type's format in its variables, filled with the tags of the resource it lies in (an S3 object's
+`s3:BucketTag/` holds its bucket's tags, AWS saying the key "Filters access by the tags associated with the bucket");
+and, for those
 id-list namespaces, `resourceKeys` the type's other condition keys that name a member of its botocore shape (`ec2:Vpc` a network
 interface's `VpcId`), which its service answers from the resource it holds, as an ARN where the reference types the
 key as one.
@@ -797,6 +801,10 @@ API_RE = re.compile(r"[a-z0-9-]+/\d{4}-\d{2}-\d{2}")
 # key for each tag key-value pair"): Secrets Manager's `secretsmanager:ResourceTag/tag-key`. SSM spells the word
 # `resourceTag`; condition key names are not case-sensitive.
 RESOURCE_TAG_KEY_RE = re.compile(r"(?P<prefix>[a-z0-9-]+:(?i:ResourceTag)/)(?:\$\{TagKey}|tag-key)")
+# A resource-tag condition key a namespace names after one of its types, `<namespace>:<Type>Tag/`, the tags of that
+# type's resource: S3's `s3:BucketTag/${TagKey}`, which "Filters access by the tags associated with the bucket".
+TYPED_TAG_KEY_RE = re.compile(r"(?P<prefix>(?P<namespace>[a-z0-9-]+):(?P<type>[A-Za-z][A-Za-z0-9]*)Tag/)"
+                              r"(?:\$\{TagKey}|tag-key)")
 # A type's id with the example botocore documents it by: "the instance ID (for example, i-0123456789abcdef0)".
 ID_EXAMPLE_RE = re.compile(r"\b([a-z][a-z ]*?) ID \(for example, ([a-z0-9]+-)[0-9a-f]{8,}\)")
 # An id one of botocore's request or response examples gives a member: "GroupId": "sg-903004f8".
@@ -917,10 +925,27 @@ def checked_actions(documents: list[dict]) -> dict[str, dict]:
     return found
 
 
+def typed_tag_keys(namespace: str, keys: list[str], kinds: dict[str, str]) -> dict[str, str]:
+    """The resource-tag condition keys among `keys` the namespace names after one of its types (`TYPED_TAG_KEY_RE`),
+    each prefix with the type it names, condition key names not being case-sensitive: `s3:BucketTag/${TagKey}` names
+    `bucket`, `s3tables:TableBucketTag/${TagKey}` names `TableBucket`."""
+    named = {kind.lower(): kind for kind in kinds}
+    found = {}
+    for key in keys:
+        match = TYPED_TAG_KEY_RE.fullmatch(key)
+        if match is None or RESOURCE_TAG_KEY_RE.fullmatch(key) or match.group("namespace") != namespace:
+            continue
+        kind = named.get(match.group("type").lower())
+        if kind is not None:
+            found[match.group("prefix")] = kind
+    return found
+
+
 def resource_tag_keys(documents: list[dict], formats: dict[str, dict[str, str]]) -> dict[str, dict[str, list[str]]]:
     """Stored-tag key prefixes for every resource type of the namespaces read that has an ARN format (`formats`), as
     the Service Reference gives each type's resource-tag condition keys: one key per tag the resource holds, named
-    after its tag key (`RESOURCE_TAG_KEY_RE`). A key naming one tag key of its own is not a prefix."""
+    after its tag key (`RESOURCE_TAG_KEY_RE`), or after its own type (`typed_tag_keys`). A key naming one tag key of
+    its own is not a prefix, nor one naming another type, whose tags `container_tag_keys` reads."""
     result = {}
     for document in documents:
         namespace = document["Name"]
@@ -937,10 +962,40 @@ def resource_tag_keys(documents: list[dict], formats: dict[str, dict[str, str]])
             typed_prefix = f"{namespace}:{kind}-tag/"
             if typed_prefix + "${TagKey}" in keys or typed_prefix + "tag-key" in keys:
                 prefixes.add(typed_prefix)
+            # The S3 storage services write the type before `Tag`: the bucket's own `s3:BucketTag/${TagKey}`.
+            prefixes |= {prefix for prefix, named in typed_tag_keys(namespace, keys, formats[namespace]).items()
+                         if named == kind}
             types[kind] = sorted(prefixes)
         types = {kind: keys for kind, keys in types.items() if keys}
         if types:
             result[namespace] = dict(sorted(types.items()))
+    return dict(sorted(result.items()))
+
+
+def container_tag_keys(documents: list[dict],
+                       formats: dict[str, dict[str, str]]) -> dict[str, dict[str, dict[str, dict[str, str]]]]:
+    """Each type the Service Reference gives a resource-tag condition key named after another type of its namespace
+    (`typed_tag_keys`) whose resource path its own continues, the key's prefix with that type and the type's format in
+    the variables of its own (`parent_format`), which an ARN of the type fills: the tags of the resource it lies in. An
+    S3 Tables table's `s3tables:TableBucketTag/` is its table bucket's, as the User Guide says the key "acts on the tags
+    applied to the table bucket that contains that table", while `aws:ResourceTag` is the table's own; an S3 object's
+    `s3:BucketTag/` is its bucket's. A key naming a type the type's resource does not lie in, as an S3 access point's
+    object does not lie in a bucket's path, is not read."""
+    result: dict[str, dict[str, dict[str, dict[str, str]]]] = {}
+    for document in documents:
+        namespace = document["Name"]
+        kinds = formats.get(namespace, {})
+        types: dict[str, dict[str, dict[str, str]]] = {}
+        for resource in document.get("Resources", []):
+            kind = resource["Name"]
+            if kind not in kinds:
+                continue
+            for prefix, named in typed_tag_keys(namespace, resource.get("ConditionKeys", []), kinds).items():
+                arn = None if named == kind else parent_format(kinds[named], kinds[kind])
+                if arn is not None:
+                    types.setdefault(kind, {})[prefix] = {"type": named, "arn": arn}
+        if types:
+            result[namespace] = {kind: dict(sorted(keys.items())) for kind, keys in sorted(types.items())}
     return dict(sorted(result.items()))
 
 
@@ -5679,6 +5734,7 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
         "arnFormats": formats,
         "pathFormats": path_formats,
         "resourceTagKeys": resource_tag_keys(documents, formats),
+        "containerTagKeys": container_tag_keys(documents, formats),
         "resourceKeys": resource_keys(documents, data, namespaces),
         "unqualified": unqualified,
         "mintedIds": minted,
@@ -5849,7 +5905,7 @@ def render(document: dict) -> str:
     """The document with one operation to a line."""
     lines = ["{"]
     for key in ("_source", "namespaces", "notCovered", "otherNamespaces", "arnFormats", "pathFormats",
-                "resourceTagKeys",
+                "resourceTagKeys", "containerTagKeys",
                 "resourceKeys", "unqualified", "mintedIds", "mintedSuffixes", "integerVariables", "alternateFormats",
                 "narrowerFormats", "tagParents",
                 "forwardedActions",
@@ -5932,9 +5988,22 @@ def validate(document: dict) -> list[str]:
             not isinstance(kinds, dict) or any(kind not in formats.get(namespace, {})
                 or not isinstance(keys, list) or not all(isinstance(key, str) for key in keys) or keys != sorted(set(keys))
                 or any(not isinstance(key, str) or (not re.fullmatch(r"[a-z0-9-]+:(?i:ResourceTag)/", key)
-                    and key != f"{namespace}:{kind}-tag/") for key in keys)
+                    and key != f"{namespace}:{kind}-tag/" and key.lower() != f"{namespace}:{kind}tag/".lower())
+                    for key in keys)
                 for kind, keys in kinds.items()) for namespace, kinds in tag_keys.items()):
         problems.append("resourceTagKeys is not stored-tag prefixes for supported resource types")
+    container_keys = document.get("containerTagKeys", {})
+    if not isinstance(container_keys, dict) or any(
+            not isinstance(kinds, dict) or any(
+                kind not in formats.get(namespace, {}) or not isinstance(keys, dict) or not keys
+                or list(keys) != sorted(keys) or any(
+                    not isinstance(spec, dict) or set(spec) != {"type", "arn"}
+                    or spec["type"] not in formats.get(namespace, {}) or spec["type"] == kind
+                    or key.lower() != f"{namespace}:{spec['type']}tag/".lower()
+                    or spec["arn"] != parent_format(formats[namespace][spec["type"]], formats[namespace][kind])
+                    for key, spec in keys.items())
+                for kind, keys in kinds.items()) for namespace, kinds in container_keys.items()):
+        problems.append("containerTagKeys is not the prefixes of keys naming a type a supported type lies in")
     resource_keys_document = document.get("resourceKeys", {})
     if not isinstance(resource_keys_document, dict) or any(
             not isinstance(kinds, dict) or any(
@@ -6515,6 +6584,8 @@ def main(argv: list[str] | None = None) -> int:
         untrue, added = verify_against(document, upstream, formats)
         if document.get("resourceTagKeys", {}) != resource_tag_keys(documents, formats):
             untrue.append("resourceTagKeys differ from AWS Service Reference")
+        if document.get("containerTagKeys", {}) != container_tag_keys(documents, formats):
+            untrue.append("containerTagKeys differ from AWS Service Reference")
         if document.get("resourceKeys", {}) != resource_keys(documents, resolve_botocore_data(args.botocore_data)[0],
                                                              document["namespaces"]):
             untrue.append("resourceKeys differ from AWS Service Reference and botocore")
