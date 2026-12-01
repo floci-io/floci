@@ -39,6 +39,7 @@ class Ec2ShutdownTest {
         Ec2ContainerManager containers = mock(Ec2ContainerManager.class);
         Ec2Service service = service(true, containers);
 
+        service.beginShutdown();
         service.stopManagedContainers();
 
         verify(containers, never()).stopForShutdown(argThat(instance -> "i-node".equals(instance.getInstanceId())));
@@ -53,11 +54,27 @@ class Ec2ShutdownTest {
         Ec2ContainerManager containers = mock(Ec2ContainerManager.class);
         Ec2Service service = service(false, containers);
 
+        service.beginShutdown();
         service.stopManagedContainers();
 
         verify(containers).stopForShutdown(argThat(instance -> "i-node".equals(instance.getInstanceId())));
         assertEquals("stopped", persistedState(dir, "i-node"));
         assertEquals("stopped", persistedState(dir, "i-plain"));
+    }
+
+    /**
+     * A reset or nuke, which runs the same teardown without {@code beginShutdown} and deletes the records, stops an EKS
+     * node too, so none is left running that EC2 no longer knows.
+     */
+    @Test
+    void aResetStopsAnEksNodeEvenWhenEksKeepsItsClustersRunning() throws Exception {
+        Ec2ContainerManager containers = mock(Ec2ContainerManager.class);
+        Ec2Service service = service(true, containers);
+
+        service.stopManagedContainers();
+
+        verify(containers).stopForShutdown(argThat(instance -> "i-node".equals(instance.getInstanceId())));
+        assertEquals("stopped", persistedState(dir, "i-node"));
     }
 
     /** A running EKS node (i-node) and a running plain instance (i-plain), with EKS's keep-running setting. */

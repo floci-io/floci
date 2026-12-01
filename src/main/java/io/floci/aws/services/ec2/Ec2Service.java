@@ -183,6 +183,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private static final Logger LOG = Logger.getLogger(Ec2Service.class);
     /** The principal of the instances EKS manages, its Auto Mode nodes (measured on AWS). */
     private static final String EKS_PRINCIPAL = ServicePrincipals.of("eks");
+    /** Whether the coming teardown is the process shutdown, not a reset or nuke ({@link #beginShutdown}). */
+    private volatile boolean shuttingDown;
 
     /** How long a terminated instance stays listed, as EC2 keeps one visible for about an hour. */
     static final Duration TERMINATED_INSTANCE_RETENTION = Duration.ofHours(1);
@@ -6032,10 +6034,16 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * they outlive the process as orphans. Instances flip to {@code stopped} — the container
      * really is stopped, and the id is kept so StartInstances can revive it after a restart.
      * Runs during the ShutdownEvent phase, so the state change is captured by the final flush.
-     * An instance EKS manages (an Auto Mode node, operator {@code eks.amazonaws.com}) keeps running when EKS keeps its
-     * clusters running on shutdown: it is one of a cluster's nodes, and stopping it would leave the cluster, which
-     * goes on, with a node NotReady. A restart adopts it as it does any instance still running.
+     * On the process shutdown ({@link #beginShutdown}), an instance EKS manages (an Auto Mode node, operator
+     * {@code eks.amazonaws.com}) keeps running when EKS keeps its clusters running on shutdown: it is one of a
+     * cluster's nodes, and stopping it would leave the cluster, which goes on, with a node NotReady. A restart adopts
+     * it as it does any instance still running. A reset or nuke, which deletes the records, stops it with the rest.
      */
+    @Override
+    public void beginShutdown() {
+        shuttingDown = true;
+    }
+
     @Override
     public void stopManagedContainers() {
         if (config.services().ec2().mock()) {
@@ -6047,7 +6055,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     || inst.getState() == null || !"running".equals(inst.getState().getName())) {
                 continue;
             }
-            if (managedBy(inst, EKS_PRINCIPAL) && config.services().eks().keepRunningOnShutdown()) {
+            if (shuttingDown && managedBy(inst, EKS_PRINCIPAL) && config.services().eks().keepRunningOnShutdown()) {
                 LOG.infov("EC2 instance {0}, an EKS node, keeps running: EKS keeps its clusters running on shutdown",
                         inst.getInstanceId());
                 continue;
