@@ -256,6 +256,14 @@ public class PaymentCryptographyService implements Resettable, StoredResourceArn
         // The usage says what the key is for, so a key without one is not a key: the service
         // refuses it rather than guessing a purpose for it.
         String usage = usage(attributes);
+        // A key created by the service must carry a usage the reference lists; an imported
+        // key keeps the usage its block carries, which is not gated here.
+        if (ORIGIN_SERVICE.equals(origin)
+                && !PaymentCryptographyKeyAlgorithm.ALLOWED_KEY_USAGES.contains(usage)) {
+            throw new AwsException("ValidationException",
+                    "KeyUsage '" + usage + "' is not supported, this service makes keys of usage "
+                            + PaymentCryptographyKeyAlgorithm.ALLOWED_KEY_USAGES, 400);
+        }
         // The usage binds the key to its purpose, and a key whose algorithm does not serve
         // that purpose is not one the service makes.
         String badAlgorithm = PaymentCryptographyKeyAlgorithm.refusal(usage, algorithm);
