@@ -57,6 +57,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
@@ -1300,6 +1301,25 @@ public class Ec2ContainerManager {
      */
     public void start(Instance instance) {
         start(instance, null);
+    }
+
+    /**
+     * The exit code of an instance's container that Docker reports stopped, or empty when it runs, is gone, or Docker
+     * can't say.
+     */
+    OptionalInt stoppedContainerExitCode(Instance instance) {
+        String containerId = instance.getDockerContainerId();
+        if (containerId == null || lifecycleManager.probeContainer(containerId) != ContainerLiveness.NOT_RUNNING) {
+            return OptionalInt.empty();
+        }
+        try {
+            Long exitCode = dockerClient.inspectContainerCmd(containerId).exec().getState().getExitCodeLong();
+            return exitCode == null ? OptionalInt.empty() : OptionalInt.of(exitCode.intValue());
+        } catch (RuntimeException e) {
+            LOG.warnv("Could not read the exit code of EC2 instance {0}''s container: {1}", instance.getInstanceId(),
+                    e.getMessage());
+            return OptionalInt.empty();
+        }
     }
 
     /**

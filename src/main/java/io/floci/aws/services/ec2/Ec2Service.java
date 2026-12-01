@@ -152,6 +152,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.Random;
 import java.util.Set;
 import java.util.TreeMap;
@@ -1383,6 +1384,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      *       settles as stopped. The container is never discarded, because the record may be a
      *       stopped instance that was being started.</li>
      *   <li>{@code stopping}: the container is stopped and the record settles as stopped.</li>
+     *   <li>{@code running} with a container that has exited, which no running Floci saw: one that exited cleanly
+     *       (code 0) had its guest shut itself down, so its shutdown behavior applies, as when Floci watches it; one
+     *       killed from outside (a Docker daemon or host restart) is started again, as EC2 recovers an instance
+     *       whose host failed.</li>
      * </ul>
      *
      * <p>A record settles as stopped only when Docker confirms its container stopped or gone. When
@@ -1441,6 +1446,22 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             putForOwner(instances, entry, instance);
             LOG.infov("EC2 instance {0} left pending by a previous run is now {1}", instance.getInstanceId(),
                     instance.getState().getName());
+        } else if ("running".equals(state) && hasContainer && !containerRegistered) {
+            OptionalInt exitCode = containerManager.stoppedContainerExitCode(instance);
+            if (exitCode.isEmpty()) {
+                return true;
+            }
+            if (exitCode.getAsInt() == 0) {
+                LOG.infov("EC2 instance {0} shut down from its guest while Floci was down", instance.getInstanceId());
+                applyGuestShutdown(instance);
+            } else {
+                LOG.infov("Starting again EC2 instance {0}, whose container was stopped from outside (exit code {1}) "
+                        + "while Floci was down", instance.getInstanceId(), String.valueOf(exitCode.getAsInt()));
+                String region = instance.getRegion();
+                restoreInstanceFirewall(instance);
+                containerManager.start(instance, () -> restoreAttachedVolumesForInstance(region, instance));
+                putForOwner(instances, entry, instance);
+            }
         } else if ("stopping".equals(state)) {
             if (hasContainer && !containerManager.stopAndConfirm(instance)) {
                 LOG.warnv("The container of EC2 instance {0}, left stopping by a previous run, could not be "

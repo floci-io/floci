@@ -22,6 +22,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.OptionalInt;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
@@ -42,6 +43,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -241,6 +243,53 @@ class Ec2LifecycleRecoveryTest {
         awaitPersisted("i-throws", "terminated");
         assertTrue(persistedTerminatedAt(dir, "i-throws") > 0);
         verify(node.docker).removeContainerCmd("container-throws");
+    }
+
+    /**
+     * A running instance whose container was stopped from outside while Floci was down, as a Docker daemon or host
+     * restart kills it (exit code 137), is started again, as EC2 recovers an instance whose host failed.
+     */
+    @Test
+    void aRunningInstanceWhoseContainerWasKilledIsStartedAgainOnTheNextStart() throws Exception {
+        seed(config(dir, false, true), ACCOUNT, instance("i-killed", InstanceState.running(), "container-killed"));
+
+        Node node = startNode(new Options().beforeStartup(manager -> {
+            doReturn(OptionalInt.of(137)).when(manager).stoppedContainerExitCode(any());
+            doNothing().when(manager).start(any(), any());
+        }));
+
+        verify(node.manager).start(argThat(instance -> "i-killed".equals(instance.getInstanceId())), any());
+        verify(node.docker, never()).removeContainerCmd(anyString());
+    }
+
+    /**
+     * A running instance whose guest shut itself down while Floci was down (its container exited cleanly) gets its
+     * shutdown behavior, as when Floci watches it: stopped, not started again.
+     */
+    @Test
+    void aRunningInstanceWhoseGuestShutDownIsStoppedOnTheNextStart() throws Exception {
+        seed(config(dir, false, true), ACCOUNT, instance("i-poweroff", InstanceState.running(), "container-poweroff"));
+
+        Node node = startNode(new Options().beforeStartup(manager -> {
+            doReturn(OptionalInt.of(0)).when(manager).stoppedContainerExitCode(any());
+            doNothing().when(manager).start(any(), any());
+        }));
+
+        awaitPersisted("i-poweroff", "stopped");
+        assertEquals("stopped", describedState(node, "i-poweroff"));
+        verify(node.manager, never()).start(any(), any());
+    }
+
+    /** One whose container Docker can't report stopped is left running, as before. */
+    @Test
+    void aRunningInstanceWhoseContainerIsNotKnownStoppedIsLeftAlone() throws Exception {
+        seed(config(dir, false, true), ACCOUNT, instance("i-unknown", InstanceState.running(), "container-unknown"));
+
+        Node node = startNode(new Options().beforeStartup(manager ->
+                doReturn(OptionalInt.empty()).when(manager).stoppedContainerExitCode(any())));
+
+        assertEquals("running", describedState(node, "i-unknown"));
+        verify(node.manager, never()).start(any(), any());
     }
 
     @Test
