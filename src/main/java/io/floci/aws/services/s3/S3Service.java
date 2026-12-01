@@ -1787,9 +1787,7 @@ public class S3Service implements Resettable, ResourceProvider {
                 RequestPrincipal.caller(caller),
                 action,
                 resourceArn,
-                // The bucket's tags, an object's being its bucket's, once ABAC is enabled on it, as IAM reads them.
-                IamConditionContextResolver.withResourceTags(bucketPolicyContext(caller, requestConditions),
-                        IamConditionContextResolver.resourceTagKeys(resourceArn, abacTags(bucket))));
+                withBucketTags(bucketPolicyContext(caller, requestConditions), resourceArn, bucket));
 
         if (decision == ResourcePolicyDecision.EXPLICIT_DENY) {
             throw accessDeniedException(bucketName, key);
@@ -1895,7 +1893,7 @@ public class S3Service implements Resettable, ResourceProvider {
                         RequestPrincipal.caller(caller.get()),
                         action,
                         resourceArn,
-                        bucketPolicyContext(caller.get(), null));
+                        withBucketTags(bucketPolicyContext(caller.get(), null), resourceArn, ownedBucket.value()));
         return new SignedPrincipalResourcePolicyEvaluation(decision, ownedBucket.account());
     }
 
@@ -4435,6 +4433,20 @@ public class S3Service implements Resettable, ResourceProvider {
         return typed.findAllAccountEntries(bucketName).stream()
                 .map(AccountAwareStorageBackend.AccountEntry::value)
                 .findFirst();
+    }
+
+    /**
+     * {@code context} with the keys the bucket's tags give the resource {@code resourceArn} names once ABAC is enabled
+     * on the bucket, as IAM reads them: {@code aws:ResourceTag} and {@code s3:BucketTag}, an object's being those of
+     * the bucket the policy is the bucket's.
+     */
+    private static Map<String, List<String>> withBucketTags(Map<String, List<String>> context, String resourceArn,
+                                                            Bucket bucket) {
+        Map<String, String> tags = abacTags(bucket);
+        return IamConditionContextResolver.withResourceTags(
+                IamConditionContextResolver.withResourceTags(context,
+                        IamConditionContextResolver.resourceTagKeys(resourceArn, tags)),
+                IamConditionContextResolver.containerTagKeys(resourceArn, container -> tags));
     }
 
     private static Map<String, String> abacTags(Bucket bucket) {

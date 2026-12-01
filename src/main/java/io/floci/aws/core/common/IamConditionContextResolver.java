@@ -180,7 +180,8 @@ public class IamConditionContextResolver {
      * holding every value, so a set operator sees each. Read for each ARN on its own, never borrowed from another
      * target in the same request; {@link #withResourceTags} puts them in that ARN's context. A resource the table
      * gives a tag parent ({@code tagParents}) has its parent's tags too, under its own (an API Gateway method has its
-     * REST API's).
+     * REST API's), and a key the table names after a type the resource lies in has that resource's tags
+     * ({@link #containerTagKeys}).
      */
     public Map<String, List<String>> resourceTags(String resource) {
         if (!AwsArnUtils.isArn(resource)) {
@@ -190,7 +191,26 @@ public class IamConditionContextResolver {
         Map<String, List<String>> types = RequestResourceMembers.table().resourceTagKeys()
                 .getOrDefault(namespace, Map.of());
         StoredResourceArns stored = types.isEmpty() ? null : storedResourceArns(namespace);
-        return resourceTagKeys(resource, stored == null ? Map.of() : withInheritedTags(resource, stored));
+        if (stored == null) {
+            return null;
+        }
+        return withResourceTags(resourceTagKeys(resource, withInheritedTags(resource, stored)),
+                containerTagKeys(resource, stored::storedTags));
+    }
+
+    /**
+     * The condition keys each resource-tag key the request-resources table names after another type gives the
+     * resource {@code resource} names ({@code containerTagKeys}): the tags {@code tagsOf} gives the resource of that
+     * type it lies in, under the key, as an S3 Tables table's {@code s3tables:TableBucketTag/<key>} holds its table
+     * bucket's tags while its {@code aws:ResourceTag/<key>} holds its own. Null when there are none.
+     */
+    public static Map<String, List<String>> containerTagKeys(String resource,
+                                                             Function<String, Map<String, String>> tagsOf) {
+        Map<String, List<String>> conditions = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        RequestResourceMembers.table().containerTagKeys(resource).forEach((prefix, container) ->
+                tagsOf.apply(container).forEach((key, value) ->
+                        conditions.computeIfAbsent(prefix + key, ignored -> new ArrayList<>()).add(value)));
+        return conditions.isEmpty() ? null : conditions;
     }
 
     /**

@@ -2996,6 +2996,52 @@ def test_resource_type_tag_prefixes_require_the_documented_namespace_and_type():
     assert r.resource_tag_keys(documents, formats) == {"rds": {"pg": ["aws:ResourceTag/", "rds:pg-tag/"]}}
 
 
+def test_a_tag_key_named_after_a_type_is_that_types_or_the_ones_its_resource_lies_in():
+    # S3 writes the type before `Tag`: `s3:BucketTag/${TagKey}`, "the tags associated with the bucket", on the bucket
+    # and on its objects, whose paths continue the bucket's. An access point's object lies in its access point's path,
+    # and in no bucket's; a key of another namespace, or naming no type, is not read.
+    formats = {"s3": {
+        "bucket": "arn:${Partition}:s3:::${BucketName}",
+        "object": "arn:${Partition}:s3:::${BucketName}/${ObjectName}",
+        "accesspoint": "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}",
+        "accesspointobject": "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}/object/"
+                             "${ObjectName}"}}
+    tagged = ["aws:ResourceTag/${TagKey}", "s3:BucketTag/${TagKey}"]
+    documents = [{"Name": "s3", "Resources": [
+        {"Name": "bucket", "ConditionKeys": tagged + ["s3:WidgetTag/${TagKey}", "other:BucketTag/${TagKey}"]},
+        {"Name": "object", "ConditionKeys": tagged},
+        {"Name": "accesspoint", "ConditionKeys": ["aws:ResourceTag/${TagKey}", "s3:AccessPointTag/tag-key"]},
+        {"Name": "accesspointobject", "ConditionKeys": tagged + ["s3:AccessPointTag/${TagKey}"]}]}]
+    assert r.resource_tag_keys(documents, formats) == {"s3": {
+        "accesspoint": ["aws:ResourceTag/", "s3:AccessPointTag/"], "accesspointobject": ["aws:ResourceTag/"],
+        "bucket": ["aws:ResourceTag/", "s3:BucketTag/"], "object": ["aws:ResourceTag/"]}}
+    assert r.container_tag_keys(documents, formats) == {"s3": {
+        "accesspointobject": {"s3:AccessPointTag/": {
+            "type": "accesspoint", "arn": "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}"}},
+        "object": {"s3:BucketTag/": {"type": "bucket", "arn": "arn:${Partition}:s3:::${BucketName}"}}}}
+
+
+def test_the_vendored_table_reads_the_bucket_tag_keys_of_s3_s3_tables_and_s3_vectors():
+    table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    assert table["resourceTagKeys"]["s3"]["bucket"] == ["aws:ResourceTag/", "s3:BucketTag/"]
+    assert table["containerTagKeys"]["s3"]["object"] == {
+        "s3:BucketTag/": {"type": "bucket", "arn": "arn:${Partition}:s3:::${BucketName}"}}
+    assert table["containerTagKeys"]["s3tables"]["Table"]["s3tables:TableBucketTag/"]["type"] == "TableBucket"
+    assert table["containerTagKeys"]["s3vectors"]["Index"]["s3vectors:VectorBucketTag/"]["type"] == "VectorBucket"
+
+
+def test_a_container_tag_key_must_name_the_type_whose_path_its_types_continues():
+    table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    refused = "containerTagKeys is not the prefixes of keys naming a type a supported type lies in"
+    assert refused not in r.validate(table)
+    for wrong in ({"s3:BucketTag/": {"type": "bucket", "arn": "arn:${Partition}:s3:::other"}},
+                  {"s3:ObjectTag/": {"type": "bucket", "arn": "arn:${Partition}:s3:::${BucketName}"}},
+                  {"s3:ObjectTag/": {"type": "object", "arn": "arn:${Partition}:s3:::${BucketName}/${ObjectName}"}}):
+        changed = json.loads(json.dumps(table))
+        changed["containerTagKeys"]["s3"]["object"] = wrong
+        assert refused in r.validate(changed)
+
+
 def test_distinct_qualified_parameter_groups_do_not_collapse_to_one_ambiguous_member():
     formats = {"cluster-pg": "arn:${Partition}:rds:${Region}:${Account}:cluster-pg:${ClusterParameterGroupName}",
                "pg": "arn:${Partition}:rds:${Region}:${Account}:pg:${ParameterGroupName}"}

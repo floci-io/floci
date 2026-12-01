@@ -149,6 +149,59 @@ class RequestResourceMembersTest {
         }
     }
 
+    /**
+     * A resource-tag key named after a type a type's resources lie in ({@code containerTagKeys}) reads the resource of
+     * that type: its ARN is the container's format filled from the ARN's own variables. A key not naming its
+     * container, a container of no type or the type itself, or a format the type's does not fill is refused.
+     */
+    @Test
+    void aContainerTagKeyIsFilledFromTheArnAndChecked() throws Exception {
+        ObjectNode document = (ObjectNode) MAPPER.readTree("""
+                {
+                  "namespaces": {"example": ["example"]},
+                  "arnFormats": {"example": {
+                    "TableBucket": "arn:${Partition}:example:${Region}:${Account}:bucket/${TableBucketName}",
+                    "Table": "arn:${Partition}:example:${Region}:${Account}:bucket/${TableBucketName}/table/${TableId}"
+                  }},
+                  "containerTagKeys": {"example": {"Table": {"example:TableBucketTag/": {"type": "TableBucket",
+                    "arn": "arn:${Partition}:example:${Region}:${Account}:bucket/${TableBucketName}"}}}},
+                  "operations": {"example:Read": {"resources": []}}
+                }
+                """);
+        RequestResourceMembers.Table table = parse(document.toString());
+        assertEquals(Map.of("example:TableBucketTag/", "arn:aws:example:us-east-1:111122223333:bucket/analytics"),
+                table.containerTagKeys("arn:aws:example:us-east-1:111122223333:bucket/analytics/table/t-1"));
+        assertEquals(Map.of(), table.containerTagKeys("arn:aws:example:us-east-1:111122223333:bucket/analytics"));
+        assertEquals(Map.of(), table.containerTagKeys("not-an-arn"));
+        String container = "\"arn\":\"arn:${Partition}:example:${Region}:${Account}:bucket/${TableBucketName}\"";
+        for (String invalid : List.of(
+                "{\"example\":{\"Table\":{\"example:BucketTag/\":{\"type\":\"TableBucket\"," + container + "}}}}",
+                "{\"example\":{\"Table\":{\"example:UnknownTag/\":{\"type\":\"Unknown\"," + container + "}}}}",
+                "{\"example\":{\"Table\":{\"example:TableTag/\":{\"type\":\"Table\"," + container + "}}}}",
+                "{\"example\":{\"Table\":{\"example:TableBucketTag/\":{\"type\":\"TableBucket\","
+                        + "\"arn\":\"arn:${Partition}:example:${Region}:${Account}:bucket/${Name}\"}}}}",
+                "{\"example\":{\"Missing\":{\"example:TableBucketTag/\":{\"type\":\"TableBucket\","
+                        + container + "}}}}")) {
+            ObjectNode changed = document.deepCopy();
+            changed.set("containerTagKeys", MAPPER.readTree(invalid));
+            IllegalStateException failure = assertThrows(IllegalStateException.class, () -> parse(changed.toString()));
+            assertTrue(failure.getMessage().contains("container tag key"), failure.getMessage());
+        }
+    }
+
+    @Test
+    void generatedContainerTagKeysReadTheBucketsOfS3S3TablesAndS3Vectors() {
+        assertEquals(Map.of("s3:BucketTag/", "arn:aws:s3:::reports"),
+                RequestResourceMembers.table().containerTagKeys("arn:aws:s3:::reports/2026/q4.csv"));
+        assertEquals(Map.of("s3tables:TableBucketTag/", "arn:aws:s3tables:us-east-1:111122223333:bucket/analytics"),
+                RequestResourceMembers.table().containerTagKeys(
+                        "arn:aws:s3tables:us-east-1:111122223333:bucket/analytics/table/t-1"));
+        assertEquals(Map.of("s3vectors:VectorBucketTag/", "arn:aws:s3vectors:us-east-1:111122223333:bucket/embeddings"),
+                RequestResourceMembers.table().containerTagKeys(
+                        "arn:aws:s3vectors:us-east-1:111122223333:bucket/embeddings/index/docs"));
+        assertEquals(Map.of(), RequestResourceMembers.table().containerTagKeys("arn:aws:s3:::reports"));
+    }
+
     @Test
     void modeledIntegerArnVariablesNormalizeOnlyTheirOwnValues() throws Exception {
         ObjectNode document = (ObjectNode) MAPPER.readTree("""
@@ -212,6 +265,9 @@ class RequestResourceMembersTest {
                 RequestResourceMembers.table().resourceTagKeys().get("ssm").get("parameter"));
         assertEquals(List.of("aws:ResourceTag/", "rds:pg-tag/"),
                 RequestResourceMembers.table().resourceTagKeys().get("rds").get("pg"));
+        // S3 writes the type before `Tag`: the bucket's own `s3:BucketTag/`.
+        assertEquals(List.of("aws:ResourceTag/", "s3:BucketTag/"),
+                RequestResourceMembers.table().resourceTagKeys().get("s3").get("bucket"));
         ObjectNode document = (ObjectNode) MAPPER.readTree("""
                 {"namespaces":{"example":["example"]},"arnFormats":{"example":{
                 "thing":"arn:${Partition}:example:${Region}:${Account}:thing/${ThingId}"}},

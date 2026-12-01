@@ -176,8 +176,7 @@ class S3TablesIamIntegrationTest {
     /** A resource-tag condition reads the tags S3 Tables holds on the bucket or the table a request names. */
     @Test
     void aResourceTagConditionReadsTheTagsOfTheBucketAndTheTable() throws Exception {
-        String tagged = send(admin, "PUT", "/buckets", "{\"name\":\"iam-" + UUID.randomUUID().toString().substring(0, 8)
-                + "\",\"tags\":{\"team\":\"data\"}}").then().statusCode(200).extract().path("arn");
+        String tagged = createBucket("{\"team\":\"data\"}");
         String untagged = createBucket();
         String path = "/tables/" + encoded(tagged) + "/analytics/";
         send(admin, "PUT", "/namespaces/" + encoded(tagged), "{\"namespace\":[\"analytics\"]}").then().statusCode(200);
@@ -197,6 +196,38 @@ class S3TablesIamIntegrationTest {
         } finally {
             deleteBucket(tagged, "analytics");
             send(admin, "DELETE", "/buckets/" + encoded(untagged), null).then().statusCode(204);
+        }
+    }
+
+    /**
+     * {@code s3tables:TableBucketTag} reads the table bucket's tags, for the bucket and for each of its tables whatever
+     * their own: it "acts on the tags applied to the table bucket that contains that table". An allow on the data team
+     * reads the data bucket and its web-tagged table, and not the web bucket or its data-tagged table.
+     */
+    @Test
+    void aTableBucketTagConditionReadsTheTagsOfTheBucketATableIsIn() throws Exception {
+        String data = createBucket("{\"team\":\"data\"}");
+        String web = createBucket("{\"team\":\"web\"}");
+        for (String[] table : new String[][] {{data, "orders", "web"}, {web, "events", "data"}}) {
+            send(admin, "PUT", "/namespaces/" + encoded(table[0]), "{\"namespace\":[\"analytics\"]}").then()
+                    .statusCode(200);
+            send(admin, "PUT", "/tables/" + encoded(table[0]) + "/analytics/", "{\"name\":\"" + table[1]
+                    + "\",\"format\":\"ICEBERG\",\"tags\":{\"team\":\"" + table[2] + "\"}}").then().statusCode(200);
+        }
+        String onBucketTeamData = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":"
+                + "[\"s3tables:GetTableBucket\",\"s3tables:GetTable\"],\"Resource\":\"*\",\"Condition\":"
+                + "{\"StringEquals\":{\"s3tables:TableBucketTag/team\":\"data\"}}}]}";
+        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "s3t-iam-", "bucket-tags",
+                onBucketTeamData)) {
+            send(user.signer("s3tables"), "GET", "/buckets/" + encoded(data), null).then().statusCode(200);
+            denied(send(user.signer("s3tables"), "GET", "/buckets/" + encoded(web), null), "s3tables:GetTableBucket");
+            send(user.signer("s3tables"), "GET", "/get-table?tableBucketARN=" + encoded(data)
+                    + "&namespace=analytics&name=orders", null).then().statusCode(200);
+            denied(send(user.signer("s3tables"), "GET", "/get-table?tableBucketARN=" + encoded(web)
+                    + "&namespace=analytics&name=events", null), "s3tables:GetTable");
+        } finally {
+            deleteBucket(data, "analytics");
+            deleteBucket(web, "analytics");
         }
     }
 
@@ -318,9 +349,14 @@ class S3TablesIamIntegrationTest {
     }
 
     private String createBucket() throws Exception {
+        return createBucket(null);
+    }
+
+    /** The ARN of a table bucket the administrator creates, with the {@code tags} object if any. */
+    private String createBucket(String tags) throws Exception {
         String name = "iam-" + UUID.randomUUID().toString().substring(0, 8);
-        return send(admin, "PUT", "/buckets", "{\"name\":\"" + name + "\"}").then().statusCode(200)
-                .extract().path("arn");
+        return send(admin, "PUT", "/buckets", "{\"name\":\"" + name + "\""
+                + (tags == null ? "" : ",\"tags\":" + tags) + "}").then().statusCode(200).extract().path("arn");
     }
 
     private static String encoded(String value) {
