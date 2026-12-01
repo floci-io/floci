@@ -4065,6 +4065,20 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                         && !path.startsWith("/authorizationScopes/")) {
                     throw new AwsException("BadRequestException", "Invalid patch path " + path, 400);
                 }
+                // Refuse every (op, path) the apply loop below would skip, so nothing is half applied.
+                boolean add = "add".equals(opType);
+                boolean remove = "remove".equals(opType);
+                boolean replace = "replace".equals(opType);
+                boolean executed;
+                if (path.startsWith("/requestParameters/")) executed = add || remove || replace;
+                else if (path.startsWith("/requestModels/")) executed = remove || ((add || replace) && value != null);
+                else if (path.startsWith("/authorizationScopes/")) executed = add || remove;
+                else if ("/authorizationScopes".equals(path)) executed = add || remove || replace;
+                else executed = replace;
+                if (!executed) {
+                    throw new AwsException("BadRequestException",
+                            "Invalid patch operation specified. Must be 'add'|'remove'|'replace'", 400);
+                }
                 if ("replace".equals(opType)) {
                     if ("/authorizationType".equals(path)) nextAuthType = value;
                     else if ("/authorizerId".equals(path)) nextAuthorizerId = value;

@@ -139,6 +139,20 @@ class ApiGatewayUpdateMethodIntegrationTest {
     }
 
     @Test
+    void testOperationTheApplyLoopWouldSkipRefusedAndNothingApplied() {
+        String url = newMethod();
+        for (String skipped : new String[] {
+                "{\"op\":\"move\",\"path\":\"/authorizationScopes\"}",
+                "{\"op\":\"add\",\"path\":\"/authorizationType\",\"value\":\"NONE\"}",
+                "{\"op\":\"remove\",\"path\":\"/requestValidatorId\"}",
+                "{\"op\":\"add\",\"path\":\"/requestModels/application~1json\"}"}) {
+            patch(url, "{\"op\":\"replace\",\"path\":\"/apiKeyRequired\",\"value\":\"true\"}," + skipped)
+                    .statusCode(400);
+            given().get(url).then().body("apiKeyRequired", equalTo(false));
+        }
+    }
+
+    @Test
     void testMalformedAuthorizationScopesRejectedAndNothingApplied() {
         String url = newMethod();
         patch(url, "{\"op\":\"replace\",\"path\":\"/apiKeyRequired\",\"value\":\"true\"},"
