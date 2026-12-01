@@ -5,7 +5,9 @@ name: Release Cut
 # On dispatch or cron: semantic-release analyzes the Conventional Commits on
 # main, bumps pom.xml (via the exec plugin running `mvn versions:set`), writes
 # CHANGELOG.md, commits those files, tags the release (tagFormat: ${version}),
-# and creates the GitHub Release. The tag push then fires release.yml exactly
+# and creates the GitHub Release. The notes end with a Contributors section
+# (.github/release-tooling/contributors.mjs): every human author of a pull request
+# in the release by @handle, first-time contributors called out above the list. The tag push then fires release.yml exactly
 # as a manual tag push does today.
 #
 # GH_TOKEN must be a fine-grained PAT with contents:write. The default
