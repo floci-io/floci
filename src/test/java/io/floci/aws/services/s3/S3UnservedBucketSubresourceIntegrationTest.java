@@ -14,8 +14,8 @@ import static org.hamcrest.Matchers.not;
 /**
  * A bucket request naming a sub-resource runs that sub-resource's operation in AWS, never the bucket's own. One
  * Floci does not serve used to fall through to the bucket's operation: {@code DELETE ?metadataTable} deleted the
- * bucket, {@code GET ?abac} listed it and {@code PUT ?abac} created it. The buckets here stay empty, since an empty
- * bucket is the one a fall-through DeleteBucket removes.
+ * bucket, and {@code GET ?abac} listed it and {@code PUT ?abac} created it before Floci served ABAC. The buckets here
+ * stay empty, since an empty bucket is the one a fall-through DeleteBucket removes.
  */
 @QuarkusTest
 class S3UnservedBucketSubresourceIntegrationTest {
@@ -53,8 +53,8 @@ class S3UnservedBucketSubresourceIntegrationTest {
         String bucket = createBucket("unserved-subresource-bucket");
         String[][] requests = {
             {"DELETE", "metadataConfiguration"}, {"DELETE", "metadataTable"},
-            {"GET", "metadataConfiguration"}, {"GET", "metadataTable"}, {"GET", "abac"}, {"GET", "session"},
-            {"PUT", "abac"}, {"PUT", "metadataJournalTable"}, {"PUT", "metadataInventoryTable"},
+            {"GET", "metadataConfiguration"}, {"GET", "metadataTable"}, {"GET", "session"},
+            {"PUT", "metadataJournalTable"}, {"PUT", "metadataInventoryTable"},
             {"PUT", "metadataAnnotationTable"}, {"POST", "metadataConfiguration"}, {"POST", "metadataTable"},
         };
         for (String[] request : requests) {
@@ -103,7 +103,10 @@ class S3UnservedBucketSubresourceIntegrationTest {
     @Test
     void aPutNamingASubresourceNeverCreatesTheBucket() {
         String bucket = neverCreated("never-created-by-a-subresource");
-        given().queryParam("abac", "").when().put("/" + bucket).then().statusCode(501);
+        given().queryParam("metadataJournalTable", "").when().put("/" + bucket).then().statusCode(501);
+        given().queryParam("abac", "").contentType("application/xml")
+                .body("<AbacStatus><Status>Enabled</Status></AbacStatus>")
+                .when().put("/" + bucket).then().statusCode(404).body(containsString("<Code>NoSuchBucket</Code>"));
         given().queryParam("location", "").when().put("/" + bucket).then().statusCode(405);
         given().when().head("/" + bucket).then().statusCode(404);
     }
