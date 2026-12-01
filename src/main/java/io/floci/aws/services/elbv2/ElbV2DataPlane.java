@@ -1800,14 +1800,14 @@ public class ElbV2DataPlane {
                 .end();
     }
 
-    private String substitute(String template, String host, String port, String path, String protocol, String query) {
+    static String substitute(String template, String host, String port, String path, String protocol, String query) {
         if (template == null) {
             return "";
         }
         String result = template
                 .replace("#{host}", host != null ? host : "")
                 .replace("#{port}", port != null ? port : "")
-                .replace("#{path}", path != null ? path : "/")
+                .replace("#{path}", pathWithoutLeadingSlash(path))
                 .replace("#{protocol}", protocol != null ? protocol : "HTTP");
         if (query != null && !query.isEmpty()) {
             result = result.replace("#{query}", query);
@@ -1815,6 +1815,13 @@ public class ElbV2DataPlane {
             result = result.replace("#{query}", "");
         }
         return result;
+    }
+
+    private static String pathWithoutLeadingSlash(String path) {
+        if (path == null) {
+            return "";
+        }
+        return path.startsWith("/") ? path.substring(1) : path;
     }
 
     private void executeFixedResponse(HttpServerRequest req, Action action) {
