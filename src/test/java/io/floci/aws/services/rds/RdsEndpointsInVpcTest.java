@@ -469,7 +469,7 @@ class RdsEndpointsInVpcTest {
         assertThrows(IllegalStateException.class, () -> rdsService.ensureInstanceBackend("app", REGION));
         fixture.startsRelaysNormally();
 
-        int relayTarget = fixture.placements.all().getFirst().relay().targetPort();
+        int relayTarget = fixture.placements.all().getFirst().relay().forwards().getFirst().targetPort();
         for (int i = 0; i < 3; i++) {
             assertNotEquals(relayTarget, create("other-" + i, "postgres", 5432).getProxyPort());
         }
