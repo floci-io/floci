@@ -318,6 +318,49 @@ class EventBridgeV2LambdaDeliveryTest {
     }
 
     @Test
+    void invoke_maxBatchSizeOfOne_sendsEachEventAloneNotInAnArray() {
+        SubscriberV2 subscriber = lambdaSubscriber("", null);
+        subscriber.setBatchConfiguration(json("{\"MaxBatchSize\":1}"));
+
+        invokeAll(delivery.deliver(subscriber, List.of(event("1", "{\"n\":1}"), event("2", "{\"n\":2}"))));
+
+        assertEquals(List.of("{\"n\":1}", "{\"n\":2}"), payloads(2));
+    }
+
+    @Test
+    void invoke_maxBatchSizeOfOneWithMetadata_sendsTheEventAlone() {
+        SubscriberV2 subscriber = lambdaSubscriber("", "WITH_METADATA");
+        subscriber.setBatchConfiguration(json("{\"MaxBatchSize\":1}"));
+
+        invokeAll(delivery.deliver(subscriber, List.of(event("1", "{\"detail\":{\"n\":1}}"))));
+
+        assertEquals("{\"Data\":{\"detail\":{\"n\":1}},\"Metadata\":{},\"SystemMetadata\":"
+                + "{\"aws:SequenceNumber\":\"1\"}}", payloads(1).getFirst());
+    }
+
+    @Test
+    void invoke_maxBatchSizeOfTwoAndOneEvent_sendsAnArrayOfOne() {
+        SubscriberV2 subscriber = lambdaSubscriber("", null);
+        subscriber.setBatchConfiguration(json("{\"MaxBatchSize\":2}"));
+
+        invokeAll(delivery.deliver(subscriber, List.of(event("1", "{\"n\":1}"))));
+
+        assertEquals("[{\"n\":1}]", payloads(1).getFirst());
+    }
+
+    @Test
+    void invoke_maxBatchSizeChangedToOneAfterBatching_keepsTheArray() {
+        SubscriberV2 subscriber = lambdaSubscriber("", null);
+        List<EventBridgeV2Delivery.LambdaBatch> batches = delivery.deliver(subscriber,
+                List.of(event("1", "{\"n\":1}"), event("2", "{\"n\":2}")));
+        subscriber.setBatchConfiguration(json("{\"MaxBatchSize\":1}"));
+
+        invokeAll(batches);
+
+        assertEquals("[{\"n\":1},{\"n\":2}]", payloads(1).getFirst());
+    }
+
+    @Test
     void invoke_literalQualifier_isPassedToInvoke() {
         SubscriberV2 subscriber = lambdaSubscriber(",\"LambdaParameters\":{\"Qualifier\":\"live\"}", null);
 
@@ -374,7 +417,7 @@ class EventBridgeV2LambdaDeliveryTest {
         invokeAll(delivery.deliver(subscriber,
                 List.of(event("1", "{\"n\":1}"), event("2", "{\"n\":2}"), event("3", "{\"n\":3}"))));
 
-        assertEquals(List.of("[{\"n\":1}]", "[{\"n\":2}]", "[{\"n\":3}]"), payloads(3));
+        assertEquals(List.of("{\"n\":1}", "{\"n\":2}", "{\"n\":3}"), payloads(3));
     }
 
     @Test

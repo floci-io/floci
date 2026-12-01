@@ -105,6 +105,7 @@ A matcher Floci does not evaluate, such as `cidr` or `anything-but` with `numeri
 - A function receives a JSON array of events, each in the form `Transformer.Type` gives. The events one
   `PutEvents` call, webhook event or AWS service event makes for the subscriber go in one invocation, in
   sequence order. `BatchConfiguration.MaxBatchSize`, 10 when not set, caps the events in an invocation.
+  With a `MaxBatchSize` of 1 the function receives each event alone, not in an array.
   `MaxBatchWindowInSeconds` is stored but not applied.
 - `LambdaParameters.Qualifier` and `DurableExecutionName` take a literal or a path into the event, as
   `SqsParameters` do, and are resolved for each event. A batch ends where either changes. Both are passed

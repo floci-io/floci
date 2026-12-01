@@ -31,7 +31,7 @@ import java.util.Optional;
  * whose body {@code Transformer.Type} decides, {@code RAW} the event's data unchanged and {@code WITH_METADATA}
  * its data, metadata and system metadata, with the queue parameters {@code SqsParameters} gives. An AWS Lambda
  * function gets a JSON array of events in those forms, at most {@code MaxBatchSize} to an invocation, which
- * {@code LambdaParameters} shapes.
+ * {@code LambdaParameters} shapes. With a {@code MaxBatchSize} of 1 the function gets the event alone.
  */
 @ApplicationScoped
 public class EventBridgeV2Delivery {
@@ -41,7 +41,11 @@ public class EventBridgeV2Delivery {
     private static final int DEFAULT_MAX_BATCH_SIZE = 10;
 
     record LambdaBatch(SubscriberV2 subscriber, String qualifier, String durableExecutionName,
-                               ArrayNode events) {
+                               ArrayNode events, boolean singleEvent) {
+
+        JsonNode payload() {
+            return singleEvent ? events.get(0) : events;
+        }
     }
 
     private final SqsService sqsService;
@@ -92,7 +96,7 @@ public class EventBridgeV2Delivery {
                     || !Objects.equals(current.qualifier(), qualifier)
                     || !Objects.equals(current.durableExecutionName(), durableExecutionName)) {
                 current = new LambdaBatch(subscriber, qualifier, durableExecutionName,
-                        JsonNodeFactory.instance.arrayNode());
+                        JsonNodeFactory.instance.arrayNode(), maxBatchSize == 1);
                 batches.add(current);
             }
             current.events().add(withMetadata ? event.withMetadata() : event.data());
@@ -108,7 +112,7 @@ public class EventBridgeV2Delivery {
                 ? InvocationType.Event : InvocationType.RequestResponse;
         try {
             AwsArnUtils.Arn arn = AwsArnUtils.parse(functionArn);
-            byte[] payload = batch.events().toString().getBytes(StandardCharsets.UTF_8);
+            byte[] payload = batch.payload().toString().getBytes(StandardCharsets.UTF_8);
             InvokeResult result = RequestScopes.callAs(arn.accountId(), arn.region(), () -> lambdaService.invoke(
                     arn.region(), functionArn, batch.qualifier(), payload, type, null, batch.durableExecutionName()));
             if (result != null && result.getFunctionError() != null) {
