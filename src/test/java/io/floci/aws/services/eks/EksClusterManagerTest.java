@@ -6358,6 +6358,26 @@ class EksClusterManagerTest {
         }
 
         @Test
+        void aRestartReservesTheNodeAddressInTheSubnetItWasLeasedFromAfterTheSubnetListChanged() {
+            when(lifecycleManager.findByName("floci-eks-moved")).thenReturn(Optional.empty());
+            when(portAllocator.allocate(6440, 6499)).thenReturn(6440);
+            when(lifecycleManager.create(any())).thenReturn("cid-moved");
+            when(lifecycleManager.startCreated(eq("cid-moved"), any()))
+                    .thenReturn(new ContainerInfo("cid-moved", Map.of()));
+            when(ec2Service.reserveVpcPrivateIp("000000000000", "us-east-1", "subnet-1", "10.0.1.25"))
+                    .thenReturn(true);
+
+            Cluster cluster = vpcCluster("moved", "vpc-1", List.of("subnet-2", "subnet-1"));
+            cluster.setNodePrivateIp("10.0.1.25");
+            cluster.setNodeSubnetId("subnet-1");
+
+            manager.restoreCluster(cluster);
+
+            assertEquals("10.0.1.25", cluster.getNodePrivateIp());
+            verify(ec2Service, never()).reserveVpcPrivateIp("000000000000", "us-east-1", "subnet-2", "10.0.1.25");
+        }
+
+        @Test
         void startClusterFallsBackToBridgeWithoutNodeIpWhenVpcAttachFailsOnFirstLaunch() {
             when(portAllocator.allocate(6440, 6499)).thenReturn(6440);
             when(lifecycleManager.create(any())).thenReturn("cid-vpc", "cid-bridge");

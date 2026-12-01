@@ -264,12 +264,35 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
                     snapshotConfig(snapshot, current, configRequest);
                 }, () -> {
                     if (configRequest != null) {
-                        eksService.updateClusterConfig(live.getName(), configRequest);
+                        applyConfig(live.getName(), configRequest);
                     }
                     if (unstoredPolicy != null) {
                         eksService.restoreClusterConfig(live.getName(), null, null, null, unstoredPolicy);
                     }
                 });
+    }
+
+    /**
+     * Sends the request, with a list change apart from an endpoint change: UpdateClusterConfig takes one type of
+     * VPC update per request.
+     */
+    private void applyConfig(String name, UpdateClusterConfigRequest request) {
+        ResourcesVpcConfig vpc = request.resourcesVpcConfig();
+        if (vpc == null || vpc.getEndpointPublicAccess() == null
+                || (vpc.getSubnetIds() == null && vpc.getSecurityGroupIds() == null)) {
+            eksService.updateClusterConfig(name, request);
+            return;
+        }
+        ResourcesVpcConfig lists = new ResourcesVpcConfig();
+        lists.setSubnetIds(vpc.getSubnetIds());
+        lists.setSecurityGroupIds(vpc.getSecurityGroupIds());
+        ResourcesVpcConfig endpoint = vpc.copy();
+        endpoint.setSubnetIds(null);
+        endpoint.setSecurityGroupIds(null);
+        eksService.updateClusterConfig(name, new UpdateClusterConfigRequest(endpoint, request.logging(),
+                request.accessConfig(), request.upgradePolicy(), request.clientRequestToken(), request.computeConfig(),
+                request.storageConfig(), request.kubernetesNetworkConfig(), request.deletionProtection()));
+        eksService.updateClusterConfig(name, new UpdateClusterConfigRequest(lists, null, null, null, null));
     }
 
     /**
@@ -394,15 +417,18 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
                     : desired.getSecurityGroupIds() == null ? List.of() : desired.getSecurityGroupIds();
             boolean listsDiffer = desired != null && (differs(subnets, current.getSubnetIds())
                     || differs(securityGroups, current.getSecurityGroupIds()));
-            if (listsDiffer || publicAccess != Boolean.TRUE.equals(current.getEndpointPublicAccess())
+            boolean endpointDiffers = publicAccess != Boolean.TRUE.equals(current.getEndpointPublicAccess())
                     || privateAccess != Boolean.TRUE.equals(current.getEndpointPrivateAccess())
-                    || differs(cidrs, current.getPublicAccessCidrs())) {
+                    || differs(cidrs, current.getPublicAccessCidrs());
+            if (listsDiffer || endpointDiffers) {
                 vpc = new ResourcesVpcConfig();
-                vpc.setEndpointPublicAccess(publicAccess);
-                vpc.setEndpointPrivateAccess(privateAccess);
-                vpc.setPublicAccessCidrs(cidrs);
                 // UpdateClusterConfig records a list it is named as its own update and refuses it beside an
-                // endpoint change, so an unchanged list is left out.
+                // endpoint member, so each is named only when it changed; applyConfig sends both kinds apart.
+                if (endpointDiffers) {
+                    vpc.setEndpointPublicAccess(publicAccess);
+                    vpc.setEndpointPrivateAccess(privateAccess);
+                    vpc.setPublicAccessCidrs(cidrs);
+                }
                 vpc.setSubnetIds(differs(subnets, current.getSubnetIds()) ? subnets : null);
                 vpc.setSecurityGroupIds(differs(securityGroups, current.getSecurityGroupIds()) ? securityGroups : null);
             }

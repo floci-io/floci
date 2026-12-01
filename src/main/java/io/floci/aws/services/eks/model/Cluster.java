@@ -125,6 +125,11 @@ public class Cluster {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private String nodePrivateIp;
 
+    /** The subnet {@link #nodePrivateIp} was leased from, kept apart from the editable subnet list. Internal persisted metadata. */
+    @JsonProperty("nodeSubnetId")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String nodeSubnetId;
+
     /** The IPv4 /28 prefixes leased for the cluster node's pods in its subnet. Internal persisted metadata. */
     @JsonProperty("nodePodPrefixes")
     @JsonInclude(JsonInclude.Include.NON_EMPTY)
@@ -285,6 +290,8 @@ public class Cluster {
     public String getNodeInstanceType() { return nodeInstanceType; }
     public void setNodeInstanceType(String nodeInstanceType) { this.nodeInstanceType = nodeInstanceType; }
 
+    public String getNodeSubnetId() { return nodeSubnetId; }
+    public void setNodeSubnetId(String nodeSubnetId) { this.nodeSubnetId = nodeSubnetId; }
     public String getNodePrivateIp() { return nodePrivateIp; }
     public void setNodePrivateIp(String nodePrivateIp) { this.nodePrivateIp = nodePrivateIp; }
 
@@ -357,6 +364,7 @@ public class Cluster {
         c.dockerNameRegion = this.dockerNameRegion;
         c.nodeInstanceType = this.nodeInstanceType;
         c.nodePrivateIp = this.nodePrivateIp;
+        c.nodeSubnetId = this.nodeSubnetId;
         c.nodePodPrefixes = this.nodePodPrefixes != null ? new ArrayList<>(this.nodePodPrefixes) : null;
         c.clusterArgs = this.clusterArgs != null ? new ArrayList<>(this.clusterArgs) : null;
         c.defaultStorageClass = this.defaultStorageClass;

@@ -143,7 +143,8 @@ public class EksController {
     private Cluster toClusterResponse(Cluster stored) {
         Cluster cluster = stored == null ? null : EksService.withReportedDefaults(stored);
         if (cluster == null || (!cluster.isExplicitVersion() && cluster.getNodeInstanceType() == null
-                && cluster.getNodePrivateIp() == null && cluster.getNodePodPrefixes() == null
+                && cluster.getNodePrivateIp() == null && cluster.getNodeSubnetId() == null
+                && cluster.getNodePodPrefixes() == null
                 && cluster.getClusterArgs() == null && cluster.getDefaultStorageClass() == null
                 && cluster.getJoinedInstanceIds() == null && cluster.getDockerNameRegion() == null
                 && cluster.getCreateRequest() == null && cluster.getClientRequestToken() == null
@@ -155,6 +156,7 @@ public class EksController {
         response.setExplicitVersion(false);
         response.setNodeInstanceType(null);
         response.setNodePrivateIp(null);
+        response.setNodeSubnetId(null);
         response.setNodePodPrefixes(null);
         response.setClusterArgs(null);
         response.setDefaultStorageClass(null);
