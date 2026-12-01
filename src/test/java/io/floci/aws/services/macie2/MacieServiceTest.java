@@ -1,6 +1,7 @@
 package io.floci.aws.services.macie2;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.macie2.model.MacieMember;
 import io.floci.aws.services.macie2.model.MacieState;
@@ -82,6 +83,26 @@ class MacieServiceTest {
         List<MacieMember> members = service.listMembers(REGION, ADMIN_ACCOUNT, null, null, null).items();
         assertEquals(1, members.size());
         assertEquals("333333333333", members.getFirst().accountId());
+    }
+
+    /**
+     * The tags a member was created with are what IAM reads by its ARN, for the administrator account that holds it;
+     * an ARN of another account, Region or kind, or of an account it holds no member for, has none.
+     */
+    @Test
+    void storedTagsReadTheMemberTheArnNames() {
+        service.enableOrganizationAdminAccount(REGION, ADMIN_ACCOUNT);
+        String arn = service.createMember(REGION, ADMIN_ACCOUNT, "333333333333", "member@example.com",
+                Map.of("team", "blue")).arn();
+        MacieStoredResourceArns stored = new MacieStoredResourceArns(service, new RegionResolver(REGION, ADMIN_ACCOUNT));
+
+        assertEquals(Map.of("team", "blue"), stored.storedTags(arn));
+        assertEquals(Map.of(), service.storedTags(arn, MANAGEMENT_ACCOUNT));
+        assertEquals(Map.of(), stored.storedTags(arn.replace(REGION, "eu-west-1")));
+        assertEquals(Map.of(), stored.storedTags(arn.replace("arn:aws:", "arn:aws-cn:")));
+        assertEquals(Map.of(), stored.storedTags(arn.replace("333333333333", "444444444444")));
+        assertEquals(Map.of(), stored.storedTags(arn.replace(":member/", ":allow-list/")));
+        assertEquals(Map.of(), stored.storedTags("333333333333"));
     }
 
     @Test

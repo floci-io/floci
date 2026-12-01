@@ -37,8 +37,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * A condition on {@code aws:ResourceTag} reads the tags a service keeps on the resource a request names, for the types
  * the request-resources table gives resource-tag keys: a Config rule, an EFS file system, a Route 53 Resolver rule, a
  * Transfer Family server, an SES configuration set, an SES tenant, a DMS endpoint, a DMS subnet group, a SageMaker
- * model and a BCM Data Exports export. A caller allowed an action only on resources tagged {@code team=blue} may act
- * on the blue one and is refused the red one.
+ * model, a BCM Data Exports export and a Rekognition collection. A caller allowed an action only on resources tagged
+ * {@code team=blue} may act on the blue one and is refused the red one.
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -276,6 +276,27 @@ class StoredResourceTagIamIntegrationTest {
                 .statusCode(400).body(containsString("not authorized to perform: sagemaker:DescribeModel"));
         json("SageMaker.DescribeModel", "{\"ModelName\":\"" + names[0] + "\"}", caller)
                 .statusCode(200).body("ModelName", equalTo(names[0]));
+    }
+
+    @Test
+    void aRekognitionCollectionIsCheckedWithItsTags() {
+        String admin = auth(ACCOUNT, REGION.id(), "rekognition");
+        String[] ids = new String[2];
+        for (int i = 0; i < 2; i++) {
+            String team = i == 0 ? "blue" : "red";
+            String id = team + "-" + suffix();
+            json("RekognitionService.CreateCollection",
+                    "{\"CollectionId\":\"" + id + "\",\"Tags\":{\"team\":\"" + team + "\"}}", admin)
+                    .statusCode(200);
+            cleanup.register(() -> json("RekognitionService.DeleteCollection",
+                    "{\"CollectionId\":\"" + id + "\"}", admin));
+            ids[i] = id;
+        }
+        String caller = auth(user("rekognition:DescribeCollection").accessKeyId(), REGION.id(), "rekognition");
+        json("RekognitionService.DescribeCollection", "{\"CollectionId\":\"" + ids[1] + "\"}", caller)
+                .statusCode(400).body(containsString("not authorized to perform: rekognition:DescribeCollection"));
+        json("RekognitionService.DescribeCollection", "{\"CollectionId\":\"" + ids[0] + "\"}", caller)
+                .statusCode(200).body("CollectionARN", containsString(":collection/" + ids[0]));
     }
 
     @Test
