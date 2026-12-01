@@ -6,16 +6,23 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.ContainerCaBundle;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.SsrfProtection;
 import io.floci.aws.services.apigateway.AwsServiceRouter;
 import io.floci.aws.services.apigateway.VtlTemplateEngine;
 import io.floci.aws.services.apigatewayv2.model.Integration;
 import io.floci.aws.services.apigatewayv2.proxy.PinnedHttpClient;
+import io.floci.aws.services.iam.IamAuthorizedActions;
+import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.lambda.LambdaArnUtils;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
+import io.floci.aws.services.sqs.SqsService;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -37,6 +44,7 @@ import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -57,6 +65,9 @@ public class WebSocketIntegrationInvoker {
     private static final String APPLICATION_JSON = "application/json";
     private static final String CONTENT_TYPE_HEADER = "Content-Type";
     private static final String HTTP_SCHEME = "http";
+    /** SQS actions that act on something other than the queue in {@code QueueUrl}, so its policy cannot grant them. */
+    private static final Set<String> SQS_ACTIONS_WITHOUT_QUEUE_URL = Set.of("CreateQueue", "ListQueues", "GetQueueUrl",
+            "StartMessageMoveTask", "ListMessageMoveTasks", "CancelMessageMoveTask");
     private static final Duration BACKEND_TIMEOUT = Duration.ofSeconds(10);
 
     private final LambdaService lambdaService;
@@ -65,13 +76,16 @@ public class WebSocketIntegrationInvoker {
     private final VtlTemplateEngine vtlEngine;
     private final HttpClient httpClient;
     private final AddressResolver addressResolver;
+    private final ServiceCallAuthorizer serviceCallAuthorizer;
+    private final RegionResolver regionResolver;
 
     @Inject
     public WebSocketIntegrationInvoker(LambdaService lambdaService, AwsServiceRouter serviceRouter,
                                        ObjectMapper objectMapper, VtlTemplateEngine vtlEngine,
-                                       EmulatorConfig config) {
+                                       EmulatorConfig config, ServiceCallAuthorizer serviceCallAuthorizer,
+                                       RegionResolver regionResolver) {
         this(lambdaService, serviceRouter, objectMapper, vtlEngine, InetAddress::getAllByName,
-                ContainerCaBundle.sslContext(config).orElse(null));
+                ContainerCaBundle.sslContext(config).orElse(null), serviceCallAuthorizer, regionResolver);
     }
 
     public WebSocketIntegrationInvoker(LambdaService lambdaService, AwsServiceRouter serviceRouter,
@@ -82,18 +96,21 @@ public class WebSocketIntegrationInvoker {
     WebSocketIntegrationInvoker(LambdaService lambdaService, AwsServiceRouter serviceRouter,
                                 ObjectMapper objectMapper, VtlTemplateEngine vtlEngine,
                                 AddressResolver addressResolver) {
-        this(lambdaService, serviceRouter, objectMapper, vtlEngine, addressResolver, null);
+        this(lambdaService, serviceRouter, objectMapper, vtlEngine, addressResolver, null, null, null);
     }
 
     private WebSocketIntegrationInvoker(LambdaService lambdaService, AwsServiceRouter serviceRouter,
                                         ObjectMapper objectMapper, VtlTemplateEngine vtlEngine,
-                                        AddressResolver addressResolver, SSLContext sslContext) {
+                                        AddressResolver addressResolver, SSLContext sslContext,
+                                        ServiceCallAuthorizer serviceCallAuthorizer, RegionResolver regionResolver) {
         this.lambdaService = lambdaService;
         this.serviceRouter = serviceRouter;
         this.objectMapper = objectMapper;
         this.vtlEngine = vtlEngine;
         this.httpClient = ContainerCaBundle.httpClientBuilder(sslContext).build();
         this.addressResolver = addressResolver;
+        this.serviceCallAuthorizer = serviceCallAuthorizer;
+        this.regionResolver = regionResolver;
     }
 
     @FunctionalInterface
@@ -137,13 +154,14 @@ public class WebSocketIntegrationInvoker {
      *
      * @param region            the AWS region
      * @param integration       the Integration model
+     * @param routeKey          the key of the matched route, which the event does not carry for {@code $default}
      * @param eventJson         the serialized proxy event JSON
      * @param stageVariables    stage variables for URI substitution
      * @param requestTemplates  request templates (for MOCK integration)
      * @param responseTemplates response templates (for MOCK integration)
      * @return the integration result
      */
-    public IntegrationResult invoke(String region, Integration integration, String eventJson,
+    public IntegrationResult invoke(String region, Integration integration, String routeKey, String eventJson,
                                     Map<String, String> stageVariables,
                                     Map<String, String> requestTemplates,
                                     Map<String, String> responseTemplates) {
@@ -154,7 +172,8 @@ public class WebSocketIntegrationInvoker {
 
         return switch (integrationType) {
             case "AWS_PROXY" -> invokeAwsProxy(region, integration, eventJson, stageVariables);
-            case "AWS" -> invokeAws(region, integration, eventJson, stageVariables, requestTemplates, responseTemplates);
+            case "AWS" -> invokeAws(region, integration, routeKey, eventJson, stageVariables, requestTemplates,
+                    responseTemplates);
             case "HTTP_PROXY" -> invokeHttpProxy(integration, eventJson, stageVariables);
             case "HTTP" -> invokeHttp(integration, eventJson, stageVariables, requestTemplates, responseTemplates);
             case "MOCK" -> invokeMock(integration, stageVariables, requestTemplates, responseTemplates);
@@ -224,7 +243,7 @@ public class WebSocketIntegrationInvoker {
      * Applies requestTemplates before invocation and responseTemplates after.
      * Uses templates from the method parameters first, falling back to the integration model's templates.
      */
-    private IntegrationResult invokeAws(String region, Integration integration, String eventJson,
+    private IntegrationResult invokeAws(String region, Integration integration, String routeKey, String eventJson,
                                         Map<String, String> stageVariables,
                                         Map<String, String> requestTemplates,
                                         Map<String, String> responseTemplates) {
@@ -241,7 +260,7 @@ public class WebSocketIntegrationInvoker {
 
         AwsServiceRouter.IntegrationTarget target = serviceRouter.parseIntegrationUri(uri);
         if (target != null && !"lambda".equals(target.service())) {
-            return invokeSqs(target, integration, eventJson, stageVariables,
+            return invokeSqs(region, target, integration, routeKey, eventJson, stageVariables,
                     effectiveRequestTemplates, effectiveResponseTemplates);
         }
 
@@ -282,8 +301,9 @@ public class WebSocketIntegrationInvoker {
      * Sends the rendered request template to SQS as a query-protocol request. The URI's path names the
      * queue's account and name, and its region the queue's region. A {@code QueueUrl} in the template wins.
      */
-    private IntegrationResult invokeSqs(AwsServiceRouter.IntegrationTarget target, Integration integration,
-                                        String eventJson, Map<String, String> stageVariables,
+    private IntegrationResult invokeSqs(String apiRegion, AwsServiceRouter.IntegrationTarget target,
+                                        Integration integration, String routeKey, String eventJson,
+                                        Map<String, String> stageVariables,
                                         Map<String, String> requestTemplates,
                                         Map<String, String> responseTemplates) {
         if (!"sqs".equals(target.service()) || target.path() == null) {
@@ -298,6 +318,11 @@ public class WebSocketIntegrationInvoker {
             params.putSingle("QueueUrl", target.path().contains("/") ? "sqs://queue/" + target.path() : target.path());
         }
 
+        if (!apiGatewayMayCallSqs(integration, params, target.region(), apiRegion, routeKey, eventJson)) {
+            throw new AwsException("AccessDeniedException", "The queue policy does not allow API Gateway to call "
+                    + params.getFirst("Action") + " for integration " + integration.getIntegrationId(), 403);
+        }
+
         Response response = serviceRouter.invokeQuery(target.service(), params, target.region());
         String body = response.getEntity() != null ? response.getEntity().toString() : "";
         if (response.getStatus() >= 400) {
@@ -306,6 +331,36 @@ public class WebSocketIntegrationInvoker {
         body = applyResponseTemplate(eventJson, body, responseTemplates,
                 integration.getTemplateSelectionExpression(), stageVariables, response.getStatus());
         return new IntegrationResult(response.getStatus(), body, null);
+    }
+
+    /**
+     * Whether the queue policy lets API Gateway make this call. The source ARN names the API, the stage and
+     * the route. An integration with {@code credentialsArn} calls as that role instead, so the queue policy
+     * is not consulted for it. A request without an {@code Action} is left for the dispatch to refuse.
+     */
+    private boolean apiGatewayMayCallSqs(Integration integration, MultivaluedMap<String, String> params,
+                                         String queueRegion, String apiRegion, String routeKey,
+                                         String eventJson) {
+        String action = params.getFirst("Action");
+        if (serviceCallAuthorizer == null || action == null || action.isBlank()
+                || (integration.getCredentialsArn() != null && !integration.getCredentialsArn().isBlank())) {
+            return true;
+        }
+        JsonNode context;
+        try {
+            context = objectMapper.readTree(eventJson).path("requestContext");
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("The route event is not JSON", e);
+        }
+        String account = regionResolver.getAccountId();
+        String queueArn = SQS_ACTIONS_WITHOUT_QUEUE_URL.contains(action)
+                ? AwsArnUtils.Arn.of("sqs", queueRegion, account, "*").toString()
+                : SqsService.queueArn(params.getFirst("QueueUrl"), AwsRegions.partitionFor(queueRegion),
+                        queueRegion, account);
+        String sourceArn = AwsArnUtils.Arn.of("execute-api", apiRegion, account, context.path("apiId").asText()
+                + "/" + context.path("stage").asText() + "/" + routeKey).toString();
+        return serviceCallAuthorizer.authorize("apigateway", IamAuthorizedActions.actionFor("sqs", action),
+                queueArn, sourceArn, account) == Decision.ALLOW;
     }
 
     /**

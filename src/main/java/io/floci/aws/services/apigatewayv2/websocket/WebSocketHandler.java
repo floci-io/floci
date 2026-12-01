@@ -314,7 +314,7 @@ public class WebSocketHandler {
         final Integration finalIntegration = integration;
         final Map<String, String> finalStageVariables = stageVariables;
         vertx.<WebSocketIntegrationInvoker.IntegrationResult>executeBlocking(() -> {
-            return integrationInvoker.invoke(region, finalIntegration, eventJson,
+            return integrationInvoker.invoke(region, finalIntegration, "$connect", eventJson,
                     finalStageVariables, Collections.emptyMap(), Collections.emptyMap());
         }).onSuccess(result -> {
             // Check for function error (Lambda invocation error)
@@ -589,7 +589,7 @@ public class WebSocketHandler {
         final Route finalRoute = route;
         final String finalConnectionId = connectionId;
         vertx.executeBlocking(() -> {
-            return integrationInvoker.invoke(region, finalIntegration, eventJson,
+            return integrationInvoker.invoke(region, finalIntegration, finalRoute.getRouteKey(), eventJson,
                     finalStageVariables, Collections.emptyMap(), Collections.emptyMap());
         }).onSuccess(result -> {
             // Route response handling (Requirements 5.1–5.3)
@@ -687,7 +687,7 @@ public class WebSocketHandler {
             final Integration finalIntegration = integration;
             final Map<String, String> finalStageVariables = stageVariables;
             vertx.executeBlocking(() -> {
-                integrationInvoker.invoke(region, finalIntegration, eventJson,
+                integrationInvoker.invoke(region, finalIntegration, "$disconnect", eventJson,
                         finalStageVariables, Collections.emptyMap(), Collections.emptyMap());
                 return null;
             }).onComplete(ar -> {
