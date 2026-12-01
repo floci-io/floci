@@ -510,7 +510,7 @@ class S3ServiceTest {
             bucketStore.put(name, new Bucket(name));
         }
 
-        PaginatedResult<Bucket> page = service.listBuckets(null, null);
+        PaginatedResult<Bucket> page = service.listBuckets(null, null, null, null);
 
         assertEquals(10001, page.items().size());
         assertNull(page.nextToken());
