@@ -23,7 +23,8 @@ import static org.mockito.Mockito.mock;
  * logStreamNames list 1-100 on FilterLogEvents, and the Random/ByLogStream
  * distribution enum on PutSubscriptionFilter. All were previously accepted
  * verbatim. Also FilterLogEvents' rule that a request names its log group,
- * by logGroupName or by logGroupIdentifier.
+ * by logGroupName or by logGroupIdentifier, and PutLogEvents' rule that a
+ * batch is in chronological order.
  */
 class CloudWatchLogsInputConstraintTest {
 
@@ -32,11 +33,12 @@ class CloudWatchLogsInputConstraintTest {
     private static final String GROUP = "constraint-group";
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
+    private CloudWatchLogsService service;
     private CloudWatchLogsHandler handler;
 
     @BeforeEach
     void setUp() {
-        CloudWatchLogsService service = new CloudWatchLogsService(
+        service = new CloudWatchLogsService(
                 new InMemoryStorage<>(),
                 new InMemoryStorage<>(),
                 new InMemoryStorage<>(),
@@ -70,6 +72,35 @@ class CloudWatchLogsInputConstraintTest {
         request.put("logGroupName", GROUP).put("logStreamName", "s1");
         request.putArray("logEvents");
         expect400(() -> handler.handle("PutLogEvents", request, REGION));
+    }
+
+    @Test
+    void putLogEvents_outOfOrderBatch_isRejectedAndStoresNothing() {
+        ObjectNode request = MAPPER.createObjectNode();
+        request.put("logGroupName", GROUP).put("logStreamName", "s1");
+        ArrayNode events = request.putArray("logEvents");
+        events.addObject().put("timestamp", 2_000L).put("message", "newer");
+        events.addObject().put("timestamp", 1_000L).put("message", "older");
+
+        AwsException e = expect400(() -> handler.handle("PutLogEvents", request, REGION));
+        assertEquals("Log events in a single PutLogEvents request must be in chronological order.",
+                e.getMessage());
+        assertEquals(0, service.getLogEvents(GROUP, "s1", null, null, 0, true, null, REGION)
+                .events().size());
+    }
+
+    @Test
+    void putLogEvents_equalTimestamps_areAccepted() {
+        ObjectNode request = MAPPER.createObjectNode();
+        request.put("logGroupName", GROUP).put("logStreamName", "s1");
+        ArrayNode events = request.putArray("logEvents");
+        events.addObject().put("timestamp", 1_000L).put("message", "first");
+        events.addObject().put("timestamp", 1_000L).put("message", "second");
+        events.addObject().put("timestamp", 1_001L).put("message", "third");
+
+        assertEquals(200, handler.handle("PutLogEvents", request, REGION).getStatus());
+        assertEquals(3, service.getLogEvents(GROUP, "s1", null, null, 0, true, null, REGION)
+                .events().size());
     }
 
     @Test
