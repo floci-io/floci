@@ -28,6 +28,7 @@ import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
+import io.floci.aws.core.common.docker.SharedMounts;
 import io.floci.aws.core.common.docker.UserDataPipeline;
 import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog.CatalogInstanceType;
 import io.floci.aws.services.ec2.Ec2MetadataServer.DnsSuspension;
@@ -96,8 +97,7 @@ public class Ec2ContainerManager {
     // fails on a node whose own kubelet runs there. `mount --make-rshared /` runs first, as it does on an EKS cluster's
     // node, and init then takes over PID 1 with its arguments. POSIX sh, as in every image systemd runs in.
     static final List<String> SYSTEMD_INIT_COMMAND = List.of(
-            "sh", "-c", "mount --make-rshared / || echo 'floci: WARN: mount --make-rshared / failed; "
-                    + "mount propagation from the guest may not work' >&2; exec /sbin/init \"$@\"", "init",
+            "sh", "-c", SharedMounts.thenExec("/sbin/init", "mount propagation from the guest may not work"), "init",
             "systemd.mask=getty@.service",
             "systemd.mask=autovt@.service",
             "systemd.mask=console-getty.service",
