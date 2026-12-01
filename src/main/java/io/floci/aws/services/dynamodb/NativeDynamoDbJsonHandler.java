@@ -368,7 +368,7 @@ public class NativeDynamoDbJsonHandler {
         String tableClass = request.has("TableClass") ? request.get("TableClass").asText() : null;
 
         JsonNode streamSpec = request.path("StreamSpecification");
-        Boolean streamEnabled = streamSpec.isMissingNode()
+        Boolean streamEnabled = streamSpec.isMissingNode() || streamSpec.isNull()
                 ? null : streamSpec.path("StreamEnabled").asBoolean(false);
         String streamViewType = streamSpec.hasNonNull("StreamViewType")
                 ? streamSpec.get("StreamViewType").asText() : null;
@@ -1997,7 +1997,7 @@ public class NativeDynamoDbJsonHandler {
 
     private Response handleUpdateTable(JsonNode request, String region) {
         String tableName = request.path("TableName").asText();
-        DynamoDbService.validateBillingMode(request, "");
+        throwValidationErrors(updateTableViolations(request));
         JsonNode replicaUpdates = request.path("ReplicaUpdates");
         List<String> addRegions = new ArrayList<>();
         List<String> removeRegions = new ArrayList<>();
@@ -2100,6 +2100,9 @@ public class NativeDynamoDbJsonHandler {
             }
         }
 
+        TableSettings settings = parseTableSettings(request);
+        requireStreamViewTypeToMatchStatus(settings);
+
         if ((gsiCreates.size() + gsiDeletes.size() > 0) && (request.has("BillingMode")
                 || request.has("ProvisionedThroughput") || request.has("OnDemandThroughput"))) {
             throw new AwsException("ValidationException",
@@ -2170,7 +2173,7 @@ public class NativeDynamoDbJsonHandler {
 
         TableDefinition table = tableService.updateTable(new UpdateTableRequest(tableName,
                 throughput, newAttrDefs, gsiCreates, gsiDeletes, gsiThroughputUpdates, vectorCreates, vectorDeletes,
-                addRegions, removeRegions, updateRegions, parseTableSettings(request),
+                addRegions, removeRegions, updateRegions, settings,
                 parseWarmThroughput(request.path("WarmThroughput"))), region);
 
         ObjectNode tableNode = tableToNode(table);
@@ -2607,18 +2610,41 @@ public class NativeDynamoDbJsonHandler {
                 textOrNull(sse, "KMSMasterKeyId")));
         addKeySchemaViolations(request.path("KeySchema"), "keySchema", violations);
         violations.addAll(throughputViolations(request.path("ProvisionedThroughput"), "provisionedThroughput"));
-        JsonNode stream = request.path("StreamSpecification");
-        addOlderEnumError(stream, "StreamViewType", "streamSpecification.streamViewType", STREAM_VIEW_TYPES,
-                violations);
-        if (stream.isObject() && !stream.hasNonNull("StreamEnabled")) {
-            violations.add(SmithyValidationErrors.notNull("streamSpecification.streamEnabled"));
-        }
+        addStreamSpecificationViolations(request.path("StreamSpecification"), violations);
         forEachMember(request.path("AttributeDefinitions"), "attributeDefinitions", (definition, member) -> {
             addRequiredEnumError(definition, "AttributeType", member + ".attributeType", ATTRIBUTE_TYPES, violations);
             addAttributeNameError(definition, member + ".attributeName", violations);
         });
         addIndexViolations(request.path("LocalSecondaryIndexes"), "localSecondaryIndexes", false, violations);
         return violations.subList(0, Math.min(violations.size(), 10));
+    }
+
+    private static List<String> updateTableViolations(JsonNode request) {
+        List<String> violations = new ArrayList<>();
+        if (request.path("BillingMode").isTextual()) {
+            addOlderEnumError(request, "BillingMode", "billingMode", DynamoDbService.BILLING_MODES, violations);
+        }
+        addStreamSpecificationViolations(request.path("StreamSpecification"), violations);
+        return violations;
+    }
+
+    private static void addStreamSpecificationViolations(JsonNode stream, List<String> violations) {
+        addOlderEnumError(stream, "StreamViewType", "streamSpecification.streamViewType", STREAM_VIEW_TYPES,
+                violations);
+        if (stream.isObject() && !stream.hasNonNull("StreamEnabled")) {
+            violations.add(SmithyValidationErrors.notNull("streamSpecification.streamEnabled"));
+        }
+    }
+
+    private static void requireStreamViewTypeToMatchStatus(TableSettings settings) {
+        if (Boolean.TRUE.equals(settings.streamEnabled()) && settings.streamViewType() == null) {
+            throw new AwsException("ValidationException", "One or more parameter values were invalid: "
+                    + "If stream is being enabled then UpdateViewType is required", 400);
+        }
+        if (Boolean.FALSE.equals(settings.streamEnabled()) && settings.streamViewType() != null) {
+            throw new AwsException("ValidationException", "One or more parameter values were invalid: "
+                    + "If stream is being disabled, then UpdateViewType must not be specified", 400);
+        }
     }
 
     // A local secondary index has no ProvisionedThroughput member, so DynamoDB ignores one there.
