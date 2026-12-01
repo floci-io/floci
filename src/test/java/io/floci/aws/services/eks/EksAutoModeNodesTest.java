@@ -269,7 +269,8 @@ class EksAutoModeNodesTest {
 
     /**
      * The zones a spread counts are those the pool can launch in: a pool kept to zone a, whose NodeClass also has
-     * subnets in zone b, gets its spreading pod a node in zone a, as zone b is no domain the pod could land in.
+     * subnets in zone b and whose only node is in zone a, gets its spreading pod a node in zone a, as zone b is no
+     * domain the pod could land in.
      */
     @Test
     void aSpreadCountsOnlyTheZonesThePoolAllows() throws Exception {
@@ -277,8 +278,14 @@ class EksAutoModeNodesTest {
                 List.of(new Requirement("topology.kubernetes.io/zone", "In", List.of("eu-a"))), List.of(), Map.of(),
                 0, null, List.of());
 
+        String node = "{\"metadata\": {\"name\": \"n-a\", \"labels\": {\"topology.kubernetes.io/zone\": \"eu-a\", "
+                + "\"karpenter.sh/nodepool\": \"general-purpose\"}}}";
+        EksAutoModeNodes.Zones webOnItsOnlyNode = EksAutoModeNodes.Zones.of(json("{\"items\": [{\"metadata\": "
+                + "{\"namespace\": \"default\", \"name\": \"web-1\", \"labels\": {\"app\": \"web\"}}, \"spec\": "
+                + "{\"nodeName\": \"n-a\"}, \"status\": {\"phase\": \"Running\"}}]}"), Map.of("n-a", json(node)));
+
         List<Launch> launches = EksAutoModeNodes.plan(List.of(zoneA), List.of(spreadingPod("web-2")), TYPES,
-                Map.of("default", List.of("eu-a", "eu-b")), List.of(), null, Map.of(), webPodInZoneA());
+                Map.of("default", List.of("eu-a", "eu-b")), List.of(), null, Map.of(), webOnItsOnlyNode);
 
         assertEquals(List.of("eu-a"), launches.stream().map(Launch::zone).toList());
     }
