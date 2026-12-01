@@ -160,6 +160,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BiPredicate;
@@ -184,7 +185,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     /** The principal of the instances EKS manages, its Auto Mode nodes (measured on AWS). */
     private static final String EKS_PRINCIPAL = ServicePrincipals.of("eks");
     /** Whether the coming teardown is the process shutdown, not a reset or nuke ({@link #beginShutdown}). */
-    private volatile boolean shuttingDown;
+    private final AtomicBoolean shuttingDown = new AtomicBoolean();
 
     /** How long a terminated instance stays listed, as EC2 keeps one visible for about an hour. */
     static final Duration TERMINATED_INSTANCE_RETENTION = Duration.ofHours(1);
@@ -6032,7 +6033,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     /** Marks the coming teardown as the process shutdown, not a reset or nuke (see {@link #stopManagedContainers}). */
     @Override
     public void beginShutdown() {
-        shuttingDown = true;
+        shuttingDown.set(true);
     }
 
     /**
@@ -6056,7 +6057,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     || inst.getState() == null || !"running".equals(inst.getState().getName())) {
                 continue;
             }
-            if (shuttingDown && managedBy(inst, EKS_PRINCIPAL) && config.services().eks().keepRunningOnShutdown()) {
+            if (shuttingDown.get() && managedBy(inst, EKS_PRINCIPAL) && config.services().eks().keepRunningOnShutdown()) {
                 LOG.infov("EC2 instance {0}, an EKS node, keeps running: EKS keeps its clusters running on shutdown",
                         inst.getInstanceId());
                 continue;
