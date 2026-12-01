@@ -494,7 +494,9 @@ launches nodes on AWS. Floci checks every 10 seconds.
 - **Image.** The EKS optimized Amazon Linux 2023 image of the cluster's Kubernetes version and the node's
   architecture, the one a managed node group of that version runs. AWS runs its own EKS Auto Mode image, which Floci
   doesn't have. When the [image catalog](ec2.md) maps that image to one whose `kubeletRegistersNode` is on, pods
-  really run on the node, and their logs, exec and port-forward work: the API server dials the kubelet directly,
+  really run on the node, and their logs, exec and port-forward work: the API server dials the kubelet directly (a
+  cluster node started before it did, with Auto Mode compute on, is replaced on its data volume when Floci restores
+  the cluster),
   the node's `certificateAuthority` carries both the cluster's CA and the client CA k3s signs the API server's
   kubelet certificate with (EKS's one CA signs both), and Floci approves the kubelet's
   `kubernetes.io/kubelet-serving` CertificateSigningRequest when it names only that node and its instance's ID,

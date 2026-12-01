@@ -514,17 +514,18 @@ class EksClusterManagerTest {
 
         manager.startCluster(cluster);
 
-        verify(builder).withLabels(Map.of(
-                "io.floci", "aws",
-                "io.floci.service", "eks",
-                "io.floci.resource-id", "my-cluster",
-                "io.floci.account", "000000000000",
-                "io.floci.region", "us-east-1",
-                "io.floci.eks.node-capacity", "m5.large:unbounded",
-                "io.floci.eks.default-storage-class", "false",
-                "io.floci.eks.shared-mounts", "true",
-                "io.floci.eks.pod-network", "flannel",
-                "io.floci.eks.service-lb", "true"));
+        verify(builder).withLabels(Map.ofEntries(
+                Map.entry("io.floci", "aws"),
+                Map.entry("io.floci.service", "eks"),
+                Map.entry("io.floci.resource-id", "my-cluster"),
+                Map.entry("io.floci.account", "000000000000"),
+                Map.entry("io.floci.region", "us-east-1"),
+                Map.entry("io.floci.eks.node-capacity", "m5.large:unbounded"),
+                Map.entry("io.floci.eks.default-storage-class", "false"),
+                Map.entry("io.floci.eks.shared-mounts", "true"),
+                Map.entry("io.floci.eks.pod-network", "flannel"),
+                Map.entry("io.floci.eks.service-lb", "true"),
+                Map.entry("io.floci.eks.egress-selector", "disabled")));
     }
 
     @ParameterizedTest
@@ -812,6 +813,55 @@ class EksClusterManagerTest {
             return containerFromJson("{\"Id\":\"" + id + "\",\"Labels\":{"
                     + "\"io.floci.eks.node-capacity\":\"m5.large:unbounded\",\"io.floci.eks.shared-mounts\":\"true\""
                     + (serviceLb == null ? "" : ",\"io.floci.eks.service-lb\":\"" + serviceLb + "\"") + "}}");
+        }
+
+        /**
+         * A node from before its API server dialled kubelets directly, of a cluster with Auto Mode compute on, is
+         * replaced on its volume: the Auto Mode nodes whose own kubelet registers them can't be reached through
+         * k3s's agent tunnel.
+         */
+        @Test
+        void replacesATunnellingSurvivorOfAClusterWithAutoModeCompute() {
+            when(lifecycleManager.findByName("floci-eks-demo")).thenReturn(Optional.of(survivorWithEgress("cid-old",
+                    null)));
+            when(lifecycleManager.adopt(eq("cid-old"), eq(List.of(6443)), any()))
+                    .thenReturn(new ContainerInfo("cid-old", Map.of(), Map.of(6443, 6440)));
+            stubFreshStart("cid-new", 6440);
+
+            Cluster cluster = computeCluster(true);
+            manager.restoreCluster(cluster);
+
+            assertEquals("cid-new", cluster.getContainerId());
+            verify(lifecycleManager, never()).removeVolume(anyString());
+        }
+
+        /** A node that dials kubelets directly is kept, as is any node of a cluster without Auto Mode compute. */
+        @ParameterizedTest
+        @CsvSource(value = {"true,disabled", "false,NULL"}, nullValues = "NULL")
+        void keepsASurvivorThatDialsKubeletsDirectlyOrHasNoAutoModeCompute(boolean compute, String egress) {
+            when(lifecycleManager.findByName("floci-eks-demo")).thenReturn(Optional.of(survivorWithEgress("cid-1",
+                    egress)));
+            when(lifecycleManager.adopt(eq("cid-1"), eq(List.of(6443)), any()))
+                    .thenReturn(new ContainerInfo("cid-1", Map.of(), Map.of(6443, 6440)));
+
+            Cluster cluster = computeCluster(compute);
+            manager.restoreCluster(cluster);
+
+            assertEquals("cid-1", cluster.getContainerId());
+            verify(lifecycleManager, never()).create(any());
+        }
+
+        private Cluster computeCluster(boolean compute) {
+            Cluster cluster = cluster();
+            cluster.setComputeConfig(new ComputeConfig(compute, List.of("general-purpose"),
+                    "arn:aws:iam::000000000000:role/auto-node"));
+            return cluster;
+        }
+
+        private Container survivorWithEgress(String id, String egress) {
+            return containerFromJson("{\"Id\":\"" + id + "\",\"Labels\":{"
+                    + "\"io.floci.eks.node-capacity\":\"m5.large:unbounded\",\"io.floci.eks.shared-mounts\":\"true\""
+                    + (egress == null ? "" : ",\"io.floci.eks.egress-selector\":\"" + egress + "\"") + "}}");
         }
 
         /** A node runs ServiceLB unless load balancing is on: one started otherwise is replaced on its volume. */
