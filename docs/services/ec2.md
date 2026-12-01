@@ -1848,6 +1848,11 @@ aliases use the capability. Keep the configured catalog available across restart
 Omitting the field, setting it to `false`, or using an unknown image ID preserves
 simulated Node registration. No bundled image opts in automatically.
 
+Each launch reads an image entry's `dockerImage` tag again and starts the instance
+from the image it names locally then, pulling it only when it is missing. A worker
+image rebuilt and tagged under the same name is what the next instance runs; one
+already running keeps the image it started from.
+
 This setting does not install, start or authenticate kubelet, or set up worker
 networking. The image and its bootstrap configuration must do that. If kubelet
 fails to join, Floci will not synthesize a Ready Node to hide the failure.

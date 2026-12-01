@@ -11,6 +11,7 @@ import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.Mount;
 import com.github.dockerjava.api.model.MountType;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.EmulatorConfig.EcsServiceConfig.ImagePullBehavior;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
@@ -728,8 +729,15 @@ public class Ec2ContainerManager {
                                     .collect(Collectors.toSet()), groups),
                             namespace.helperId(), prefixLists);
                 }
-                ContainerSpec spec = buildContainerSpec(containerName, image, region, serviceEndpoint, imdsEndpoint,
-                        instanceId, sshHostPort, namespace, instance.getIamInstanceProfileArn() != null,
+                // Created from the image the AMI's tag names locally at this launch, pulled only when missing, as ECS
+                // and EMR launch theirs: a worker image rebuilt under the same tag is what the next instance runs,
+                // and a pull that moves the tag meanwhile can't change what this one does.
+                ResolvedAmiImage launchImage = new ResolvedAmiImage(lifecycleManager.resolveImageForLaunch(
+                        containerBuilder.resolveImage(image.dockerImage()), ImagePullBehavior.PREFER_CACHED,
+                        image.dockerPlatform()).imageId(), image.guestRuntime(), image.cloudInit(),
+                        image.dockerPlatform());
+                ContainerSpec spec = buildContainerSpec(containerName, launchImage, region, serviceEndpoint,
+                        imdsEndpoint, instanceId, sshHostPort, namespace, instance.getIamInstanceProfileArn() != null,
                         instance.getInstanceType());
                 containerId = image.dockerPlatform() == null
                         ? lifecycleManager.create(spec)
