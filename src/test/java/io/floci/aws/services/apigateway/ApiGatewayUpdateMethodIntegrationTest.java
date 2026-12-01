@@ -70,10 +70,14 @@ class ApiGatewayUpdateMethodIntegrationTest {
     }
 
     private String newMethod() {
+        return newMethod("NONE");
+    }
+
+    private String newMethod(String authorizationType) {
         String apiId = given().contentType("application/json").body("{\"name\":\"method-patch\"}")
                 .post("/restapis").then().statusCode(201).extract().path("id");
         String rootId = given().get("/restapis/" + apiId + "/resources").then().extract().path("item[0].id");
-        given().contentType("application/json").body("{\"authorizationType\":\"NONE\"}")
+        given().contentType("application/json").body("{\"authorizationType\":\"" + authorizationType + "\"}")
                 .put("/restapis/" + apiId + "/resources/" + rootId + "/methods/GET").then().statusCode(201);
         return "/restapis/" + apiId + "/resources/" + rootId + "/methods/GET";
     }
@@ -191,12 +195,7 @@ class ApiGatewayUpdateMethodIntegrationTest {
 
     @Test
     void testPatchNotTouchingAuthorizationAllowedOnCustomMethodWithoutAuthorizer() {
-        String apiId = given().contentType("application/json").body("{\"name\":\"method-custom\"}")
-                .post("/restapis").then().statusCode(201).extract().path("id");
-        String rootId = given().get("/restapis/" + apiId + "/resources").then().extract().path("item[0].id");
-        String url = "/restapis/" + apiId + "/resources/" + rootId + "/methods/GET";
-        given().contentType("application/json").body("{\"authorizationType\":\"CUSTOM\"}")
-                .put(url).then().statusCode(201);
+        String url = newMethod("CUSTOM");
         patch(url, "{\"op\":\"replace\",\"path\":\"/apiKeyRequired\",\"value\":\"true\"}").statusCode(200);
         given().get(url).then().body("apiKeyRequired", equalTo(true));
     }
