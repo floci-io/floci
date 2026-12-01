@@ -1758,6 +1758,11 @@ public class CloudFrontController {
     @Path("/realtime-log-config")
     public Response createRealtimeLogConfig(String body) {
         try {
+            // Create is addressed by Name alone; the parser's ARN fallback serves Update.
+            if (XmlParser.extractFirst(body, "Name", "").isEmpty()) {
+                throw new AwsException("InvalidArgument", "An argument is invalid: a real-time log configuration "
+                        + "is identified by its Name, so the Name must not be empty", 400);
+            }
             RealtimeLogConfig cfg = parseRealtimeLogConfig(body);
             cfg = service.createRealtimeLogConfig(cfg);
             String xml = new XmlBuilder()
@@ -1797,7 +1802,9 @@ public class CloudFrontController {
     public Response updateRealtimeLogConfig(String body) {
         try {
             RealtimeLogConfig cfg = parseRealtimeLogConfig(body);
-            cfg = service.updateRealtimeLogConfig(cfg);
+            cfg = service.updateRealtimeLogConfig(cfg, XmlParser.extractFirst(body, "Name", null),
+                    XmlParser.extractFirst(body, "ARN", null),
+                    XmlParser.extractFirst(body, "SamplingRate", null) == null);
             String xml = new XmlBuilder()
                     .start("UpdateRealtimeLogConfigResult", NS)
                     .raw(xmlRealtimeLogConfigBody(cfg))
@@ -1815,7 +1822,7 @@ public class CloudFrontController {
         try {
             String name = XmlParser.extractFirst(body, "Name", null);
             String arn = XmlParser.extractFirst(body, "ARN", null);
-            service.deleteRealtimeLogConfig(name != null ? name : arn);
+            service.deleteRealtimeLogConfig(name, arn);
             return Response.noContent().build();
         } catch (AwsException e) {
             return xmlErrorResponse(e);
@@ -4277,17 +4284,26 @@ public class CloudFrontController {
                 .elem("ARN", cfg.getArn() != null ? cfg.getArn() : "")
                 .elem("Name", cfg.getName() != null ? cfg.getName() : "")
                 .elem("SamplingRate", cfg.getSamplingRate())
-                .start("Fields")
-                .elem("Quantity", fields.size());
-        if (!fields.isEmpty()) {
-            xml.start("Items");
-            for (String f : fields) {
-                xml.elem("Field", f);
-            }
-            xml.end("Items");
+                .start("Fields");
+        // FieldList / EndPointList are plain lists in the model (no Quantity/Items wrapper).
+        for (String f : fields) {
+            xml.elem("Field", f);
         }
         xml.end("Fields");
-        xml.start("EndPoints").elem("Quantity", 0).end("EndPoints");
+        xml.start("EndPoints");
+        if (cfg.getEndPoints() != null) {
+            for (Map<String, Object> ep : cfg.getEndPoints()) {
+                xml.start("member").elem("StreamType", String.valueOf(ep.get("StreamType")));
+                if (ep.get("KinesisStreamConfig") instanceof Map<?, ?> k) {
+                    xml.start("KinesisStreamConfig")
+                            .elem("RoleARN", String.valueOf(k.get("RoleARN")))
+                            .elem("StreamARN", String.valueOf(k.get("StreamARN")))
+                            .end("KinesisStreamConfig");
+                }
+                xml.end("member");
+            }
+        }
+        xml.end("EndPoints");
         xml.end("RealtimeLogConfig");
         return xml.build();
     }
@@ -4408,14 +4424,52 @@ public class CloudFrontController {
 
     private RealtimeLogConfig parseRealtimeLogConfig(String body) {
         RealtimeLogConfig cfg = new RealtimeLogConfig();
-        cfg.setName(XmlParser.extractFirst(body, "Name", null));
+        String name = XmlParser.extractFirst(body, "Name", null);
+        String arn = XmlParser.extractFirst(body, "ARN", null);
+        // Name wins; otherwise the full ARN goes to the service, which matches it against the stored ARN.
+        cfg.setName(name != null && !name.isEmpty() ? name : arn);
         String sr = XmlParser.extractFirst(body, "SamplingRate", "100");
+        long rate;
         try {
-            cfg.setSamplingRate(Long.parseLong(sr));
-        } catch (NumberFormatException ignored) {
-            cfg.setSamplingRate(100);
+            rate = Long.parseLong(sr.trim());
+        } catch (NumberFormatException e) {
+            rate = 0;
         }
+        if (rate < 1 || rate > 100) {
+            throw new AwsException("InvalidArgument",
+                    "The parameter SamplingRate must be an integer greater than 0 and less than or equal to 100.", 400);
+        }
+        cfg.setSamplingRate(rate);
         cfg.setFields(XmlParser.extractAll(body, "Field"));
+        List<Map<String, Object>> endPoints = new ArrayList<>();
+        XmlParser.XmlElement eps = XmlParser.extractElementTree(body, "EndPoints");
+        for (XmlParser.XmlElement member : eps == null ? List.<XmlParser.XmlElement>of() : eps.children()) {
+            Map<String, Object> ep = new LinkedHashMap<>();
+            String streamType = directChildText(member, "StreamType");
+            ep.put("StreamType", streamType);
+            XmlParser.XmlElement k = member.child("KinesisStreamConfig");
+            if (!"Kinesis".equals(streamType)) {
+                throw new AwsException("InvalidArgument", "An argument is invalid: the only valid EndPoint "
+                        + "StreamType is Kinesis but the request submits " + streamType, 400);
+            }
+            if (k == null) {
+                throw new AwsException("InvalidArgument", "An argument is invalid: an EndPoint of StreamType "
+                        + "Kinesis names the Kinesis data stream to send to, but the request submits one with "
+                        + "no KinesisStreamConfig", 400);
+            }
+            Map<String, Object> kin = new LinkedHashMap<>();
+            for (String child : List.of("RoleARN", "StreamARN")) {
+                String v = directChildText(k, child);
+                if (v == null || v.isEmpty()) {
+                    throw new AwsException("InvalidArgument", "An argument is invalid: a KinesisStreamConfig "
+                            + "needs both RoleARN and StreamARN, but the request submits one with no " + child, 400);
+                }
+                kin.put(child, v);
+            }
+            ep.put("KinesisStreamConfig", kin);
+            endPoints.add(ep);
+        }
+        cfg.setEndPoints(endPoints);
         return cfg;
     }
 
