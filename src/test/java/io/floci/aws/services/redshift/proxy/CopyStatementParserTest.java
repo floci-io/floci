@@ -823,7 +823,7 @@ class CopyStatementParserTest {
                         + "'aws_access_key_id=ASIAEXAMPLE;aws_secret_access_key=s3cr3t+/x;token=tok/+en' "
                         + "FORMAT AS PARQUET  MANIFEST");
 
-        assertEquals("SELECT * FROM (SELECT * FROM \"public\".\"orders_in\" AS \"RCQ_ALIAS\")",
+        assertEquals("SELECT * FROM (SELECT * FROM \"public\".\"orders_in\" AS \"RCQ_ALIAS\") AS \"floci_derived_1\"",
                 unload.selectQuery());
         assertEquals("bucket", unload.bucket());
         assertEquals("tmp/run/0b1c/", unload.prefix());

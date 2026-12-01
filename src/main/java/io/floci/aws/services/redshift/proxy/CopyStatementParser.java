@@ -519,6 +519,7 @@ public final class CopyStatementParser {
         if (!isSafeUnloadSubquery(select)) {
             return null;
         }
+        select = DerivedTableAliases.nameUnnamed(select);
         String bucket = matcher.group(2);
         String prefix = matcher.group(3) != null ? matcher.group(3) : "";
         String options = matcher.group(4) != null ? matcher.group(4) : "";
