@@ -87,6 +87,7 @@ public class Ec2FlowLogCfnProvisioner implements CfnResourceProvisioner {
                 return;
             }
         }
+        JsonNode options = props == null ? null : props.get("DestinationOptions");
         FlowLog fl = flowLogService.createFlowLog(ctx.region(),
                 ctx.resolveOptional(props, "ResourceId"),
                 ctx.resolveOptional(props, "ResourceType"),
@@ -98,7 +99,10 @@ public class Ec2FlowLogCfnProvisioner implements CfnResourceProvisioner {
                 ctx.resolveOptional(props, "LogFormat"),
                 props != null && props.hasNonNull("MaxAggregationInterval")
                         ? props.get("MaxAggregationInterval").asInt()
-                        : DEFAULT_MAX_AGGREGATION_INTERVAL);
+                        : DEFAULT_MAX_AGGREGATION_INTERVAL,
+                ctx.resolveOptional(options, "FileFormat"),
+                booleanOrNull(ctx.resolveOptional(options, "HiveCompatiblePartitions")),
+                booleanOrNull(ctx.resolveOptional(options, "PerHourPartition")));
         String flowLogId = fl.getFlowLogId();
         r.setPhysicalId(flowLogId);
         r.getAttributes().put("Id", flowLogId);
@@ -211,6 +215,10 @@ public class Ec2FlowLogCfnProvisioner implements CfnResourceProvisioner {
             throw new AwsException("ValidationError",
                     "Updating MaxAggregationInterval requires resource replacement, which is not supported.", 400);
         }
+    }
+
+    private static Boolean booleanOrNull(String value) {
+        return value == null || value.isBlank() ? null : Boolean.valueOf(value.trim());
     }
 
     private static String orDefault(String requested, String fallback) {

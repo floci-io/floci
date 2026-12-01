@@ -158,16 +158,7 @@ public class FlowLogService {
                                  String logDestination, String deliverLogsPermissionArn,
                                  String logFormat, int maxAggregationInterval) {
         return createFlowLog(region, resourceId, resourceType, trafficType, logDestinationType,
-                logDestination, null, deliverLogsPermissionArn, logFormat, maxAggregationInterval);
-    }
-
-    public FlowLog createFlowLog(String region, String resourceId, String resourceType,
-                                 String trafficType, String logDestinationType,
-                                 String logDestination, String logGroupName,
-                                 String deliverLogsPermissionArn,
-                                 String logFormat, int maxAggregationInterval) {
-        return createFlowLog(region, resourceId, resourceType, trafficType, logDestinationType,
-                logDestination, logGroupName, deliverLogsPermissionArn, logFormat, maxAggregationInterval,
+                logDestination, null, deliverLogsPermissionArn, logFormat, maxAggregationInterval,
                 null, null, null);
     }
 
