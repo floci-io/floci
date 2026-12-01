@@ -295,7 +295,7 @@ public class S3Controller {
             if (page.nextToken() != null) {
                 xml.elem("ContinuationToken", page.nextToken());
             }
-            if (prefix != null && !prefix.isBlank()) {
+            if (prefix != null) {
                 xml.elem("Prefix", prefix);
             }
             xml.end("ListAllMyBucketsResult");

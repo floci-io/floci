@@ -2,6 +2,7 @@ package io.floci.aws.services.s3;
 
 import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
@@ -15,6 +16,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
+import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
@@ -28,8 +32,14 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class S3ListBucketsFilterIntegrationTest {
 
+    @Inject
+    S3Service service;
+
     // Buckets are listed per account, so an account no other test uses holds exactly these buckets.
     private static final String ACCOUNT = "444455558888";
+    /** Signatures are not validated in the default test profile; the account it names selects the list. */
+    private static final String AUTH =
+            "AWS4-HMAC-SHA256 Credential=" + ACCOUNT + "/20261116/us-east-1/s3/aws4_request";
     private static final String PREFIX = "s3-filter-" + UUID.randomUUID().toString().substring(0, 8);
     /** All three start with {@link #PREFIX} and none records a region, so they are listed in this order. */
     private static final String MATCHED_B = PREFIX + "-bz-matched";
@@ -109,8 +119,50 @@ class S3ListBucketsFilterIntegrationTest {
         }
     }
 
+    /**
+     * A prefix sent empty is still a prefix the caller sent: AWS echoes it back, and every name begins with
+     * an empty prefix, so the list is the whole one.
+     */
     @Test
     @Order(5)
+    void anEmptyPrefixListsEveryBucketAndIsStillEchoed() {
+        List<String> listed = given().header("Authorization", AUTH).queryParam("prefix", "")
+                .when().get("/").then().statusCode(200)
+                .body(containsString("<Prefix></Prefix>"))
+                .extract().xmlPath().getList("ListAllMyBucketsResult.Buckets.Bucket.Name", String.class);
+        assertEquals(List.of(MATCHED_B, MATCHED_EU, MATCHED_M, UNMATCHED), listed);
+    }
+
+    /**
+     * A bucket stored before buckets recorded their Region has no Region of its own, and {@code bucket-region}
+     * puts it in the Region ListBuckets reports for it. Without that fallback the filter would drop it from
+     * every Region's list while the same request still named the default Region beside it.
+     */
+    @Test
+    @Order(6)
+    void bucketRegionFilterCountsABucketWithoutAStoredRegionAsTheDefaultRegion() {
+        String legacyPrefix = "s3-filter-legacy-" + UUID.randomUUID().toString().substring(0, 8);
+        String absentRegion = legacyPrefix + "-null";
+        String blankRegion = legacyPrefix + "-blank";
+        service.createBucket(absentRegion, null);
+        service.createBucket(blankRegion, " ");
+        try {
+            List<String> defaulted = given().queryParam("bucket-region", "us-east-1")
+                    .queryParam("prefix", legacyPrefix).when().get("/").then().statusCode(200)
+                    .extract().xmlPath().getList("ListAllMyBucketsResult.Buckets.Bucket.Name", String.class);
+            assertEquals(List.of(blankRegion, absentRegion), defaulted);
+            given().queryParam("bucket-region", "eu-central-1").queryParam("prefix", legacyPrefix)
+                    .when().get("/").then().statusCode(200)
+                    .body(not(containsString("<Name>" + blankRegion + "</Name>")))
+                    .body(not(containsString("<Name>" + absentRegion + "</Name>")));
+        } finally {
+            service.deleteBucket(absentRegion);
+            service.deleteBucket(blankRegion);
+        }
+    }
+
+    @Test
+    @Order(9)
     void deleteBuckets() {
         try (S3Client eu = client(Region.EU_CENTRAL_1)) {
             eu.deleteBucket(r -> r.bucket(MATCHED_EU));
