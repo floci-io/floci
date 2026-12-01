@@ -165,6 +165,8 @@ public class EksClusterManager
             "--disable-network-policy", "--kube-controller-manager-arg=allocate-node-cidrs=false");
     /** Whether the node runs k3s's ServiceLB, which an EKS Auto Mode node with load balancing on runs without. */
     static final String SERVICE_LB_LABEL = "io.floci.eks.service-lb";
+    /** On a node whose API server dials kubelets directly ({@code --egress-selector-mode=disabled}): {@code disabled}. */
+    static final String EGRESS_SELECTOR_LABEL = "io.floci.eks.egress-selector";
     private static final Pattern HOSTNAME = Pattern.compile(
             "[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*");
 
@@ -935,6 +937,7 @@ public class EksClusterManager
                 labels.put(REGISTRY_MIRROR_LABEL, registryMirrorLabel(registries));
             }
             labels.put(SERVICE_LB_LABEL, String.valueOf(serviceLb));
+            labels.put(EGRESS_SELECTOR_LABEL, "disabled");
             if (!"localhost".equals(endpointHost)) {
                 labels.put(ENDPOINT_HOST_LABEL, endpointHost);
             }
@@ -1203,7 +1206,12 @@ public class EksClusterManager
         // label ran ServiceLB.
         boolean serviceLbChanged = serviceLb(cluster) != (existingLabels == null
                 || !"false".equals(existingLabels.get(SERVICE_LB_LABEL)));
-        if (capacityChanged || privateMounts || serviceLbChanged || onAnotherNetwork(existing.get())
+        // A node from before its API server dialled kubelets directly reaches them through k3s's agent tunnel, which
+        // the nodes of Auto Mode images that run their own kubelet don't open, so their pods' logs, exec and
+        // port-forward fail: with Auto Mode compute on, it's replaced too. Without it, no such node can join.
+        boolean egressTunnelled = computeOn(cluster) && (existingLabels == null
+                || !"disabled".equals(existingLabels.get(EGRESS_SELECTOR_LABEL)));
+        if (capacityChanged || privateMounts || serviceLbChanged || egressTunnelled || onAnotherNetwork(existing.get())
                 || !endpointHost.equals(certificateHost(existingLabels)) || podNetworkChanged(cluster, existingLabels)
                 || registryMirrorChanged(cluster, existingLabels)) {
             replaceClusterContainer(cluster, null);
