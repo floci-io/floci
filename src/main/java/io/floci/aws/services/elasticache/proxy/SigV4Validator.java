@@ -65,17 +65,8 @@ public class SigV4Validator {
             return requestValidator.validate(rawQuery, clusterId, "User", false, expectedUsername, "IAM token",
                     ownerAccountId);
         } catch (Exception e) {
-            LOG.debugv("IAM token validation error: {0}", e.getMessage());
+            LOG.debugv("IAM token validation error: {0}", SigV4RequestValidator.sanitizeForLog(e.getMessage()));
             return false;
         }
-    }
-
-    /**
-     * Kept here, not only in SigV4RequestValidator, because SigV4ValidatorTest reflects on
-     * this exact declared method to verify log-injection protection at this class's own
-     * entry point.
-     */
-    private static String sanitizeForLog(String value) {
-        return value == null ? null : value.replaceAll("\\p{Cntrl}", "");
     }
 }

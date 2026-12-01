@@ -1,12 +1,14 @@
 package io.floci.aws.services.elasticache.proxy;
 
+import io.floci.aws.core.common.auth.SigV4RequestValidator;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.testutil.IamServiceTestHelper;
+import io.floci.aws.testutil.LogCapture;
 import io.floci.aws.testutil.SigV4TokenTestHelper;
 import org.junit.jupiter.api.Test;
 
-import java.lang.reflect.Method;
 import java.time.Instant;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -403,16 +405,61 @@ class SigV4ValidatorTest {
                 "The well-known \"test\"/\"test\" local-dev credential pair must still validate");
     }
 
+    /**
+     * The access key ID comes straight from the token's credential scope and is logged when no
+     * such key is registered, so one carrying line breaks or a bidi override must not be able to
+     * forge or reorder the debug log this validation writes.
+     */
     @Test
-    void sanitizeForLogStripsControlCharacters() throws Exception {
-        // A forged accessKeyId containing CR/LF must not be able to inject fake log lines into
-        // the debug logs this validator writes.
-        Method sanitizeForLog = SigV4Validator.class.getDeclaredMethod("sanitizeForLog", String.class);
-        sanitizeForLog.setAccessible(true);
+    void unknownAccessKeyLogStripsLineBreaksAndFormatCharacters() throws Exception {
+        IamService iamService = IamServiceTestHelper.iamServiceWithAccessKey("AKIDCACHE", "secret-cache");
+        SigV4Validator validator = new SigV4Validator(iamService);
+        String token = SigV4TokenTestHelper.createElastiCacheToken(
+                "cache-cluster-01", "default", "AKID\r\nINJECTED\u2028\u202ELINE", "wrong-secret",
+                Instant.now().minusSeconds(60), 900);
 
-        String malicious = "AKID\r\nINJECTEDLINE\r\n";
-        String sanitized = (String) sanitizeForLog.invoke(null, malicious);
+        List<String> messages = logged(SigV4RequestValidator.class,
+                () -> assertFalse(validator.validate(token, "cache-cluster-01", "default")));
 
-        assertEquals("AKIDINJECTEDLINE", sanitized);
+        assertEquals(List.of("IAM token references unregistered access key=AKIDINJECTEDLINE"), messages);
+    }
+
+    /**
+     * A token that does not parse as a URI is quoted whole in the parser's own message, line
+     * breaks included, so that message is stripped before it is logged.
+     */
+    @Test
+    void unparseableTokenLogStripsLineBreaks() {
+        SigV4Validator validator = new SigV4Validator(
+                IamServiceTestHelper.iamServiceWithAccessKey("AKIDCACHE", "secret-cache"));
+
+        List<String> messages = logged(SigV4Validator.class,
+                () -> assertFalse(validator.validate("cache-cluster-01\r\nFORGED/?Action=connect",
+                        "cache-cluster-01", "default")));
+
+        assertEquals(1, messages.size(), "expected one validation error, got: " + messages);
+        assertTrue(messages.get(0).startsWith("IAM token validation error: "), messages.get(0));
+        assertTrue(messages.get(0).contains("cache-cluster-01FORGED/?Action=connect"), messages.get(0));
+    }
+
+    /** The token's own {@code User} is logged when it is not the one that authenticated. */
+    @Test
+    void userMismatchLogStripsLineBreaksFromTheTokensUser() throws Exception {
+        IamService iamService = IamServiceTestHelper.iamServiceWithAccessKey("AKIDCACHE", "secret-cache");
+        SigV4Validator validator = new SigV4Validator(iamService);
+        String token = SigV4TokenTestHelper.createElastiCacheToken(
+                "cache-cluster-01", "alice\r\nFORGED\u202E", "AKIDCACHE", "secret-cache",
+                Instant.now().minusSeconds(60), 900);
+
+        List<String> messages = logged(SigV4RequestValidator.class,
+                () -> assertFalse(validator.validate(token, "cache-cluster-01", "default")));
+
+        assertEquals(List.of("IAM token User mismatch: expected=default, got=aliceFORGED"), messages);
+    }
+
+    private static List<String> logged(Class<?> source, Runnable action) {
+        return LogCapture.captureFromThisThread(source, action).stream()
+                .map(LogCapture::formatted)
+                .toList();
     }
 }
