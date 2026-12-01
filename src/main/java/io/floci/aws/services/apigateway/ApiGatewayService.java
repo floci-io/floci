@@ -5291,7 +5291,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                 for (Map.Entry<PathItem.HttpMethod, Operation> opEntry : operations.entrySet()) {
                     String httpMethod = opEntry.getKey().name().toUpperCase();
                     try {
-                        applyOperation(region, apiId, resourceId, httpMethod, opEntry.getValue(), openAPI,
+                        applyOperation(region, apiId, resourceId, path, httpMethod, opEntry.getValue(), openAPI,
                                 schemeToAuthorizerId, schemeToAuthType, apiKeySchemes,
                                 validatorNameToId, defaultValidatorId);
                     } catch (AwsException e) {
@@ -5313,7 +5313,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                 if (anyMethodExt != null) {
                     Operation anyOperation = parseAnyMethodOperation(path, anyMethodExt);
                     try {
-                        applyOperation(region, apiId, resourceId, "ANY", anyOperation, openAPI,
+                        applyOperation(region, apiId, resourceId, path, "ANY", anyOperation, openAPI,
                                 schemeToAuthorizerId, schemeToAuthType, apiKeySchemes,
                                 validatorNameToId, defaultValidatorId);
                     } catch (AwsException e) {
@@ -5375,7 +5375,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                 "paths.'" + path + "'.x-amazon-apigateway-any-method", result);
     }
 
-    private void applyOperation(String region, String apiId, String resourceId, String httpMethod,
+    private void applyOperation(String region, String apiId, String resourceId, String path, String httpMethod,
             Operation operation, OpenAPI openAPI, Map<String, String> schemeToAuthorizerId,
             Map<String, String> schemeToAuthType, Set<String> apiKeySchemes,
             Map<String, String> validatorNameToId,
@@ -5450,7 +5450,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                 String location = switch (param.getIn()) {
                     case "query" -> "method.request.querystring." + param.getName();
                     case "header" -> "method.request.header." + param.getName();
-                    case "path" -> "method.request.path." + param.getName();
+                    case "path" -> "method.request.path." + pathParameterName(param.getName(), path);
                     default -> null;
                 };
                 if (location != null) {
@@ -5510,6 +5510,21 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                 putMethodResponse(region, apiId, resourceId, httpMethod, status, Map.of("responseParameters", headers));
             });
         }
+    }
+
+    /**
+     * The name a path parameter is stored under. A greedy path variable {@code {proxy+}} is filled
+     * as {@code proxy}, and a definition that declares it by its template spelling, {@code proxy+},
+     * imports as {@code method.request.path.proxy}, measured against real AWS. AWS's own examples
+     * declare it as {@code proxy}. Only a name spelled like a greedy variable of {@code path} is read
+     * that way; any other name is kept, and a {@code +} in it fails the parameter-name check.
+     */
+    private static String pathParameterName(String declared, String path) {
+        if (declared != null && declared.length() > 1 && declared.endsWith("+")
+                && path.contains("{" + declared + "}")) {
+            return declared.substring(0, declared.length() - 1);
+        }
+        return declared;
     }
 
     private static final String PARAMETER_REF_PREFIX = "#/components/parameters/";
