@@ -396,6 +396,41 @@ public class CognitoOAuthController {
         }
     }
 
+    /**
+     * The assertion consumer service of a SAML provider (HTTP-POST binding). The {@code RelayState}
+     * is the state Floci sent with the {@code AuthnRequest}, so it names the transaction; the
+     * response must answer that request.
+     */
+    @POST
+    @Path("/cognito-idp/saml2/idpresponse")
+    @Consumes(MediaType.APPLICATION_FORM_URLENCODED)
+    public Response samlIdpResponse(@Context ContainerRequestContext requestContext,
+                                    MultivaluedMap<String, String> formParams) {
+        String samlResponse = trimToNull(formParams.getFirst("SAMLResponse"));
+        String relayState = trimToNull(formParams.getFirst("RelayState"));
+        if (samlResponse == null || relayState == null) {
+            return oauthError("invalid_request", "SAMLResponse and RelayState are required");
+        }
+        Optional<CognitoAuthorizationTransaction> transaction = stateStore.consumeTransaction(relayState);
+        if (transaction.isEmpty()) {
+            return oauthError("invalid_request", "Invalid relayState from identity provider");
+        }
+        String domainPoolId = (String) requestContext.getProperty(CognitoCustomDomainFilter.POOL_PROPERTY);
+        if (domainPoolId != null && !domainPoolId.equals(transaction.get().userPoolId())) {
+            return oauthError("invalid_request", "Invalid relayState from identity provider");
+        }
+        try {
+            String authorizationCode = federationService.completeSamlAuthorization(transaction.get(), relayState,
+                    samlResponse);
+            Map<String, String> parameters = new LinkedHashMap<>();
+            parameters.put("code", authorizationCode);
+            putRelyingPartyState(parameters, transaction.get());
+            return redirect(transaction.get().redirectUri(), parameters);
+        } catch (AwsException e) {
+            return oauthError("invalid_request", e.getMessage());
+        }
+    }
+
     @POST
     @Path("/cognito-idp/oauth2/token")
     @Consumes(MediaType.APPLICATION_FORM_URLENCODED)

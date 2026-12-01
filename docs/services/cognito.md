@@ -147,9 +147,42 @@ AWS-shaped `/oauth2/authorize` and `/oauth2/idpresponse` endpoints to the config
 OIDC provider, exchanges the returned code, provisions or reconciles the federated user,
 and issues a Cognito authorization code for the registered callback.
 
-This flow supports `ProviderType=OIDC` and `ProviderType=Google`. Facebook, Login with Amazon
-and SignInWithApple are not implemented. The pool's own users sign in
-through managed login instead (see [Managed login](#managed-login)).
+This flow supports `ProviderType=OIDC`, `ProviderType=Google` and `ProviderType=SAML` (see
+[SAML sign-in](#saml-sign-in)). Facebook, Login with Amazon and SignInWithApple are not
+implemented. The pool's own users sign in through managed login instead (see
+[Managed login](#managed-login)).
+
+#### SAML sign-in
+
+Register a SAML 2.0 provider with its metadata document in `ProviderDetails.MetadataFile`,
+enable it in the app client's `SupportedIdentityProviders`, and pass
+`identity_provider=<ProviderName>` with `response_type=code` to `/oauth2/authorize`. Floci sends
+the browser to the provider's `SingleSignOnService` with the HTTP-Redirect binding, carrying an
+unsigned `AuthnRequest` and a `RelayState`. The request's issuer is the pool's service provider
+entity ID, `urn:amazon:cognito:sp:<userPoolId>`.
+
+The provider posts its response (HTTP-POST binding) to the pool's assertion consumer service:
+`<base-url>/cognito-idp/saml2/idpresponse`, or `https://<domain>/saml2/idpresponse` on a custom
+user pool domain. Floci accepts the response when:
+
+- the `Response` or its `Assertion` carries an enveloped signature that verifies with a signing
+  certificate from the metadata,
+- the status is `Success`, and the response answers the `AuthnRequest` Floci sent
+  (`InResponseTo`),
+- the assertion's `Audience` is the pool's entity ID, its `Issuer` is the metadata's `entityID`,
+  and it is within its `NotBefore` / `NotOnOrAfter` window,
+- a bearer `SubjectConfirmation` names the assertion consumer service as its `Recipient`.
+
+It then reconciles the user its `NameID` identifies, named `<ProviderName>_<NameID>` (the whole
+name in lower case in a case-insensitive pool), maps attributes by their SAML `Name` through
+`AttributeMapping`, and redirects to the client's callback with a Cognito authorization code. An
+attribute with several values is mapped as a comma-delimited list in square brackets, each value
+form-encoded, as AWS does. The `identities` attribute records `providerType` `SAML` and the
+provider's entity ID as `issuer`.
+
+Not implemented: IdP-initiated sign-in (`IDPInit`), signed requests (`RequestSigningAlgorithm`),
+encrypted assertions (`EncryptedResponses`), SAML sign-out (`IDPSignout`, `/saml2/logout`),
+`MetadataURL`, and `idp_identifier`.
 
 #### Google sign-in
 
@@ -210,6 +243,7 @@ A domain created with `CustomDomainConfig` answers the OAuth endpoints on that h
 ```
 GET  https://auth.example.localhost.floci.io/oauth2/authorize
 GET  https://auth.example.localhost.floci.io/oauth2/idpresponse
+POST https://auth.example.localhost.floci.io/saml2/idpresponse
 POST https://auth.example.localhost.floci.io/oauth2/token
 POST https://auth.example.localhost.floci.io/oauth2/revoke
 GET  https://auth.example.localhost.floci.io/oauth2/userInfo

@@ -1,0 +1,245 @@
+package io.floci.aws.services.cognito;
+
+import org.bouncycastle.asn1.x500.X500Name;
+import org.bouncycastle.cert.X509CertificateHolder;
+import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter;
+import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder;
+import org.bouncycastle.jce.provider.BouncyCastleProvider;
+import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
+import org.w3c.dom.Document;
+import org.w3c.dom.Element;
+import org.w3c.dom.Node;
+
+import javax.xml.crypto.dsig.CanonicalizationMethod;
+import javax.xml.crypto.dsig.DigestMethod;
+import javax.xml.crypto.dsig.Reference;
+import javax.xml.crypto.dsig.SignatureMethod;
+import javax.xml.crypto.dsig.SignedInfo;
+import javax.xml.crypto.dsig.Transform;
+import javax.xml.crypto.dsig.XMLSignatureFactory;
+import javax.xml.crypto.dsig.dom.DOMSignContext;
+import javax.xml.crypto.dsig.keyinfo.KeyInfo;
+import javax.xml.crypto.dsig.keyinfo.KeyInfoFactory;
+import javax.xml.crypto.dsig.spec.C14NMethodParameterSpec;
+import javax.xml.crypto.dsig.spec.TransformParameterSpec;
+import javax.xml.parsers.DocumentBuilderFactory;
+import javax.xml.transform.OutputKeys;
+import javax.xml.transform.Transformer;
+import javax.xml.transform.TransformerFactory;
+import javax.xml.transform.dom.DOMSource;
+import javax.xml.transform.stream.StreamResult;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.StringWriter;
+import java.math.BigInteger;
+import java.net.URI;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.security.Security;
+import java.security.cert.X509Certificate;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.Base64;
+import java.util.Date;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.zip.Inflater;
+
+/**
+ * A SAML identity provider for tests: a signing key and certificate, the metadata document a user
+ * pool registers it with, and signed responses built the way an IdP sends them.
+ */
+final class SamlTestIdentityProvider {
+
+    static final String ENTITY_ID = "https://idp.example/saml";
+    static final String SSO_URL = "https://idp.example/sso";
+
+    private final KeyPair keys;
+    private final X509Certificate certificate;
+
+    SamlTestIdentityProvider() {
+        try {
+            Security.addProvider(new BouncyCastleProvider());
+            KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
+            generator.initialize(2048);
+            keys = generator.generateKeyPair();
+            Instant now = Instant.now();
+            X500Name name = new X500Name("CN=Floci SAML test IdP");
+            X509CertificateHolder holder = new JcaX509v3CertificateBuilder(name, BigInteger.ONE,
+                    Date.from(now.minusSeconds(60)), Date.from(now.plusSeconds(3600)), name, keys.getPublic())
+                    .build(new JcaContentSignerBuilder("SHA256withRSA").setProvider("BC").build(keys.getPrivate()));
+            certificate = new JcaX509CertificateConverter().setProvider("BC").getCertificate(holder);
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    String metadata() {
+        try {
+            return metadata(Base64.getEncoder().encodeToString(certificate.getEncoded()));
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    static String metadata(String certificateBase64) {
+        return "<md:EntityDescriptor xmlns:md=\"urn:oasis:names:tc:SAML:2.0:metadata\" entityID=\"" + ENTITY_ID + "\">"
+                + "<md:IDPSSODescriptor protocolSupportEnumeration=\"urn:oasis:names:tc:SAML:2.0:protocol\">"
+                + "<md:KeyDescriptor use=\"signing\"><ds:KeyInfo xmlns:ds=\"http://www.w3.org/2000/09/xmldsig#\">"
+                + "<ds:X509Data><ds:X509Certificate>" + certificateBase64 + "</ds:X509Certificate></ds:X509Data>"
+                + "</ds:KeyInfo></md:KeyDescriptor>"
+                + "<md:SingleSignOnService Binding=\"urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST\""
+                + " Location=\"" + SSO_URL + "/post\"/>"
+                + "<md:SingleSignOnService Binding=\"urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect\""
+                + " Location=\"" + SSO_URL + "\"/>"
+                + "</md:IDPSSODescriptor></md:EntityDescriptor>";
+    }
+
+    /** What the response is built from; each test changes the parts it is about. */
+    static final class ResponseSpec {
+        String inResponseTo;
+        String destination;
+        String recipient;
+        String audience;
+        String nameId = "SamlUser@Example.com";
+        String issuer = ENTITY_ID;
+        String status = "urn:oasis:names:tc:SAML:2.0:status:Success";
+        /** The IdP's time, which a Quarkus test takes from the server's clock. */
+        Instant now = Instant.now();
+        /** When the assertion expires; five minutes after {@link #now} when left null. */
+        Instant notOnOrAfter;
+        Map<String, List<String>> attributes = new LinkedHashMap<>();
+        boolean signResponse = true;
+        boolean signAssertion;
+
+        ResponseSpec(String userPoolId, String requestId, String assertionConsumerServiceUrl) {
+            inResponseTo = requestId;
+            destination = assertionConsumerServiceUrl;
+            recipient = assertionConsumerServiceUrl;
+            audience = "urn:amazon:cognito:sp:" + userPoolId;
+            attributes.put("email", List.of("saml.user@example.com"));
+            attributes.put("firstName", List.of("Saml"));
+        }
+    }
+
+    /** The base64 {@code SAMLResponse} form value for {@code spec}. */
+    String response(ResponseSpec spec) {
+        String issueInstant = spec.now.truncatedTo(ChronoUnit.SECONDS).toString();
+        Instant notOnOrAfter = spec.notOnOrAfter != null ? spec.notOnOrAfter : spec.now.plus(5, ChronoUnit.MINUTES);
+        StringBuilder attributes = new StringBuilder();
+        for (Map.Entry<String, List<String>> attribute : spec.attributes.entrySet()) {
+            attributes.append("<saml:Attribute Name=\"").append(attribute.getKey()).append("\">");
+            for (String value : attribute.getValue()) {
+                attributes.append("<saml:AttributeValue>").append(value).append("</saml:AttributeValue>");
+            }
+            attributes.append("</saml:Attribute>");
+        }
+        String xml = "<samlp:Response xmlns:samlp=\"urn:oasis:names:tc:SAML:2.0:protocol\""
+                + " xmlns:saml=\"urn:oasis:names:tc:SAML:2.0:assertion\" ID=\"_response\" Version=\"2.0\""
+                + " IssueInstant=\"" + issueInstant + "\" Destination=\"" + spec.destination + "\""
+                + " InResponseTo=\"" + spec.inResponseTo + "\">"
+                + "<saml:Issuer>" + spec.issuer + "</saml:Issuer>"
+                + "<samlp:Status><samlp:StatusCode Value=\"" + spec.status + "\"/></samlp:Status>"
+                + "<saml:Assertion ID=\"_assertion\" Version=\"2.0\" IssueInstant=\"" + issueInstant + "\">"
+                + "<saml:Issuer>" + spec.issuer + "</saml:Issuer>"
+                + "<saml:Subject><saml:NameID Format=\"urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress\">"
+                + spec.nameId + "</saml:NameID>"
+                + "<saml:SubjectConfirmation Method=\"urn:oasis:names:tc:SAML:2.0:cm:bearer\">"
+                + "<saml:SubjectConfirmationData InResponseTo=\"" + spec.inResponseTo + "\""
+                + " NotOnOrAfter=\"" + notOnOrAfter + "\" Recipient=\"" + spec.recipient + "\"/>"
+                + "</saml:SubjectConfirmation></saml:Subject>"
+                + "<saml:Conditions NotBefore=\"" + spec.now.minusSeconds(60) + "\""
+                + " NotOnOrAfter=\"" + notOnOrAfter + "\">"
+                + "<saml:AudienceRestriction><saml:Audience>" + spec.audience + "</saml:Audience>"
+                + "</saml:AudienceRestriction></saml:Conditions>"
+                + "<saml:AttributeStatement>" + attributes + "</saml:AttributeStatement>"
+                + "</saml:Assertion></samlp:Response>";
+        try {
+            Document document = parse(xml);
+            Element response = document.getDocumentElement();
+            Element assertion = (Element) response.getElementsByTagNameNS(
+                    "urn:oasis:names:tc:SAML:2.0:assertion", "Assertion").item(0);
+            if (spec.signAssertion) {
+                sign(assertion);
+            }
+            if (spec.signResponse) {
+                sign(response);
+            }
+            return Base64.getEncoder().encodeToString(serialize(document).getBytes(StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** The {@code AuthnRequest} carried by an HTTP-Redirect URL's {@code SAMLRequest}, inflated. */
+    static String authnRequest(String redirectUrl) {
+        try {
+            byte[] deflated = Base64.getDecoder().decode(queryParameter(redirectUrl, "SAMLRequest"));
+            Inflater inflater = new Inflater(true);
+            inflater.setInput(deflated);
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buffer = new byte[1024];
+            while (!inflater.finished()) {
+                out.write(buffer, 0, inflater.inflate(buffer));
+            }
+            return out.toString(StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    static Element authnRequestElement(String redirectUrl) {
+        try {
+            return parse(authnRequest(redirectUrl)).getDocumentElement();
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    static String queryParameter(String url, String name) {
+        String query = URI.create(url).getRawQuery();
+        for (String pair : query.split("&")) {
+            int separator = pair.indexOf('=');
+            if (URLDecoder.decode(pair.substring(0, separator), StandardCharsets.UTF_8).equals(name)) {
+                return URLDecoder.decode(pair.substring(separator + 1), StandardCharsets.UTF_8);
+            }
+        }
+        return null;
+    }
+
+    private void sign(Element element) throws Exception {
+        element.setIdAttribute("ID", true);
+        XMLSignatureFactory factory = XMLSignatureFactory.getInstance("DOM");
+        Reference reference = factory.newReference("#" + element.getAttribute("ID"),
+                factory.newDigestMethod(DigestMethod.SHA256, null),
+                List.of(factory.newTransform(Transform.ENVELOPED, (TransformParameterSpec) null),
+                        factory.newTransform(CanonicalizationMethod.EXCLUSIVE, (TransformParameterSpec) null)),
+                null, null);
+        SignedInfo signedInfo = factory.newSignedInfo(
+                factory.newCanonicalizationMethod(CanonicalizationMethod.EXCLUSIVE, (C14NMethodParameterSpec) null),
+                factory.newSignatureMethod(SignatureMethod.RSA_SHA256, null), List.of(reference));
+        KeyInfoFactory keyInfoFactory = factory.getKeyInfoFactory();
+        KeyInfo keyInfo = keyInfoFactory.newKeyInfo(List.of(keyInfoFactory.newX509Data(List.of(certificate))));
+        // The schema puts the signature right after the element's Issuer.
+        Node issuer = element.getElementsByTagNameNS("urn:oasis:names:tc:SAML:2.0:assertion", "Issuer").item(0);
+        DOMSignContext context = new DOMSignContext(keys.getPrivate(), element, issuer.getNextSibling());
+        factory.newXMLSignature(signedInfo, keyInfo).sign(context);
+    }
+
+    private static Document parse(String xml) throws Exception {
+        DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
+        factory.setNamespaceAware(true);
+        return factory.newDocumentBuilder().parse(new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8)));
+    }
+
+    private static String serialize(Document document) throws Exception {
+        Transformer transformer = TransformerFactory.newInstance().newTransformer();
+        transformer.setOutputProperty(OutputKeys.OMIT_XML_DECLARATION, "yes");
+        StringWriter writer = new StringWriter();
+        transformer.transform(new DOMSource(document), new StreamResult(writer));
+        return writer.toString();
+    }
+}
