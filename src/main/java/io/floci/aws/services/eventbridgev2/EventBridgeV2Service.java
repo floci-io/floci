@@ -877,7 +877,9 @@ public class EventBridgeV2Service implements Resettable {
         OrderedQueue<EventBridgeV2Delivery.LambdaBatch> invocations = invocationsBySubscriber.computeIfAbsent(
                 subscriber.getArn(), arn -> new OrderedQueue<>());
         invocations.addAll(batches);
-        invocations.drainInBackground(delivery::invoke, "eventbridgev2-lambda-delivery");
+        invocations.drainInBackground(
+                batch -> delivery.invoke(batch, () -> invocationsBySubscriber.get(subscriber.getArn()) == invocations),
+                "eventbridgev2-lambda-delivery");
     }
 
     OrderedQueue<EventBridgeV2Delivery.LambdaBatch> waitingInvocations(String subscriberArn) {

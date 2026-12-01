@@ -68,9 +68,9 @@ class EventBridgeV2LambdaDeliveryTest {
         sqsService = mock(SqsService.class);
         EmulatorConfig config = mock(EmulatorConfig.class);
         when(config.baseUrl()).thenReturn("http://floci.test:4566");
-        delivery = new EventBridgeV2Delivery(sqsService, lambdaService, config);
-        RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
         Clock clock = Clock.fixed(Instant.parse("2026-11-29T12:00:00Z"), ZoneOffset.UTC);
+        delivery = new EventBridgeV2Delivery(sqsService, lambdaService, config, clock, duration -> { });
+        RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
         EventBridgeV2EventSources eventSources = new EventBridgeV2EventSources(
                 AccountAwareStorageBackend.inMemory(ACCOUNT), mock(SecretsManagerService.class), regionResolver, clock,
                 "http://floci.test:4566", mock(TlsCertificateManager.class), mock(EventBridgeService.class),
@@ -410,6 +410,7 @@ class EventBridgeV2LambdaDeliveryTest {
     void invoke_failedInvoke_isLoggedAndTheNextBatchStillSent() {
         SubscriberV2 subscriber = lambdaSubscriber("", null);
         subscriber.setBatchConfiguration(json("{\"MaxBatchSize\":1}"));
+        subscriber.setRetryPolicy(json("{\"MaxRetryAttempts\":0}"));
         when(lambdaService.invoke(any(), any(), any(), any(), any(), any(), any()))
                 .thenThrow(new AwsException("ResourceNotFoundException", "Function not found", 404))
                 .thenReturn(new InvokeResult(200, "Unhandled", new byte[0], null, "request"));
@@ -550,7 +551,7 @@ class EventBridgeV2LambdaDeliveryTest {
     }
 
     private void invokeAll(List<EventBridgeV2Delivery.LambdaBatch> batches) {
-        batches.forEach(delivery::invoke);
+        batches.forEach(batch -> delivery.invoke(batch, () -> true));
     }
 
     private static List<String> eventsOf(List<EventBridgeV2Delivery.LambdaBatch> batches) {

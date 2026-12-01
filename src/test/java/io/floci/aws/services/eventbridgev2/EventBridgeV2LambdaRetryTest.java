@@ -1,0 +1,554 @@
+package io.floci.aws.services.eventbridgev2;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.TlsCertificateManager;
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.services.eventbridge.EventBridgeService;
+import io.floci.aws.services.eventbridgev2.model.SubscriberV2;
+import io.floci.aws.services.kms.KmsService;
+import io.floci.aws.services.lambda.LambdaService;
+import io.floci.aws.services.lambda.model.InvokeResult;
+import io.floci.aws.services.secretsmanager.SecretsManagerService;
+import io.floci.aws.services.sqs.SqsService;
+import io.floci.aws.services.sqs.model.MessageAttributeValue;
+import io.floci.aws.testing.ManualClock;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.mockito.invocation.InvocationOnMock;
+
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.IntFunction;
+
+import static org.awaitility.Awaitility.await;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+
+class EventBridgeV2LambdaRetryTest {
+    private static final String REGION = "us-east-1";
+    private static final String ACCOUNT = "000000000000";
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final String FUNCTION = "arn:aws:lambda:us-east-1:000000000000:function:handler";
+    private static final String DEAD_LETTER_QUEUE = "arn:aws:sqs:us-east-1:000000000000:dead";
+    private static final String ROLE = "arn:aws:iam::000000000000:role/EventBusDelivery";
+    private static final String INGESTED = "2026-12-01T22:52:52.762Z";
+    private static final String COMPUTE_EXECUTION_ERROR_MESSAGE = "The delivery failed. Use this record's error code "
+            + "and request id when investigating, and contact AWS Support if the failure persists.";
+    private static final InvokeResult OK = new InvokeResult(200, null, new byte[0], null, "request");
+    private static final InvokeResult ACCEPTED = new InvokeResult(202, null, new byte[0], null, "request");
+    private static final InvokeResult FUNCTION_ERROR = new InvokeResult(200, "Unhandled", new byte[0], null, "request");
+    private static final List<String> ATTRIBUTE_NAMES = List.of("BUS_ARN", "SUBSCRIBER_ARN", "TARGET_ARN", "ERROR_CODE",
+            "ERROR_MESSAGE", "EXHAUSTED_RETRY_CONDITION", "RETRY_ATTEMPTS");
+
+    private record Sent(String queueUrl, String body, Map<String, MessageAttributeValue> attributes) {
+    }
+
+    private final List<Duration> waits = new CopyOnWriteArrayList<>();
+    private final List<String> timeline = new CopyOnWriteArrayList<>();
+    private final List<String> invoked = new CopyOnWriteArrayList<>();
+    private final List<Sent> sent = new CopyOnWriteArrayList<>();
+    private final AtomicInteger sleeping = new AtomicInteger();
+    private final AtomicInteger subscribers = new AtomicInteger();
+    private final AtomicInteger sendAttempts = new AtomicInteger();
+    private volatile CountDownLatch gate = new CountDownLatch(0);
+    private volatile IntFunction<InvokeResult> outcome = attempt -> OK;
+    private volatile boolean failFirstSend;
+
+    private ManualClock clock;
+    private LambdaService lambdaService;
+    private SqsService sqsService;
+    private EventBridgeV2Service service;
+    private String bus;
+
+    @BeforeEach
+    void setUp() {
+        lambdaService = mock(LambdaService.class);
+        sqsService = mock(SqsService.class);
+        EmulatorConfig config = mock(EmulatorConfig.class);
+        when(config.baseUrl()).thenReturn("http://floci.test:4566");
+        clock = new ManualClock(Instant.parse(INGESTED));
+        EventBridgeV2Delivery delivery = new EventBridgeV2Delivery(sqsService, lambdaService, config, clock,
+                duration -> {
+                    sleeping.incrementAndGet();
+                    gate.await(30, TimeUnit.SECONDS);
+                    waits.add(duration);
+                    clock.advance(duration);
+                });
+        RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
+        EventBridgeV2EventSources eventSources = new EventBridgeV2EventSources(
+                AccountAwareStorageBackend.inMemory(ACCOUNT), mock(SecretsManagerService.class), regionResolver, clock,
+                "http://floci.test:4566", mock(TlsCertificateManager.class), mock(EventBridgeService.class),
+                mock(KmsService.class));
+        service = new EventBridgeV2Service(AccountAwareStorageBackend.inMemory(ACCOUNT),
+                AccountAwareStorageBackend.inMemory(ACCOUNT), regionResolver, delivery, eventSources, clock, true);
+        bus = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION).getArn();
+        AtomicInteger attempts = new AtomicInteger();
+        when(lambdaService.invoke(any(), any(), any(), any(), any(), any(), any())).thenAnswer(call -> {
+            String marker = marker(call.getArgument(3));
+            invoked.add(marker);
+            timeline.add("invoke " + marker);
+            return outcome.apply(attempts.incrementAndGet());
+        });
+        when(sqsService.sendMessage(any(), any(), any(), any(), any(), any(), any())).thenAnswer(this::recordSend);
+    }
+
+    @AfterEach
+    void releaseThreads() {
+        gate.countDown();
+    }
+
+    @Test
+    void functionError_retriedUntilMaxRetryAttempts_thenDeadLettered() {
+        outcome = attempt -> FUNCTION_ERROR;
+        SubscriberV2 subscriber = subscribe(null, "{\"MaxRetryAttempts\":2}", true, null);
+
+        List<EventBridgeV2Service.PutEventsResult> events = put(entry("one", null));
+
+        awaitSent(1);
+        assertEquals(3, invoked.size());
+        assertEquals(List.of(Duration.ofMillis(500), Duration.ofSeconds(2)), waits);
+        assertRecord(subscriber, FUNCTION, "COMPUTE_EXECUTION_ERROR", COMPUTE_EXECUTION_ERROR_MESSAGE,
+                "MaximumRetryAttempts", 2, messages(message(events.get(0), null, null, INGESTED, null)));
+    }
+
+    @Test
+    void maxEventAge_endsTheRetriesBeforeTheNextWouldStartTooLate() {
+        outcome = attempt -> FUNCTION_ERROR;
+        SubscriberV2 subscriber = subscribe(null, "{\"MaxRetryAttempts\":185,\"MaxEventAgeInSeconds\":60}", true, null);
+
+        List<EventBridgeV2Service.PutEventsResult> events = put(entry("one", null));
+
+        awaitSent(1);
+        assertEquals(5, invoked.size());
+        assertEquals(List.of(Duration.ofMillis(500), Duration.ofSeconds(2), Duration.ofSeconds(8),
+                Duration.ofSeconds(32)), waits);
+        assertRecord(subscriber, FUNCTION, "COMPUTE_EXECUTION_ERROR", COMPUTE_EXECUTION_ERROR_MESSAGE,
+                "MaximumEventAgeInSeconds", 4, messages(message(events.get(0), null, null, INGESTED, null)));
+    }
+
+    @Test
+    void noRetryPolicy_usesFiveRetriesAndAnAgeOfThreeHundredSeconds() {
+        outcome = attempt -> FUNCTION_ERROR;
+        SubscriberV2 subscriber = subscribe(null, null, true, null);
+
+        List<EventBridgeV2Service.PutEventsResult> events = put(entry("one", null));
+
+        awaitSent(1);
+        assertEquals(6, invoked.size());
+        assertEquals(List.of(Duration.ofMillis(500), Duration.ofSeconds(2), Duration.ofSeconds(8),
+                Duration.ofSeconds(32), Duration.ofSeconds(128)), waits);
+        assertRecord(subscriber, FUNCTION, "COMPUTE_EXECUTION_ERROR", COMPUTE_EXECUTION_ERROR_MESSAGE,
+                "MaximumRetryAttempts", 5, messages(message(events.get(0), null, null, INGESTED, null)));
+    }
+
+    @Test
+    void retryDelay_growsFourfoldAndNeverOverflows() {
+        assertEquals(Duration.ofMillis(500), EventBridgeV2Delivery.retryDelay(1));
+        assertEquals(Duration.ofSeconds(2), EventBridgeV2Delivery.retryDelay(2));
+        assertEquals(Duration.ofSeconds(8), EventBridgeV2Delivery.retryDelay(3));
+        assertEquals(Duration.ofSeconds(128), EventBridgeV2Delivery.retryDelay(5));
+        assertTrue(EventBridgeV2Delivery.retryDelay(12).compareTo(Duration.ofSeconds(86400)) > 0);
+        assertEquals(EventBridgeV2Delivery.retryDelay(12), EventBridgeV2Delivery.retryDelay(186));
+    }
+
+    @Test
+    void noRetries_oneRecordListsEveryEventOfTheBatch() {
+        outcome = attempt -> FUNCTION_ERROR;
+        SubscriberV2 subscriber = subscribe(null, "{\"MaxRetryAttempts\":0}", true, null);
+
+        List<EventBridgeV2Service.PutEventsResult> events = put(entry("one", null), entry("two",
+                "{\"EventGroupId\":\"group-1\",\"DeduplicationId\":\"dedup-1\"}"), entry("three", null));
+
+        awaitSent(1);
+        assertEquals(1, invoked.size());
+        assertEquals(List.of(), waits);
+        assertEquals(1, sent.size());
+        assertRecord(subscriber, FUNCTION, "COMPUTE_EXECUTION_ERROR", COMPUTE_EXECUTION_ERROR_MESSAGE,
+                "MaximumRetryAttempts", 0, messages(
+                        message(events.get(0), null, null, INGESTED, null),
+                        message(events.get(1), "group-1", "dedup-1", INGESTED, null),
+                        message(events.get(2), null, null, INGESTED, null)));
+    }
+
+    @Test
+    void missingFunction_retriedAndRecordedAsResourceNotFound() {
+        outcome = attempt -> {
+            throw new AwsException("ResourceNotFoundException", "Function not found: " + FUNCTION, 404);
+        };
+        SubscriberV2 subscriber = subscribe(null, "{\"MaxRetryAttempts\":1}", true, null);
+
+        List<EventBridgeV2Service.PutEventsResult> events = put(entry("one", null));
+
+        awaitSent(1);
+        assertEquals(2, invoked.size());
+        assertEquals(List.of(Duration.ofMillis(500)), waits);
+        assertNotFoundRecord(subscriber, FUNCTION, FUNCTION + ":$LATEST", events.get(0));
+    }
+
+    @Test
+    void missingFunction_withAQualifierParameter_namesTheQualifiedFunction() {
+        outcome = attempt -> {
+            throw new AwsException("ResourceNotFoundException", "Function not found: " + FUNCTION, 404);
+        };
+        SubscriberV2 subscriber = subscribe(null, "{\"MaxRetryAttempts\":0}", true,
+                "{\"Qualifier\":\"live\"}");
+
+        List<EventBridgeV2Service.PutEventsResult> events = put(entry("one", null));
+
+        awaitSent(1);
+        assertNotFoundRecord(subscriber, FUNCTION, FUNCTION + ":live", events.get(0));
+    }
+
+    @Test
+    void missingFunction_withAQualifiedTarget_namesTheTargetAsStored() {
+        outcome = attempt -> {
+            throw new AwsException("ResourceNotFoundException", "Function not found", 404);
+        };
+        SubscriberV2 subscriber = subscribeTo(FUNCTION + ":v1", null, "{\"MaxRetryAttempts\":0}", true, null);
+
+        List<EventBridgeV2Service.PutEventsResult> events = put(entry("one", null));
+
+        awaitSent(1);
+        assertNotFoundRecord(subscriber, FUNCTION + ":v1", FUNCTION + ":v1", events.get(0));
+    }
+
+    @Test
+    void anotherException_isRecordedAsAComputeExecutionError() {
+        outcome = attempt -> {
+            throw new IllegalStateException("boom");
+        };
+        SubscriberV2 subscriber = subscribe(null, "{\"MaxRetryAttempts\":0}", true, null);
+
+        List<EventBridgeV2Service.PutEventsResult> events = put(entry("one", null));
+
+        awaitSent(1);
+        assertRecord(subscriber, FUNCTION, "COMPUTE_EXECUTION_ERROR", COMPUTE_EXECUTION_ERROR_MESSAGE,
+                "MaximumRetryAttempts", 0, messages(message(events.get(0), null, null, INGESTED, null)));
+    }
+
+    @Test
+    void successOnTheSecondAttempt_stopsRetryingAndSendsNoDeadLetter() {
+        outcome = attempt -> attempt == 1 ? FUNCTION_ERROR : OK;
+        subscribe("FIFO", null, true, null);
+
+        put(entry("one", null));
+        put(entry("two", null));
+
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(3, invoked.size()));
+        assertEquals(List.of("one", "one", "two"), invoked);
+        assertEquals(List.of(Duration.ofMillis(500)), waits);
+        verifyNoInteractions(sqsService);
+    }
+
+    @Test
+    void noOnFailureConfiguration_retriesStillHappenAndNothingIsSent() {
+        outcome = attempt -> FUNCTION_ERROR;
+        subscribe("FIFO", "{\"MaxRetryAttempts\":1}", false, null);
+
+        put(entry("one", null));
+        put(entry("two", null));
+
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(4, invoked.size()));
+        assertEquals(List.of("one", "one", "two", "two"), invoked);
+        assertEquals(List.of(Duration.ofMillis(500), Duration.ofMillis(500)), waits);
+        verifyNoInteractions(sqsService);
+    }
+
+    @Test
+    void eventInvocation_acceptedIsDeliveredAndNeverRetried() {
+        outcome = attempt -> ACCEPTED;
+        subscribe("FIFO", null, true, "{\"InvocationType\":\"EVENT\"}");
+
+        put(entry("one", null));
+        put(entry("two", null));
+
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(2, invoked.size()));
+        assertEquals(List.of("one", "two"), invoked);
+        assertEquals(List.of(), waits);
+        verifyNoInteractions(sqsService);
+    }
+
+    @Test
+    void eventInvocation_aFunctionErrorLaterIsLambdasBusiness() {
+        outcome = attempt -> FUNCTION_ERROR;
+        subscribe("FIFO", null, true, "{\"InvocationType\":\"EVENT\"}");
+
+        put(entry("one", null));
+        put(entry("two", null));
+
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(2, invoked.size()));
+        assertEquals(List.of(), waits);
+        verifyNoInteractions(sqsService);
+    }
+
+    @Test
+    void eventInvocation_aMissingFunctionStillFailsAndIsRetried() {
+        outcome = attempt -> {
+            throw new AwsException("ResourceNotFoundException", "Function not found", 404);
+        };
+        subscribe(null, "{\"MaxRetryAttempts\":1}", true, "{\"InvocationType\":\"EVENT\"}");
+
+        put(entry("one", null));
+
+        awaitSent(1);
+        assertEquals(2, invoked.size());
+    }
+
+    @Test
+    void unordered_aFailingBatchDoesNotHoldUpTheNext() {
+        outcome = attempt -> FUNCTION_ERROR;
+        gate = new CountDownLatch(1);
+        subscribe("UNORDERED", "{\"MaxRetryAttempts\":1}", true, null);
+
+        put(entry("one", null));
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(1, sleeping.get()));
+        put(entry("two", null));
+
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(List.of("one", "two"), invoked));
+        assertEquals(List.of(), waits);
+        gate.countDown();
+        awaitSent(2);
+        assertEquals(4, invoked.size());
+    }
+
+    @Test
+    void fifo_laterBatchesWaitWhileABatchIsRetried() {
+        outcome = attempt -> FUNCTION_ERROR;
+        gate = new CountDownLatch(1);
+        SubscriberV2 subscriber = subscribe("FIFO", "{\"MaxRetryAttempts\":1}", true, null);
+
+        put(entry("one", "{\"EventGroupId\":\"group-1\"}"));
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(1, sleeping.get()));
+        put(entry("two", "{\"EventGroupId\":\"group-1\"}"));
+
+        assertEquals(1, service.waitingInvocations(subscriber.getArn()).size());
+        assertEquals(List.of("one"), invoked);
+        gate.countDown();
+        awaitSent(2);
+        assertEquals(List.of("invoke one", "invoke one", "dead-letter", "invoke two", "invoke two", "dead-letter"),
+                timeline);
+    }
+
+    @Test
+    void deleteSubscriber_whileARetryWaits_dropsTheBatchQuietly() {
+        outcome = attempt -> FUNCTION_ERROR;
+        gate = new CountDownLatch(1);
+        SubscriberV2 subscriber = subscribe("FIFO", null, true, null);
+        put(entry("one", null));
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(1, sleeping.get()));
+        OrderedQueue<EventBridgeV2Delivery.LambdaBatch> queue = service.waitingInvocations(subscriber.getArn());
+
+        service.deleteSubscriber(subscriber.getArn(), REGION);
+        gate.countDown();
+        queue.drain(batch -> { });
+
+        assertEquals(List.of("one"), invoked);
+        verifyNoInteractions(sqsService);
+    }
+
+    @Test
+    void clear_whileARetryWaits_dropsTheBatchQuietly() {
+        outcome = attempt -> FUNCTION_ERROR;
+        gate = new CountDownLatch(1);
+        SubscriberV2 subscriber = subscribe("FIFO", null, true, null);
+        put(entry("one", null));
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(1, sleeping.get()));
+        OrderedQueue<EventBridgeV2Delivery.LambdaBatch> queue = service.waitingInvocations(subscriber.getArn());
+
+        service.clear();
+        gate.countDown();
+        queue.drain(batch -> { });
+
+        assertEquals(List.of("one"), invoked);
+        verifyNoInteractions(sqsService);
+    }
+
+    @Test
+    void failedDeadLetterSend_isLoggedAndTheNextBatchStillRuns() {
+        outcome = attempt -> FUNCTION_ERROR;
+        failFirstSend = true;
+        subscribe("FIFO", "{\"MaxRetryAttempts\":0}", true, null);
+
+        put(entry("one", "{\"EventGroupId\":\"group-1\"}"));
+        put(entry("two", "{\"EventGroupId\":\"group-1\"}"));
+
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(2, sendAttempts.get()));
+        assertEquals(List.of("one", "two"), invoked);
+        assertEquals(1, sent.size());
+    }
+
+    private Object recordSend(InvocationOnMock call) {
+        sendAttempts.incrementAndGet();
+        if (failFirstSend) {
+            failFirstSend = false;
+            throw new AwsException("AWS.SimpleQueueService.NonExistentQueue", "The specified queue does not exist.",
+                    400);
+        }
+        sent.add(new Sent(call.getArgument(0), call.getArgument(1), call.getArgument(5)));
+        timeline.add("dead-letter");
+        return null;
+    }
+
+    private void awaitSent(int count) {
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(count, sent.size()));
+    }
+
+    private void assertNotFoundRecord(SubscriberV2 subscriber, String targetArn, String qualifiedArn,
+                                      EventBridgeV2Service.PutEventsResult event) {
+        JsonNode actual = json(sent.get(0).body());
+        String requestId = actual.at("/failedMessages/0/targetRequestId").asText();
+        assertEquals(requestId, UUID.fromString(requestId).toString());
+        String message = "Function not found: " + qualifiedArn + " (Service: Lambda, Status Code: 404, Request ID: "
+                + requestId + ") (SDK Attempt Count: 1)";
+        assertRecord(subscriber, targetArn, "RESOURCE_NOT_FOUND", message, "MaximumRetryAttempts",
+                invoked.size() - 1, messages(message(event, null, null, INGESTED, requestId)));
+    }
+
+    private void assertRecord(SubscriberV2 subscriber, String targetArn, String errorCode, String errorMessage,
+                              String condition, int retryAttempts, ArrayNode failedMessages) {
+        Sent message = sent.get(0);
+        assertEquals("http://floci.test:4566/" + ACCOUNT + "/dead", message.queueUrl());
+        JsonNode actual = json(message.body());
+        UUID.fromString(actual.path("id").asText());
+        ObjectNode expected = MAPPER.createObjectNode();
+        expected.put("id", actual.path("id").asText());
+        expected.put("version", "1.0");
+        expected.put("busArn", bus);
+        expected.put("subscriberArn", subscriber.getArn());
+        expected.put("targetArn", targetArn);
+        expected.put("errorCode", errorCode);
+        expected.put("errorMessage", errorMessage);
+        expected.put("exhaustedRetryCondition", condition);
+        expected.put("retryAttempts", retryAttempts);
+        expected.set("failedMessages", failedMessages);
+        assertEquals(expected, actual);
+        assertEquals(names(expected), names(actual));
+        for (int i = 0; i < failedMessages.size(); i++) {
+            assertEquals(names(failedMessages.get(i)), names(actual.path("failedMessages").get(i)));
+        }
+        assertEquals(expected.toString(), message.body());
+
+        assertEquals(ATTRIBUTE_NAMES, new ArrayList<>(message.attributes().keySet()));
+        Map<String, String> values = Map.of("BUS_ARN", bus, "SUBSCRIBER_ARN", subscriber.getArn(),
+                "TARGET_ARN", targetArn, "ERROR_CODE", errorCode, "ERROR_MESSAGE", errorMessage,
+                "EXHAUSTED_RETRY_CONDITION", condition, "RETRY_ATTEMPTS", String.valueOf(retryAttempts));
+        for (String name : ATTRIBUTE_NAMES) {
+            assertEquals(values.get(name), message.attributes().get(name).getStringValue(), name);
+            assertEquals("String", message.attributes().get(name).getDataType(), name);
+        }
+    }
+
+    private static List<String> names(JsonNode node) {
+        List<String> names = new ArrayList<>();
+        for (Iterator<String> it = node.fieldNames(); it.hasNext(); ) {
+            names.add(it.next());
+        }
+        return names;
+    }
+
+    private static ArrayNode messages(ObjectNode... messages) {
+        ArrayNode array = MAPPER.createArrayNode();
+        for (ObjectNode message : messages) {
+            array.add(message);
+        }
+        return array;
+    }
+
+    private static ObjectNode message(EventBridgeV2Service.PutEventsResult event, String groupId, String deduplicationId,
+                                      String timestamp, String targetRequestId) {
+        ObjectNode message = MAPPER.createObjectNode();
+        message.put("eventId", event.eventId());
+        if (groupId != null) {
+            message.put("eventGroupId", groupId);
+        }
+        if (deduplicationId != null) {
+            message.put("deduplicationId", deduplicationId);
+        }
+        message.put("timestamp", timestamp);
+        if (targetRequestId != null) {
+            message.put("targetRequestId", targetRequestId);
+        }
+        return message;
+    }
+
+    private SubscriberV2 subscribe(String type, String retryPolicy, boolean deadLetter, String lambdaParameters) {
+        return subscribeTo(FUNCTION, type, retryPolicy, deadLetter, lambdaParameters);
+    }
+
+    private SubscriberV2 subscribeTo(String targetArn, String type, String retryPolicy, boolean deadLetter,
+                                     String lambdaParameters) {
+        ObjectNode request = MAPPER.createObjectNode();
+        request.put("Name", "s" + subscribers.incrementAndGet());
+        request.put("EventBusArn", bus);
+        if (type != null) {
+            request.put("Type", type);
+        }
+        ObjectNode invoke = request.putObject("InvokeConfiguration");
+        invoke.put("TargetArn", targetArn);
+        invoke.put("RoleArn", ROLE);
+        if (lambdaParameters != null) {
+            invoke.set("LambdaParameters", json(lambdaParameters));
+        }
+        if (retryPolicy != null) {
+            request.set("RetryPolicy", json(retryPolicy));
+        }
+        if (deadLetter) {
+            request.putObject("OnFailureConfiguration").put("Arn", DEAD_LETTER_QUEUE);
+        }
+        return service.createSubscriber(request, REGION);
+    }
+
+    private List<EventBridgeV2Service.PutEventsResult> put(ObjectNode... entries) {
+        ObjectNode request = MAPPER.createObjectNode();
+        request.put("EventBusArn", bus);
+        ArrayNode array = request.putArray("Entries");
+        for (ObjectNode entry : entries) {
+            array.add(entry);
+        }
+        return service.putEvents(request, REGION);
+    }
+
+    private static ObjectNode entry(String marker, String systemMetadata) {
+        ObjectNode entry = MAPPER.createObjectNode();
+        entry.put("Source", "a");
+        entry.put("DetailType", "t");
+        entry.put("Detail", "{\"n\":\"" + marker + "\"}");
+        if (systemMetadata != null) {
+            entry.set("SystemMetadata", json(systemMetadata));
+        }
+        return entry;
+    }
+
+    private static String marker(byte[] payload) {
+        return json(new String(payload, StandardCharsets.UTF_8)).path(0).path("detail").path("n").asText();
+    }
+
+    private static JsonNode json(String value) {
+        try {
+            return MAPPER.readTree(value);
+        } catch (Exception e) {
+            throw new AssertionError(e);
+        }
+    }
+}
