@@ -11,6 +11,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.glue.GlueClient;
 import software.amazon.awssdk.services.glue.model.AlreadyExistsException;
+import software.amazon.awssdk.services.glue.model.BatchGetCustomEntityTypesResponse;
 import software.amazon.awssdk.services.glue.model.CustomEntityType;
 import software.amazon.awssdk.services.glue.model.EntityNotFoundException;
 import software.amazon.awssdk.services.glue.model.GlueException;
@@ -19,6 +20,7 @@ import software.amazon.awssdk.services.glue.model.ListCustomEntityTypesResponse;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.hamcrest.Matchers.containsString;
@@ -47,6 +49,9 @@ class GlueCustomEntityIntegrationTest {
                 assertEquals(List.of("[A-Z]{2}[0-9]{6}", "[0-9]{3}"),
                         listed.stream().map(CustomEntityType::regexString).toList());
                 assertEquals(List.of("ticket", "case"), listed.getFirst().contextWords());
+                List<String> batchNames = glue.batchGetCustomEntityTypes(r -> r.names(second, first))
+                        .customEntityTypes().stream().map(CustomEntityType::name).toList();
+                assertEquals(Set.of(first, second), Set.copyOf(batchNames));
                 assertEquals(first, glue.deleteCustomEntityType(r -> r.name(first)).name());
                 assertThrows(EntityNotFoundException.class, () -> glue.getCustomEntityType(r -> r.name(first)));
                 assertEquals("[0-9]{3}", glue.getCustomEntityType(r -> r.name(second)).regexString());
@@ -58,6 +63,25 @@ class GlueCustomEntityIntegrationTest {
             } finally {
                 remove(glue, first);
                 remove(glue, second);
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"us-east-1", "cn-north-1", "us-gov-west-1"})
+    void batchReadsReturnDefinitionsAndMissingNames(String regionName) {
+        String name = "batch-" + UUID.randomUUID();
+        String missing = name + "-missing";
+        try (GlueClient glue = AwsTestClients.create(GlueClient.builder(), "111111111111", Region.of(regionName))) {
+            glue.createCustomEntityType(r -> r.name(name).regexString("[A-Z]+").contextWords("invoice"));
+            try {
+                BatchGetCustomEntityTypesResponse result = glue.batchGetCustomEntityTypes(r -> r.names(missing, name));
+                assertEquals(List.of(CustomEntityType.builder().name(name).regexString("[A-Z]+")
+                        .contextWords("invoice").build()), result.customEntityTypes());
+                assertEquals(List.of(missing), result.customEntityTypesNotFound());
+                assertFalse(glue.batchGetCustomEntityTypes(r -> r.names(name)).hasCustomEntityTypesNotFound());
+            } finally {
+                remove(glue, name);
             }
         }
     }
@@ -101,6 +125,10 @@ class GlueCustomEntityIntegrationTest {
                 first.createCustomEntityType(r -> r.name(name).regexString("first"));
                 assertThrows(EntityNotFoundException.class, () -> otherAccount.getCustomEntityType(r -> r.name(name)));
                 assertThrows(EntityNotFoundException.class, () -> otherRegion.getCustomEntityType(r -> r.name(name)));
+                assertEquals(List.of(name), otherAccount.batchGetCustomEntityTypes(r -> r.names(name))
+                        .customEntityTypesNotFound());
+                assertEquals(List.of(name), otherRegion.batchGetCustomEntityTypes(r -> r.names(name))
+                        .customEntityTypesNotFound());
                 otherAccount.createCustomEntityType(r -> r.name(name).regexString("account"));
                 otherRegion.createCustomEntityType(r -> r.name(name).regexString("region"));
                 assertEquals("first", first.getCustomEntityType(r -> r.name(name)).regexString());

@@ -52,7 +52,12 @@ class GlueCustomEntityIamIntegrationTest {
 
                 policy(account, userName, "GetCustomEntityType");
                 assertEquals("stored", user.getCustomEntityType(r -> r.name(pattern)).regexString());
+                forbidden(() -> user.batchGetCustomEntityTypes(r -> r.names(pattern)));
                 forbidden(() -> user.deleteCustomEntityType(r -> r.name(pattern)));
+
+                policy(account, userName, "BatchGetCustomEntityTypes");
+                assertEquals(pattern, user.batchGetCustomEntityTypes(r -> r.names(pattern))
+                        .customEntityTypes().getFirst().name());
 
                 policy(account, userName, "ListCustomEntityTypes");
                 assertNotNull(user.listCustomEntityTypes(r -> r.maxResults(1)).customEntityTypes());

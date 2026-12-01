@@ -19,6 +19,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 
@@ -74,6 +75,28 @@ final class GlueCustomEntityService {
         requireObject(request);
         String name = patternString(request.get("Name"), "Name");
         return get(regions.getAccountId(), region, name).response();
+    }
+
+    synchronized Map<String, Object> batchGet(JsonNode request, String region) {
+        requireObject(request);
+        List<String> names = patternStrings(request.get("Names"), "Names", 50);
+        String account = regions.getAccountId();
+        List<Map<String, Object>> found = new ArrayList<>();
+        List<String> missing = new ArrayList<>();
+        for (String name : names) {
+            Optional<CustomEntityType> definition = store.getForAccount(account, key(region, name));
+            if (definition.isPresent()) {
+                found.add(definition.get().response());
+            } else {
+                missing.add(name);
+            }
+        }
+        Map<String, Object> response = new LinkedHashMap<>();
+        response.put("CustomEntityTypes", found);
+        if (!missing.isEmpty()) {
+            response.put("CustomEntityTypesNotFound", missing);
+        }
+        return response;
     }
 
     synchronized Map<String, Object> delete(JsonNode request, String region) {
@@ -206,14 +229,18 @@ final class GlueCustomEntityService {
         if (value == null || value.isNull()) {
             return null;
         }
-        if (!value.isArray() || value.isEmpty() || value.size() > 20) {
-            throw invalid("ContextWords must contain between 1 and 20 strings.");
+        return patternStrings(value, "ContextWords", 20);
+    }
+
+    private static List<String> patternStrings(JsonNode value, String member, int maximum) {
+        if (value == null || !value.isArray() || value.isEmpty() || value.size() > maximum) {
+            throw invalid(member + " must contain between 1 and " + maximum + " strings.");
         }
-        List<String> words = new ArrayList<>();
-        for (JsonNode word : value) {
-            words.add(patternString(word, "ContextWords[]"));
+        List<String> strings = new ArrayList<>();
+        for (JsonNode item : value) {
+            strings.add(patternString(item, member + "[]"));
         }
-        return words;
+        return strings;
     }
 
     private static Map<String, String> tags(JsonNode value) {

@@ -319,6 +319,7 @@ Blueprints are not emulated.
 |--------|-------------|
 | CreateCustomEntityType | Saves a named regular expression with optional context words and tags. |
 | GetCustomEntityType | Returns the name, regular expression and any context words. |
+| BatchGetCustomEntityTypes | Reads 1 to 50 named definitions. `CustomEntityTypesNotFound` lists any requested names that were missing. |
 | ListCustomEntityTypes | Lists definitions that match all supplied tags. Use `MaxResults` and `NextToken` to page through them. |
 | DeleteCustomEntityType | Deletes a definition and makes its name available again. |
 
