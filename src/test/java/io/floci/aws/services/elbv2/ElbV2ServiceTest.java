@@ -1870,6 +1870,37 @@ class ElbV2ServiceTest {
         assertEquals("204", storedGroup(arn).getMatcher());
     }
 
+    @Test
+    void restoreReplaysIntervalSavedBeforeRangeWasValidated() {
+        String arn = healthCheckedGroup("legacy-interval", "HTTP", "instance", "HTTP", "/", "200").getTargetGroupArn();
+        TargetGroup saved = new TargetGroup();
+        saved.setHealthCheckProtocol("HTTP");
+        saved.setHealthCheckPort("traffic-port");
+        saved.setHealthCheckEnabled(true);
+        saved.setHealthCheckPath("/");
+        saved.setHealthCheckIntervalSeconds(1);
+        saved.setHealthCheckTimeoutSeconds(6);
+        saved.setHealthyThresholdCount(3);
+        saved.setUnhealthyThresholdCount(4);
+        saved.setMatcher("200");
+
+        service.restoreHealthCheck(REGION, arn, saved);
+
+        assertEquals(1, storedGroup(arn).getHealthCheckIntervalSeconds());
+    }
+
+    @Test
+    void modifyStillRejectsIntervalBelowRangeWhenRestoreWouldAccept() {
+        String arn = healthCheckedGroup("strict-interval", "HTTP", "instance", "HTTP", "/", "200").getTargetGroupArn();
+        Integer before = storedGroup(arn).getHealthCheckIntervalSeconds();
+
+        AwsException error = assertThrows(AwsException.class,
+                () -> service.modifyTargetGroup(REGION, arn, null, null, null, null, 1, null, null, null, null));
+
+        assertEquals("ValidationError", error.getErrorCode());
+        assertEquals(before, storedGroup(arn).getHealthCheckIntervalSeconds());
+    }
+
     private TargetGroup healthCheckedGroup(String name, String protocol, String targetType,
                                            String healthCheckProtocol, String healthCheckPath, String matcher) {
         return service.createTargetGroup(REGION, name, protocol, null, 80, "vpc-a", targetType, healthCheckProtocol,
