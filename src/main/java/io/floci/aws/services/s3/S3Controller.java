@@ -272,7 +272,7 @@ public class S3Controller {
             String prefix = queryParams.getFirst("prefix");
             String bucketRegion = queryParams.getFirst("bucket-region");
             if (bucketRegion != null && !bucketRegion.isBlank()) {
-                requireBucketRegion(bucketRegion, regionResolver.resolveRegion(httpHeaders));
+                requireBucketRegion(bucketRegion, regionResolver.getRegion());
             }
             PaginatedResult<Bucket> page = s3Service.listBuckets(
                     Pagination.parseMaxResults(queryParams.getFirst("max-buckets"), "InvalidArgument"),
@@ -311,9 +311,11 @@ public class S3Controller {
 
     /**
      * AWS answers a {@code bucket-region} outside the Regions it publishes, and one naming a Region other
-     * than the endpoint the request reached, with {@code InvalidArgument} before it lists anything — the
+     * than the endpoint the request reached, with {@code InvalidArgument} before it lists anything. The
      * filter can only narrow what this endpoint's account has, so a mismatch is a caller mistake rather than
-     * an empty page. An empty value stays the no-filter the request without it sends.
+     * an empty page. {@code requestRegion} is the Region {@code AccountContextFilter} resolved for the
+     * request, which for a presigned URL comes from its {@code X-Amz-Credential} because it sends no
+     * {@code Authorization} header. An empty value stays the no-filter the request without it sends.
      */
     private void requireBucketRegion(String bucketRegion, String requestRegion) {
         if (!RegionResolver.isKnownRegion(bucketRegion) && !config.partitions().allowUnknownRegions()) {
