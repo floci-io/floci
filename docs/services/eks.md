@@ -39,7 +39,7 @@ or list operations. Resource tags are not retained for post-deletion policy cond
 |---|---|
 | `CreateCluster` | Create a new EKS cluster |
 | `DescribeCluster` | Describe a cluster by name |
-| `UpdateClusterConfig` | Update a cluster's endpoint access, logging, authentication mode or upgrade policy |
+| `UpdateClusterConfig` | Update a cluster's endpoint access, subnets and security groups, control plane egress mode, logging, authentication mode, upgrade policy, deletion protection or EKS Auto Mode |
 | `ListClusters` | List cluster names with pagination (`maxResults` 1-100 and `nextToken`) |
 | `DeleteCluster` | Delete a cluster |
 | `CreateAccessEntry` | Create STANDARD, EC2_LINUX or EC2 (EKS Auto Mode) access-entry metadata |
@@ -58,6 +58,7 @@ or list operations. Resource tags are not retained for post-deletion policy cond
 | `DescribeAddon` | Describe an addon by cluster and addon name |
 | `ListAddons` | List addon names installed in a cluster with pagination |
 | `UpdateAddon` | Update addon configuration, version, or service account role |
+| `ListUpdates` | List the ids of the updates made to a cluster or one add-on, oldest first, with pagination |
 | `DescribeUpdate` | Describe an update for an addon or a cluster's configuration |
 | `DeleteAddon` | Delete an addon from a cluster |
 | `DescribeAddonVersions` | Describe supported addon versions by Kubernetes version or addon name |
@@ -361,6 +362,9 @@ EKS clusters support configuring KMS envelope encryption for secrets and control
 - **Supported log types**: The valid EKS log types are `api`, `audit`, `authenticator`, `controllerManager`, and `scheduler`. Specifying an unrecognized type causes `InvalidParameterException` (HTTP 400).
 - **Response normalization**: AWS EKS always returns the status of all five log types. Enabled types are returned first (`enabled: true`), followed by disabled types (`enabled: false`).
 - **Changing logging later**: A logging change made through `UpdateClusterConfig` is stored and returned by `DescribeCluster`; it is read when a cluster's container is started or adopted, when the control plane log stream and audit follower are attached and the audit flags are given to the API server, so it does not change what a running cluster exports.
+- **Subnets, security groups and egress**: `UpdateClusterConfig` applies a named `resourcesVpcConfig.subnetIds` (at least two distinct subnets, all in the cluster's VPC) or `securityGroupIds` (at most five) as a `VpcConfigUpdate`; naming both in one request is one `VpcConfigUpdate`, not refused. `controlPlaneEgressMode` is applied as a `ControlPlaneEgressUpdate`: Floci stores and returns it, but it does not change the emulated networking. Once `CUSTOMER_ROUTED`, it cannot return to `AWS_MANAGED`. Like EKS, a request making more than one of these (or an endpoint access change) is refused with `Only one type of update can be allowed.` `controlPlaneEgressMode` must be `AWS_MANAGED`, `CUSTOMER_ROUTED` or `CUSTOMER_ISOLATED` on create and update; `CreateCluster` keeps it, and `DescribeCluster` reports `AWS_MANAGED` when none was given. Resubmitting the stored subnets or security groups is recorded as an update, as EKS does.
+- **ListUpdates**: lists a cluster's updates whatever its status. Naming both `nodegroupName` and `addonName` is refused with `Only one of nodegroupName, addonName and capabilityName can be specified.`, and an unknown node group or add-on is `ResourceNotFoundException` (`The requested resource does not exist.`). A cluster not held is `No cluster found for name: <name>.` (with the final period) on every operation.
+- **Deletion protection**: `CreateCluster` and `UpdateClusterConfig` accept `deletionProtection`, which `DescribeCluster` returns; `DeleteCluster` is refused with `InvalidRequestException` while it is on.
 - **Refused updates**: `UpdateClusterConfig` moves the authentication mode one step forward only (`CONFIG_MAP`, `API_AND_CONFIG_MAP`, `API`), and refuses an endpoint or logging update that changes nothing, as EKS does.
 - **Default logging**: When omitted or empty at creation time, Floci returns all five log types disabled in a single entry (`enabled: false`).
 - **Backfill**: Existing persisted clusters created before this feature was introduced are automatically backfilled on startup with default disabled logging.
@@ -1611,7 +1615,7 @@ eks.deleteCluster(r -> r.name("my-cluster"));
 The following EKS features are not yet supported:
 
 - `UpdateClusterVersion`
-- `UpdateClusterConfig` members other than `resourcesVpcConfig` endpoint access and `publicAccessCidrs`, `logging`, `accessConfig.authenticationMode` and `upgradePolicy`; a different `subnetIds` or `securityGroupIds` list is refused
+- `UpdateClusterConfig` members other than `resourcesVpcConfig`, `logging`, `accessConfig.authenticationMode`, `upgradePolicy`, `deletionProtection` and the EKS Auto Mode members
 - `UpdateNodegroupConfig` / `UpdateNodegroupVersion`
 - Add-ons (`CreateAddon`, `DescribeAddon`, `ListAddons`)
 - Identity provider configs

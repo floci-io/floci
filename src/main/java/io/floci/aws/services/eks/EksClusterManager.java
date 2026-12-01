@@ -375,6 +375,12 @@ public class EksClusterManager
         String vpcId = vpcConfig.getVpcId();
         List<String> subnetIds = vpcConfig.getSubnetIds();
         String subnetId = (subnetIds != null && !subnetIds.isEmpty()) ? subnetIds.getFirst() : null;
+        // The leased address belongs to the subnet it came from, whatever the editable list now starts with.
+        String leasedIp = cluster.getNodePrivateIp();
+        if (leasedIp != null && !leasedIp.isBlank() && cluster.getNodeSubnetId() != null
+                && !cluster.getNodeSubnetId().isBlank()) {
+            subnetId = cluster.getNodeSubnetId();
+        }
         if (vpcId == null || vpcId.isBlank() || subnetId == null || subnetId.isBlank()) {
             return null;
         }
@@ -461,6 +467,7 @@ public class EksClusterManager
         if (existing != null) {
             if (cluster.getNodePrivateIp() == null || cluster.getNodePrivateIp().isBlank()) {
                 cluster.setNodePrivateIp(existing.address());
+                cluster.setNodeSubnetId(existing.subnetId());
             }
             return existing;
         }
@@ -470,6 +477,7 @@ public class EksClusterManager
             if (reserved) {
                 VpcLease lease = new VpcLease(accountId, region, vpcId, subnetId, persistedIp);
                 clusterVpcLeases.put(resourceName, lease);
+                cluster.setNodeSubnetId(subnetId);
                 return lease;
             }
             cluster.setNodePrivateIp(null);
@@ -486,6 +494,7 @@ public class EksClusterManager
         }
         String address = allocated.get();
         cluster.setNodePrivateIp(address);
+        cluster.setNodeSubnetId(subnetId);
         VpcLease lease = new VpcLease(accountId, region, vpcId, subnetId, address);
         clusterVpcLeases.put(resourceName, lease);
         return lease;

@@ -6438,6 +6438,26 @@ class EksClusterManagerTest {
         }
 
         @Test
+        void aRestartReservesTheNodeAddressInTheSubnetItWasLeasedFromAfterTheSubnetListChanged() {
+            when(lifecycleManager.findByName("floci-eks-moved")).thenReturn(Optional.empty());
+            when(portAllocator.allocate(6440, 6499)).thenReturn(6440);
+            when(lifecycleManager.create(any())).thenReturn("cid-moved");
+            when(lifecycleManager.startCreated(eq("cid-moved"), any()))
+                    .thenReturn(new ContainerInfo("cid-moved", Map.of()));
+            when(ec2Service.reserveVpcPrivateIp("000000000000", "us-east-1", "subnet-1", "10.0.1.25"))
+                    .thenReturn(true);
+
+            Cluster cluster = vpcCluster("moved", "vpc-1", List.of("subnet-2", "subnet-1"));
+            cluster.setNodePrivateIp("10.0.1.25");
+            cluster.setNodeSubnetId("subnet-1");
+
+            manager.restoreCluster(cluster);
+
+            assertEquals("10.0.1.25", cluster.getNodePrivateIp());
+            verify(ec2Service, never()).reserveVpcPrivateIp("000000000000", "us-east-1", "subnet-2", "10.0.1.25");
+        }
+
+        @Test
         void startClusterFallsBackToBridgeWithoutNodeIpWhenVpcAttachFailsOnFirstLaunch() {
             when(portAllocator.allocate(6440, 6499)).thenReturn(6440);
             when(lifecycleManager.create(any())).thenReturn("cid-vpc", "cid-bridge");
@@ -6985,6 +7005,30 @@ class EksClusterManagerTest {
             Cluster response = (Cluster) body.get("cluster");
             assertNull(response.getClientRequestToken());
             assertEquals("internal-retry-token", cluster.getClientRequestToken());
+        }
+
+        @Test
+        void eksControllerReportsDefaultLoggingAndEgressModeForAStoredClusterWithNeither() {
+            Cluster cluster = new Cluster();
+            cluster.setName("legacy-wire");
+            cluster.setResourcesVpcConfig(new ResourcesVpcConfig());
+
+            EksService eksService = Mockito.mock(EksService.class);
+            when(eksService.requireClusterInRequestRegion("legacy-wire")).thenReturn(cluster);
+            EksController controller = new EksController(
+                    eksService,
+                    Mockito.mock(EksAccessEntryService.class),
+                    Mockito.mock(EksPodIdentityAssociationService.class),
+                    Mockito.mock(EksAddonService.class),
+                    new ObjectMapper().findAndRegisterModules(),
+                    Mockito.mock(EksClusterManager.class));
+
+            @SuppressWarnings("unchecked")
+            Map<String, Object> body = (Map<String, Object>) controller.describeCluster("legacy-wire").getEntity();
+            Cluster response = (Cluster) body.get("cluster");
+            assertEquals("AWS_MANAGED", response.getResourcesVpcConfig().getControlPlaneEgressMode());
+            assertNotNull(response.getLogging());
+            assertNull(cluster.getLogging());
         }
 
         @Test
