@@ -110,6 +110,13 @@ public final class ContainerStorageHelper {
         return dockerName(config, service + "-" + (volumeId != null ? volumeId : fallbackId));
     }
 
+    /** Scopes name-based resources without changing the identity of an existing data volume. */
+    public static String resourceName(EmulatorConfig config, String service, String volumeId, String fallbackId,
+                                      String accountId, String region) {
+        return resourceName(config, service, volumeId,
+                sanitizeNamePart(accountId) + "-" + sanitizeNamePart(region) + "-" + fallbackId);
+    }
+
     /**
      * Prefixes {@code baseName} with {@code floci-aws-} and the configured resource namespace,
      * which lands after the cloud token: {@code floci-aws-<namespace>-<base>}.
@@ -382,7 +389,19 @@ public final class ContainerStorageHelper {
             EmulatorConfig config,
             ContainerLifecycleManager lifecycleManager,
             String volumeName) {
-        boolean isMemory = "memory".equals(config.storage().mode());
+        removeNamedVolume(config, lifecycleManager, volumeName, config.storage().mode());
+    }
+
+    /**
+     * {@link #removeNamedVolume(EmulatorConfig, ContainerLifecycleManager, String)} for a service whose own storage
+     * mode, {@code storageMode}, is the one its records are kept under, rather than the global mode.
+     */
+    public static void removeNamedVolume(
+            EmulatorConfig config,
+            ContainerLifecycleManager lifecycleManager,
+            String volumeName,
+            String storageMode) {
+        boolean isMemory = "memory".equals(storageMode);
         if (isMemory || config.storage().pruneVolumesOnDelete()) {
             lifecycleManager.removeVolume(volumeName);
         } else {

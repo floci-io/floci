@@ -14,6 +14,7 @@ import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.aws.core.common.SsrfProtection;
+import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.services.batch.BatchService;
 import io.floci.aws.services.ecs.EcsJsonHandler;
 import io.floci.aws.services.ecs.EcsService;
@@ -26,8 +27,10 @@ import io.floci.aws.services.eventbridge.model.HttpParameters;
 import io.floci.aws.services.eventbridge.model.InputTransformer;
 import io.floci.aws.services.eventbridge.model.RedshiftDataParameters;
 import io.floci.aws.services.eventbridge.model.Target;
+import io.floci.aws.services.eventbridgev2.EventBridgeV2Service;
 import io.floci.aws.services.firehose.FirehoseService;
 import io.floci.aws.services.firehose.model.Record;
+import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.redshiftdata.RedshiftDataService;
@@ -84,6 +87,7 @@ public class EventBridgeInvoker {
     private final SnsService snsService;
     private final BatchService batchService;
     private final FirehoseService firehoseService;
+    private final KinesisService kinesisService;
     private final EventBridgeService eventBridgeService;
     private final EcsService ecsService;
     private final EcsJsonHandler ecsJsonHandler;
@@ -92,6 +96,7 @@ public class EventBridgeInvoker {
     private final RedshiftTargetAuthorizer redshiftTargetAuthorizer;
     private final RedshiftDataTargetSubmitter redshiftSubmitter;
     private final AppSyncTargetInvoker appSyncTargetInvoker;
+    private final EventBridgeV2Service eventBridgeV2Service;
     private final ServiceRegistry serviceRegistry;
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
@@ -101,26 +106,34 @@ public class EventBridgeInvoker {
 
     @Inject
     public EventBridgeInvoker(LambdaService lambdaService, SqsService sqsService, SnsService snsService,
+                              BatchService batchService, FirehoseService firehoseService, KinesisService kinesisService,
+                              EventBridgeService eventBridgeService, EcsService ecsService,
+                              EcsJsonHandler ecsJsonHandler, StepFunctionsService stepFunctionsService,
+                              RedshiftDataService redshiftDataService, RedshiftTargetAuthorizer redshiftTargetAuthorizer,
+                              ServiceRegistry serviceRegistry, RegionResolver regionResolver, ObjectMapper objectMapper,
+                              EmulatorConfig config, AppSyncTargetInvoker appSyncTargetInvoker,
+                              EventBridgeV2Service eventBridgeV2Service) {
+        this(lambdaService, sqsService, snsService, batchService, firehoseService, kinesisService, eventBridgeService,
+                ecsService, ecsJsonHandler, stepFunctionsService, redshiftDataService, redshiftTargetAuthorizer,
+                serviceRegistry, regionResolver, objectMapper, config,
+                apiDestinationClient(ContainerCaBundle.sslContext(config).orElse(null)), appSyncTargetInvoker,
+                eventBridgeV2Service);
+    }
+
+    public EventBridgeInvoker(LambdaService lambdaService, SqsService sqsService, SnsService snsService,
                               BatchService batchService, FirehoseService firehoseService,
                               EventBridgeService eventBridgeService, EcsService ecsService,
                               EcsJsonHandler ecsJsonHandler, StepFunctionsService stepFunctionsService,
                               RedshiftDataService redshiftDataService, RedshiftTargetAuthorizer redshiftTargetAuthorizer,
                               ServiceRegistry serviceRegistry, RegionResolver regionResolver, ObjectMapper objectMapper,
                               EmulatorConfig config, AppSyncTargetInvoker appSyncTargetInvoker) {
-        this(lambdaService, sqsService, snsService, batchService, firehoseService, eventBridgeService,
+        this(lambdaService, sqsService, snsService, batchService, firehoseService, null, eventBridgeService,
                 ecsService, ecsJsonHandler, stepFunctionsService, redshiftDataService, redshiftTargetAuthorizer,
-                serviceRegistry, regionResolver, objectMapper, config,
-                apiDestinationClient(ContainerCaBundle.sslContext(config).orElse(null)), appSyncTargetInvoker);
+                serviceRegistry, regionResolver, objectMapper, config, appSyncTargetInvoker, null);
     }
 
-    // The client API destinations are delivered with: sslContext, when given, adds the extra CAs in
-    // floci.tls.extra-ca-path, and Floci's CA when TLS is on, to the JVM's roots
     private static HttpClient apiDestinationClient(SSLContext sslContext) {
-        HttpClient.Builder builder = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5));
-        if (sslContext != null) {
-            builder.sslContext(sslContext);
-        }
-        return builder.build();
+        return ContainerCaBundle.httpClientBuilder(sslContext).connectTimeout(Duration.ofSeconds(5)).build();
     }
 
     public EventBridgeInvoker(LambdaService lambdaService,
@@ -171,11 +184,25 @@ public class EventBridgeInvoker {
                                RedshiftDataService redshiftDataService, RedshiftTargetAuthorizer redshiftTargetAuthorizer,
                                ServiceRegistry serviceRegistry, RegionResolver regionResolver, ObjectMapper objectMapper,
                                EmulatorConfig config, HttpClient httpClient, AppSyncTargetInvoker appSyncTargetInvoker) {
+        this(lambdaService, sqsService, snsService, batchService, firehoseService, null, eventBridgeService,
+                ecsService, ecsJsonHandler, stepFunctionsService, redshiftDataService, redshiftTargetAuthorizer,
+                serviceRegistry, regionResolver, objectMapper, config, httpClient, appSyncTargetInvoker, null);
+    }
+
+    private EventBridgeInvoker(LambdaService lambdaService, SqsService sqsService, SnsService snsService,
+                               BatchService batchService, FirehoseService firehoseService, KinesisService kinesisService,
+                               EventBridgeService eventBridgeService, EcsService ecsService,
+                               EcsJsonHandler ecsJsonHandler, StepFunctionsService stepFunctionsService,
+                               RedshiftDataService redshiftDataService, RedshiftTargetAuthorizer redshiftTargetAuthorizer,
+                               ServiceRegistry serviceRegistry, RegionResolver regionResolver, ObjectMapper objectMapper,
+                               EmulatorConfig config, HttpClient httpClient, AppSyncTargetInvoker appSyncTargetInvoker,
+                               EventBridgeV2Service eventBridgeV2Service) {
         this.lambdaService = lambdaService;
         this.sqsService = sqsService;
         this.snsService = snsService;
         this.batchService = batchService;
         this.firehoseService = firehoseService;
+        this.kinesisService = kinesisService;
         this.eventBridgeService = eventBridgeService;
         this.ecsService = ecsService;
         this.ecsJsonHandler = ecsJsonHandler;
@@ -184,6 +211,7 @@ public class EventBridgeInvoker {
         this.redshiftTargetAuthorizer = redshiftTargetAuthorizer;
         this.redshiftSubmitter = new RedshiftDataTargetSubmitter(redshiftDataService, objectMapper);
         this.appSyncTargetInvoker = appSyncTargetInvoker;
+        this.eventBridgeV2Service = eventBridgeV2Service;
         this.serviceRegistry = serviceRegistry;
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
@@ -217,6 +245,15 @@ public class EventBridgeInvoker {
                 null /* redshiftTargetAuthorizer */, serviceRegistry,
                 null /* regionResolver */,
                 objectMapper, config);
+    }
+
+    private void forwardToEventBusV2(String busArn, String ruleArn, String eventJson) {
+        if (eventBridgeV2Service == null || ruleArn == null) {
+            LOG.warnv("EventBridge V2 event bus target {0} cannot take the event: no V2 service or rule", busArn);
+            return;
+        }
+        eventBridgeV2Service.forwardServiceEvent(busArn, ruleArn, eventJson);
+        LOG.debugv("EventBridge delivered to EventBridge V2 bus: {0}", busArn);
     }
 
     public void invokeTarget(Target target, String eventJson, String region) {
@@ -294,6 +331,28 @@ public class EventBridgeInvoker {
                     firehoseService.putRecord(streamArn.accountId(), streamArn.region(), streamName, record);
                 }
                 LOG.debugv("EventBridge delivered to Firehose: {0}", arn);
+            } else if (AwsArnUtils.isArnFor(arn, "kinesis")
+                    && AwsArnUtils.parse(arn).resource().startsWith("stream/")) {
+                if (kinesisService == null) {
+                    throw new AwsException("ServiceNotAvailableException", "Kinesis delivery is not available.", 400);
+                }
+                AwsArnUtils.Arn streamArn = AwsArnUtils.parse(arn);
+                String partitionKey;
+                if (target.getKinesisParameters() == null) {
+                    partitionKey = extractJsonPath("$.id", eventJson);
+                } else {
+                    JsonNode selected = extractNode(target.getKinesisParameters().partitionKeyPath(), eventJson);
+                    partitionKey = selected.isMissingNode() ? "{}" : selected.toString();
+                }
+                if (partitionKey == null || partitionKey.codePointCount(0, partitionKey.length()) < 1
+                        || partitionKey.codePointCount(0, partitionKey.length()) > 256) {
+                    throw new AwsException("InvalidParameterException",
+                            "EventBridge Kinesis partition key is missing or outside 1..256 characters.", 400);
+                }
+                String streamName = streamArn.resource().substring("stream/".length());
+                kinesisService.putRecordForAccount(streamArn.accountId(), streamName,
+                        payload.getBytes(StandardCharsets.UTF_8), partitionKey, streamArn.region());
+                LOG.debugv("EventBridge delivered to Kinesis: {0}", arn);
             } else if (AwsArnUtils.isArnFor(arn, "redshift")
                     || AwsArnUtils.isArnFor(arn, "redshift-serverless")) {
                 deliverToRedshiftData(target, arn, eventJson, ruleArn);
@@ -303,6 +362,8 @@ public class EventBridgeInvoker {
                 RequestScopes.runAs(targetAccount,
                         () -> stepFunctionsService.startExecution(arn, null, payload, targetRegion));
                 LOG.debugv("EventBridge started Step Functions execution: {0}", arn);
+            } else if (arn.contains(":events:") && arn.contains(":event-busv2/")) {
+                forwardToEventBusV2(arn, ruleArn, eventJson);
             } else if (arn.contains(":events:") && arn.contains(":event-bus/")) {
                 if (eventBridgeService == null) {
                     LOG.warnv("EventBridge event-bus target missing EventBridge service: {0}", arn);
@@ -878,6 +939,11 @@ public class EventBridgeInvoker {
         ConnectionHttpParameters parameters = invocationHttpParameters(authNode);
         applyConnectionAuth(connection, authNode, parameters.headers());
         return parameters;
+    }
+
+    /** What finds the connections a request names and the secret each one stores its credentials in, reading only. */
+    public StoredResourceArns storedResourceArns() {
+        return eventBridgeService;
     }
 
     private static ConnectionHttpParameters invocationHttpParameters(JsonNode authNode) {

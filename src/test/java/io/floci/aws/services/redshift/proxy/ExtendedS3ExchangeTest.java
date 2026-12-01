@@ -6,16 +6,20 @@ import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
+import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
@@ -40,6 +44,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @Timeout(10)
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class ExtendedS3ExchangeTest {
 
     private Socket simClient;
@@ -52,12 +57,12 @@ class ExtendedS3ExchangeTest {
 
     @BeforeEach
     void setUp() throws IOException {
-        ServerSocket clientListener = new ServerSocket(0);
+        ServerSocket clientListener = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
         simClient = new Socket("localhost", clientListener.getLocalPort());
         testClient = clientListener.accept();
         clientListener.close();
 
-        ServerSocket backendListener = new ServerSocket(0);
+        ServerSocket backendListener = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
         simBackend = new Socket("localhost", backendListener.getLocalPort());
         testBackend = backendListener.accept();
         backendListener.close();

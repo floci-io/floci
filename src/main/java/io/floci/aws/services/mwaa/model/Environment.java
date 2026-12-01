@@ -103,6 +103,12 @@ public class Environment {
     @JsonIgnore
     private String dbPassword;
 
+    @JsonIgnore
+    private String airflowAdminPassword;
+
+    @JsonIgnore
+    private String fernetKey;
+
     public Environment() {}
 
     public String getName() { return name; }
@@ -191,6 +197,12 @@ public class Environment {
 
     public String getDbPassword() { return dbPassword; }
     public void setDbPassword(String dbPassword) { this.dbPassword = dbPassword; }
+
+    public String getAirflowAdminPassword() { return airflowAdminPassword; }
+    public void setAirflowAdminPassword(String airflowAdminPassword) { this.airflowAdminPassword = airflowAdminPassword; }
+
+    public String getFernetKey() { return fernetKey; }
+    public void setFernetKey(String fernetKey) { this.fernetKey = fernetKey; }
 
     @RegisterForReflection
     @JsonIgnoreProperties(ignoreUnknown = true)

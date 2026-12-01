@@ -1,7 +1,7 @@
 {
   "_source": {
     "generator": "tools/aws/regen_partitions.py",
-    "botocore": "botocore 1.43.118 (local/aws/botocore)",
+    "botocore": "botocore 1.44.14 (local/aws/botocore)",
     "partitionsJsonVersion": "1.1",
     "endpointsJsonVersion": 3,
     "regionFlags": "aws-cdk region-info/lib/aws-entities.ts rules"
@@ -11,6 +11,7 @@
       "api.tunneling.iot"
     ],
     "appconfig": [
+      "appconfigcloudextension",
       "appconfigdata"
     ],
     "appstream": [
@@ -68,6 +69,9 @@
     ],
     "ecr-public": [
       "api.ecr-public"
+    ],
+    "elasticloadbalancing": [
+      "elb-proxy"
     ],
     "events": [
       "eventsv2"
@@ -142,6 +146,8 @@
       "api.sagemaker",
       "edge.sagemaker",
       "featurestore-runtime.sagemaker",
+      "gateway-runtime.sagemaker",
+      "inferencerouter-runtime.sagemaker",
       "job-runtime.sagemaker",
       "metrics.sagemaker",
       "runtime.sagemaker",
@@ -352,6 +358,12 @@
           "s3WebsiteDashForm": false
         },
         {
+          "id": "me-west-1",
+          "description": "Middle East (Saudi Arabia)",
+          "optIn": true,
+          "s3WebsiteDashForm": false
+        },
+        {
           "id": "mx-central-1",
           "description": "Mexico (Central)",
           "optIn": true,
@@ -362,6 +374,12 @@
           "description": "South America (Sao Paulo)",
           "optIn": false,
           "s3WebsiteDashForm": true
+        },
+        {
+          "id": "sa-west-1",
+          "description": "South America (Chile)",
+          "optIn": true,
+          "s3WebsiteDashForm": false
         },
         {
           "id": "us-east-1",
@@ -1110,6 +1128,7 @@
         "appconfig",
         "appconfigdata",
         "application-autoscaling",
+        "aps",
         "arc-zonal-shift",
         "athena",
         "autoscaling",
@@ -1120,8 +1139,11 @@
         "ce",
         "cloudcontrolapi",
         "cloudformation",
+        "cloudfront",
         "cloudtrail",
+        "codebuild",
         "codedeploy",
+        "codepipeline",
         "cognito-identity",
         "cognito-idp",
         "compute-optimizer",
@@ -1146,6 +1168,7 @@
         "elasticloadbalancing",
         "elasticmapreduce",
         "email",
+        "emr-containers",
         "emr-serverless",
         "entitlement.marketplace",
         "es",
@@ -1177,6 +1200,7 @@
         "notifications",
         "oam",
         "oidc",
+        "outposts",
         "pi",
         "polly",
         "portal.sso",
@@ -1213,14 +1237,18 @@
         "swf",
         "synthetics",
         "tagging",
+        "transcribe",
+        "transcribestreaming",
         "transfer",
         "trustedadvisor",
+        "verifiedpermissions",
         "wafv2",
         "xray"
       ],
       "servicesFromRulesets": [
         "budgets",
         "ce",
+        "cloudfront",
         "iam",
         "route53"
       ],
@@ -1332,6 +1360,7 @@
         "redshift",
         "resource-groups",
         "route53",
+        "route53profiles",
         "route53resolver",
         "runtime.sagemaker",
         "s3",
@@ -1358,6 +1387,7 @@
         "transcribe",
         "transcribestreaming",
         "translate",
+        "verifiedpermissions",
         "wafv2",
         "workspaces",
         "xray"
@@ -1499,6 +1529,7 @@
         "redshift",
         "resource-groups",
         "route53",
+        "route53profiles",
         "route53resolver",
         "runtime.sagemaker",
         "s3",
@@ -1624,6 +1655,7 @@
         "events",
         "firehose",
         "glue",
+        "guardduty",
         "health",
         "iam",
         "kinesis",
@@ -1655,6 +1687,7 @@
         "scheduler",
         "schemas",
         "secretsmanager",
+        "securityhub",
         "servicecatalog",
         "servicediscovery",
         "servicequotas",
@@ -1731,6 +1764,7 @@
         "api.ecr",
         "api.pricing",
         "api.sagemaker",
+        "apigateway",
         "appconfig",
         "appconfigdata",
         "application-autoscaling",

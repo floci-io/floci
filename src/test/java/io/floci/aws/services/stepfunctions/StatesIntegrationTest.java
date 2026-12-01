@@ -10,6 +10,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -87,5 +88,19 @@ class StatesIntegrationTest {
         assertEquals("oddity", StatesIntegration.tail("arn:aws:states:::oddity").orElseThrow());
         assertTrue(StatesIntegration.tail("arn:aws:states:us-east-1:000000000000:activity:work").isEmpty());
         assertTrue(StatesIntegration.tail(null).isEmpty());
+    }
+
+    @Test
+    void theCallbackSuffixComesOffAnyResourceAndOnlyAtTheEnd() {
+        assertTrue(StatesIntegration.isCallback("arn:aws:states:::sqs:sendMessage.waitForTaskToken"));
+        assertEquals("arn:aws:states:::sqs:sendMessage",
+                StatesIntegration.withoutCallback("arn:aws:states:::sqs:sendMessage.waitForTaskToken"));
+        assertEquals("arn:aws-cn:states:::aws-sdk:sfn:startExecution",
+                StatesIntegration.withoutCallback("arn:aws-cn:states:::aws-sdk:sfn:startExecution.waitForTaskToken"));
+        assertEquals("arn:aws:states:::states:startExecution.sync:2",
+                StatesIntegration.withoutCallback("arn:aws:states:::states:startExecution.sync:2"));
+        assertFalse(StatesIntegration.isCallback("arn:aws:states:::lambda:invoke"));
+        assertFalse(StatesIntegration.isCallback(null));
+        assertNull(StatesIntegration.withoutCallback(null));
     }
 }

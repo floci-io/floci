@@ -73,11 +73,13 @@ class UserDataPipelineTest {
             }
             return null;
         });
-        List<List<String>> commands = ContainerExecStubs.completeEveryExec(docker, "container-id", 0L,
+        // The script's output stays open for as long as it runs, so it streams on the streaming client.
+        DockerClient streaming = mock(DockerClient.class);
+        List<List<String>> commands = ContainerExecStubs.completeEveryExec(docker, streaming, "container-id", 0L,
                 "bootstrap complete\n", "");
         List<String> output = new ArrayList<>();
 
-        UserDataPipeline.ExecutionResult result = UserDataPipeline.executeUserData(docker, "container-id",
+        UserDataPipeline.ExecutionResult result = UserDataPipeline.executeUserData(docker, streaming, "container-id",
                 "test instance", script, Duration.ofSeconds(1), output::add, null, 0L);
 
         assertTrue(result.isSuccess(), result.getFailureMessage());
@@ -87,7 +89,8 @@ class UserDataPipelineTest {
         assertEquals(List.of(List.of(UserDataPipeline.USER_DATA_SCRIPT_PATH)), commands);
         assertEquals(List.of("bootstrap complete"), output);
         verify(copyCmd, times(2)).withRemotePath("/var/lib");
-        verify(docker).execStartCmd("exec-container-id");
+        verify(streaming).execStartCmd("exec-container-id");
+        verify(docker, never()).execStartCmd(anyString());
     }
 
     @Test
@@ -97,7 +100,7 @@ class UserDataPipelineTest {
         when(docker.copyArchiveToContainerCmd("container-id")).thenReturn(copyCmd);
         when(copyCmd.exec()).thenThrow(new NotFoundException("Could not find the file /var/lib in container"));
 
-        UserDataPipeline.ExecutionResult result = UserDataPipeline.executeUserData(docker, "container-id",
+        UserDataPipeline.ExecutionResult result = UserDataPipeline.executeUserData(docker, docker, "container-id",
                 "test instance", "#!/bin/sh\nexit 0\n", Duration.ofSeconds(1), null, null);
 
         assertFalse(result.isSuccess());
@@ -214,5 +217,48 @@ class UserDataPipelineTest {
         UserDataPipeline.ExecutionResult skipped = UserDataPipeline.ExecutionResult.skipped("no container");
         assertTrue(skipped.isSuccess());
         assertEquals(0L, skipped.getExitCode());
+    }
+
+    @Test
+    void cloudInitOutputCommandTeesMergedOutputAndKeepsTheScriptExitStatus() {
+        String expected = """
+                log=/var/log/cloud-init-output.log
+                if ( mkdir -p /var/log 2>/dev/null && : >> "$log" ) 2>/dev/null && command -v tee >/dev/null 2>&1; then
+                  exec 4>&1
+                  code=$( { { ( exec 3>&- 4>&-; /var/lib/user-data.sh ) 2>&1; echo $? >&3; } | tee -a "$log" >&4; } 3>&1 )
+                  exit "${code:-1}"
+                fi
+                echo "floci: cannot write $log; running user data without the guest log" >&2
+                exec /var/lib/user-data.sh
+                """;
+
+        assertArrayEquals(new String[]{"/bin/sh", "-c", expected},
+                UserDataPipeline.executionCommand(UserDataPipeline.CLOUD_INIT_OUTPUT_LOG_PATH));
+    }
+
+    @Test
+    void executionWithoutAGuestLogRunsTheBareScript() {
+        assertArrayEquals(new String[]{UserDataPipeline.USER_DATA_SCRIPT_PATH},
+                UserDataPipeline.executionCommand(null));
+    }
+
+    @Test
+    void userDataExecutionPassesTheGuestLogCommandToDocker() {
+        String script = "#!/bin/sh\nprintf 'logged\\n'\n";
+        DockerClient docker = mock(DockerClient.class);
+        CopyArchiveToContainerCmd copyCmd = mock(CopyArchiveToContainerCmd.class, RETURNS_SELF);
+        when(docker.copyArchiveToContainerCmd("container-id")).thenReturn(copyCmd);
+        DockerClient streaming = mock(DockerClient.class);
+        List<List<String>> commands = ContainerExecStubs.completeEveryExec(docker, streaming, "container-id", 0L,
+                "logged\n", "");
+
+        UserDataPipeline.ExecutionResult result = UserDataPipeline.executeUserData(docker, streaming, "container-id",
+                "test instance", script, Duration.ofSeconds(1), null, null, 0L,
+                UserDataPipeline.CLOUD_INIT_OUTPUT_LOG_PATH);
+
+        assertTrue(result.isSuccess(), result.getFailureMessage());
+        assertEquals(1, commands.size());
+        assertArrayEquals(UserDataPipeline.executionCommand(UserDataPipeline.CLOUD_INIT_OUTPUT_LOG_PATH),
+                commands.getFirst().toArray(String[]::new));
     }
 }

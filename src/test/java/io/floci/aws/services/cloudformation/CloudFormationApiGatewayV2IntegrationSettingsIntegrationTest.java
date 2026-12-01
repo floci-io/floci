@@ -14,8 +14,8 @@ import org.junit.jupiter.api.Test;
 
 import java.util.Map;
 
-import static io.floci.aws.services.cloudformation.ApiGatewayV2StackTestSupport.FAILING_RESOURCE;
 import static io.floci.aws.services.cloudformation.ApiGatewayV2StackTestSupport.REGION;
+import static io.floci.aws.services.cloudformation.ApiGatewayV2StackTestSupport.failingResourceAfter;
 import static io.floci.aws.services.cloudformation.ApiGatewayV2StackTestSupport.integration;
 import static io.floci.aws.services.cloudformation.ApiGatewayV2StackTestSupport.stack;
 import static io.floci.aws.services.cloudformation.ApiGatewayV2StackTestSupport.stackAction;
@@ -105,7 +105,8 @@ class CloudFormationApiGatewayV2IntegrationSettingsIntegrationTest {
         stackAction("CreateStack", stackName, template(PARAMETERS.formatted("original") + TIMEOUT, ""));
         CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
 
-        stackAction("UpdateStack", stackName, template(PARAMETERS.formatted("changed"), FAILING_RESOURCE));
+        stackAction("UpdateStack", stackName,
+                template(PARAMETERS.formatted("changed"), failingResourceAfter("Integration")));
         CfnStackWaits.awaitStatus(stackName, "UPDATE_ROLLBACK_COMPLETE");
 
         Stack rolledBack = stack(cloudFormationService, stackName);
@@ -122,7 +123,7 @@ class CloudFormationApiGatewayV2IntegrationSettingsIntegrationTest {
         stackAction("CreateStack", stackName, awsProxy(template("", "")));
         CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
 
-        stackAction("UpdateStack", stackName, awsProxy(template(SUBTYPE, FAILING_RESOURCE)));
+        stackAction("UpdateStack", stackName, awsProxy(template(SUBTYPE, failingResourceAfter("Integration"))));
         CfnStackWaits.awaitStatus(stackName, "UPDATE_ROLLBACK_COMPLETE");
 
         Integration integration = integration(apiGatewayV2Service, stack(cloudFormationService, stackName));

@@ -20,6 +20,8 @@ import io.opentelemetry.proto.metrics.v1.Sum;
 import io.opentelemetry.proto.metrics.v1.Summary;
 import io.opentelemetry.proto.metrics.v1.SummaryDataPoint;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.RestAssured;
+import io.restassured.config.EncoderConfig;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 
@@ -78,6 +80,15 @@ class OtlpMetricsIntegrationTest {
         given().contentType("text/plain").body("{}").post("/v1/metrics").then().statusCode(415);
         given().contentType("application/json").header("Content-Encoding", "gzip").body("not gzip")
                 .post("/v1/metrics").then().statusCode(400);
+    }
+
+    @Test
+    void blankContentTypeReturnsUnsupportedMediaType() throws Exception {
+        byte[] body = given().config(RestAssured.config().encoderConfig(EncoderConfig.encoderConfig()
+                        .appendDefaultContentCharsetToContentTypeIfUndefined(false)))
+                .header("Content-Type", "").post("/v1/metrics").then().statusCode(415)
+                .contentType("application/x-protobuf").extract().asByteArray();
+        assertEquals("Unsupported content type.", Status.parseFrom(body).getMessage());
     }
 
     @Test

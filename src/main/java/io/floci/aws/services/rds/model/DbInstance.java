@@ -26,11 +26,14 @@ public class DbInstance {
     private String dbInstanceClass;
     private int allocatedStorage;
     private String storageType;
+    // Null until a request names them; Describe then reports the gp3 baseline for gp3 and omits them otherwise.
+    private Integer iops;
+    private Integer storageThroughput;
     /** The RDS certificate authority for the instance; null on one stored before it was recorded. */
     private String caCertificateIdentifier;
     /** The license model the request named; null means the engine's default. */
     private String licenseModel;
-    private DbInstanceStatus status;
+    private volatile DbInstanceStatus status;
     private DbEndpoint endpoint;
     private boolean iamDatabaseAuthenticationEnabled;
     private String parameterGroupName;
@@ -52,6 +55,7 @@ public class DbInstance {
     private String preferredBackupWindow;
     private String preferredMaintenanceWindow;
     private boolean copyTagsToSnapshot;
+    private int promotionTier = 1;
     private boolean deletionProtection;
     private boolean publiclyAccessible;
     /** MonitoringInterval documents 0 as its default. */
@@ -75,6 +79,16 @@ public class DbInstance {
     private List<DbRoleAssociation> associatedRoles = new ArrayList<>();
     private Instant createdAt;
     private int proxyPort;
+    private Integer requestedPort;
+    // With endpoints-in-vpc: the relay that serves this record's endpoint at its own address in
+    // vpcEndpointSubnetId, and that address once it has one. They move with the endpoint, as the
+    // proxy port does, when a blue/green switchover swaps endpoints.
+    private String vpcEndpointId;
+    private String vpcEndpointSubnetId;
+    private String vpcEndpointAddress;
+    // Relays the endpoint moved off whose removal Docker has not confirmed yet: they still forward to the proxy
+    // port, so the record keeps it until each is gone.
+    private List<String> staleVpcEndpointIds = new ArrayList<>();
     // Read replication links, kept on both ends the way DescribeDBInstances reports them: a
     // replica names its source, a source lists its replicas, by identifier within a Region and
     // by ARN across Regions. Null and empty on a standalone. The status is the "read
@@ -92,6 +106,8 @@ public class DbInstance {
     // Legacy records default to protected: only a confirmed never-started backend may change versions.
     private boolean backendNeverStarted;
     private boolean backendCleanupRequired;
+    // An accepted deletion while Docker is starting must keep its backup choice across a restart.
+    private Boolean deleteAutomatedBackupsAfterStart;
     private boolean managedSecretCleanupRequired;
 
     private transient String containerId;
@@ -146,6 +162,12 @@ public class DbInstance {
 
     public String getStorageType() { return storageType != null ? storageType : DEFAULT_STORAGE_TYPE; }
     public void setStorageType(String storageType) { this.storageType = storageType; }
+
+    public Integer getIops() { return iops; }
+    public void setIops(Integer iops) { this.iops = iops; }
+
+    public Integer getStorageThroughput() { return storageThroughput; }
+    public void setStorageThroughput(Integer storageThroughput) { this.storageThroughput = storageThroughput; }
 
     public String getLicenseModel() { return licenseModel; }
     public void setLicenseModel(String licenseModel) { this.licenseModel = licenseModel; }
@@ -288,6 +310,23 @@ public class DbInstance {
     public int getProxyPort() { return proxyPort; }
     public void setProxyPort(int proxyPort) { this.proxyPort = proxyPort; }
 
+    public Integer getRequestedPort() { return requestedPort; }
+    public void setRequestedPort(Integer requestedPort) { this.requestedPort = requestedPort; }
+
+    public String getVpcEndpointId() { return vpcEndpointId; }
+    public void setVpcEndpointId(String vpcEndpointId) { this.vpcEndpointId = vpcEndpointId; }
+
+    public String getVpcEndpointSubnetId() { return vpcEndpointSubnetId; }
+    public void setVpcEndpointSubnetId(String vpcEndpointSubnetId) { this.vpcEndpointSubnetId = vpcEndpointSubnetId; }
+
+    public String getVpcEndpointAddress() { return vpcEndpointAddress; }
+    public void setVpcEndpointAddress(String vpcEndpointAddress) { this.vpcEndpointAddress = vpcEndpointAddress; }
+
+    public List<String> getStaleVpcEndpointIds() { return staleVpcEndpointIds; }
+    public void setStaleVpcEndpointIds(List<String> staleVpcEndpointIds) {
+        this.staleVpcEndpointIds = staleVpcEndpointIds != null ? new ArrayList<>(staleVpcEndpointIds) : new ArrayList<>();
+    }
+
     public String getDockerVolumeName() { return dockerVolumeName; }
     public void setDockerVolumeName(String dockerVolumeName) { this.dockerVolumeName = dockerVolumeName; }
 
@@ -302,6 +341,11 @@ public class DbInstance {
     public boolean isBackendNeverStarted() { return backendNeverStarted; }
     public void setBackendNeverStarted(boolean backendNeverStarted) {
         this.backendNeverStarted = backendNeverStarted;
+    }
+
+    public Boolean getDeleteAutomatedBackupsAfterStart() { return deleteAutomatedBackupsAfterStart; }
+    public void setDeleteAutomatedBackupsAfterStart(Boolean deleteAutomatedBackupsAfterStart) {
+        this.deleteAutomatedBackupsAfterStart = deleteAutomatedBackupsAfterStart;
     }
 
     public boolean isBackendCleanupRequired() { return backendCleanupRequired; }
@@ -353,4 +397,7 @@ public class DbInstance {
     public void setMaxAllocatedStorage(Integer maxAllocatedStorage) {
         this.maxAllocatedStorage = maxAllocatedStorage;
     }
+    public int getPromotionTier() { return promotionTier; }
+    public void setPromotionTier(int value) { promotionTier = value; }
+
 }

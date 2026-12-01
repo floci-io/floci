@@ -15,10 +15,12 @@ import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsPartitions;
+import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.core.common.StarWildcard;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
@@ -40,22 +42,26 @@ import io.floci.aws.services.eventbridge.model.ReplayState;
 import io.floci.aws.services.eventbridge.model.Rule;
 import io.floci.aws.services.eventbridge.model.RuleState;
 import io.floci.aws.services.eventbridge.model.Target;
+import io.floci.aws.services.eventbridgev2.EventBridgeV2Service;
 import io.floci.aws.services.pipes.PipesFilterMatcher;
 import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.io.IOException;
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -64,6 +70,10 @@ import java.util.UUID;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
+
+import static io.floci.aws.core.storage.AccountAwareStorageBackend.getInAccount;
+import static io.floci.aws.core.storage.AccountAwareStorageBackend.putInAccount;
+import static io.floci.aws.core.storage.AccountAwareStorageBackend.readInAccount;
 
 @ApplicationScoped
 public class EventBridgeService implements ResourceProvider, StoredResourceArns {
@@ -88,6 +98,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     private final ResourceGroupsTaggingService resourceGroupsTaggingService;
     private final ReplayDispatcher replayDispatcher;
     private final AppSyncTargetValidator appSyncTargetValidator;
+    private final Instance<EventBridgeV2Service> v2Service;
 
     @Inject
     public EventBridgeService(StorageFactory storageFactory,
@@ -98,7 +109,8 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                               TargetDispatcher dispatcher,
                               ReplayDispatcher replayDispatcher,
                               ResourceGroupsTaggingService resourceGroupsTaggingService,
-                              AppSyncTargetValidator appSyncTargetValidator) {
+                              AppSyncTargetValidator appSyncTargetValidator,
+                              Instance<EventBridgeV2Service> v2Service) {
         this(
                 storageFactory.create("eventbridge", "eventbridge-buses.json",
                         new TypeReference<Map<String, EventBus>>() {}),
@@ -117,7 +129,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                 storageFactory.create("eventbridge", "eventbridge-api-destinations.json",
                         new TypeReference<Map<String, ApiDestination>>() {}),
                 regionResolver, objectMapper, ruleScheduler, dispatcher, replayDispatcher,
-                resourceGroupsTaggingService, appSyncTargetValidator
+                resourceGroupsTaggingService, appSyncTargetValidator, v2Service
         );
     }
 
@@ -135,7 +147,8 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                        TargetDispatcher dispatcher,
                        ReplayDispatcher replayDispatcher,
                        ResourceGroupsTaggingService resourceGroupsTaggingService,
-                       AppSyncTargetValidator appSyncTargetValidator) {
+                       AppSyncTargetValidator appSyncTargetValidator,
+                       Instance<EventBridgeV2Service> v2Service) {
         this.busStore = busStore;
         this.ruleStore = ruleStore;
         this.targetStore = targetStore;
@@ -151,10 +164,26 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         this.replayDispatcher = replayDispatcher;
         this.resourceGroupsTaggingService = resourceGroupsTaggingService;
         this.appSyncTargetValidator = appSyncTargetValidator;
+        this.v2Service = v2Service;
+    }
+
+    /**
+     * Moves the buses, rules, targets, archives, archived events, replays, connections and API destinations saved
+     * before stores kept accounts apart, which sit under bare keys and are the default account's, into the default
+     * account. A read by name in another account then finds none of them instead of taking it into its own.
+     */
+    void moveLegacyKeysToTheDefaultAccount() {
+        for (StorageBackend<String, ?> store : List.of(busStore, ruleStore, targetStore, archiveStore,
+                archivedEventStore, replayStore, connectionStore, apiDestinationStore)) {
+            if (store instanceof AccountAwareStorageBackend<?> accounts) {
+                accounts.moveLegacyEntriesToTheDefaultAccount();
+            }
+        }
     }
 
     @PostConstruct
     void init() {
+        moveLegacyKeysToTheDefaultAccount();
         if (ruleScheduler != null) {
             List<Rule> allRules = ruleStore instanceof AccountAwareStorageBackend<Rule> aware
                     ? aware.scanAllAccounts()
@@ -207,8 +236,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         validateEventBusDescription(description);
         String key = busKey(region, name);
         if (busStore.get(key).isPresent()) {
-            throw new AwsException("ResourceAlreadyExistsException",
-                    "EventBus already exists: " + name, 400);
+            throw EventBridgeErrors.busAlreadyExists(name);
         }
         EventBus bus = new EventBus(
                 name,
@@ -242,7 +270,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         String effectiveName = resolvedBusName(name);
         validateEventBusNameForMutation(effectiveName);
         if ("default".equals(effectiveName)) {
-            throw new AwsException("ValidationException", "Cannot delete the default event bus.", 400);
+            throw EventBridgeErrors.cannotDeleteDefaultBus();
         }
         String key = busKey(region, effectiveName);
         EventBus bus = busStore.get(key).orElse(null);
@@ -253,8 +281,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         boolean hasRules = ruleStore.scan(k -> k.startsWith(rulePrefix)).stream()
                 .anyMatch(rule -> effectiveName.equals(rule.getEventBusName()));
         if (hasRules) {
-            throw new AwsException("ValidationException",
-                    "Cannot delete event bus with existing rules: " + name, 400);
+            throw EventBridgeErrors.busHasRules();
         }
         busStore.delete(key);
         resourceGroupsTaggingService.deleteResources(List.of(bus.getArn()), region);
@@ -268,8 +295,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             return getOrCreateDefaultBus(region);
         }
         return busStore.get(busKey(region, effectiveName))
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                        "EventBus not found: " + name, 400));
+                .orElseThrow(() -> EventBridgeErrors.busNotFound(effectiveName));
     }
 
     public EventBus updateEventBus(String name,
@@ -287,8 +313,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         EventBus bus = "default".equals(effectiveName)
                 ? getOrCreateDefaultBus(region)
                 : busStore.get(busKey(region, effectiveName))
-                        .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                                "EventBus not found: " + effectiveName, 400));
+                        .orElseThrow(() -> EventBridgeErrors.busNotFound(effectiveName));
 
         // Description accepts an explicit empty string so callers can clear it. A null value means
         // the field was omitted and must remain unchanged.
@@ -409,6 +434,9 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                             + stored.get().getName() + " on event bus " + stored.get().getEventBusName()
                             + ". Delete that rule first.", 400);
         }
+        if (stored.isPresent() && stored.get().getManagedBy() != null) {
+            throw EventBridgeErrors.managedRule(name);
+        }
         Rule rule = stored.orElse(new Rule());
         rule.setAccountId(regionResolver.getAccountId());
         rule.setName(name);
@@ -438,6 +466,42 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
 
         LOG.infov("Put rule: {0} on bus {1}", name, effectiveBus);
         return rule;
+    }
+
+    /**
+     * Creates or replaces a rule another AWS service manages on the default bus, with the one target it
+     * forwards to. It bypasses the managed-rule refusals a caller of the public operations meets.
+     */
+    public Rule putManagedRule(String name, String managedBy, String eventPattern, Target target, String region) {
+        getOrCreateDefaultBus(region);
+        String key = ruleKey(region, "default", name);
+        Rule rule = ruleStore.get(key).orElse(new Rule());
+        rule.setAccountId(regionResolver.getAccountId());
+        rule.setName(name);
+        rule.setArn(buildRuleArn(region, "default", name));
+        rule.setEventBusName("default");
+        rule.setEventPattern(eventPattern);
+        rule.setState(RuleState.ENABLED);
+        rule.setManagedBy(managedBy);
+        if (rule.getCreatedAt() == null) {
+            rule.setCreatedAt(Instant.now());
+        }
+        ruleStore.put(key, rule);
+        targetStore.put(key, new ArrayList<>(List.of(target)));
+        return rule;
+    }
+
+    /** Whether the default bus has a rule of this name that another service manages. */
+    public boolean isManagedRule(String name, String region) {
+        return ruleStore.get(ruleKey(region, "default", name)).filter(rule -> rule.getManagedBy() != null).isPresent();
+    }
+
+    /** Removes a managed rule and its targets. A rule that is already gone is not an error. */
+    public void deleteManagedRule(String name, String region) {
+        String key = ruleKey(region, "default", name);
+        ruleStore.get(key).ifPresent(rule -> dispatcher.dropPendingRetries(rule.getArn(), List.of(name)));
+        ruleStore.delete(key);
+        targetStore.delete(key);
     }
 
     private static final Pattern NON_PARTNER_NAME = Pattern.compile("[\\.\\-_A-Za-z0-9]+");
@@ -475,6 +539,10 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     }
 
     public void deleteRule(String name, String busName, String region) {
+        deleteRule(name, busName, false, region);
+    }
+
+    public void deleteRule(String name, String busName, boolean force, String region) {
         String effectiveBus = resolvedBusName(busName);
         validateRuleReference("name", name, effectiveBus, region);
         ensureBusExists(effectiveBus, region);
@@ -483,10 +551,12 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         if (rule == null) {
             return;
         }
+        if (rule.getManagedBy() != null && !force) {
+            throw EventBridgeErrors.managedRuleNeedsForce(name);
+        }
         List<Target> targets = targetStore.get(key).orElse(List.of());
         if (!targets.isEmpty()) {
-            throw new AwsException("ValidationException",
-                    "Rule still has targets. Remove targets before deleting the rule.", 400);
+            throw EventBridgeErrors.ruleHasTargets();
         }
 
         if (ruleScheduler != null) {
@@ -511,19 +581,30 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         String effectiveBus = resolvedBusName(busName);
         validateRuleReference("name", name, effectiveBus, region);
         return ruleOfBus(ruleKey(region, effectiveBus, name), effectiveBus)
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                        "Rule not found: " + name, 400));
+                .orElseThrow(() -> EventBridgeErrors.ruleNotFound(name, effectiveBus));
     }
 
     public List<Rule> listRules(String busName, String namePrefix, String region) {
         String effectiveBus = resolvedBusName(busName);
         String prefix = ruleKeyPrefix(region, effectiveBus);
-        return ruleStore.scan(k -> {
-            if (!isRuleKeyOfBus(k, prefix)) return false;
-            if (namePrefix == null || namePrefix.isBlank()) return true;
-            String ruleName = k.substring(prefix.length());
-            return ruleName.startsWith(namePrefix);
-        }).stream().filter(rule -> effectiveBus.equals(rule.getEventBusName())).toList();
+        String account = regionResolver.getAccountId();
+        Set<String> keys = ruleStore instanceof AccountAwareStorageBackend<Rule> aware
+                ? aware.keysIncludingLegacyForAccount(account, key -> key.startsWith(prefix))
+                : ruleStore.keys();
+        List<Rule> rules = new ArrayList<>();
+        for (String key : keys) {
+            if (!key.startsWith(prefix)) {
+                continue;
+            }
+            String name = key.substring(prefix.length());
+            if (namePrefix != null && !namePrefix.isBlank() && !name.startsWith(namePrefix)) {
+                continue;
+            }
+            readInAccount(ruleStore, account, key)
+                    .filter(rule -> name.equals(rule.getName()) && effectiveBus.equals(rule.getEventBusName()))
+                    .ifPresent(rules::add);
+        }
+        return rules;
     }
 
     /**
@@ -561,8 +642,8 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         validateRuleReference("name", name, effectiveBus, region);
         String key = ruleKey(region, effectiveBus, name);
         Rule rule = ruleOfBus(key, effectiveBus)
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                        "Rule not found: " + name, 400));
+                .orElseThrow(() -> EventBridgeErrors.ruleNotFound(name, effectiveBus));
+        requireNotManaged(rule);
         rule.setState(RuleState.ENABLED);
         ruleStore.put(key, rule);
         startSchedulerIfNeeded(rule);
@@ -573,8 +654,8 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         validateRuleReference("name", name, effectiveBus, region);
         String key = ruleKey(region, effectiveBus, name);
         Rule rule = ruleOfBus(key, effectiveBus)
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                        "Rule not found: " + name, 400));
+                .orElseThrow(() -> EventBridgeErrors.ruleNotFound(name, effectiveBus));
+        requireNotManaged(rule);
         rule.setState(RuleState.DISABLED);
         ruleStore.put(key, rule);
 
@@ -605,8 +686,8 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         validateRuleReference("rule", ruleName, effectiveBus, region);
         String key = ruleKey(region, effectiveBus, ruleName);
         Rule rule = ruleOfBus(key, effectiveBus)
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                        "Rule not found: " + ruleName, 400));
+                .orElseThrow(() -> EventBridgeErrors.ruleNotFound(ruleName, effectiveBus));
+        requireNotManaged(rule);
         List<Target> existing = new ArrayList<>(targetStore.get(key).orElse(new ArrayList<>()));
         for (Target newTarget : newTargets) {
             EcsParameters ecs = newTarget.getEcsParameters();
@@ -646,6 +727,16 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             if (operation != null) {
                 String violation = SmithyValidationErrors.Violations.WITHOUT_VALUES.lengthOutOfRange(
                         "targets." + (i + 1) + ".member.appSyncParameters.graphQLOperation", operation, 1, 1048576);
+                if (violation != null) {
+                    throw SmithyValidationErrors.validationException(violation);
+                }
+            }
+            Target.KinesisParameters kinesisParameters = target.getKinesisParameters();
+            if (kinesisParameters != null) {
+                String path = kinesisParameters.partitionKeyPath();
+                String field = "targets." + (i + 1) + ".member.kinesisParameters.partitionKeyPath";
+                String violation = path == null ? SmithyValidationErrors.notNull(field)
+                        : SmithyValidationErrors.Violations.WITHOUT_VALUES.lengthOutOfRange(field, path, 0, 256);
                 if (violation != null) {
                     throw SmithyValidationErrors.validationException(violation);
                 }
@@ -712,11 +803,19 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
 
     public RemoveTargetsResult removeTargets(String ruleName, String busName,
                                              List<String> ids, String region) {
+        return removeTargets(ruleName, busName, ids, false, region);
+    }
+
+    public RemoveTargetsResult removeTargets(String ruleName, String busName,
+                                             List<String> ids, boolean force, String region) {
         String effectiveBus = resolvedBusName(busName);
         validateRuleReference("rule", ruleName, effectiveBus, region);
         String key = ruleKey(region, effectiveBus, ruleName);
         if (ruleStore.get(key).filter(rule -> !effectiveBus.equals(rule.getEventBusName())).isPresent()) {
             return new RemoveTargetsResult(0, ids.size());
+        }
+        if (!force && ruleStore.get(key).filter(rule -> rule.getManagedBy() != null).isPresent()) {
+            throw EventBridgeErrors.managedRuleNeedsForce(ruleName);
         }
         List<Target> existing = new ArrayList<>(targetStore.get(key).orElse(new ArrayList<>()));
         int removed = 0;
@@ -730,13 +829,64 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         return new RemoveTargetsResult(removed, ids.size() - removed);
     }
 
+    public PaginatedResult<String> listRuleNamesByTarget(String targetArn, String busName, Integer limit,
+                                                        String nextToken, String region) {
+        if (targetArn == null || targetArn.isEmpty() || targetArn.length() > 1600) {
+            throw new AwsException("ValidationException", "TargetArn must contain 1 to 1600 characters.", 400);
+        }
+        if (busName != null && (busName.isBlank() || busName.length() > 1600)) {
+            throw new AwsException("ValidationException", "EventBusName must contain 1 to 1600 characters.", 400);
+        }
+        String effectiveBus = resolvedBusName(busName);
+        if (!effectiveBus.matches("[/\\.\\-_A-Za-z0-9]+")) {
+            throw new AwsException("ValidationException", "Invalid EventBridge event bus name.", 400);
+        }
+        requireBusForRead(effectiveBus, region);
+        List<String> names = listRules(effectiveBus, null, region).stream()
+                .filter(rule -> ruleTargetsArn(rule, effectiveBus, targetArn, region))
+                .map(Rule::getName).toList();
+        String scope = targetRuleCursorScope(targetArn, busName, effectiveBus, limit, region);
+        return paginate(names, Function.identity(), limit, nextToken, scope);
+    }
+
+    private void requireBusForRead(String busName, String region) {
+        Optional<EventBus> bus = readInAccount(busStore, regionResolver.getAccountId(), busKey(region, busName));
+        if (bus.isEmpty() && !"default".equals(busName)) {
+            throw EventBridgeErrors.busNotFound(busName);
+        }
+    }
+
+    private boolean ruleTargetsArn(Rule rule, String busName, String targetArn, String region) {
+        String account = regionResolver.getAccountId();
+        if (rule.getAccountId() != null && !account.equals(rule.getAccountId())) {
+            return false;
+        }
+        String expectedArn = buildRuleArn(region, busName, rule.getName());
+        if (!expectedArn.equals(rule.getArn())) {
+            return false;
+        }
+        String key = ruleKey(region, busName, rule.getName());
+        List<Target> targets = new ArrayList<>(readInAccount(targetStore, account, key).orElse(List.of()));
+        return targets.stream().anyMatch(target -> target != null && targetArn.equals(target.getArn()));
+    }
+
+    private String targetRuleCursorScope(String targetArn, String suppliedBus, String effectiveBus,
+                                         Integer limit, String region) {
+        StringBuilder scope = new StringBuilder();
+        for (String value : List.of(regionResolver.getAccountId(), regionResolver.partitionForRegion(region),
+                region, effectiveBus, targetArn, limit == null ? "omitted" : limit.toString(),
+                suppliedBus == null ? "" : suppliedBus)) {
+            scope.append(value.length()).append(':').append(value);
+        }
+        return "target-rules:" + Digests.sha256Hex(scope.toString());
+    }
+
     public List<Target> listTargetsByRule(String ruleName, String busName, String region) {
         String effectiveBus = resolvedBusName(busName);
         validateRuleReference("rule", ruleName, effectiveBus, region);
         String key = ruleKey(region, effectiveBus, ruleName);
         ruleOfBus(key, effectiveBus)
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                        "Rule not found: " + ruleName, 400));
+                .orElseThrow(() -> EventBridgeErrors.ruleNotFound(ruleName, effectiveBus));
         return targetStore.get(key).orElse(List.of());
     }
 
@@ -745,30 +895,53 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     public Map<String, String> listTagsForResource(String resourceArn, String region) {
         validateTagResourceArn(resourceArn, region);
         String resource = AwsArnUtils.parse(resourceArn).resource();
+        if ("event-bus/default".equals(resource)) {
+            getOrCreateDefaultBus(region);
+        }
+        return requireTagResource(resourceArn, region, resource).tags();
+    }
+
+    private record TagResource(String arn, Map<String, String> tags, Runnable save) {}
+
+    private Optional<TagResource> findTagResource(String accountId, String region, String resource) {
         if (resource.startsWith("event-bus/")) {
-            String busName = resource.substring("event-bus/".length());
-            if (busName.isBlank()) {
-                throw new AwsException("ResourceNotFoundException", "Resource not found: " + resourceArn, 400);
-            }
-            return describeEventBus(busName, region).getTags();
+            String key = busKey(region, resource.substring("event-bus/".length()));
+            return getInAccount(busStore, accountId, key)
+                    .map(bus -> new TagResource(bus.getArn(), bus.getTags(),
+                            () -> putInAccount(busStore, accountId, key, bus)));
         }
         if (resource.startsWith("rule/")) {
             RuleRef ref = parseRuleResource(resource);
             String key = ruleKey(region, ref.busName(), ref.ruleName());
-            return ruleStore.get(key)
-                    .map(Rule::getTags)
-                    .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                            "Resource not found: " + resourceArn, 400));
+            return getInAccount(ruleStore, accountId, key)
+                    .map(rule -> new TagResource(rule.getArn(), rule.getTags(),
+                            () -> putInAccount(ruleStore, accountId, key, rule)));
         }
         if (resource.startsWith("archive/")) {
-            String archiveName = resource.substring("archive/".length());
-            String key = archiveKey(region, archiveName);
-            return archiveStore.get(key)
-                    .map(Archive::getTags)
-                    .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                            "Archive not found: " + archiveName, 400));
+            String key = archiveKey(region, resource.substring("archive/".length()));
+            return getInAccount(archiveStore, accountId, key)
+                    .map(archive -> new TagResource(archive.getArchiveArn(), archive.getTags(),
+                            () -> putInAccount(archiveStore, accountId, key, archive)));
         }
-        throw new AwsException("ResourceNotFoundException", "Resource not found: " + resourceArn, 400);
+        return Optional.empty();
+    }
+
+    private TagResource requireTagResource(String resourceArn, String region, String resource) {
+        return findTagResource(regionResolver.getAccountId(), region, resource)
+                .orElseThrow(() -> tagResourceNotFound(resourceArn, resource));
+    }
+
+    /** Words a missing tag target like the same resource missing from any other call. */
+    private static AwsException tagResourceNotFound(String resourceArn, String resource) {
+        if (resource.startsWith("event-bus/")) {
+            return EventBridgeErrors.busNotFound(resource.substring("event-bus/".length()));
+        }
+        if (resource.startsWith("rule/")) {
+            RuleRef ref = parseRuleResource(resource);
+            return EventBridgeErrors.ruleNotFound(ref.ruleName(), ref.busName());
+        }
+        // Only rules and event buses take tags in AWS; no answer is recorded for any other kind.
+        return new AwsException("ResourceNotFoundException", "Resource not found: " + resourceArn, 400);
     }
 
     /** EventBridge tag operations only address resources in the caller's account and Region. */
@@ -805,82 +978,42 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         return new RuleRef("default", afterRule);
     }
 
+    private void requireTaggable(String resource, String region) {
+        if (!resource.startsWith("rule/")) {
+            return;
+        }
+        RuleRef ref = parseRuleResource(resource);
+        boolean managed = ruleStore.get(ruleKey(region, ref.busName(), ref.ruleName()))
+                .filter(rule -> rule.getManagedBy() != null).isPresent();
+        if (managed) {
+            throw EventBridgeErrors.managedRuleTags(ref.ruleName());
+        }
+    }
+
+    private static void requireNotManaged(Rule rule) {
+        if (rule.getManagedBy() != null) {
+            throw EventBridgeErrors.managedRule(rule.getName());
+        }
+    }
+
     public void tagResource(String resourceArn, Map<String, String> tags, String region) {
         validateTagResourceArn(resourceArn, region);
         String resource = AwsArnUtils.parse(resourceArn).resource();
-        if (resource.startsWith("archive/")) {
-            String archiveName = resource.substring("archive/".length());
-            String key = archiveKey(region, archiveName);
-            Archive archive = archiveStore.get(key)
-                    .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                            "Archive not found: " + archiveName, 400));
-            archive.getTags().putAll(tags);
-            archiveStore.put(key, archive);
-            resourceGroupsTaggingService.tagResources(List.of(resourceArn), tags, region);
-            return;
-        }
-        if (resource.startsWith("event-bus/")) {
-            String busName = resource.substring("event-bus/".length());
-            String key = busKey(region, busName);
-            EventBus bus = busStore.get(key)
-                    .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                            "Resource not found: " + resourceArn, 400));
-            bus.getTags().putAll(tags);
-            busStore.put(key, bus);
-            resourceGroupsTaggingService.tagResources(List.of(resourceArn), tags, region);
-            return;
-        }
-        if (resource.startsWith("rule/")) {
-            RuleRef ref = parseRuleResource(resource);
-            String key = ruleKey(region, ref.busName(), ref.ruleName());
-            Rule rule = ruleStore.get(key)
-                    .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                            "Resource not found: " + resourceArn, 400));
-            rule.getTags().putAll(tags);
-            ruleStore.put(key, rule);
-            resourceGroupsTaggingService.tagResources(List.of(resourceArn), tags, region);
-            return;
-        }
-        throw new AwsException("ResourceNotFoundException", "Resource not found: " + resourceArn, 400);
+        TagResource target = requireTagResource(resourceArn, region, resource);
+        requireTaggable(resource, region);
+        target.tags().putAll(tags);
+        target.save().run();
+        resourceGroupsTaggingService.tagResources(List.of(resourceArn), tags, region);
     }
 
     public void untagResource(String resourceArn, List<String> tagKeys, String region) {
         validateTagResourceArn(resourceArn, region);
         String resource = AwsArnUtils.parse(resourceArn).resource();
-        if (resource.startsWith("archive/")) {
-            String archiveName = resource.substring("archive/".length());
-            String key = archiveKey(region, archiveName);
-            Archive archive = archiveStore.get(key)
-                    .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                            "Archive not found: " + archiveName, 400));
-            tagKeys.forEach(archive.getTags()::remove);
-            archiveStore.put(key, archive);
-            resourceGroupsTaggingService.untagResources(List.of(resourceArn), tagKeys, region);
-            return;
-        }
-        if (resource.startsWith("event-bus/")) {
-            String busName = resource.substring("event-bus/".length());
-            String key = busKey(region, busName);
-            EventBus bus = busStore.get(key)
-                    .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                            "Resource not found: " + resourceArn, 400));
-            tagKeys.forEach(bus.getTags()::remove);
-            busStore.put(key, bus);
-            resourceGroupsTaggingService.untagResources(List.of(resourceArn), tagKeys, region);
-            return;
-        }
-        if (resource.startsWith("rule/")) {
-            RuleRef ref = parseRuleResource(resource);
-            String key = ruleKey(region, ref.busName(), ref.ruleName());
-            Rule rule = ruleStore.get(key)
-                    .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                            "Resource not found: " + resourceArn, 400));
-            tagKeys.forEach(rule.getTags()::remove);
-            ruleStore.put(key, rule);
-            resourceGroupsTaggingService.untagResources(List.of(resourceArn), tagKeys, region);
-            return;
-        }
-        throw new AwsException("ResourceNotFoundException", "Resource not found: " + resourceArn, 400);
+        TagResource target = requireTagResource(resourceArn, region, resource);
+        requireTaggable(resource, region);
+        tagKeys.forEach(target.tags()::remove);
+        target.save().run();
+        resourceGroupsTaggingService.untagResources(List.of(resourceArn), tagKeys, region);
     }
 
     // ──────────────────────────── Permissions ────────────────────────────
@@ -893,8 +1026,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         }
         String key = busKey(region, effectiveBus);
         EventBus bus = busStore.get(key)
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                        "EventBus not found: " + effectiveBus, 400));
+                .orElseThrow(() -> EventBridgeErrors.busNotFound(effectiveBus));
 
         try {
             if (policyJson != null && !policyJson.isBlank()) {
@@ -976,8 +1108,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         }
         String key = busKey(region, effectiveBus);
         EventBus bus = busStore.get(key)
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                        "EventBus not found: " + effectiveBus, 400));
+                .orElseThrow(() -> EventBridgeErrors.busNotFound(effectiveBus));
 
         if (removeAll) {
             bus.setPolicy(null);
@@ -1092,6 +1223,29 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
      * such an entry: the guide's sentence is about the action, and no document says how AWS answers them.
      */
     public PutEventsResult putEventsFromRequest(List<Map<String, Object>> entries, String region) {
+        long size = 0;
+        for (Map<String, Object> entry : entries) {
+            if (entry.get("Time") != null) {
+                size += 14;
+            }
+            for (String field : List.of("Source", "DetailType", "Detail")) {
+                String value = (String) entry.get(field);
+                if (value != null) {
+                    size += value.getBytes(StandardCharsets.UTF_8).length;
+                }
+            }
+            if (entry.get("Resources") instanceof ArrayNode resources) {
+                for (JsonNode resource : resources) {
+                    if (!resource.isNull()) {
+                        size += resource.asText().getBytes(StandardCharsets.UTF_8).length;
+                    }
+                }
+            }
+            if (size > 1_048_576) {
+                throw new AwsException("ValidationException",
+                        "Total size of the entries in the request is over the limit.", 400);
+            }
+        }
         return putEvents(entries, region, null, true);
     }
 
@@ -1149,7 +1303,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
 
             if ("default".equals(effectiveBus)) {
                 getOrCreateDefaultBus(region);
-            } else if (accountGet(busStore, accountId, busStoreKey).isEmpty()) {
+            } else if (getInAccount(busStore, accountId, busStoreKey).isEmpty()) {
                 if (dropForMissingBus) {
                     LOG.infov("PutEvents dropped an event for event bus {0}, which does not exist in {1}",
                             effectiveBus, region);
@@ -1178,11 +1332,11 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                 }
                 if (matchesPattern(entry, rule.getEventPattern())) {
                     String ruleKey = ruleKey(region, effectiveBus, rule.getName());
-                    List<Target> targets = accountGet(targetStore, accountId, ruleKey).orElse(List.of());
-                    String eventJson = buildEventEnvelope(entry, effectiveBus, eventId, region, accountId);
+                    List<Target> targets = getInAccount(targetStore, accountId, ruleKey).orElse(List.of());
+                    String eventJson = buildEventEnvelope(entry, eventId, region, accountId);
                     for (Target target : targets) {
                         dispatcher.dispatch(rule.getArn(), target, eventJson, region,
-                                () -> accountGet(targetStore, accountId, ruleKey).orElse(List.of()));
+                                () -> getInAccount(targetStore, accountId, ruleKey).orElse(List.of()));
                     }
                 }
             }
@@ -1266,7 +1420,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         return matchesPattern(entry, eventPattern);
     }
 
-    private void validateEventPattern(String eventPattern) {
+    public void validateEventPattern(String eventPattern) {
         JsonNode pattern;
         try {
             pattern = objectMapper.readTree(eventPattern);
@@ -1388,6 +1542,9 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
 
     private boolean matchesNestedDetail(JsonNode actual, JsonNode pattern) {
         if (actual.isArray()) {
+            if (actual.isEmpty()) {
+                return matchesDetailNode(JsonNodeFactory.instance.nullNode(), pattern);
+            }
             for (JsonNode element : actual) {
                 if (matchesDetailNode(element, pattern)) {
                     return true;
@@ -1399,6 +1556,9 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     }
 
     private boolean matchesDetailNode(JsonNode actual, JsonNode pattern) {
+        if (pattern.isEmpty()) {
+            return actual != null && actual.isObject();
+        }
         JsonNode orClauses = pattern.get("$or");
         if (orClauses != null && orClauses.isArray()) {
             boolean anyMatches = false;
@@ -1427,15 +1587,13 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                     return false;
                 }
             } else if (expected.isObject()) {
-                if (actualField == null || actualField.isNull()) {
-                    return false;
-                }
-                JsonNode nestedActual = actualField;
-                if (actualField.isTextual()) {
+                JsonNode nestedActual = actualField == null
+                        ? JsonNodeFactory.instance.nullNode() : actualField;
+                if (nestedActual.isTextual()) {
                     try {
-                        nestedActual = objectMapper.readTree(actualField.asText());
+                        nestedActual = objectMapper.readTree(nestedActual.asText());
                     } catch (Exception e) {
-                        return false;
+                        nestedActual = JsonNodeFactory.instance.nullNode();
                     }
                 }
                 if (!matchesNestedDetail(nestedActual, expected)) {
@@ -1452,15 +1610,30 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     }
 
     private boolean matchesArrayField(JsonNode arrayNode, JsonNode actual) {
+        return matchesArrayField(arrayNode, actual, true);
+    }
+
+    private boolean matchesArrayField(JsonNode arrayNode, JsonNode actual, boolean checkExists) {
         if (actual != null && actual.isArray()) {
+            if (checkExists) {
+                for (JsonNode element : arrayNode) {
+                    if (element.isObject() && element.has("exists")
+                            && matchesSingleElement(element, actual)) {
+                        return true;
+                    }
+                }
+            }
             for (JsonNode value : actual) {
-                if (matchesArrayField(arrayNode, value)) {
+                if (matchesArrayField(arrayNode, value, false)) {
                     return true;
                 }
             }
             return false;
         }
         for (JsonNode element : arrayNode) {
+            if (!checkExists && element.isObject() && element.has("exists")) {
+                continue;
+            }
             if (matchesSingleElement(element, actual)) {
                 return true;
             }
@@ -1477,6 +1650,14 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             }
             if (element.has("suffix")) {
                 return value != null && value.endsWith(element.get("suffix").asText());
+            }
+            // Amazon EventBridge User Guide, Comparison operators for use in event patterns,
+            // Matching using wildcards: each * matches any run of characters in a string value,
+            // and \* and \\ stand for a literal * and \.
+            if (element.has("wildcard")) {
+                JsonNode wildcard = element.get("wildcard");
+                return value != null && wildcard.isTextual()
+                        && StarWildcard.matchesEscaped(wildcard.asText(), value);
             }
             if (element.has("equals-ignore-case")) {
                 return value != null && value.equalsIgnoreCase(element.get("equals-ignore-case").asText());
@@ -1505,13 +1686,28 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             }
             if (element.has("exists")) {
                 boolean shouldExist = element.get("exists").asBoolean();
-                boolean present = actual != null;
+                boolean present = containsLeafValue(actual);
                 return shouldExist == present;
             }
             return false;
         }
         // Exact literal match (string, null, boolean, number)
         return matchesExactValue(element, actual);
+    }
+
+    private boolean containsLeafValue(JsonNode actual) {
+        if (actual == null || actual.isObject()) {
+            return false;
+        }
+        if (actual.isArray()) {
+            for (JsonNode element : actual) {
+                if (containsLeafValue(element)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        return actual.isValueNode();
     }
 
     private boolean isValidNumericFilter(JsonNode comparisons) {
@@ -1559,7 +1755,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     // ──────────────────────────── Target Routing ────────────────────────────
 
 
-    private String buildEventEnvelope(Map<String, Object> entry, String busName, String eventId,
+    private String buildEventEnvelope(Map<String, Object> entry, String eventId,
                                       String callRegion, String callAccountId) {
         try {
             String source = (String) entry.getOrDefault("Source", "");
@@ -1591,7 +1787,6 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             node.put("region", envelopeRegion);
             node.putArray("resources").addAll(resources);
             node.set("detail", objectMapper.readTree(detail));
-            node.put("event-bus-name", busName);
             return objectMapper.writeValueAsString(node);
         } catch (Exception e) {
             return "{}";
@@ -1612,8 +1807,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             return;
         }
         busStore.get(busKey(region, busName))
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                        "EventBus not found: " + busName, 400));
+                .orElseThrow(() -> EventBridgeErrors.busNotFound(busName));
     }
 
     private static boolean isBlank(Object value) {
@@ -1643,7 +1837,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     public Optional<String> findBusPolicy(String busArn) {
         AwsArnUtils.Arn arn = AwsArnUtils.parse(busArn);
         String name = arn.resource().substring("event-bus/".length());
-        return accountGet(busStore, arn.accountId(), busKey(arn.region(), name))
+        return getInAccount(busStore, arn.accountId(), busKey(arn.region(), name))
                 .map(EventBus::getPolicy)
                 .filter(policy -> !policy.isBlank());
     }
@@ -1662,7 +1856,8 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         return effectiveBus;
     }
 
-    private static String resolvedBusName(String busName) {
+    /** The bus identity used by rule storage, including accepted ARN aliases. */
+    public static String resolvedBusName(String busName) {
         if (busName == null || busName.isBlank()) {
             return "default";
         }
@@ -1740,8 +1935,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         requireArchiveSource(eventSourceArn, region);
         String key = archiveKey(region, archiveName);
         if (archiveStore.get(key).isPresent()) {
-            throw new AwsException("ResourceAlreadyExistsException",
-                    "Archive already exists: " + archiveName, 400);
+            throw EventBridgeErrors.archiveAlreadyExists(archiveName);
         }
         Archive archive = new Archive();
         archive.setArchiveName(archiveName);
@@ -1805,14 +1999,13 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                 ? getOrCreateDefaultBus(region)
                 : busStore.get(busKey(region, busName)).orElse(null);
         if (bus == null || !eventSourceArn.equals(bus.getArn())) {
-            throw new AwsException("ResourceNotFoundException", "Event bus " + busName + " does not exist.", 400);
+            throw EventBridgeErrors.busNotFound(busName);
         }
     }
 
     public Archive describeArchive(String archiveName, String region) {
         return archiveStore.get(archiveKey(region, archiveName))
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                        "Archive not found: " + archiveName, 400));
+                .orElseThrow(() -> EventBridgeErrors.archiveNotFound(archiveName));
     }
 
     /**
@@ -1824,8 +2017,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         requireArchiveFields(description, eventPattern, retentionDays);
         String key = archiveKey(region, archiveName);
         Archive archive = archiveStore.get(key)
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                        "Archive not found: " + archiveName, 400));
+                .orElseThrow(() -> EventBridgeErrors.archiveNotFound(archiveName));
         if (description != null) {
             archive.setDescription(description.isEmpty() ? null : description);
         }
@@ -1842,8 +2034,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     public void deleteArchive(String archiveName, String region) {
         String key = archiveKey(region, archiveName);
         Archive archive = archiveStore.get(key)
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                        "Archive not found: " + archiveName, 400));
+                .orElseThrow(() -> EventBridgeErrors.archiveNotFound(archiveName));
         archiveStore.delete(key);
         archivedEventStore.delete(archivedEventKey(region, archiveName));
         resourceGroupsTaggingService.deleteResources(List.of(archive.getArchiveArn()), region);
@@ -1886,7 +2077,8 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             throw new AwsException("ValidationException", "AuthParameters is required.", 400);
         }
         String key = connectionKey(region, name);
-        if (connectionStore.get(key).isPresent()) {
+        if (ownConnection(key).isPresent()) {
+            // AWS's wording for this duplicate is not recorded, so it keeps Floci's own.
             throw new AwsException("ResourceAlreadyExistsException",
                     "Connection " + name + " already exists.", 400);
         }
@@ -1917,6 +2109,46 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         return "events";
     }
 
+    /** The tags of the exact bus, rule or EventBridge V2 resource ARN, read without changing the stored resource. */
+    @Override
+    public Map<String, String> storedTags(String resourceArn) {
+        if (!AwsArnUtils.isArnFor(resourceArn, "events")) {
+            return Map.of();
+        }
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(resourceArn);
+        if (!regionResolver.partitionForRegion(arn.region()).equals(arn.partition())) {
+            return Map.of();
+        }
+        if (arn.resource().startsWith("event-busv2/") || arn.resource().startsWith("subscriber/")
+                || arn.resource().startsWith("event-sourcev2/")) {
+            return v2Service.isResolvable() && !v2Service.get().isDisabled()
+                    ? v2Service.get().storedTags(resourceArn) : Map.of();
+        }
+        if (!arn.resource().startsWith("event-bus/") && !arn.resource().startsWith("rule/")) {
+            return Map.of();
+        }
+        return findTagResource(arn.accountId(), arn.region(), arn.resource())
+                .filter(target -> resourceArn.equals(target.arn()))
+                .map(TagResource::tags).map(LinkedHashMap::new).orElseGet(LinkedHashMap::new);
+    }
+
+    /**
+     * The secret a connection stored under {@code arn}, in the account and Region the ARN names, keeps its
+     * credentials in, for {@code SecretArn} as botocore names that member of {@code DescribeConnection}'s output;
+     * empty for any other member or an ARN naming no connection held under that whole ARN. A connection the default
+     * account saved before stores kept accounts apart is found where it is, as the HTTP call that uses it finds it.
+     */
+    @Override
+    public Optional<String> recorded(String arn, String member) {
+        if (!"SecretArn".equals(member) || !AwsArnUtils.isArnFor(arn, "events")) {
+            return Optional.empty();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        return connectionNamedBy(arn, parsed.region(), parsed.accountId())
+                .map(Connection::getSecretArn)
+                .filter(secret -> !secret.isBlank());
+    }
+
     /** The Region's default event bus, which a request naming no bus acts on. */
     @Override
     public Optional<String> findDefault(String type, String region) {
@@ -1935,25 +2167,35 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         }
         String name = names.getFirst();
         return switch (type) {
-            case "connection" -> connectionStore.get(connectionKey(region, name)).map(Connection::getConnectionArn);
-            case "api-destination" -> apiDestinationStore.get(apiDestinationKey(region, name)).map(ApiDestination::getArn);
+            case "connection" -> ownConnection(connectionKey(region, name)).map(Connection::getConnectionArn);
+            case "api-destination" -> ownApiDestination(apiDestinationKey(region, name)).map(ApiDestination::getArn);
             default -> Optional.empty();
         };
     }
 
     public Connection describeConnection(String name, String region) {
-        return connectionStore.get(connectionKey(region, name))
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                        "Connection " + name + " does not exist.", 400));
+        return ownConnection(connectionKey(region, name))
+                .orElseThrow(() -> EventBridgeErrors.connectionNotFound("describe", name));
     }
 
     public Connection updateConnection(String name, String description, String authorizationType,
                                        String authParameters, String invocationConnectivityParameters,
                                        String kmsKeyIdentifier, String region) {
+        return updateConnection(name, description, authorizationType, authParameters,
+                invocationConnectivityParameters, kmsKeyIdentifier, Set.of(), region);
+    }
+
+    /**
+     * As {@link #updateConnection(String, String, String, String, String, String, String)}, and the
+     * settings named in {@code cleared} ({@code InvocationConnectivityParameters} or
+     * {@code KmsKeyIdentifier}) are removed, as a CloudFormation update that drops them does.
+     */
+    public Connection updateConnection(String name, String description, String authorizationType,
+                                       String authParameters, String invocationConnectivityParameters,
+                                       String kmsKeyIdentifier, Set<String> cleared, String region) {
         String key = connectionKey(region, name);
-        Connection connection = connectionStore.get(key)
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                        "Connection " + name + " does not exist.", 400));
+        Connection connection = ownConnection(key)
+                .orElseThrow(() -> EventBridgeErrors.connectionNotFound("update", name));
         if (authorizationType != null) {
             validateAuthorizationType(authorizationType);
             if (!authorizationType.equals(connection.getAuthorizationType()) && authParameters == null) {
@@ -1963,7 +2205,8 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             connection.setAuthorizationType(authorizationType);
         }
         if (description != null) {
-            connection.setDescription(description);
+            // An empty description clears it, as the stack update that sets one does
+            connection.setDescription(description.isEmpty() ? null : description);
         }
         if (authParameters != null) {
             connection.setAuthParameters(authParameters);
@@ -1974,6 +2217,12 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         if (kmsKeyIdentifier != null) {
             connection.setKmsKeyIdentifier(kmsKeyIdentifier);
         }
+        if (cleared.contains("InvocationConnectivityParameters")) {
+            connection.setInvocationConnectivityParameters(null);
+        }
+        if (cleared.contains("KmsKeyIdentifier")) {
+            connection.setKmsKeyIdentifier(null);
+        }
         Instant now = Instant.now();
         connection.setConnectionState(ConnectionState.AUTHORIZED);
         connection.setLastModifiedTime(now);
@@ -1982,9 +2231,35 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         return connection;
     }
 
+    /**
+     * Puts a connection's mutable settings back to the values {@code previous} carries, exactly:
+     * unlike {@link #updateConnection} a null clears the field, and the authorization state and
+     * timestamps come back with it. The ARN, secret ARN and creation time are the stored
+     * connection's own and stay. Used by a failed CloudFormation update to undo an in-place update.
+     */
+    public synchronized Connection restoreConnection(Connection previous, String region) {
+        String key = connectionKey(region, previous.getName());
+        Connection connection = ownConnection(key)
+                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
+                        "Connection " + previous.getName() + " does not exist.", 400));
+        connection.setDescription(previous.getDescription());
+        connection.setAuthorizationType(previous.getAuthorizationType());
+        connection.setAuthParameters(previous.getAuthParameters());
+        connection.setInvocationConnectivityParameters(previous.getInvocationConnectivityParameters());
+        connection.setKmsKeyIdentifier(previous.getKmsKeyIdentifier());
+        connection.setConnectionState(previous.getConnectionState());
+        connection.setStateReason(previous.getStateReason());
+        connection.setLastModifiedTime(previous.getLastModifiedTime());
+        connection.setLastAuthorizedTime(previous.getLastAuthorizedTime());
+        connectionStore.put(key, connection);
+        LOG.infov("Restored connection: {0}", previous.getName());
+        return connection;
+    }
+
     public Connection deleteConnection(String name, String region) {
         String key = connectionKey(region, name);
-        Connection connection = connectionStore.get(key)
+        Connection connection = ownConnection(key)
+                // AWS's delete wording is not recorded (the suite covers describe, update and create), so it keeps Floci's own.
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException",
                         "Connection " + name + " does not exist.", 400));
         connectionStore.delete(key);
@@ -1996,7 +2271,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         String prefix = "connection:" + region + ":";
         return connectionStore.scan(k -> {
             if (!k.startsWith(prefix)) return false;
-            Connection c = connectionStore.get(k).orElse(null);
+            Connection c = ownConnection(k).orElse(null);
             if (c == null) return false;
             if (namePrefix != null && !namePrefix.isBlank()
                     && !c.getName().startsWith(namePrefix)) {
@@ -2052,7 +2327,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         if (connectionArn == null || connectionArn.isBlank()) {
             throw new AwsException("ValidationException", "ConnectionArn is required.", 400);
         }
-        findConnectionByArn(connectionArn, region);
+        connectionByArn(connectionArn, region, "create");
         if (invocationEndpoint == null || invocationEndpoint.isBlank()) {
             throw new AwsException("ValidationException", "InvocationEndpoint is required.", 400);
         }
@@ -2064,7 +2339,8 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         }
 
         String key = apiDestinationKey(region, name);
-        if (apiDestinationStore.get(key).isPresent()) {
+        if (ownApiDestination(key).isPresent()) {
+            // AWS's wording for this duplicate is not recorded, so it keeps Floci's own.
             throw new AwsException("ResourceAlreadyExistsException",
                     "ApiDestination " + name + " already exists.", 400);
         }
@@ -2090,22 +2366,20 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     }
 
     public ApiDestination describeApiDestination(String name, String region) {
-        return apiDestinationStore.get(apiDestinationKey(region, name))
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                        "ApiDestination " + name + " does not exist.", 400));
+        return ownApiDestination(apiDestinationKey(region, name))
+                .orElseThrow(() -> EventBridgeErrors.apiDestinationNotFound("describe", name));
     }
 
     public synchronized ApiDestination updateApiDestination(String name, String description, String connectionArn,
                                                             String invocationEndpoint, String httpMethod,
                                                             Integer invocationRateLimitPerSecond, String region) {
         String key = apiDestinationKey(region, name);
-        ApiDestination destination = apiDestinationStore.get(key)
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                        "ApiDestination " + name + " does not exist.", 400));
+        ApiDestination destination = ownApiDestination(key)
+                .orElseThrow(() -> EventBridgeErrors.apiDestinationNotFound("update", name));
 
         // Validate everything before assigning: the in-memory store returns the same instance, so a rejected update must not leave partial changes
         if (connectionArn != null) {
-            findConnectionByArn(connectionArn, region);
+            connectionByArn(connectionArn, region, "update");
         }
         if (invocationEndpoint != null) {
             validateInvocationEndpoint(invocationEndpoint);
@@ -2145,9 +2419,8 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                                                              String invocationEndpoint, String httpMethod,
                                                              Integer invocationRateLimitPerSecond, String region) {
         String key = apiDestinationKey(region, name);
-        ApiDestination destination = apiDestinationStore.get(key)
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                        "ApiDestination " + name + " does not exist.", 400));
+        ApiDestination destination = ownApiDestination(key)
+                .orElseThrow(() -> EventBridgeErrors.apiDestinationNotFound("update", name));
         destination.setDescription(description);
         destination.setConnectionArn(connectionArn);
         destination.setInvocationEndpoint(invocationEndpoint);
@@ -2161,7 +2434,8 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
 
     public synchronized ApiDestination deleteApiDestination(String name, String region) {
         String key = apiDestinationKey(region, name);
-        ApiDestination destination = apiDestinationStore.get(key)
+        ApiDestination destination = ownApiDestination(key)
+                // AWS's delete wording is not recorded (the suite covers describe, update and create), so it keeps Floci's own.
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException",
                         "ApiDestination " + name + " does not exist.", 400));
         apiDestinationStore.delete(key);
@@ -2175,7 +2449,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             if (!k.startsWith(prefix)) {
                 return false;
             }
-            ApiDestination dest = apiDestinationStore.get(k).orElse(null);
+            ApiDestination dest = ownApiDestination(k).orElse(null);
             if (dest == null) {
                 return false;
             }
@@ -2194,29 +2468,67 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     }
 
     public Connection findConnectionByArn(String connectionArn, String region) {
+        return connectionByArn(connectionArn, region, null);
+    }
+
+    /**
+     * The connection {@code connectionArn} names, looked up by its name in the ARN's Region ({@code region} when the ARN
+     * names none) and held under that whole ARN: the ARN carries a generated id, so one for a connection deleted and
+     * recreated under the same name does not match. {@code accountId} reads it in that account, in place, also finding
+     * one the default account saved before stores kept accounts apart; null reads it in the request's account, moving
+     * such a legacy connection into that account only when it is the account the ARN names. A connection belongs to
+     * the account its ARN names, so a request of another account finds none, which keeps this lookup and the one in
+     * the ARN's account, which an HTTP task's secret permissions read, in agreement.
+     */
+    private Optional<Connection> connectionNamedBy(String connectionArn, String region, String accountId) {
+        if (!AwsArnUtils.isArn(connectionArn)) {
+            return Optional.empty();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(connectionArn);
+        if (!parsed.resource().startsWith("connection/")) {
+            return Optional.empty();
+        }
+        String reader = accountId == null ? regionResolver.getAccountId() : accountId;
+        if (!reader.equals(parsed.accountId())) {
+            return Optional.empty();
+        }
+        String remainder = parsed.resource().substring("connection/".length());
+        int slash = remainder.indexOf('/');
+        String name = slash > 0 ? remainder.substring(0, slash) : remainder;
+        String key = connectionKey(parsed.region().isEmpty() ? region : parsed.region(), name);
+        Optional<Connection> stored;
+        if (accountId != null) {
+            stored = readInAccount(connectionStore, accountId, key);
+        } else if (connectionStore instanceof AccountAwareStorageBackend<Connection> accounts) {
+            stored = accounts.getForAccountMigratingLegacy(reader, key,
+                    legacy -> connectionArn.equals(legacy.getConnectionArn()));
+        } else {
+            stored = connectionStore.get(key);
+        }
+        return stored.filter(connection -> connectionArn.equals(connection.getConnectionArn()));
+    }
+
+    /** {@code verb} names the failing api-destination call in the not-found message, as AWS words it; null keeps the plain wording for internal callers. */
+    private Connection connectionByArn(String connectionArn, String region, String verb) {
         if (connectionArn == null || connectionArn.isBlank()) {
             throw new AwsException("ResourceNotFoundException", "Connection ARN is required.", 400);
         }
-        if (AwsArnUtils.isArn(connectionArn)) {
-            AwsArnUtils.Arn parsed = AwsArnUtils.parse(connectionArn);
-            String resource = parsed.resource();
-            if (resource.startsWith("connection/")) {
-                String remainder = resource.substring("connection/".length());
-                int slash = remainder.indexOf('/');
-                String name = slash > 0 ? remainder.substring(0, slash) : remainder;
-                String connRegion = parsed.region().isEmpty() ? region : parsed.region();
-                Optional<Connection> opt = connectionStore.get(connectionKey(connRegion, name));
-                // The ARN carries a generated id: one for a connection deleted and recreated under the same name must not match
-                if (opt.isPresent() && connectionArn.equals(opt.get().getConnectionArn())) {
-                    return opt.get();
-                }
-            }
+        Optional<Connection> named = connectionNamedBy(connectionArn, region, null);
+        if (named.isPresent()) {
+            return named.get();
+        }
+        if (AwsArnUtils.isArn(connectionArn)
+                && !regionResolver.getAccountId().equals(AwsArnUtils.parse(connectionArn).accountId())) {
+            throw verb == null
+                    ? EventBridgeErrors.plainConnectionNotFound(connectionArn)
+                    : EventBridgeErrors.apiDestinationConnectionNotFound(verb, connectionArn);
         }
         return connectionStore.scan(k -> {
-            Connection c = connectionStore.get(k).orElse(null);
+            Connection c = ownConnection(k).orElse(null);
             return c != null && connectionArn.equals(c.getConnectionArn());
-        }).stream().findFirst().orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                "Connection " + connectionArn + " does not exist.", 400));
+        }).stream().findFirst().orElseThrow(() -> verb == null
+                ? EventBridgeErrors.plainConnectionNotFound(connectionArn)
+                : EventBridgeErrors.apiDestinationConnectionNotFound(verb, connectionArn));
     }
 
     public ApiDestination findApiDestinationByArn(String arn, String region) {
@@ -2231,7 +2543,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                 int slash = remainder.indexOf('/');
                 String name = slash > 0 ? remainder.substring(0, slash) : remainder;
                 String destRegion = parsed.region().isEmpty() ? region : parsed.region();
-                Optional<ApiDestination> opt = apiDestinationStore.get(apiDestinationKey(destRegion, name));
+                Optional<ApiDestination> opt = ownApiDestination(apiDestinationKey(destRegion, name));
                 // Same as connections: an ARN for a destination deleted and recreated under the same name is stale
                 if (opt.isPresent() && arn.equals(opt.get().getArn())) {
                     return opt.get();
@@ -2239,9 +2551,34 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             }
         }
         return apiDestinationStore.scan(k -> {
-            ApiDestination d = apiDestinationStore.get(k).orElse(null);
+            ApiDestination d = ownApiDestination(k).orElse(null);
             return d != null && arn.equals(d.getArn());
         }).stream().findFirst().orElse(null);
+    }
+
+    /**
+     * The connection under {@code key} in the request's account. One the default account saved before stores kept
+     * accounts apart sits under the bare key; it moves into the request's account only when its ARN names that
+     * account, so a call of another account naming it neither finds nor takes it.
+     */
+    private Optional<Connection> ownConnection(String key) {
+        return readOwned(connectionStore, key, Connection::getConnectionArn);
+    }
+
+    /** As {@link #ownConnection(String)}, for an API destination. */
+    private Optional<ApiDestination> ownApiDestination(String key) {
+        return readOwned(apiDestinationStore, key, ApiDestination::getArn);
+    }
+
+    private <V> Optional<V> readOwned(StorageBackend<String, V> store, String key, Function<V, String> arnOf) {
+        if (store instanceof AccountAwareStorageBackend<V> accounts) {
+            String account = regionResolver.getAccountId();
+            return accounts.getForAccountMigratingLegacy(account, key, legacy -> {
+                String arn = arnOf.apply(legacy);
+                return AwsArnUtils.isArn(arn) && account.equals(AwsArnUtils.parse(arn).accountId());
+            });
+        }
+        return store.get(key);
     }
 
     private static String apiDestinationKey(String region, String name) {
@@ -2289,7 +2626,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
 
     private void captureToArchives(Map<String, Object> entry, String busStoreKey,
                                    String eventId, String region, String accountId) {
-        EventBus bus = accountGet(busStore, accountId, busStoreKey).orElse(null);
+        EventBus bus = getInAccount(busStore, accountId, busStoreKey).orElse(null);
         if (bus == null) {
             return;
         }
@@ -2297,7 +2634,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         String archivePrefix = "archive:" + region + ":";
         List<Archive> candidates = accountScan(archiveStore, accountId, k ->
                 k.startsWith(archivePrefix)
-                        && accountGet(archiveStore, accountId, k).map(a ->
+                        && getInAccount(archiveStore, accountId, k).map(a ->
                         a.getState() == ArchiveState.ENABLED
                                 && busArn.equals(a.getEventSourceArn())).orElse(false));
 
@@ -2305,7 +2642,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             if (matchesPattern(entry, archive.getEventPattern())) {
                 String evKey = archivedEventKey(region, archive.getArchiveName());
                 List<ArchivedEvent> stored = new ArrayList<>(
-                        accountGet(archivedEventStore, accountId, evKey).orElse(new ArrayList<>()));
+                        getInAccount(archivedEventStore, accountId, evKey).orElse(new ArrayList<>()));
                 ArchivedEvent ae = new ArchivedEvent(
                         eventId,
                         Instant.now(),
@@ -2315,9 +2652,9 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                         busArn
                 );
                 stored.add(ae);
-                accountPut(archivedEventStore, accountId, evKey, stored);
+                putInAccount(archivedEventStore, accountId, evKey, stored);
                 archive.setEventCount(archive.getEventCount() + 1);
-                accountPut(archiveStore, accountId, archiveKey(region, archive.getArchiveName()), archive);
+                putInAccount(archiveStore, accountId, archiveKey(region, archive.getArchiveName()), archive);
             }
         }
     }
@@ -2332,15 +2669,13 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         }
         String key = replayKey(region, replayName);
         if (replayStore.get(key).isPresent()) {
-            throw new AwsException("ResourceAlreadyExistsException",
-                    "Replay already exists: " + replayName, 400);
+            throw EventBridgeErrors.replayAlreadyExists(replayName);
         }
 
         // resolve archive
         String archiveName = archiveNameFromArn(eventSourceArn);
         Archive archive = archiveStore.get(archiveKey(region, archiveName))
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                        "Archive not found: " + archiveName, 400));
+                .orElseThrow(() -> EventBridgeErrors.replaySourceArchiveNotFound(archiveName));
 
         List<ArchivedEvent> events = archivedEventStore
                 .get(archivedEventKey(region, archiveName))
@@ -2375,18 +2710,15 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
 
     public Replay describeReplay(String replayName, String region) {
         return replayStore.get(replayKey(region, replayName))
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                        "Replay not found: " + replayName, 400));
+                .orElseThrow(() -> EventBridgeErrors.replayNotFound(replayName));
     }
 
     public Replay cancelReplay(String replayName, String region) {
         String key = replayKey(region, replayName);
         Replay replay = replayStore.get(key)
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                        "Replay not found: " + replayName, 400));
+                .orElseThrow(() -> EventBridgeErrors.replayNotFound(replayName));
         if (replay.getState() != ReplayState.RUNNING && replay.getState() != ReplayState.STARTING) {
-            throw new AwsException("IllegalStatusException",
-                    "Replay is not in a cancellable state: " + replay.getState(), 400);
+            throw EventBridgeErrors.replayNotCancellable(replayName);
         }
         boolean signalled = replayDispatcher.requestCancel(replay.getReplayArn());
         if (!signalled) {
@@ -2429,13 +2761,13 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     private void updateReplayStateForAccount(String accountId, String replayName,
                                              ReplayState state, String region) {
         String key = replayKey(region, replayName);
-        accountGet(replayStore, accountId, key).ifPresent(r -> {
+        getInAccount(replayStore, accountId, key).ifPresent(r -> {
             r.setState(state);
             if (state == ReplayState.COMPLETED || state == ReplayState.CANCELLED
                     || state == ReplayState.FAILED) {
                 r.setReplayEndTime(Instant.now());
             }
-            accountPut(replayStore, accountId, key, r);
+            putInAccount(replayStore, accountId, key, r);
             LOG.debugv("Replay {0} transitioned to {1}", replayName, state);
         });
     }
@@ -2447,9 +2779,9 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     private void updateReplayLastReplayedForAccount(String accountId, String replayName,
                                                     Instant eventTime, String region) {
         String key = replayKey(region, replayName);
-        accountGet(replayStore, accountId, key).ifPresent(r -> {
+        getInAccount(replayStore, accountId, key).ifPresent(r -> {
             r.setEventLastReplayedTime(eventTime);
-            accountPut(replayStore, accountId, key, r);
+            putInAccount(replayStore, accountId, key, r);
         });
     }
 
@@ -2493,19 +2825,12 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                 rule.getArn(),
                 rule.getScheduleExpression(),
                 () -> {
-                    Rule r = accountGet(ruleStore, accountId, key).orElse(null);
-                    List<Target> t = accountGet(targetStore, accountId, key).orElse(List.of());
+                    Rule r = getInAccount(ruleStore, accountId, key).orElse(null);
+                    List<Target> t = getInAccount(targetStore, accountId, key).orElse(List.of());
                     return new RuleScheduler.ScheduleData(r, t);
                 }
             );
         }
-    }
-
-    private <V> Optional<V> accountGet(StorageBackend<String, V> store, String accountId, String key) {
-        if (accountId != null && store instanceof AccountAwareStorageBackend<V> aware) {
-            return aware.getForAccount(accountId, key);
-        }
-        return store.get(key);
     }
 
     private <V> List<V> accountScan(StorageBackend<String, V> store, String accountId,
@@ -2514,14 +2839,6 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             return aware.scanForAccount(accountId, filter);
         }
         return store.scan(filter);
-    }
-
-    private <V> void accountPut(StorageBackend<String, V> store, String accountId, String key, V value) {
-        if (accountId != null && store instanceof AccountAwareStorageBackend<V> aware) {
-            aware.putForAccount(accountId, key, value);
-        } else {
-            store.put(key, value);
-        }
     }
 
     // ─── Resource Explorer 2 ───────────────────────────────────────────────────

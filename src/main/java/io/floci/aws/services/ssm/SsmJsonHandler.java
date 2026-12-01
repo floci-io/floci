@@ -30,6 +30,7 @@ import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 
 import java.math.BigDecimal;
+import java.net.URI;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -49,19 +50,21 @@ public class SsmJsonHandler {
 
     private final SsmService ssmService;
     private final SsmCommandService commandService;
+    private final SsmSessionJsonHandler sessionHandler;
     private final ObjectMapper objectMapper;
     private final IamEnforcementFilter iamEnforcementFilter;
 
     @Inject
     public SsmJsonHandler(SsmService ssmService, SsmCommandService commandService, ObjectMapper objectMapper,
-                          IamEnforcementFilter iamEnforcementFilter) {
+                          IamEnforcementFilter iamEnforcementFilter, SsmSessionJsonHandler sessionHandler) {
         this.ssmService = ssmService;
         this.commandService = commandService;
+        this.sessionHandler = sessionHandler;
         this.objectMapper = objectMapper;
         this.iamEnforcementFilter = iamEnforcementFilter;
     }
 
-    public Response handle(String action, JsonNode request, String region, String authorization) {
+    public Response handle(String action, JsonNode request, String region, String authorization, URI baseUri) {
         return switch (action) {
             // Parameter Store
             case "PutParameter" -> handlePutParameter(request, region);
@@ -87,6 +90,8 @@ public class SsmJsonHandler {
             case "ListCommandInvocations" -> handleListCommandInvocations(request, region);
             case "CancelCommand" -> handleCancelCommand(request, region);
             case "DescribeInstanceInformation" -> handleDescribeInstanceInformation(request, region);
+            case "StartSession", "ResumeSession", "TerminateSession", "DescribeSessions", "GetConnectionStatus" ->
+                    sessionHandler.handle(action, request, region, baseUri);
             // Service settings (LZA ssm-block-public-document-sharing)
             case "GetServiceSetting" -> handleGetServiceSetting(request, region);
             case "UpdateServiceSetting" -> handleUpdateServiceSetting(request, region);
@@ -164,7 +169,7 @@ public class SsmJsonHandler {
     }
 
     private Response handleGetParameter(JsonNode request, String region, String authorization) {
-        String name = request.path("Name").asText();
+        String name = normalizeParameterName(request.path("Name").asText(), region);
         boolean withDecryption = request.path("WithDecryption").asBoolean(false);
         authorizeSecretReads(List.of(name), withDecryption, region, authorization);
         Parameter param = ssmService.getParameter(name, withDecryption, region);
@@ -175,9 +180,30 @@ public class SsmJsonHandler {
         return Response.ok(response).build();
     }
 
+    private String normalizeParameterName(String name, String region) {
+        String normalized = SsmService.withoutSurroundingSpaces(name);
+        if (normalized.indexOf(' ') >= 0 && !ssmService.hasStoredParameter(normalized, region)) {
+            throw parameterNameSpaceError();
+        }
+        return normalized;
+    }
+
+    private String normalizeParameterPath(String path, String region) {
+        String normalized = SsmService.withoutSurroundingSpaces(path);
+        if (normalized.indexOf(' ') >= 0 && !ssmService.hasStoredParametersUnderPath(normalized, region)) {
+            throw parameterNameSpaceError();
+        }
+        return normalized;
+    }
+
+    private static AwsException parameterNameSpaceError() {
+        return new AwsException("ValidationException",
+                "Parameter names cannot contain spaces between characters.", 400);
+    }
+
     private Response handleGetParameters(JsonNode request, String region, String authorization) {
         List<String> names = new ArrayList<>();
-        request.path("Names").forEach(n -> names.add(n.asText()));
+        request.path("Names").forEach(n -> names.add(normalizeParameterName(n.asText(), region)));
         boolean withDecryption = request.path("WithDecryption").asBoolean(false);
         authorizeSecretReads(names, withDecryption, region, authorization);
 
@@ -242,7 +268,7 @@ public class SsmJsonHandler {
             throw SmithyValidationErrors.validationException(SmithyValidationErrors.notNull("path"));
         }
         PageRequest pageRequest = pageRequest(request, GET_PARAMETERS_BY_PATH_MAX_RESULTS);
-        String path = request.path("Path").asText();
+        String path = normalizeParameterPath(request.path("Path").asText(), region);
         boolean recursive = request.path("Recursive").asBoolean(false);
         boolean withDecryption = request.path("WithDecryption").asBoolean(false);
 
@@ -303,7 +329,7 @@ public class SsmJsonHandler {
 
     private Response handleGetParameterHistory(JsonNode request, String region) {
         PageRequest pageRequest = pageRequest(request, GET_PARAMETER_HISTORY_MAX_RESULTS);
-        String name = request.path("Name").asText();
+        String name = normalizeParameterName(request.path("Name").asText(), region);
         boolean withDecryption = request.path("WithDecryption").asBoolean(false);
         List<ParameterHistory> history = ssmService.getParameterHistory(name, region);
 
@@ -517,12 +543,10 @@ public class SsmJsonHandler {
     private static final Pattern DOCUMENT_NAME = Pattern.compile("^[a-zA-Z0-9_\\-.]{3,128}$");
 
     /**
-     * {@code GetDocument} and {@code DescribeDocument} model a wider {@code Name} pattern than
-     * the other five document operations: botocore's {@code Name} member on these two allows
-     * {@code :} and {@code /}, because {@code DescribeDocument} accepts the document's full ARN
-     * when reading a document shared from another account. The other five reject that shape.
+     * {@code GetDocument}, {@code DescribeDocument} and {@code StartSession} allow the
+     * {@code :} and {@code /} characters used by a full document ARN.
      */
-    private static final Pattern DOCUMENT_NAME_OR_ARN = Pattern.compile("^[a-zA-Z0-9_\\-.:/]{3,128}$");
+    static final Pattern DOCUMENT_NAME_OR_ARN = Pattern.compile("^[a-zA-Z0-9_\\-.:/]{3,128}$");
 
     private String requireDocumentName(JsonNode request) {
         return requireDocumentName(request, DOCUMENT_NAME);
@@ -1154,7 +1178,7 @@ public class SsmJsonHandler {
     }
 
     private Response handleLabelParameterVersion(JsonNode request, String region) {
-        String name = request.path("Name").asText();
+        String name = normalizeParameterName(request.path("Name").asText(), region);
         Long parameterVersion = request.hasNonNull("ParameterVersion")
                 ? request.path("ParameterVersion").asLong()
                 : null;
@@ -1631,6 +1655,11 @@ public class SsmJsonHandler {
         ObjectNode documentNode = objectMapper.createObjectNode();
         documentNode.put("Name", document.getName());
         documentNode.put("DocumentType", document.getDocumentType());
+        documentNode.put("Owner", document.getOwner());
+        if ("Session".equals(document.getDocumentType())) {
+            documentNode.put("SchemaVersion", document.getSchemaVersion());
+        }
+        documentNode.put("DefaultVersion", String.valueOf(document.getDocumentVersion()));
         documentNode.put("DocumentVersion", effectiveVersion);
         documentNode.put("Content", effectiveContent);
         documentNode.put("Status", document.getStatus());

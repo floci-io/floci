@@ -481,6 +481,97 @@ class SqsIntegrationTest {
     }
 
     @Test
+    void sendMessageBatch_queryProtocol_smallMaximumMessageSizeQueueUsesFixedBatchLimit() {
+        String queueUrl = given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "CreateQueue")
+            .formParam("QueueName", "batch-small-max-query-queue")
+            .formParam("Attribute.1.Name", "MaximumMessageSize")
+            .formParam("Attribute.1.Value", "1024")
+        .when().post("/").then().statusCode(200)
+            .extract().xmlPath().getString("CreateQueueResponse.CreateQueueResult.QueueUrl");
+
+        try {
+            String body1000 = "x".repeat(1000);
+            given()
+                .contentType("application/x-www-form-urlencoded")
+                .formParam("Action", "SendMessageBatch")
+                .formParam("QueueUrl", queueUrl)
+                .formParam("SendMessageBatchRequestEntry.1.Id", "a")
+                .formParam("SendMessageBatchRequestEntry.1.MessageBody", body1000)
+                .formParam("SendMessageBatchRequestEntry.2.Id", "b")
+                .formParam("SendMessageBatchRequestEntry.2.MessageBody", body1000)
+                .formParam("SendMessageBatchRequestEntry.3.Id", "c")
+                .formParam("SendMessageBatchRequestEntry.3.MessageBody", body1000)
+            .when()
+                .post("/")
+            .then()
+                .statusCode(200)
+                .body("SendMessageBatchResponse.SendMessageBatchResult.SendMessageBatchResultEntry.size()",
+                        equalTo(3))
+                .body(not(containsString("BatchResultErrorEntry")));
+        } finally {
+            given()
+                .contentType("application/x-www-form-urlencoded")
+                .formParam("Action", "DeleteQueue")
+                .formParam("QueueUrl", queueUrl)
+            .when().post("/");
+        }
+    }
+
+    @Test
+    void sendMessageBatch_queryProtocol_fifoEntryWithDelaySecondsRejectsWholeBatch() {
+        String queueUrl = given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "CreateQueue")
+            .formParam("QueueName", "batch-delay-query.fifo")
+            .formParam("Attribute.1.Name", "FifoQueue")
+            .formParam("Attribute.1.Value", "true")
+            .formParam("Attribute.2.Name", "ContentBasedDeduplication")
+            .formParam("Attribute.2.Value", "true")
+        .when().post("/").then().statusCode(200)
+            .extract().xmlPath().getString("CreateQueueResponse.CreateQueueResult.QueueUrl");
+
+        try {
+            given()
+                .contentType("application/x-www-form-urlencoded")
+                .formParam("Action", "SendMessageBatch")
+                .formParam("QueueUrl", queueUrl)
+                .formParam("SendMessageBatchRequestEntry.1.Id", "plain")
+                .formParam("SendMessageBatchRequestEntry.1.MessageBody", "a")
+                .formParam("SendMessageBatchRequestEntry.1.MessageGroupId", "g")
+                .formParam("SendMessageBatchRequestEntry.2.Id", "delayed")
+                .formParam("SendMessageBatchRequestEntry.2.MessageBody", "b")
+                .formParam("SendMessageBatchRequestEntry.2.MessageGroupId", "g")
+                .formParam("SendMessageBatchRequestEntry.2.DelaySeconds", "5")
+            .when()
+                .post("/")
+            .then()
+                .statusCode(400)
+                .body("ErrorResponse.Error.Code", equalTo("InvalidParameterValue"))
+                .body("ErrorResponse.Error.Message", equalTo("Value 5 for parameter DelaySeconds is invalid. "
+                        + "Reason: The request include parameter that is not valid for this queue type."));
+
+            given()
+                .contentType("application/x-www-form-urlencoded")
+                .formParam("Action", "ReceiveMessage")
+                .formParam("QueueUrl", queueUrl)
+                .formParam("MaxNumberOfMessages", "10")
+            .when()
+                .post("/")
+            .then()
+                .statusCode(200)
+                .body(not(containsString("<Message>")));
+        } finally {
+            given()
+                .contentType("application/x-www-form-urlencoded")
+                .formParam("Action", "DeleteQueue")
+                .formParam("QueueUrl", queueUrl)
+            .when().post("/");
+        }
+    }
+
+    @Test
     void sendMessageBatch_queryProtocol_oversizedBatchReturnsBatchRequestTooLong() {
         String queueName = "batch-oversize-query-queue";
         String queueUrl = given()
@@ -1299,6 +1390,64 @@ class SqsIntegrationTest {
                 .contentType("application/x-www-form-urlencoded")
                 .formParam("Action", "DeleteQueue")
                 .formParam("QueueUrl", testQueueUrl)
+            .when().post("/");
+        }
+    }
+
+    @Test
+    void changeMessageVisibility_callerInAnotherAccount_changesTheQueueOwnersMessage() {
+        String owner = "AWS4-HMAC-SHA256 Credential=111122223333/20260215/us-east-1/sqs/aws4_request, "
+                + "SignedHeaders=host, Signature=abc";
+        String consumer = "AWS4-HMAC-SHA256 Credential=444455556666/20260215/us-east-1/sqs/aws4_request, "
+                + "SignedHeaders=host, Signature=abc";
+        String queueUrl = given()
+            .header("Authorization", owner)
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "CreateQueue")
+            .formParam("QueueName", "cross-account-visibility-queue")
+        .when().post("/").then().statusCode(200)
+            .extract().xmlPath().getString("CreateQueueResponse.CreateQueueResult.QueueUrl");
+
+        try {
+            given()
+                .header("Authorization", owner)
+                .contentType("application/x-www-form-urlencoded")
+                .formParam("Action", "SendMessage")
+                .formParam("QueueUrl", queueUrl)
+                .formParam("MessageBody", "cross-account")
+            .when().post("/").then().statusCode(200);
+
+            String receiptHandle = given()
+                .header("Authorization", consumer)
+                .contentType("application/x-www-form-urlencoded")
+                .formParam("Action", "ReceiveMessage")
+                .formParam("QueueUrl", queueUrl)
+                .formParam("VisibilityTimeout", "60")
+            .when().post("/").then().statusCode(200)
+                .extract().xmlPath().getString("ReceiveMessageResponse.ReceiveMessageResult.Message.ReceiptHandle");
+
+            given()
+                .header("Authorization", consumer)
+                .contentType("application/x-www-form-urlencoded")
+                .formParam("Action", "ChangeMessageVisibility")
+                .formParam("QueueUrl", queueUrl)
+                .formParam("ReceiptHandle", receiptHandle)
+                .formParam("VisibilityTimeout", "0")
+            .when().post("/").then().statusCode(200);
+
+            given()
+                .header("Authorization", owner)
+                .contentType("application/x-www-form-urlencoded")
+                .formParam("Action", "ReceiveMessage")
+                .formParam("QueueUrl", queueUrl)
+            .when().post("/").then().statusCode(200)
+                .body("ReceiveMessageResponse.ReceiveMessageResult.Message.Body", equalTo("cross-account"));
+        } finally {
+            given()
+                .header("Authorization", owner)
+                .contentType("application/x-www-form-urlencoded")
+                .formParam("Action", "DeleteQueue")
+                .formParam("QueueUrl", queueUrl)
             .when().post("/");
         }
     }

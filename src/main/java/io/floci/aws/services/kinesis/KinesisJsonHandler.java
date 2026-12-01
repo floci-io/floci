@@ -10,6 +10,7 @@ import io.floci.aws.core.common.AwsEventStreamEncoder;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.JsonBooleanCoercion;
 import io.floci.aws.services.kinesis.model.KinesisConsumer;
 import io.floci.aws.services.kinesis.model.KinesisRecord;
 import io.floci.aws.services.kinesis.model.KinesisShard;
@@ -33,6 +34,7 @@ import java.util.function.Supplier;
 @ApplicationScoped
 public class KinesisJsonHandler {
 
+    private static final int LIST_SHARDS_MAX_PAGE_SIZE = 1000;
     private static final String EXPLICIT_HASH_KEY_FIELD = "ExplicitHashKey";
     private static final String EXPLICIT_HASH_KEY_NOT_STRING_MESSAGE =
             "ExplicitHashKey must be a string.";
@@ -52,7 +54,17 @@ public class KinesisJsonHandler {
         this.nextTokenTtlMillis = nextTokenTtlMillis;
     }
 
+    /**
+     * The operations whose request takes {@code DryRun}. A dry run is checked as the call is, up to what AWS checks
+     * for one (the stream or consumer, the records, the iterator, but not the shard), and then answered with
+     * DryRunOperationException, changing and returning nothing.
+     */
+    private static final Set<String> DRY_RUN_OPERATIONS =
+            Set.of("PutRecord", "PutRecords", "GetShardIterator", "GetRecords", "SubscribeToShard");
+
     public Response handle(String action, JsonNode request, String region) {
+        boolean dryRun = DRY_RUN_OPERATIONS.contains(action) && JsonBooleanCoercion.fromJson(request.path("DryRun"),
+                "NUMBER_VALUE can not be converted to a Boolean");
         Supplier<Response> operation = switch (action) {
             case "CreateStream" -> () -> handleCreateStream(request, region);
             case "DeleteStream" -> () -> handleDeleteStream(request, region);
@@ -63,7 +75,7 @@ public class KinesisJsonHandler {
             case "DeregisterStreamConsumer" -> () -> handleDeregisterStreamConsumer(request, region);
             case "DescribeStreamConsumer" -> () -> handleDescribeStreamConsumer(request, region);
             case "ListStreamConsumers" -> () -> handleListStreamConsumers(request, region);
-            case "SubscribeToShard" -> () -> handleSubscribeToShard(request, region);
+            case "SubscribeToShard" -> () -> handleSubscribeToShard(request, region, dryRun);
             case "AddTagsToStream" -> () -> handleAddTagsToStream(request, region);
             case "RemoveTagsFromStream" -> () -> handleRemoveTagsFromStream(request, region);
             case "ListTagsForStream" -> () -> handleListTagsForStream(request, region);
@@ -74,10 +86,10 @@ public class KinesisJsonHandler {
             case "StopStreamEncryption" -> () -> handleStopStreamEncryption(request, region);
             case "SplitShard" -> () -> handleSplitShard(request, region);
             case "MergeShards" -> () -> handleMergeShards(request, region);
-            case "PutRecord" -> () -> handlePutRecord(request, region);
-            case "PutRecords" -> () -> handlePutRecords(request, region);
-            case "GetShardIterator" -> () -> handleGetShardIterator(request, region);
-            case "GetRecords" -> () -> handleGetRecords(request, region);
+            case "PutRecord" -> () -> handlePutRecord(request, region, dryRun);
+            case "PutRecords" -> () -> handlePutRecords(request, region, dryRun);
+            case "GetShardIterator" -> () -> handleGetShardIterator(request, region, dryRun);
+            case "GetRecords" -> () -> handleGetRecords(request, region, dryRun);
             case "ListShards" -> () -> handleListShards(request, region);
             case "IncreaseStreamRetentionPeriod" -> () -> handleIncreaseStreamRetentionPeriod(request, region);
             case "DecreaseStreamRetentionPeriod" -> () -> handleDecreaseStreamRetentionPeriod(request, region);
@@ -93,7 +105,9 @@ public class KinesisJsonHandler {
                     .entity(new AwsErrorResponse("UnsupportedOperation", "Operation " + action + " is not supported."))
                     .build();
         }
-        KinesisRequestShapes.check(action, request);
+        // DryRun was read above as Kinesis's deserializer reads it, a string such as "yes" included, which the
+        // modeled type check would refuse.
+        KinesisRequestShapes.check(action, dryRunRead(action, request));
         return operation.get();
     }
 
@@ -145,10 +159,7 @@ public class KinesisJsonHandler {
         // request instead of leaving an untagged stream behind.
         Map<String, String> tags = parseTags(request);
         service.createStream(streamName, shardCount, streamMode,
-                optionalMaxRecordSize(request), region);
-        if (!tags.isEmpty()) {
-            service.addTagsToStream(streamName, tags, region);
-        }
+                optionalMaxRecordSize(request), tags, region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
@@ -215,7 +226,8 @@ public class KinesisJsonHandler {
 
     private Response handleDeleteStream(JsonNode request, String region) {
         String streamName = resolveStreamName(request);
-        service.deleteStream(streamName, region);
+        boolean enforceConsumerDeletion = request.path("EnforceConsumerDeletion").asBoolean(false);
+        service.deleteStream(streamName, enforceConsumerDeletion, region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
@@ -240,7 +252,7 @@ public class KinesisJsonHandler {
             ObjectNode summary = summaries.addObject();
             summary.put("StreamName", stream.getStreamName());
             summary.put("StreamARN", stream.getStreamArn());
-            summary.put("StreamStatus", stream.getStreamStatus());
+            summary.put("StreamStatus", service.streamStatus(stream));
             addStreamModeDetailsNode(summary, stream);
             summary.put("StreamCreationTimestamp", epochSeconds(stream.getStreamCreationTimestamp()));
         }
@@ -275,7 +287,7 @@ public class KinesisJsonHandler {
         ObjectNode desc = response.putObject("StreamDescription");
         desc.put("StreamName", stream.getStreamName());
         desc.put("StreamARN", stream.getStreamArn());
-        desc.put("StreamStatus", stream.getStreamStatus());
+        desc.put("StreamStatus", service.streamStatus(stream));
         desc.put("HasMoreShards", false);
         desc.put("RetentionPeriodHours", stream.getRetentionPeriodHours());
         desc.put("StreamCreationTimestamp", epochSeconds(stream.getStreamCreationTimestamp()));
@@ -317,7 +329,7 @@ public class KinesisJsonHandler {
         ObjectNode summary = response.putObject("StreamDescriptionSummary");
         summary.put("StreamName", stream.getStreamName());
         summary.put("StreamARN", stream.getStreamArn());
-        summary.put("StreamStatus", stream.getStreamStatus());
+        summary.put("StreamStatus", service.streamStatus(stream));
         summary.put("RetentionPeriodHours", stream.getRetentionPeriodHours());
         summary.put("StreamCreationTimestamp", epochSeconds(stream.getStreamCreationTimestamp()));
         summary.put("OpenShardCount", (int) stream.getShards().stream().filter(s -> !s.isClosed()).count());
@@ -384,7 +396,7 @@ public class KinesisJsonHandler {
     }
 
     @SuppressWarnings("unchecked")
-    private Response handleSubscribeToShard(JsonNode request, String region) {
+    private Response handleSubscribeToShard(JsonNode request, String region, boolean dryRun) {
         String consumerArn = request.path("ConsumerARN").asText(null);
         String shardId = request.path("ShardId").asText(null);
         JsonNode startPos = request.path("StartingPosition");
@@ -394,6 +406,9 @@ public class KinesisJsonHandler {
                 ? Math.round(startPos.path("Timestamp").asDouble() * 1000) : null;
 
         KinesisConsumer consumer = service.describeStreamConsumer(null, null, consumerArn, region);
+        if (dryRun) {
+            throw KinesisService.dryRunOperation("SubscribeToShard");
+        }
         String streamName = parseStreamNameFromArn(consumer.getStreamArn());
 
         String shardIterator = service.getShardIterator(streamName, shardId, startType, seqNumber, timestampMs, region);
@@ -578,7 +593,16 @@ public class KinesisJsonHandler {
         return explicitHashKeyNode.asText();
     }
 
-    private Response handlePutRecord(JsonNode request, String region) {
+    private static JsonNode dryRunRead(String action, JsonNode request) {
+        if (!DRY_RUN_OPERATIONS.contains(action) || !(request instanceof ObjectNode object) || !object.has("DryRun")) {
+            return request;
+        }
+        ObjectNode checked = object.deepCopy();
+        checked.remove("DryRun");
+        return checked;
+    }
+
+    private Response handlePutRecord(JsonNode request, String region, boolean dryRun) {
         String streamName = resolveStreamName(request);
         JsonNode dataNode = request.path("Data");
         // The CBOR transports (the AWS SDK for Java's default for Kinesis) decode Data
@@ -594,6 +618,10 @@ public class KinesisJsonHandler {
         }
         String partitionKey = request.path("PartitionKey").asText();
         String explicitHashKey = readExplicitHashKey(request);
+        if (dryRun) {
+            service.checkPutRecord(streamName, data, partitionKey, explicitHashKey, region);
+            throw KinesisService.dryRunOperation("PutRecord");
+        }
 
         KinesisService.PutRecordResult result = service.putRecordWithShardId(
                 streamName, data, partitionKey, explicitHashKey, region);
@@ -604,11 +632,12 @@ public class KinesisJsonHandler {
         return Response.ok(response).build();
     }
 
-    private Response handlePutRecords(JsonNode request, String region) {
+    private Response handlePutRecords(JsonNode request, String region, boolean dryRun) {
         String streamName = resolveStreamName(request);
         KinesisStream stream = service.describeStream(streamName, region);
         JsonNode recordsNode = request.path("Records");
         service.validateRecordCount(recordsNode.size());
+        service.requireWritableStream(stream);
 
         // An oversized record fails the whole request before anything is
         // written — per-record ErrorCode is reserved for throughput/internal
@@ -647,6 +676,9 @@ public class KinesisJsonHandler {
             service.validateRequestSize(totalBytes);
             entries.add(new Entry(node, data, explicitHashKey));
         }
+        if (dryRun) {
+            throw KinesisService.dryRunOperation("PutRecords");
+        }
 
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode results = response.putArray("Records");
@@ -679,7 +711,7 @@ public class KinesisJsonHandler {
         return Response.ok(response).build();
     }
 
-    private Response handleGetShardIterator(JsonNode request, String region) {
+    private Response handleGetShardIterator(JsonNode request, String region, boolean dryRun) {
         String streamName = resolveStreamName(request);
         String shardId = request.path("ShardId").asText();
         String type = request.path("ShardIteratorType").asText();
@@ -700,6 +732,11 @@ public class KinesisJsonHandler {
             throw new AwsException("InvalidArgumentException",
                     "ShardIteratorType AT_TIMESTAMP requires a Timestamp", 400);
         }
+        if (dryRun) {
+            // AWS checks the stream for a dry run, but not the shard (measured).
+            service.describeStream(streamName, region);
+            throw KinesisService.dryRunOperation("GetShardIterator");
+        }
 
         String iterator = service.getShardIterator(streamName, shardId, type, seq, timestampMillis, region);
 
@@ -709,11 +746,16 @@ public class KinesisJsonHandler {
     }
 
     @SuppressWarnings("unchecked")
-    private Response handleGetRecords(JsonNode request, String region) {
+    private Response handleGetRecords(JsonNode request, String region, boolean dryRun) {
         String iterator = request.path("ShardIterator").asText();
         Integer limit = request.has("Limit") ? request.path("Limit").asInt() : null;
 
+        // Reading changes nothing, so a dry run reads, refusing an invalid iterator as the call does, and answers
+        // in place of the records.
         Map<String, Object> result = service.getRecords(iterator, limit, region);
+        if (dryRun) {
+            throw KinesisService.dryRunOperation("GetRecords");
+        }
         List<KinesisRecord> records = (List<KinesisRecord>) result.get("Records");
 
         ObjectNode response = objectMapper.createObjectNode();
@@ -783,7 +825,9 @@ public class KinesisJsonHandler {
             }
         }
 
-        int maxResults = request.has("MaxResults") ? request.path("MaxResults").asInt(1000) : 1000;
+        int maxResults = request.has("MaxResults")
+                ? Math.min(request.path("MaxResults").asInt(LIST_SHARDS_MAX_PAGE_SIZE), LIST_SHARDS_MAX_PAGE_SIZE)
+                : LIST_SHARDS_MAX_PAGE_SIZE;
 
         List<KinesisShard> snapshot = List.copyOf(shards);
         int start = token == null ? 0 : resumeShardIndex(token, snapshot);

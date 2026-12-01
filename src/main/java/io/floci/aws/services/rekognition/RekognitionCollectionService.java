@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AiMockConfigLoader;
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.PaginatedResult;
@@ -26,6 +27,7 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -35,6 +37,8 @@ import java.util.function.Function;
 /** Collection metadata is real state; face detection and matching use deterministic mock data. */
 @ApplicationScoped
 public class RekognitionCollectionService implements Resettable {
+
+    private static final String COLLECTION_PREFIX = "collection/";
     static final String MODEL_VERSION = "7.0";
     private final StorageBackend<String, FaceCollection> collections;
     private final AccountAwareStorageBackend<Map<String, IndexedFace>> indexedFaces;
@@ -68,6 +72,32 @@ public class RekognitionCollectionService implements Resettable {
         collections.put(key, collection);
         return mapper.createObjectNode().put("StatusCode", 200).put("CollectionArn", collection.arn())
                 .put("FaceModelVersion", collection.modelVersion());
+    }
+
+    /**
+     * The tags the caller's collection the ARN names was created with, in the ARN's Region; none for an ARN of another
+     * account, partition or kind, or naming no collection this service holds, the collection's own ARN being the one
+     * asked about. Read in place, no legacy entry moved.
+     */
+    public synchronized Map<String, String> storedTags(String arn) {
+        AwsArnUtils.Arn parsed;
+        try {
+            parsed = AwsArnUtils.parse(arn);
+        } catch (IllegalArgumentException expected) {
+            // Not an ARN: it names no Rekognition collection.
+            return Map.of();
+        }
+        String account = regionResolver.getAccountId();
+        String resource = parsed.resource();
+        if (!"rekognition".equals(parsed.service()) || !account.equals(parsed.accountId())
+                || parsed.region().isBlank() || !resource.startsWith(COLLECTION_PREFIX)
+                || resource.length() == COLLECTION_PREFIX.length()) {
+            return Map.of();
+        }
+        return AccountAwareStorageBackend.readInAccount(collections, account,
+                        key(parsed.region(), resource.substring(COLLECTION_PREFIX.length())))
+                .filter(collection -> arn.equals(collection.arn()))
+                .map(FaceCollection::tags).<Map<String, String>>map(LinkedHashMap::new).orElse(Map.of());
     }
 
     public synchronized ObjectNode describeCollection(JsonNode request, String region) {

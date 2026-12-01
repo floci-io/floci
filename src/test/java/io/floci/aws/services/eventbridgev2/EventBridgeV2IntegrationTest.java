@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
 import com.fasterxml.jackson.dataformat.cbor.CBORParser;
+import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
 import org.junit.jupiter.api.Test;
@@ -13,6 +14,7 @@ import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.eventbridgev2.EventBridgeV2Client;
+import software.amazon.awssdk.services.eventbridgev2.model.AccessDeniedException;
 import software.amazon.awssdk.services.eventbridgev2.model.BusState;
 import software.amazon.awssdk.services.eventbridgev2.model.CreateEventBusResponse;
 import software.amazon.awssdk.services.eventbridgev2.model.DescribeEventBusResponse;
@@ -23,6 +25,8 @@ import software.amazon.awssdk.services.eventbridgev2.model.InvalidInputException
 import software.amazon.awssdk.services.eventbridgev2.model.ListEventBusesResponse;
 import software.amazon.awssdk.services.eventbridgev2.model.ResourceAlreadyExistsException;
 import software.amazon.awssdk.services.eventbridgev2.model.ResourceNotFoundException;
+import software.amazon.awssdk.services.kms.KmsClient;
+import software.amazon.awssdk.services.kms.model.KeyMetadata;
 
 import java.net.URI;
 import java.time.Duration;
@@ -45,12 +49,14 @@ class EventBridgeV2IntegrationTest {
     @Test
     void sdkCreatesAnEventBusAndReadsItsResponse() {
         String name = "orders-" + suffix();
+        String key = "alias/orders-" + name;
         Instant before = Instant.now().minusSeconds(1);
         try (EventBridgeV2Client client = client()) {
+            createKeyAlias(key);
             CreateEventBusResponse response = client.createEventBus(request -> request.name(name)
                     .description("Order events")
                     .storageConfiguration(storage -> storage.retentionPeriodInDays(30))
-                    .encryptionConfiguration(encryption -> encryption.kmsKeyIdentifier("alias/orders"))
+                    .encryptionConfiguration(encryption -> encryption.kmsKeyIdentifier(key))
                     .tags(Map.of("team", "orders")));
 
             assertTrue(response.eventBusArn().matches(
@@ -58,7 +64,7 @@ class EventBridgeV2IntegrationTest {
             assertEquals(name, response.name());
             assertEquals("Order events", response.description());
             assertEquals(30, response.storageConfiguration().retentionPeriodInDays());
-            assertEquals("alias/orders", response.encryptionConfiguration().kmsKeyIdentifier());
+            assertEquals(key, response.encryptionConfiguration().kmsKeyIdentifier());
             assertEquals(BusState.ACTIVE, response.state());
             // The SDK decodes CreationTime only from a CBOR timestamp.
             assertTrue(!response.creationTime().isBefore(before)
@@ -89,6 +95,7 @@ class EventBridgeV2IntegrationTest {
             ResourceAlreadyExistsException e = assertThrows(ResourceAlreadyExistsException.class,
                     () -> client.createEventBus(request -> request.name(name)));
             assertEquals(409, e.statusCode());
+            assertEquals("Resource already exists", e.awsErrorDetails().errorMessage());
         }
     }
 
@@ -104,11 +111,13 @@ class EventBridgeV2IntegrationTest {
     @Test
     void sdkDescribesTheBusItCreated() {
         String name = "describe-" + suffix();
+        String key = "alias/describe-" + name;
         try (EventBridgeV2Client client = client()) {
+            createKeyAlias(key);
             CreateEventBusResponse created = client.createEventBus(request -> request.name(name)
                     .description("Order events")
                     .storageConfiguration(storage -> storage.retentionPeriodInDays(30))
-                    .encryptionConfiguration(encryption -> encryption.kmsKeyIdentifier("alias/orders")));
+                    .encryptionConfiguration(encryption -> encryption.kmsKeyIdentifier(key)));
 
             DescribeEventBusResponse described = client.describeEventBus(request -> request
                     .eventBusArn(created.eventBusArn()));
@@ -116,7 +125,7 @@ class EventBridgeV2IntegrationTest {
             assertEquals(name, described.name());
             assertEquals("Order events", described.description());
             assertEquals(30, described.storageConfiguration().retentionPeriodInDays());
-            assertEquals("alias/orders", described.encryptionConfiguration().kmsKeyIdentifier());
+            assertEquals(key, described.encryptionConfiguration().kmsKeyIdentifier());
             assertEquals(BusState.ACTIVE, described.state());
             // The SDK decodes these only from CBOR timestamps.
             assertEquals(created.creationTime(), described.creationTime());
@@ -127,6 +136,56 @@ class EventBridgeV2IntegrationTest {
             ResourceNotFoundException missing = assertThrows(ResourceNotFoundException.class,
                     () -> client.describeEventBus(request -> request.eventBusArn(unknown)));
             assertEquals(404, missing.statusCode());
+        }
+    }
+
+    @Test
+    void sdkMissingKmsKeyFailsWithAccessDeniedKeyNotFound() {
+        try (EventBridgeV2Client client = client()) {
+            AccessDeniedException e = assertThrows(AccessDeniedException.class,
+                    () -> client.createEventBus(request -> request.name("nokey-" + suffix())
+                            .encryptionConfiguration(encryption -> encryption
+                                    .kmsKeyIdentifier("alias/missing-" + suffix()))));
+            assertEquals(403, e.statusCode());
+            assertEquals("KMS_KEY_NOT_FOUND: The event bus's KMS key does not exist.", e.awsErrorDetails().errorMessage());
+        }
+    }
+
+    @Test
+    void sdkKmsKeyArnOfAnotherRegionFailsWithAccessDeniedKeyNotFound() {
+        String keyArn = createKeyAlias("alias/west-" + suffix()).replace(":us-east-1:", ":us-west-2:");
+        try (EventBridgeV2Client client = client()) {
+            AccessDeniedException e = assertThrows(AccessDeniedException.class,
+                    () -> client.createEventBus(request -> request.name("west-" + suffix())
+                            .encryptionConfiguration(encryption -> encryption.kmsKeyIdentifier(keyArn))));
+            assertEquals(403, e.statusCode());
+            assertEquals("KMS_KEY_NOT_FOUND: The event bus's KMS key does not exist.", e.awsErrorDetails().errorMessage());
+        }
+    }
+
+    @Test
+    void sdkKmsKeyArnOfAnotherAccountFailsWithAccessDeniedKeyAccessDenied() {
+        String keyArn = createKeyAlias("alias/theirs-" + suffix()).replace(":000000000000:", ":111111111111:");
+        try (EventBridgeV2Client client = client()) {
+            AccessDeniedException e = assertThrows(AccessDeniedException.class,
+                    () -> client.createEventBus(request -> request.name("theirs-" + suffix())
+                            .encryptionConfiguration(encryption -> encryption.kmsKeyIdentifier(keyArn))));
+            assertEquals(403, e.statusCode());
+            assertEquals("KMS_ACCESS_DENIED: The caller is not authorized to use the event bus's KMS key.",
+                    e.awsErrorDetails().errorMessage());
+        }
+    }
+
+    @Test
+    void sdkAwsManagedKmsKeyFailsWithAccessDeniedKeyAccessDenied() {
+        try (EventBridgeV2Client client = client()) {
+            AccessDeniedException e = assertThrows(AccessDeniedException.class,
+                    () -> client.createEventBus(request -> request.name("managed-" + suffix())
+                            .encryptionConfiguration(encryption -> encryption
+                                    .kmsKeyIdentifier("alias/aws/secretsmanager"))));
+            assertEquals(403, e.statusCode());
+            assertEquals("KMS_ACCESS_DENIED: The caller is not authorized to use the event bus's KMS key.",
+                    e.awsErrorDetails().errorMessage());
         }
     }
 
@@ -160,7 +219,7 @@ class EventBridgeV2IntegrationTest {
     @Test
     void sdkUnsupportedOperationFailsAsSuch() {
         try (EventBridgeV2Client client = client()) {
-            EventBridgeV2Exception e = assertThrows(EventBridgeV2Exception.class, () -> client.listTagsForResource(
+            EventBridgeV2Exception e = assertThrows(EventBridgeV2Exception.class, () -> client.getResourcePolicy(
                     request -> request.resourceArn("arn:aws:events:us-east-1:000000000000:subscriber/x/"
                             + "abcdefghijklmnopqrstuvwxy")));
             assertEquals("UnsupportedOperation", e.awsErrorDetails().errorCode());
@@ -206,6 +265,15 @@ class EventBridgeV2IntegrationTest {
                 .region(Region.US_EAST_1)
                 .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")))
                 .build();
+    }
+
+    /** Creates a customer managed key under {@code alias} and returns the key's ARN. */
+    private static String createKeyAlias(String alias) {
+        try (KmsClient kms = AwsTestClients.create(KmsClient.builder(), "000000000000", Region.US_EAST_1)) {
+            KeyMetadata key = kms.createKey(request -> request.description("event bus key")).keyMetadata();
+            kms.createAlias(request -> request.aliasName(alias).targetKeyId(key.keyId()));
+            return key.arn();
+        }
     }
 
     private static String suffix() {

@@ -7,6 +7,8 @@ import java.util.List;
 /** The one calculation shared by the Docker limit and the kubelet's node budget. */
 final class EksNodeCapacity {
     private static final long MIB = 1024L * 1024L;
+    /** The EKS AMI's {@code memory.available} hard eviction threshold. */
+    private static final long EVICTION_MIB = 100;
 
     private EksNodeCapacity() {}
 
@@ -24,6 +26,55 @@ final class EksNodeCapacity {
             args.add("--kubelet-arg=eviction-hard=memory.available<" + evictionMemoryMib
                     + "Mi,nodefs.available<10%,nodefs.inodesFree<5%");
         }
+    }
+
+    /** CPU (millicores) and memory (MiB) a kubelet reserves for the system. */
+    record Reserved(int cpuMilli, long memoryMib) {
+    }
+
+    /**
+     * What a kubelet on a node of {@code type} reserves so it offers what the type does ({@link #allocatable}): a
+     * guest shares the Docker host's kernel, so its kubelet sees the host's CPUs and memory as its capacity, and the
+     * difference to the type is the system's. nodeadm takes its CPU tiers from the cores it sees, the host's, so the
+     * CPU reserved leaves out what those tiers take beyond the type's own. A host smaller than the type reserves
+     * nothing.
+     */
+    static Reserved hostGap(CatalogInstanceType type, long hostMemoryBytes, int hostCpus) {
+        int beyondTiers = cpuReservationMilli(hostCpus) - cpuReservationMilli(type.vcpu);
+        return new Reserved(Math.max(0, (hostCpus - type.vcpu) * 1000 - beyondTiers),
+                Math.max(0, hostMemoryBytes / MIB - type.memoryMib));
+    }
+
+    /** A node's CPU (millicores) and memory (bytes) for pods. */
+    record Allocatable(long cpuMillis, long memoryBytes) {
+    }
+
+    /**
+     * What a node of {@code type} offers pods, as nodeadm leaves it and Karpenter counts it when it picks a type: the
+     * type's CPU less the EKS AMI's kube reservation tiers, and its memory less 11 MiB per pod plus 255 MiB and the
+     * 100 MiB {@code memory.available} eviction threshold.
+     */
+    static Allocatable allocatable(CatalogInstanceType type) {
+        long memoryMib = type.memoryMib - kubeMemoryMib(type) - EVICTION_MIB;
+        return new Allocatable(Math.max(0, type.vcpu * 1000L - cpuReservationMilli(type.vcpu)),
+                Math.max(0, memoryMib) * MIB);
+    }
+
+    /** The EKS AMI's kube reservation of memory for a node of {@code type}: 11 MiB per pod plus 255 MiB. */
+    private static long kubeMemoryMib(CatalogInstanceType type) {
+        return 11L * maxPods(type) + 255;
+    }
+
+    /** The pods a node of {@code type} runs, as the EKS AMI's max-pods: from its interfaces and addresses. */
+    private static int maxPods(CatalogInstanceType type) {
+        int interfaces = type.networkCards == null ? 0 : type.networkCards.stream()
+                .filter(card -> card.networkCardIndex != null && card.networkCardIndex == 0
+                        && card.maximumNetworkInterfaces != null)
+                .mapToInt(card -> card.maximumNetworkInterfaces)
+                .findFirst().orElse(0);
+        int addresses = type.ipv4AddressesPerInterface == null ? 0 : type.ipv4AddressesPerInterface;
+        int podCap = type.vcpu > 30 ? 250 : 110;
+        return interfaces > 0 && addresses > 0 ? Math.min(podCap, interfaces * (addresses - 1) + 2) : podCap;
     }
 
     static Limits explicitCeilingWithoutHostInfo(int maxMemoryMib, int vcpus) {
@@ -58,18 +109,9 @@ final class EksNodeCapacity {
             return null;
         }
 
-        int interfaces = type.networkCards.stream()
-                .filter(card -> card.networkCardIndex != null && card.networkCardIndex == 0
-                        && card.maximumNetworkInterfaces != null)
-                .mapToInt(card -> card.maximumNetworkInterfaces)
-                .findFirst().orElse(0);
-        int addresses = type.ipv4AddressesPerInterface == null ? 0 : type.ipv4AddressesPerInterface;
-        int podCap = type.vcpu > 30 ? 250 : 110;
-        int maxPods = interfaces > 0 && addresses > 0
-                ? Math.min(podCap, interfaces * (addresses - 1) + 2) : podCap;
-        long kubeMemoryMib = 11L * maxPods + 255;
+        long kubeMemoryMib = kubeMemoryMib(type);
         long systemMemoryMib = Math.max(128, memoryMib / 10);
-        long evictionBufferMib = Math.min(100, memoryMib / 4);
+        long evictionBufferMib = Math.min(EVICTION_MIB, memoryMib / 4);
         // Only an undersized host with no explicit ceiling falls back to the old unbounded mode.
         // An operator's ceiling must remain a hard bound, even if it leaves few resources for pods.
         if (maxMemoryMib == 0 && memoryMib < kubeMemoryMib + systemMemoryMib + evictionBufferMib + 256) {

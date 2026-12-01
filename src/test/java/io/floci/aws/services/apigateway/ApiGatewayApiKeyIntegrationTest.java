@@ -75,7 +75,7 @@ class ApiGatewayApiKeyIntegrationTest {
     @Test @Order(4)
     void listApiKeysIncludesTagsAndOmitsValueByDefault() {
         given()
-                .when().get("/apikeys")
+                .when().get("/apikeys?limit=500")
                 .then()
                 .statusCode(200)
                 .body("item.find { it.id == '" + apiKeyId + "' }.createdDate", greaterThan(0))
@@ -86,7 +86,7 @@ class ApiGatewayApiKeyIntegrationTest {
                 .body("item.find { it.id == '" + apiKeyId + "' }.value", nullValue());
 
         given()
-                .when().get("/apikeys?includeValues=true")
+                .when().get("/apikeys?includeValues=true&limit=500")
                 .then()
                 .statusCode(200)
                 .body("item.find { it.id == '" + apiKeyId + "' }.value", notNullValue());

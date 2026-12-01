@@ -1,9 +1,11 @@
 package io.floci.aws.core.common;
 
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.services.iam.IamActionRegistry;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
@@ -82,7 +84,9 @@ public class TagDispatcher {
         String region = regionResolver.resolveRegion(headers);
         String effectiveBody = (body == null || body.isBlank()) ? "{}" : body;
         try {
-            JsonNode node = objectMapper.readTree(effectiveBody);
+            JsonNode node = handler.strictTagValidation()
+                    ? objectMapper.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(effectiveBody)
+                    : objectMapper.readTree(effectiveBody);
             Map<String, String> tags = parseTags(handler, node);
             handler.tagResource(region, arn, tags);
             return successResponse;
@@ -209,16 +213,44 @@ public class TagDispatcher {
         try {
             serviceKey = AwsArnUtils.parse(arn).service();
         } catch (IllegalArgumentException e) {
-            throw new AwsException("BadRequestException",
-                    "Invalid resource ARN: " + arn, 400);
+            throw invalidArn(arn);
         }
         TagHandler handler = handlersByServiceKey.get(serviceKey);
         if (handler == null) {
             // Surface an unregistered service as an invalid-ARN error so floci's
             // internal routing isn't leaked to the client.
-            throw new AwsException("BadRequestException",
-                    "Invalid resource ARN: " + arn, 400);
+            throw invalidArn(arn);
         }
         return handler;
+    }
+
+    /**
+     * The handler of the service the ARN names, for a request of a method and path that service's AWS model gives.
+     * AWS serves a service's tagging on its own routes only, telling the services apart by hostname, so a service
+     * whose IAM resources the generated table reads from its modeled routes ({@link RequestResources#readsNamespace})
+     * is served on those routes alone, as no other is an operation, and so an action, of the service: the bare
+     * {@code /tags}, or a path whose ARN's {@code /} is not encoded, is refused as an ARN this path does not serve
+     * ({@link IamActionRegistry#modelRoutes(String, UriInfo)}), and a method its model does not give on the path
+     * (Backup's {@code DELETE /tags/{arn}}, as Backup untags on {@code POST /untag/{arn}}) as a method the path does
+     * not take, {@code 405 MethodNotAllowedException}.
+     */
+    public TagHandler resolveHandler(String arn, UriInfo uriInfo, String method) {
+        TagHandler handler = resolveHandler(arn);
+        String service = AwsArnUtils.parse(arn).service();
+        if (!RequestResources.readsNamespace(service)) {
+            return handler;
+        }
+        if (!IamActionRegistry.modelRoutes(service, uriInfo)) {
+            throw invalidArn(arn);
+        }
+        if (!IamActionRegistry.modelRoutes(service, method, uriInfo)) {
+            throw new AwsException("MethodNotAllowedException",
+                    method + " is not supported for " + handler.serviceKey() + " tag resources.", 405);
+        }
+        return handler;
+    }
+
+    private static AwsException invalidArn(String arn) {
+        return new AwsException("BadRequestException", "Invalid resource ARN: " + arn, 400);
     }
 }
