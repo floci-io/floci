@@ -200,4 +200,17 @@ class ApiGatewayUpdateMethodIntegrationTest {
         patch(url, "{\"op\":\"replace\",\"path\":\"/apiKeyRequired\",\"value\":\"true\"}").statusCode(200);
         given().get(url).then().body("apiKeyRequired", equalTo(true));
     }
+
+    @Test
+    void testNullPathRefusedAsBadRequest() {
+        String url = newMethod();
+        patch(url, "{\"op\":\"replace\",\"path\":null,\"value\":\"x\"}").statusCode(400);
+    }
+
+    @Test
+    void testEmptyScopeNameRefusedAndNothingStored() {
+        String url = newMethod();
+        patch(url, "{\"op\":\"add\",\"path\":\"/authorizationScopes/\"}").statusCode(400);
+        given().get(url).then().body("authorizationScopes", anyOf(nullValue(), empty()));
+    }
 }

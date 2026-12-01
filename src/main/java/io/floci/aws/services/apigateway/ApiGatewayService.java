@@ -4055,14 +4055,14 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
             String nextAuthorizerId = method.getAuthorizerId();
             boolean touchesAuth = false;
             for (Map<String, String> op : patchOperations) {
-                String path = op.getOrDefault("path", "");
+                String path = op.get("path") == null ? "" : op.get("path");
                 String opType = op.get("op");
                 String value = op.get("value");
                 touchesAuth |= "/authorizationType".equals(path) || "/authorizerId".equals(path);
                 // httpMethod, methodResponses and methodIntegration are not patchable here.
                 if (!UPDATE_METHOD_PATHS.contains(path)
                         && !path.startsWith("/requestParameters/") && !path.startsWith("/requestModels/")
-                        && !path.startsWith("/authorizationScopes/")) {
+                        && !(path.startsWith("/authorizationScopes/") && path.length() > "/authorizationScopes/".length())) {
                     throw new AwsException("BadRequestException", "Invalid patch path " + path, 400);
                 }
                 // Refuse every (op, path) the apply loop below would skip, so nothing is half applied.
