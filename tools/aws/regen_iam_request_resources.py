@@ -84,7 +84,10 @@ on its file system, and its tags go on `access-point/*`.
 
 A type of no variables of its own, the account's one (Glue's `catalog`), is named by every request, so it is no
 alternative to the unnamed type a create makes: `CreateDatabase` is checked on it and on the database its
-`DatabaseInput.Name` names.
+`DatabaseInput.Name` names. One whose format lies within another type's the action acts on is not the account's one
+but one resource of that other type, of a fixed name, named only by a request naming it: Redshift Serverless's
+`expressConfiguration`, `workgroup/express/express-default`, is a workgroup, and `GetCredentials` is checked on the
+workgroup its `workgroupName` names, not on that one too.
 
 An optional member holding the ARN of a type whose format has no variable of its own, Security Hub's `HubArn` and
 `hub/default`, also names that type when the request leaves it out: there is one such resource in the caller's
@@ -359,6 +362,7 @@ import fetch_iam_identifiers
 import fetch_kms_api_permissions
 import fetch_lambda_layer_permissions
 import fetch_required_resource_types
+import fetch_s3_tag_inheritance
 import fetch_secretsmanager_required_permissions
 import fetch_sqs_redrive_permissions
 import fetch_ssm_session_permissions
@@ -658,16 +662,20 @@ ARN_FORMAT_FETCHERS = {
 }
 
 # TAG_INHERITANCE_SOURCES: the namespaces whose resources inherit the tags of a parent, and the vendored page that says
-# which parents. Granted for API Gateway alone. Its Developer Guide says that in its V1 API "child resources inherit the
-# tags that are set on parent resources", naming RestApi, DomainName and UsagePlan as the parents, and that a
-# resource's own tag "takes precedence"; tools/aws/fetch_apigateway_tag_inheritance.py vendors those sentences, and
-# `tag_parents` gives each type whose resource path continues a named parent's that parent (`tagParents`). Nothing
-# about a parent is stated here.
+# which parents. Granted for API Gateway and S3. API Gateway's Developer Guide says that in its V1 API "child resources
+# inherit the tags that are set on parent resources", naming RestApi, DomainName and UsagePlan as the parents, and that
+# a resource's own tag "takes precedence"; tools/aws/fetch_apigateway_tag_inheritance.py vendors those sentences. The
+# S3 User Guide says "you can control access to S3 resources based on the bucket's tags", its example conditioning
+# s3:GetObject on an object on aws:ResourceTag; tools/aws/fetch_s3_tag_inheritance.py vendors it. `tag_parents` gives
+# each type whose resource path continues a named parent's that parent (`tagParents`). Nothing about a parent is
+# stated here.
 TAG_INHERITANCE_SOURCES: dict[str, Path] = {
     "apigateway": REPO_ROOT / "tools/aws/sources/apigateway-tag-inheritance.json",
+    "s3": REPO_ROOT / "tools/aws/sources/s3-tag-inheritance.json",
 }
 TAG_INHERITANCE_FETCHERS = {
     "apigateway": fetch_apigateway_tag_inheritance,
+    "s3": fetch_s3_tag_inheritance,
 }
 
 # Fetched API response examples supplement the identifier prefixes in botocore.
@@ -2821,6 +2829,12 @@ def resources_for(operation: str, types: list[str], formats: dict[str, str], mem
             # alternative to a create's own type: Glue's `catalog` beside the database `CreateDatabase` makes.
             kept += [kind for kind in kinds if not [v for v in VARIABLE_RE.findall(formats[kind])
                                                      if v not in KNOWN_VARIABLES]]
+    # Unless its format lies within another type's the action acts on: then it is one resource of that type, of a
+    # fixed name, which a request names only by naming it as that type. Redshift Serverless's `expressConfiguration`,
+    # `workgroup/express/express-default`, is a workgroup, and `GetCredentials` names the one its `workgroupName` does.
+    kept = [kind for kind in kept if [v for v in VARIABLE_RE.findall(formats[kind]) if v not in KNOWN_VARIABLES]
+            or not any(other != kind and other in formats and format_within(formats[kind], formats[other])
+                       for other in types)]
     specs = [{"types": kinds, "arn": arns[member]} for member, kinds in sorted(by_arn.items())]
     return specs + [{"type": kind, "fill": dict(sorted(filled[kind].items()))} for kind in types if kind in kept] + \
         also_filled(types, members, filled, kept, used, aliased or set(), shapes)

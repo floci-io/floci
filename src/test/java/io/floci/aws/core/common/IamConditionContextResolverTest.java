@@ -27,6 +27,7 @@ import io.floci.aws.services.iam.model.IamUser;
 import io.floci.aws.services.lambdaweb.LambdaWebService;
 import io.floci.aws.services.lambdaweb.model.WebFunctionEndpoint;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3.S3StoredResourceArns;
 import io.floci.aws.testing.MockQueryRequests;
 import io.floci.aws.testing.ParallelLocks;
 import jakarta.enterprise.inject.Instance;
@@ -1056,6 +1057,35 @@ class IamConditionContextResolverTest {
         assertNull(reading.resourceTags(api + "/routes/r1"));
     }
 
+    /**
+     * An S3 object has its bucket's tags, the request-resources table giving it its bucket as its tag parent: what S3
+     * holds on the bucket is what a condition on the object reads.
+     */
+    @Test
+    void anS3ObjectHasItsBucketsTags() {
+        String bucket = "arn:aws:s3:::blue-bucket";
+        IamConditionContextResolver reading = resolverReading(new StoredResourceArns() {
+            @Override
+            public String namespace() {
+                return "s3";
+            }
+
+            @Override
+            public Optional<String> find(String type, List<String> names, String region) {
+                return Optional.empty();
+            }
+
+            @Override
+            public Map<String, String> storedTags(String arn) {
+                return bucket.equals(arn) ? Map.of("team", "blue") : Map.of();
+            }
+        });
+
+        assertEquals(List.of("blue"), reading.resourceTags(bucket + "/reports/q1.csv").get("aws:ResourceTag/team"));
+        assertEquals(List.of("blue"), reading.resourceTags(bucket).get("aws:ResourceTag/team"));
+        assertNull(reading.resourceTags("arn:aws:s3:::red-bucket/reports/q1.csv"));
+    }
+
     @Test
     void aRolesTagsAreNotReadForPassRole() {
         // The generated IAM condition-key table reads no resource tag for iam:PassRole: AWS warns that
@@ -1390,28 +1420,20 @@ class IamConditionContextResolverTest {
         assertArrayEquals(body.getBytes(StandardCharsets.UTF_8), restored.getValue().readAllBytes());
     }
 
+    /**
+     * A bucket action's request context holds none of the bucket's tags: they are its stored tags, which
+     * {@link IamConditionContextResolver#resourceTags} reads, S3 giving them only once ABAC is enabled on the bucket.
+     */
     @Test
-    void bucketActionsResolveResourceTagsFromTheBucketsCurrentTags() {
-        when(s3Service.getBucketTagging("my-bucket")).thenReturn(Map.of("Owner", "alice"));
-
+    void bucketActionsLeaveTheBucketsTagsToItsStoredTags() {
         for (String action : List.of("s3:GetBucketTagging", "s3:DeleteBucket")) {
-            Map<String, List<String>> conditions =
-                    resolver.resolve("s3", action, s3Request("/my-bucket", ""));
-            assertEquals(List.of("alice"), conditions.get("aws:ResourceTag/Owner"), action);
+            assertNull(resolver.resolve("s3", action, s3Request("/my-bucket", "")), action);
         }
         // DeleteBucketTagging, which AWS checks as s3:PutBucketTagging.
         ContainerRequestContext deleteTagging = s3Request("/my-bucket", "");
         when(deleteTagging.getMethod()).thenReturn("DELETE");
-        assertEquals(List.of("alice"), resolver.resolve("s3", "s3:PutBucketTagging", deleteTagging)
-                .get("aws:ResourceTag/Owner"));
-    }
-
-    @Test
-    void bucketActionsOfferNoResourceTagsWhenTheBucketLookupFails() {
-        when(s3Service.getBucketTagging(anyString()))
-                .thenThrow(new AwsException("NoSuchBucket", "The specified bucket does not exist.", 404));
-
-        assertNull(resolver.resolve("s3", "s3:GetBucketTagging", s3Request("/missing-bucket", "")));
+        assertNull(resolver.resolve("s3", "s3:PutBucketTagging", deleteTagging));
+        verify(s3Service, never()).getBucketTagging(anyString());
     }
 
     @Test
@@ -1589,13 +1611,23 @@ class IamConditionContextResolverTest {
                    "Condition":{"StringEquals":{"aws:ResourceTag/Owner":"alice"}}}
                 ]}""";
 
-        when(s3Service.getBucketTagging("my-bucket")).thenReturn(Map.of("Owner", "alice"));
-        assertEquals(Decision.ALLOW, evaluator.simulateCustomPolicy(List.of(policy), "s3:GetBucketTagging", "*",
-                resolver.resolve("s3", "s3:GetBucketTagging", s3Request("/my-bucket", ""))));
+        String bucket = "arn:aws:s3:::my-bucket";
+        IamConditionContextResolver reading = resolverReading(new S3StoredResourceArns(s3Service));
 
-        when(s3Service.getBucketTagging("my-bucket")).thenReturn(Map.of("Owner", "bob"));
-        assertEquals(Decision.DENY, evaluator.simulateCustomPolicy(List.of(policy), "s3:GetBucketTagging", "*",
-                resolver.resolve("s3", "s3:GetBucketTagging", s3Request("/my-bucket", ""))));
+        when(s3Service.storedTags(bucket)).thenReturn(Map.of("Owner", "alice"));
+        assertEquals(Decision.ALLOW, evaluator.simulateCustomPolicy(List.of(policy), "s3:GetBucketTagging", bucket,
+                bucketContext(reading, bucket)));
+
+        when(s3Service.storedTags(bucket)).thenReturn(Map.of("Owner", "bob"));
+        assertEquals(Decision.DENY, evaluator.simulateCustomPolicy(List.of(policy), "s3:GetBucketTagging", bucket,
+                bucketContext(reading, bucket)));
+    }
+
+    /** The context of {@code s3:GetBucketTagging} on {@code bucket}: the request's, and the bucket's stored tags. */
+    private Map<String, List<String>> bucketContext(IamConditionContextResolver reading, String bucket) {
+        return IamConditionContextResolver.withResourceTags(
+                resolver.resolve("s3", "s3:GetBucketTagging", s3Request("/my-bucket", "")),
+                reading.resourceTags("s3:GetBucketTagging", bucket));
     }
 
     // ── Every target of a multi-resource request is evaluated ──────────────────

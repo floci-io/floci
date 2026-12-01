@@ -1787,7 +1787,9 @@ public class S3Service implements Resettable, ResourceProvider {
                 RequestPrincipal.caller(caller),
                 action,
                 resourceArn,
-                bucketPolicyContext(caller, requestConditions));
+                // The bucket's tags, an object's being its bucket's, once ABAC is enabled on it, as IAM reads them.
+                IamConditionContextResolver.withResourceTags(bucketPolicyContext(caller, requestConditions),
+                        IamConditionContextResolver.resourceTagKeys(resourceArn, abacTags(bucket))));
 
         if (decision == ResourcePolicyDecision.EXPLICIT_DENY) {
             throw accessDeniedException(bucketName, key);
@@ -4392,6 +4394,54 @@ public class S3Service implements Resettable, ResourceProvider {
     public String getBucketAbac(String bucketName) {
         String status = resolveBucket(bucketName).orElseThrow(S3Service::noSuchBucket).getAbacStatus();
         return status != null ? status : ABAC_DISABLED;
+    }
+
+    /**
+     * The tags of the general purpose bucket the ARN names, as {@code aws:ResourceTag} reads them: only once ABAC is
+     * enabled on it, S3 evaluating the key "only after you enable ABAC on your bucket", and none before; none for an
+     * ARN of an object, whose tag conditions read its bucket's (the request-resources table gives an object its bucket
+     * as its tag parent), or naming no bucket. Bucket names are one namespace here, a request signed for any partition
+     * reaching the same bucket, so the ARN's partition is not matched against the bucket's. Read in place, no legacy
+     * entry moved: the caller's bucket or, with {@code globalBucketNamespace}, the one of that name another account
+     * owns; copied under the lock its tag writes hold.
+     */
+    public Map<String, String> storedTags(String arn) {
+        AwsArnUtils.Arn parsed;
+        try {
+            parsed = AwsArnUtils.parse(arn);
+        } catch (IllegalArgumentException expected) {
+            // Not an ARN: it names no bucket.
+            return Map.of();
+        }
+        String name = parsed.resource();
+        if (!"s3".equals(parsed.service()) || !parsed.region().isEmpty() || !parsed.accountId().isEmpty()
+                || name.isEmpty() || name.contains("/")) {
+            return Map.of();
+        }
+        return storedBucket(name).map(S3Service::abacTags).orElse(Map.of());
+    }
+
+    /** The bucket of that name, read in place: the caller's, or with the global namespace any account's. */
+    private Optional<Bucket> storedBucket(String bucketName) {
+        Optional<Bucket> own = AccountAwareStorageBackend.readInAccount(bucketStore, ownerId(), bucketName);
+        if (own.isPresent() || !globalBucketNamespace) {
+            return own;
+        }
+        if (!(bucketStore instanceof AccountAwareStorageBackend<?> aware)) {
+            return Optional.empty();
+        }
+        @SuppressWarnings("unchecked")
+        AccountAwareStorageBackend<Bucket> typed = (AccountAwareStorageBackend<Bucket>) aware;
+        return typed.findAllAccountEntries(bucketName).stream()
+                .map(AccountAwareStorageBackend.AccountEntry::value)
+                .findFirst();
+    }
+
+    private static Map<String, String> abacTags(Bucket bucket) {
+        synchronized (bucket) {
+            return ABAC_ENABLED.equals(bucket.getAbacStatus()) && bucket.getTags() != null
+                    ? new LinkedHashMap<>(bucket.getTags()) : Map.of();
+        }
     }
 
     static AwsException malformedAbacXml() {

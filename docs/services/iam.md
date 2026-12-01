@@ -4053,11 +4053,15 @@ floci populates:
   configurations, endpoints and training jobs, BCM Data Exports for its exports, Rekognition for its collections,
   Macie for its member accounts, API Gateway for its REST APIs,
   stages, custom domain names, API keys, usage plans and VPC links and its HTTP and WebSocket APIs and their stages,
-  and Amazon Managed Service for Prometheus for its workspaces and rule groups namespaces. Tag keys
+  S3 for its general purpose buckets once ABAC is enabled on them (`PutBucketAbac`), S3 evaluating the key "only
+  after you enable ABAC on your bucket", and Amazon Managed Service for Prometheus for its workspaces and rule
+  groups namespaces. Tag keys
   differing only in case are one condition key holding every value. A V1 API Gateway resource has its REST API's,
   custom domain name's or usage plan's tags too, under its own, as the API Gateway Developer Guide says child
   resources inherit them: `tagParents` in `iam-request-resources.json` gives each type whose resource path continues
   one of those parents' its parent, from the guide's page vendored by `tools/aws/fetch_apigateway_tag_inheritance.py`.
+  An S3 object likewise has its bucket's tags, the S3 User Guide controlling access to S3 resources "based on the
+  bucket's tags", vendored by `tools/aws/fetch_s3_tag_inheritance.py`. `s3:BucketTag/<key>` is not read.
 - EC2 resource keys such as a network interface's `ec2:Vpc`, `ec2:Subnet`, `ec2:AvailabilityZone` and
   `ec2:NetworkInterfaceID`: for every action on a resource EC2 holds, the members of the resource the
   key names, an ARN for a key the Service Reference types as one. `resourceKeys` in
