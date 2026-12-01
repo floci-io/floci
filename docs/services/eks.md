@@ -470,12 +470,13 @@ launches nodes on AWS. Floci checks every 10 seconds.
 
 - **Pool.** The pod goes to the first NodePool, by `weight` then name, with an instance type the pool's requirements
   allow, whose node the pod's `nodeSelector`, required node affinity and tolerations accept, and that fits its CPU and
-  memory requests. A type whose node would take the pool's nodes, joined or joining, past its `limits` (`cpu`,
+  memory requests in what a node of the type offers pods: its CPU less the EKS AMI's kube reservation tiers, its
+  memory less 11 MiB per pod plus 255 MiB and the 100 MiB eviction threshold, as Karpenter sizes it. A type whose node would take the pool's nodes, joined or joining, past its `limits` (`cpu`,
   `memory`, `nodes`) is left out, as AWS stopped at two 2-vCPU nodes for a pool limited to 4 vCPUs, so a pod such a
   pool can't take goes to the next pool, or waits. A requirement on a label Floci doesn't give its nodes (a GPU count, say) is left out. A pod one of
   the pool's schedulable nodes has room for, joined or still joining, waits for the scheduler instead. A joined
   node's room is its `status.allocatable` CPU, memory and pods less its pods' requests (sidecars included); one still
-  joining has its instance type's whole size and 110 pods. A cordoned node, one with a taint of its own the pod
+  joining has what its instance type offers pods and 110 pods. A cordoned node, one with a taint of its own the pod
   doesn't tolerate, or one with a pod that the pod's required anti-affinity on `kubernetes.io/hostname` keeps it
   apart from (either pod's, counting pods placed on it in the same pass) has none; anti-affinity on another topology
   key isn't modelled; the taints a node carries while it starts (`node.kubernetes.io/not-ready` and the
@@ -497,7 +498,11 @@ launches nodes on AWS. Floci checks every 10 seconds.
   the node's `certificateAuthority` carries both the cluster's CA and the client CA k3s signs the API server's
   kubelet certificate with (EKS's one CA signs both), and Floci approves the kubelet's
   `kubernetes.io/kubelet-serving` CertificateSigningRequest when it names only that node and its instance's ID,
-  private DNS name or private address, as EKS approves it. Otherwise the instance joins with the Ready node Floci registers and keeps Ready for
+  private DNS name or private address, as EKS approves it. Such a node offers its instance type's CPU and memory, as
+  an Auto Mode node does: a guest shares the Docker host's kernel, so its kubelet sees the host's CPUs and memory,
+  and the node's `NodeConfig` reserves the difference as `systemReserved` (Floci's own setting, read from the Docker
+  host, less what nodeadm's CPU tiers take from the host's cores beyond the type's own; none when the host is no
+  bigger than the type), with nodeadm's usual reservations on top. Otherwise the instance joins with the Ready node Floci registers and keeps Ready for
   every joined instance (see [Node metadata](#node-metadata-and-aws-outcome-alignment)), and pods are scheduled to
   it but don't start.
 - **Node.** The instance joins the cluster through its EKS bootstrap user data (a nodeadm `NodeConfig`), as any

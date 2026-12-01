@@ -100,6 +100,20 @@ class OpenSearchTest {
     }
 
     @Test
+    @Order(3)
+    void describeDomainReportsProcessingStatusActive() throws InterruptedException {
+        TestFixtures.await(() -> !opensearch.describeDomain(DescribeDomainRequest.builder()
+                        .domainName(DOMAIN_NAME)
+                        .build()).domainStatus().processing(),
+                DOMAIN_NAME, "processing to finish", 180_000_000_000L, TestFixtures.isRealAws() ? 5_000 : 250);
+
+        assertThat(opensearch.describeDomain(DescribeDomainRequest.builder()
+                .domainName(DOMAIN_NAME)
+                .build()).domainStatus().domainProcessingStatus())
+                .isEqualTo(DomainProcessingStatusType.ACTIVE);
+    }
+
+    @Test
     @Order(4)
     void addTags() {
         DescribeDomainResponse describe = opensearch.describeDomain(DescribeDomainRequest.builder()

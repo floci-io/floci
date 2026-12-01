@@ -13,16 +13,24 @@ import io.floci.aws.core.storage.StorageFactory;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Consumer;
+import java.util.regex.Pattern;
 import java.util.stream.StreamSupport;
 
 @ApplicationScoped
 public class NetworkFirewallService {
 
+    private static final String NOT_FOUND_MESSAGE =
+            "No object with the provided name or resource identifier was found";
+    private static final int MAX_TAGS_PER_RESOURCE = 50;
+    private static final Pattern TAGGABLE_RESOURCE =
+            Pattern.compile("(firewall|firewall-policy|stateless-rulegroup|stateful-rulegroup)/.+");
     private static final int AVAILABILITY_ZONES_PER_REGION = 6;
     private static final Set<String> RULE_GROUP_TYPES =
             Set.of("STATELESS", "STATEFUL", "STATEFUL_DOMAIN");
@@ -73,6 +81,7 @@ public class NetworkFirewallService {
 
     /** @see #updateRuleGroup for why this is synchronized. */
     public synchronized ObjectNode createRuleGroup(JsonNode request, String region, String accountId) {
+        checkCreateTags(request);
         return createNamed(request, "RuleGroupName", "RuleGroup", "RuleGroupResponse",
                 "RuleGroupArn", "RuleGroupId", ruleGroupArn(request, region, accountId), ruleGroups, region);
     }
@@ -135,6 +144,7 @@ public class NetworkFirewallService {
 
     /** @see #updateRuleGroup for why this is synchronized. */
     public synchronized ObjectNode createFirewallPolicy(JsonNode request, String region, String accountId) {
+        checkCreateTags(request);
         String name = requiredText(request, "FirewallPolicyName");
         String arn = arn(region, accountId, "firewall-policy", name);
         return createNamed(request, "FirewallPolicyName", "FirewallPolicy", "FirewallPolicyResponse",
@@ -171,6 +181,7 @@ public class NetworkFirewallService {
     }
 
     public ObjectNode createFirewall(JsonNode request, String region, String accountId) {
+        checkCreateTags(request);
         String name = requiredText(request, "FirewallName");
         String firewallArn = arn(region, accountId, "firewall", name);
         ensureUnique(firewalls, firewallArn, name, "Firewall", region);
@@ -195,7 +206,7 @@ public class NetworkFirewallService {
         requireIdentifier(firewallArn, firewallName);
         ObjectNode firewall = find(firewalls, firewallArn, firewallName, "FirewallArn", "FirewallName", region);
         if (firewall == null) {
-            throw notFound("Firewall", firewallArn == null ? firewallName : firewallArn);
+            throw notFound();
         }
         ObjectNode response = firewallResponse(firewall, region);
         response.put("UpdateToken", ensureToken(firewall));
@@ -266,7 +277,8 @@ public class NetworkFirewallService {
         return response;
     }
 
-    public ObjectNode deleteFirewall(String arn, String name, String region) {
+    /** @see #associateSubnets for why this is synchronized. */
+    public synchronized ObjectNode deleteFirewall(String arn, String name, String region) {
         ObjectNode existing = require(firewalls, arn, name, "Firewall", "FirewallArn", "FirewallName", region);
         String firewallArn = existing.path("FirewallArn").asText();
         if (existing.path("DeleteProtection").asBoolean(false)) {
@@ -505,6 +517,134 @@ public class NetworkFirewallService {
         return objectMapper.createObjectNode();
     }
 
+    public synchronized ObjectNode tagResource(String arn, JsonNode tags, String region) {
+        checkTags(tags);
+        return mutateTags(arn, region, list -> {
+            for (JsonNode tag : tags) {
+                removeKey(list, tag.path("Key").asText());
+                list.add(tag.deepCopy());
+            }
+        });
+    }
+
+    private static void checkCreateTags(JsonNode request) {
+        if (request.hasNonNull("Tags")) {
+            checkTags(request.get("Tags"));
+            checkTagLimit(request.get("Tags").size());
+        } else if (request instanceof ObjectNode object) {
+            object.remove("Tags"); // a JSON null means no tags, so it must not be stored as a null member
+        }
+    }
+
+    private static void checkTagLimit(int count) {
+        if (count > MAX_TAGS_PER_RESOURCE) {
+            throw new AwsException("InvalidRequestException", "A resource can have at most "
+                    + MAX_TAGS_PER_RESOURCE + " tags; this request would leave it with " + count + ".", 400);
+        }
+    }
+
+    private static void checkTags(JsonNode tags) {
+        if (tags == null || !tags.isArray() || tags.isEmpty() || tags.size() > 200) {
+            throw new AwsException("InvalidRequestException", "Tags is required, with 1 to 200 entries.", 400);
+        }
+        for (JsonNode tag : tags) {
+            JsonNode value = tag.path("Value");
+            if (!validTagString(tag.path("Key"), 1, 128) || !validTagString(value, 0, 256)) {
+                throw new AwsException("InvalidRequestException",
+                        "Each tag needs a Key of 1 to 128 characters and a Value of at most 256.", 400);
+            }
+        }
+    }
+
+    public synchronized ObjectNode untagResource(String arn, JsonNode tagKeys, String region) {
+        if (tagKeys == null || !tagKeys.isArray() || tagKeys.isEmpty() || tagKeys.size() > 200) {
+            throw new AwsException("InvalidRequestException", "TagKeys is required, with 1 to 200 entries.", 400);
+        }
+        for (JsonNode key : tagKeys) {
+            if (!validTagString(key, 1, 128)) {
+                throw new AwsException("InvalidRequestException",
+                        "Each tag key must be 1 to 128 characters.", 400);
+            }
+        }
+        return mutateTags(arn, region, list -> {
+            for (JsonNode key : tagKeys) {
+                removeKey(list, key.asText());
+            }
+        });
+    }
+
+    private static final Pattern ONE_LINE = Pattern.compile("^.*$");
+
+    private static boolean validTagString(JsonNode node, int min, int max) {
+        return node.isTextual() && node.asText().length() >= min && node.asText().length() <= max
+                && ONE_LINE.matcher(node.asText()).matches(); // TagKey/TagValue pattern ^.*$
+    }
+
+    private static void removeKey(ArrayNode tags, String key) {
+        for (int i = tags.size() - 1; i >= 0; i--) {
+            if (tags.get(i).path("Key").asText().equals(key)) {
+                tags.remove(i);
+            }
+        }
+    }
+
+    // shortcut: no MaxResults/NextToken, the full tag list is returned; no pagination helper exists in this service.
+    public synchronized ObjectNode listTagsForResource(String arn, String region) {
+        requireResourceArn(arn, region);
+        ObjectNode result = objectMapper.createObjectNode();
+        ArrayNode tags = result.putArray("Tags");
+        for (StorageBackend<String, ObjectNode> store : List.of(ruleGroups, firewallPolicies, firewalls)) {
+            ObjectNode stored = store.get(arn).orElse(null);
+            if (stored != null) {
+                tags.addAll((ArrayNode) tagHolder(stored).withArray("Tags").deepCopy());
+                return result;
+            }
+        }
+        throw notFound();
+    }
+
+    private ObjectNode mutateTags(String arn, String region, Consumer<ArrayNode> change) {
+        requireResourceArn(arn, region);
+        for (StorageBackend<String, ObjectNode> store : List.of(ruleGroups, firewallPolicies, firewalls)) {
+            ObjectNode stored = store.get(arn).orElse(null);
+            if (stored != null) {
+                ObjectNode holder = tagHolder(stored);
+                // edit a copy: in-memory storage returns the live node, and a refused write must leave it untouched
+                ArrayNode tags = holder.withArray("Tags").deepCopy();
+                change.accept(tags);
+                checkTagLimit(tags.size());
+                holder.set("Tags", tags);
+                store.put(arn, stored);
+                return objectMapper.createObjectNode();
+            }
+        }
+        throw notFound();
+    }
+
+    private static void requireResourceArn(String arn, String region) {
+        if (arn == null || arn.isBlank()) {
+            throw new AwsException("InvalidRequestException", "ResourceArn is required.", 400);
+        }
+        if (!AwsArnUtils.resourceIfArnFor(arn, "network-firewall")
+                .filter(resource -> TAGGABLE_RESOURCE.matcher(resource).matches()).isPresent()) {
+            throw new AwsException("InvalidRequestException",
+                    "ResourceArn does not name a firewall, firewall policy or rule group: " + arn, 400);
+        }
+        if (!inRegion(arn, region)) {
+            throw notFound();
+        }
+    }
+
+    /** Rule groups and policies keep tags on their *Response member, a firewall on itself. */
+    private static ObjectNode tagHolder(ObjectNode stored) {
+        for (String field : List.of("RuleGroupResponse", "FirewallPolicyResponse")) {
+            if (stored.path(field) instanceof ObjectNode response) {
+                return response;
+            }
+        }
+        return stored;
+    }
+
     public ObjectNode findFirewall(String arn) {
         return firewalls.get(arn).map(ObjectNode::deepCopy).orElse(null);
     }
@@ -677,7 +817,7 @@ public class NetworkFirewallService {
         requireIdentifier(arn, name);
         ObjectNode result = find(store, arn, name, arnField, nameField, region);
         if (result == null) {
-            throw notFound(kind, arn == null ? name : arn);
+            throw notFound();
         }
         return result;
     }
@@ -799,8 +939,8 @@ public class NetworkFirewallService {
         }
     }
 
-    private static AwsException notFound(String kind, String identifier) {
-        return new AwsException("ResourceNotFoundException", kind + " not found: " + identifier, 400);
+    private static AwsException notFound() {
+        return new AwsException("ResourceNotFoundException", NOT_FOUND_MESSAGE, 400);
     }
 
     /** Whether a stored resource's key, its ARN, names {@code region}. */

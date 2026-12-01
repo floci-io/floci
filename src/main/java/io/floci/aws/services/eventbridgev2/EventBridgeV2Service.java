@@ -158,7 +158,7 @@ public class EventBridgeV2Service implements Resettable {
         }
         String key = storageKey(region, name);
         if (buses.get(key).isPresent()) {
-            throw new AwsException("ResourceAlreadyExistsException", "Event bus " + name + " already exists.", 409);
+            throw resourceAlreadyExists();
         }
         requireStoredTagLimit(tags.size());
 
@@ -299,8 +299,7 @@ public class EventBridgeV2Service implements Resettable {
         EventBusV2 bus = requireEventBus(eventBusArn, region);
         String key = subscriberKey(region, bus.getName(), name);
         if (subscribers.get(key).isPresent()) {
-            throw new AwsException("ResourceAlreadyExistsException",
-                    "Subscriber " + name + " already exists on event bus " + bus.getName() + ".", 409);
+            throw resourceAlreadyExists();
         }
 
         Instant now = clock.instant();
@@ -414,8 +413,7 @@ public class EventBridgeV2Service implements Resettable {
         String key = subscriberKey(region, bus.getName(), snapshot.getName());
         Optional<SubscriberV2> existing = subscribers.get(key);
         if (existing.isPresent() && !existing.get().getArn().equals(snapshot.getArn())) {
-            throw new AwsException("ResourceAlreadyExistsException",
-                    "Subscriber " + snapshot.getName() + " already exists on event bus " + bus.getName() + ".", 409);
+            throw resourceAlreadyExists();
         }
         subscribers.put(key, snapshot);
         return snapshot;
@@ -1422,5 +1420,9 @@ public class EventBridgeV2Service implements Resettable {
 
     static AwsException invalidInput(String message) {
         return new AwsException("InvalidInputException", message, 400);
+    }
+
+    static AwsException resourceAlreadyExists() {
+        return new AwsException("ResourceAlreadyExistsException", "Resource already exists", 409);
     }
 }

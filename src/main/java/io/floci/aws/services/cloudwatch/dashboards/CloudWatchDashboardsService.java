@@ -53,10 +53,13 @@ public class CloudWatchDashboardsService {
     /** AWS's documented ceiling for PutDashboard's Tags. */
     private static final int MAX_TAGS = 50;
 
+    private static final int MAX_NAME_LENGTH = 255;
+    private static final int MAX_DELETE_NAMES = 100;
+    /** PutDashboard's DashboardName documentation: valid characters are A-Z, a-z, 0-9, "-", and "_". Metric stream names share it. */
+    public static final Pattern VALID_NAME = Pattern.compile("[A-Za-z0-9_-]+");
+
     /** Separates the Region from the name in the keys dashboards were stored under before. */
     private static final String LEGACY_SEPARATOR = "::";
-    // PutDashboard's DashboardName documentation: valid characters are A-Z, a-z, 0-9, "-", and "_".
-    private static final Pattern DASHBOARD_NAME = Pattern.compile("[A-Za-z0-9_-]+");
 
     /**
      * Orders the legacy copies of one name so the last is the one kept: the most recently
@@ -183,10 +186,7 @@ public class CloudWatchDashboardsService {
         if (dashboardName == null || dashboardName.isBlank()) {
             throw new AwsException("InvalidParameterValue", "DashboardName is required.", 400);
         }
-        if (!DASHBOARD_NAME.matcher(dashboardName).matches()) {
-            throw new AwsException("InvalidParameterValue", "The value for field DashboardName contains invalid "
-                    + "characters. It can only contain alphanumerics, dash (-) and underscore (_).\n", 400);
-        }
+        validateName(dashboardName);
         if (dashboardBody == null) {
             throw new AwsException("InvalidParameterValue", "DashboardBody is required.", 400);
         }
@@ -222,19 +222,45 @@ public class CloudWatchDashboardsService {
         try {
             parsed = JSON.readValue(dashboardBody);
         } catch (JsonProcessingException e) {
-            throw new AwsException("InvalidParameterInput",
-                    "The dashboard body is invalid: " + e.getOriginalMessage(), 400);
+            throw invalidBody();
         }
         if (parsed == null || !parsed.isObject()) {
-            throw new AwsException("InvalidParameterInput",
-                    "The dashboard body is invalid: it must be a JSON object.", 400);
+            throw invalidBody();
+        }
+    }
+
+    private static AwsException invalidBody() {
+        return new AwsException("InvalidParameterInput", "The field DashboardBody must be a valid JSON object", 400);
+    }
+
+    /**
+     * PutDashboardInput$DashboardName: "The maximum length is 255, and valid characters are A-Z, a-z, 0-9, "-", and "_"".
+     * GetDashboard answers the same way. AWS reports each violated rule on its own line, each closed with a newline,
+     * and checks the name before it reads the body.
+     */
+    private static void validateName(String dashboardName) {
+        StringBuilder message = new StringBuilder();
+        if (!VALID_NAME.matcher(dashboardName).matches()) {
+            message.append("The value for field DashboardName contains invalid characters. "
+                    + "It can only contain alphanumerics, dash (-) and underscore (_).\n");
+        }
+        if (dashboardName.length() > MAX_NAME_LENGTH) {
+            message.append("The value for field DashboardName is too long. It must have length less than or equal to "
+                    + MAX_NAME_LENGTH + ".\n");
+        }
+        if (message.length() > 0) {
+            throw new AwsException("InvalidParameterValue", message.toString(), 400);
         }
     }
 
     public Dashboard getDashboard(String dashboardName, String region) {
+        if (dashboardName != null) {
+            validateName(dashboardName);
+        }
         return dashboardStore.get(dashboardName)
                 .map(CloudWatchDashboardsService::withRegionlessArn)
-                .orElseThrow(() -> notFound(dashboardName));
+                .orElseThrow(() -> new AwsException("ResourceNotFound",
+                        "Dashboard " + dashboardName + " does not exist", 404));
     }
 
     public List<Dashboard> listDashboards(String dashboardNamePrefix, String region) {
@@ -264,35 +290,19 @@ public class CloudWatchDashboardsService {
     }
 
     /**
-     * Deletes as many of the named dashboards as it can, then reports the first name that was not
-     * there. AWS documents this as best effort, verbatim: "If there is an error during this call,
-     * the operation attempts to delete as many dashboards as possible." So a batch naming one
-     * missing dashboard still deletes the others, rather than leaving every one of them in place.
-     *
-     * <p>Whether a missing name errors at all is the part that is not settled: DeleteDashboards'
-     * own Errors list does not name ResourceNotFound the way GetDashboard's does, which hints at a
-     * silent skip but does not establish one. Reporting it is the conservative reading, since a
-     * caller that names a dashboard which is not there has a problem worth hearing about, and it
-     * is the smaller departure from what this already did.
+     * Deletes the named dashboards. A name with no dashboard behind it is skipped without an error
+     * and the others in the batch are still deleted, which is what the evaluation suite records
+     * from real CloudWatch (DeleteDashboards on a missing name succeeds as a no-op).
      */
     public void deleteDashboards(List<String> dashboardNames, String region) {
         if (dashboardNames == null || dashboardNames.isEmpty()) {
-            throw new AwsException("InvalidParameterValue", "DashboardNames is required.", 400);
+            throw new AwsException("InvalidParameterValue", "Field DashboardNames is required and has to contain at least 1 element.\n", 400);
         }
-        String firstMissing = null;
-        for (String name : dashboardNames) {
-            if (dashboardStore.get(name).isEmpty()) {
-                if (firstMissing == null) {
-                    firstMissing = name;
-                }
-                continue;
-            }
-            dashboardStore.delete(name);
+        if (dashboardNames.size() > MAX_DELETE_NAMES) {
+            throw new AwsException("InvalidParameterValue", "Field DashboardNames can contain up to 100 elements.\n", 400);
         }
+        dashboardNames.forEach(dashboardStore::delete);
         LOG.debugv("DeleteDashboards: {0} in {1}", dashboardNames, region);
-        if (firstMissing != null) {
-            throw notFound(firstMissing);
-        }
     }
 
     /**
@@ -329,13 +339,11 @@ public class CloudWatchDashboardsService {
     /**
      * Resolves the dashboard an ARN names, or reports that nothing does. The tag operations
      * declare {@code ResourceNotFoundException}, which is a different shape from the
-     * {@code ResourceNotFound} that {@code GetDashboard} declares,
-     * so this is not the {@link #notFound(String)} used by the rest of this service.
+     * {@code ResourceNotFound} that {@code GetDashboard} declares.
      */
     private Dashboard requireDashboard(String resourceArn) {
         return findByArn(resourceArn).orElseThrow(() ->
-                new AwsException("ResourceNotFoundException",
-                        "Dashboard does not exist: " + resourceArn, 404));
+                new AwsException("ResourceNotFoundException", null, 404));
     }
 
     private Optional<Dashboard> findByArn(String resourceArn) {
@@ -387,10 +395,5 @@ public class CloudWatchDashboardsService {
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
         return new AwsArnUtils.Arn(parsed.partition(), parsed.service(), "", parsed.accountId(), parsed.resource())
                 .toString();
-    }
-
-    private static AwsException notFound(String dashboardName) {
-        return new AwsException("ResourceNotFound",
-                "Dashboard does not exist: " + dashboardName, 404);
     }
 }

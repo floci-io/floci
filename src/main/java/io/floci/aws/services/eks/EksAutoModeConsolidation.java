@@ -121,14 +121,13 @@ final class EksAutoModeConsolidation {
 
     /**
      * Whether a node of {@code launch}'s type, pool and zone has room for every one of {@code pods}, besides the
-     * {@code daemons} that would run there too.
+     * {@code daemons} that would run there too: what the node offers pods, as a node still joining has.
      */
     static boolean holds(Launch launch, List<PendingPod> pods, List<PendingPod> daemons, String region) {
         CatalogInstanceType type = launch.instanceType();
         long[] daemon = EksAutoModeNodes.daemonRequests(daemons, EksAutoModeNodes.withRegion(
                 EksAutoModeNodes.labels(type, launch.pool(), launch.zone()), region), launch.pool().taints());
-        PoolNode node = new PoolNode("replacement", launch.pool(), type, launch.zone(), type.vcpu * 1000L - daemon[0],
-                type.memoryMib * 1024L * 1024L - daemon[1], EksAutoModeNodes.MAX_PODS, true, List.of());
+        PoolNode node = new PoolNode("replacement", launch.pool(), type, launch.zone(), daemon[0], daemon[1]);
         return EksAutoModeNodes.withoutRoom(pods, List.of(node)).left().isEmpty();
     }
 

@@ -672,9 +672,27 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         }
     }
 
+    /** AWS PutMethod: a verb already on the resource is a ConflictException, not an overwrite. */
     public MethodConfig putMethod(String region, String apiId, String resourceId, String httpMethod, Map<String, Object> request) {
+        return putMethod(region, apiId, resourceId, httpMethod, request, false);
+    }
+
+    /** Internal callers (OpenAPI import, CloudFormation update) re-define methods and rely on {@code replace}. */
+    public MethodConfig putMethodReplacing(String region, String apiId, String resourceId, String httpMethod, Map<String, Object> request) {
+        return putMethod(region, apiId, resourceId, httpMethod, request, true);
+    }
+
+    private synchronized MethodConfig putMethod(String region, String apiId, String resourceId, String httpMethod, Map<String, Object> request, boolean replace) {
         ApiGatewayResource resource = getResource(region, apiId, resourceId);
+        if (!replace && resource.getResourceMethods().containsKey(httpMethod.toUpperCase())) {
+            throw new AwsException("ConflictException", "Method already exists for this resource", 409);
+        }
+        Object operationName = request.get("operationName");
+        if (operationName != null && !(operationName instanceof String)) {
+            throw new AwsException("BadRequestException", "Invalid operationName: must be a string", 400);
+        }
         MethodConfig method = new MethodConfig();
+        method.setOperationName((String) operationName);
         method.setHttpMethod(httpMethod.toUpperCase());
         method.setAuthorizationType((String) request.getOrDefault("authorizationType", "NONE"));
         method.setAuthorizerId((String) request.get("authorizerId"));
@@ -1085,6 +1103,8 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
 
     // ──────────────────────────── Stages ────────────────────────────
 
+    private static final String STAGE_METHOD_PATH = "/methodSettings/";
+
     public synchronized Stage createStage(String region, String apiId, Map<String, Object> request) {
         getRestApi(region, apiId);
         String stageName = (String) request.get("stageName");
@@ -1123,6 +1143,13 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
             stage.setAccessLogSettings(new Stage.AccessLogSettings(
                     logs.get("destinationArn") instanceof String arn ? arn : null,
                     logs.get("format") instanceof String format ? format : null));
+        }
+        if (request.get("methodSettings") instanceof Map<?, ?> methods) {
+            methods.forEach((key, value) -> {
+                if (key instanceof String name && value instanceof MethodSetting setting) {
+                    stage.getMethodSettings().put(name, setting);
+                }
+            });
         }
 
         stageStore.put(stageKey(region, apiId, stageName), stage);
@@ -1181,8 +1208,11 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
 
     /** Stack patch: capture only changed fields under the same monitor as direct stage edits. */
     public synchronized Map<String, String> updateStageForStack(String region, String apiId, String stageName,
-                                                               Map<String, String> changes) {
-        return applyStackStagePatch(region, apiId, stageName, changes);
+                                                               Map<String, String> changes,
+                                                               Map<String, ObjectNode> methodChanges) {
+        Map<String, String> patch = new HashMap<>(changes);
+        methodChanges.forEach((key, fields) -> patch.put(STAGE_METHOD_PATH + key, fields == null ? null : fields.toString()));
+        return applyStackStagePatch(region, apiId, stageName, patch);
     }
 
     /** Restores the changed fields at the same API and stage name. Missing keys keep their live values. */
@@ -1195,6 +1225,10 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         Stage stage = getStage(region, apiId, stageName);
         Map<String, String> prior = new HashMap<>();
         changes.forEach((path, value) -> {
+            if (path.startsWith(STAGE_METHOD_PATH)) {
+                collectMethodSettingUndo(stage, path, value, prior);
+                return;
+            }
             Stage.AccessLogSettings logs = stage.getAccessLogSettings();
             String old = switch (path) {
                 case "/deploymentId" -> stage.getDeploymentId();
@@ -1231,6 +1265,31 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         return prior;
     }
 
+    private static void collectMethodSettingUndo(Stage stage, String path, String value, Map<String, String> prior) {
+        MethodSetting before = stage.getMethodSettings().get(path.substring(STAGE_METHOD_PATH.length()));
+        if (before == null) {
+            if (value != null) {
+                prior.put(path, null);
+            }
+        } else if (value == null) {
+            prior.put(path, JSON.valueToTree(before).toString());
+        } else {
+            ObjectNode fields = readMethodFields(value);
+            ObjectNode old = JSON.valueToTree(before);
+            ObjectNode updated = JSON.valueToTree(mergeMethodFields(before, fields));
+            ObjectNode undo = JSON.createObjectNode();
+            fields.properties().forEach(field -> {
+                String name = field.getKey();
+                if (!Objects.equals(old.get(name), updated.get(name))) {
+                    undo.set(name, old.get(name));
+                }
+            });
+            if (!undo.isEmpty()) {
+                prior.put(path, undo.toString());
+            }
+        }
+    }
+
     private static boolean emptyStageLogs(Stage.AccessLogSettings logs) {
         return logs != null && logs.destinationArn() == null && logs.format() == null;
     }
@@ -1240,9 +1299,36 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
             stage.setDescription(value);
         } else if ("/deploymentId".equals(path)) {
             stage.setDeploymentId(value);
+        } else if (path.startsWith(STAGE_METHOD_PATH)) {
+            String key = path.substring(STAGE_METHOD_PATH.length());
+            if (value == null) {
+                stage.getMethodSettings().remove(key);
+            } else {
+                stage.getMethodSettings().put(key, mergeMethodFields(stage.getMethodSettings().get(key), readMethodFields(value)));
+            }
         } else {
             setStageLogField(stage, path, value);
         }
+    }
+
+    private static ObjectNode readMethodFields(String value) {
+        try {
+            return JSON.readValue(value, ObjectNode.class);
+        } catch (JsonProcessingException failure) {
+            throw new IllegalArgumentException("Invalid stack method setting", failure);
+        }
+    }
+
+    private static MethodSetting mergeMethodFields(MethodSetting before, ObjectNode fields) {
+        ObjectNode result = before == null ? JSON.createObjectNode() : JSON.valueToTree(before);
+        fields.properties().forEach(field -> {
+            if (field.getValue().isNull()) {
+                result.remove(field.getKey());
+            } else {
+                result.set(field.getKey(), field.getValue());
+            }
+        });
+        return JSON.convertValue(result, MethodSetting.class);
     }
 
     private static void setStageLogField(Stage stage, String path, String value) {
@@ -4165,7 +4251,9 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                 } else if ("/authorizationType".equals(path)) method.setAuthorizationType(value);
                 else if ("/apiKeyRequired".equals(path)) method.setApiKeyRequired(Boolean.parseBoolean(value));
                 else if ("/authorizerId".equals(path)) method.setAuthorizerId(scalar);
-                else if ("/operationName".equals(path)) method.setOperationName(scalar);
+                else if ("/operationName".equals(path)) {
+                    method.setOperationName(scalar == null || scalar.isEmpty() ? null : scalar);
+                }
                 else if ("/requestValidatorId".equals(path)) {
                     method.setRequestValidatorId(scalar == null || scalar.isEmpty() ? null : scalar);
                 }
@@ -5256,7 +5344,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
             methodRequest.put("requestValidatorId", defaultValidatorId);
         }
 
-        putMethod(region, apiId, resourceId, httpMethod, methodRequest);
+        putMethodReplacing(region, apiId, resourceId, httpMethod, methodRequest);
 
         // Extract x-amazon-apigateway-integration extension
         Map<String, Object> integrationExt = null;

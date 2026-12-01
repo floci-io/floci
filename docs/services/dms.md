@@ -140,14 +140,21 @@ returned.
 ### IAM enforcement
 
 With IAM enforcement on, each action is checked on the resources the AWS Service Authorization
-Reference lists for it, read from the request. The reference gives each DMS type an ARN format
-ending in a literal `*` (`arn:aws:dms:<region>:<account>:subgrp:*`), which Floci matches as
-written. So a request naming a subnet group by its identifier, or creating a replication instance,
-is checked on that pattern (`subgrp:*`, `rep:*`), while a request naming an endpoint, a replication
-instance or a task by its ARN matches no format and is checked on `*`, as are the tagging calls and
-the Describe actions. A request leaving out an optional ARN, such as a `CreateEndpoint` with no
-`CertificateArn`, names nothing of that type: a format ending in `*` stands for every resource of
-its type, not one.
+Reference lists for it, read from the request. The reference ends each DMS type's ARN format in a
+wildcard where the resource goes (`arn:aws:dms:<region>:<account>:endpoint:*`); the DMS User Guide
+gives what goes there (`arn:aws:dms:region:account number:resourcetype:resourcename`), and Floci
+reads each format that way. So a request naming an endpoint, a replication instance or a task by its
+ARN, and the tagging calls, are checked on that ARN. A request naming a resource by its identifier
+is checked on the resource Floci finds under it: an endpoint's, an instance's or a task's ARN ends
+in an id DMS mints, not in the identifier, and a subnet group's ends in its identifier. A create of
+an endpoint, a replication instance or a certificate is checked with that id open (`rep:*`), as AWS
+answers it with an ARN its request does not give; a subnet group or event subscription create is
+checked on the name its request gives, which its ARN ends in. An identifier that names nothing Floci
+holds, such as the new name a modify gives, is checked on the ARN it would give. A request leaving
+out an optional ARN, such as a `CreateEndpoint` with no `CertificateArn`, names the certificate DMS
+uses for one naming none, and DMS has none; a replication instance whose create names no subnet
+group is checked on the account's `default` subnet group, which DMS puts it in. A condition on
+`aws:ResourceTag` reads the tags of an endpoint, an instance, a task or a subnet group.
 
 ## Limitations
 

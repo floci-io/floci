@@ -267,7 +267,11 @@ under a Floci route keyed by the issuer's UUID, its first host label:
 A relying party fetches them without AWS credentials, as it would from AWS, and the UUID tells Floci
 which account's keys to answer with. The token's `iss` keeps AWS's form, and the discovery document
 names it as `issuer`, which is what a verifier compares, while `jwks_uri` points at the key route
-above. Point the relying party's JWKS URL (or its discovery URL) at Floci:
+above. A stack that would rather write both URLs once, in its compose file, than read the issuer at
+startup can fix the default account's UUID with
+`FLOCI_SERVICES_IAM_OUTBOUND_FEDERATION_ISSUER_ID` (see
+[IAM, Account Properties and Outbound Federation](iam.md#account-properties-and-outbound-federation)).
+Point the relying party's JWKS URL (or its discovery URL) at Floci:
 
 ```bash
 ISSUER=$(aws iam get-outbound-web-identity-federation-info --endpoint-url $AWS_ENDPOINT_URL \

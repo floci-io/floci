@@ -44,6 +44,37 @@ class RequestResourceMembersTest {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
+    /**
+     * The types the table gives as lying within a type's format are its narrower ones, which an ARN fitting both is
+     * read as; a list naming a type its namespace has no format for, the type itself, or nothing, is refused.
+     */
+    @Test
+    void theNarrowerFormatsOfATypeAreReadAndChecked() throws Exception {
+        ObjectNode document = (ObjectNode) MAPPER.readTree("""
+                {
+                  "namespaces": {"example": ["example"]},
+                  "arnFormats": {"example": {
+                    "accelerator": "arn:${Partition}:example::${Account}:accelerator/${Id}",
+                    "listener": "arn:${Partition}:example::${Account}:accelerator/${Id}/listener/${ListenerId}"
+                  }},
+                  "narrowerFormats": {"example": {"accelerator": ["listener"]}},
+                  "operations": {"example:Read": {"resources": []}}
+                }
+                """);
+        Map<String, ArnFormat> formats = parse(document.toString()).formats().get("example");
+        assertEquals(Set.of("listener"), formats.get("accelerator").narrower());
+        assertEquals(Set.of(), formats.get("listener").narrower());
+        for (String invalid : List.of("{\"example\":{\"accelerator\":[\"unknown\"]}}",
+                "{\"example\":{\"unknown\":[\"listener\"]}}", "{\"example\":{\"accelerator\":[\"accelerator\"]}}",
+                "{\"example\":{\"accelerator\":[]}}", "{\"example\":{\"accelerator\":\"listener\"}}",
+                "{\"unknown\":{\"accelerator\":[\"listener\"]}}")) {
+            ObjectNode changed = document.deepCopy();
+            changed.set("narrowerFormats", MAPPER.readTree(invalid));
+            IllegalStateException failure = assertThrows(IllegalStateException.class, () -> parse(changed.toString()));
+            assertTrue(failure.getMessage().contains("narrower formats"), failure.getMessage());
+        }
+    }
+
     @Test
     void modeledIntegerArnVariablesNormalizeOnlyTheirOwnValues() throws Exception {
         ObjectNode document = (ObjectNode) MAPPER.readTree("""

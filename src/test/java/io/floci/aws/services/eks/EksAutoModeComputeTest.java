@@ -33,6 +33,7 @@ import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -145,6 +146,36 @@ class EksAutoModeComputeTest {
         assertEquals(List.of("    certificateAuthority: " + Base64.getEncoder().encodeToString(
                 "CA\nCLIENT CA\n".getBytes(StandardCharsets.UTF_8))), verifyInstanceLaunched().lines()
                 .filter(line -> line.contains("certificateAuthority")).toList());
+    }
+
+    /**
+     * An instance's kubelet reserves the Docker host's size beyond its instance type for the system, so the node
+     * offers the type's CPU and memory, as an Auto Mode node does; on a host whose size can't be read, nothing.
+     */
+    @Test
+    void anInstancesKubeletReservesTheHostsSizeBeyondItsType() {
+        Cluster cluster = cluster("prod");
+        when(clusterManager.hostReservation(any())).thenReturn(Optional.of(new EksNodeCapacity.Reserved(6000, 20480)));
+
+        compute.reconcile(cluster, REGION);
+
+        assertTrue(verifyInstanceLaunched().contains("""
+                  kubelet:
+                    config:
+                      systemReserved:
+                        cpu: 6000m
+                        memory: 20480Mi
+                    flags:
+                """));
+    }
+
+    @Test
+    void anInstanceOnAHostOfUnknownSizeReservesNothing() {
+        compute.reconcile(cluster("prod"), REGION);
+
+        String userData = verifyInstanceLaunched();
+        assertTrue(userData.contains("  kubelet:\n    flags:\n"), userData);
+        assertFalse(userData.contains("systemReserved"), userData);
     }
 
     /**

@@ -106,6 +106,30 @@ public class S3TablesService {
         return configuration == null ? Map.of("storageClass", "STANDARD") : configuration;
     }
 
+    public synchronized void putTableBucketMetricsConfiguration(String tableBucketArn, String region) {
+        setTableBucketMetricsConfiguration(tableBucketArn, region, true);
+    }
+
+    public synchronized Map<String, String> getTableBucketMetricsConfiguration(String tableBucketArn, String region) {
+        TableBucket bucket = getTableBucket(tableBucketArn, region);
+        if (!bucket.isMetricsConfigurationEnabled()) {
+            throw notFound("No such metric configuration exists");
+        }
+        return Map.of("tableBucketARN", bucket.getArn(), "id", "EntireBucket");
+    }
+
+    public synchronized void deleteTableBucketMetricsConfiguration(String tableBucketArn, String region) {
+        setTableBucketMetricsConfiguration(tableBucketArn, region, false);
+    }
+
+    private void setTableBucketMetricsConfiguration(String tableBucketArn, String region, boolean enabled) {
+        TableBucket bucket = getTableBucket(tableBucketArn, region);
+        if (bucket.isMetricsConfigurationEnabled() != enabled) {
+            TableBucket updated = bucket.withMetricsConfigurationEnabled(enabled);
+            store.putAllAtomically(Map.of(storageKey(region, bucket.getName()), updated));
+        }
+    }
+
     public synchronized Namespace createNamespace(String tableBucketArn, List<String> namespace, String region) {
         String namespaceName = namespaceName(namespace);
         TableBucket bucket = getTableBucket(tableBucketArn, region);

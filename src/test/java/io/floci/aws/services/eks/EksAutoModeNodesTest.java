@@ -91,6 +91,31 @@ class EksAutoModeNodesTest {
                 EksAutoModeNodes.labels(TYPES.get(2), pools().getFirst(), null), List.of())[0]);
     }
 
+    /**
+     * A node is sized by what it offers pods once its kubelet reserves its share, as Karpenter sizes it: a 2000m pod
+     * doesn't fit the 1930m a 2-vCPU node offers, so it gets a 4-vCPU node; a 1900m one fits a 2-vCPU node.
+     */
+    @Test
+    void aNodeIsSizedByWhatItOffersPodsNotItsWholeType() throws Exception {
+        assertEquals("c7a.xlarge", EksAutoModeNodes.plan(pools(), List.of(pod("whole", "2000m", "64Mi")), TYPES,
+                Map.of()).getFirst().instanceType().instanceType);
+        assertEquals("c7a.large", EksAutoModeNodes.plan(pools(), List.of(pod("fits", "1900m", "64Mi")), TYPES,
+                Map.of()).getFirst().instanceType().instanceType);
+    }
+
+    /**
+     * A consolidation's replacement is sized the same way: a 2-vCPU node doesn't hold a 1950m pod, which fits its
+     * whole size but not the 1930m it offers pods.
+     */
+    @Test
+    void aReplacementHoldsOnlyWhatItsNodeOffersPods() throws Exception {
+        CatalogInstanceType large = TYPES.get(2);
+        Launch launch = new Launch(pools().getFirst(), large, null, Map.of(), List.of());
+
+        assertFalse(EksAutoModeConsolidation.holds(launch, List.of(pod("web", "1950m", "64Mi")), List.of(), null));
+        assertTrue(EksAutoModeConsolidation.holds(launch, List.of(pod("web", "1900m", "64Mi")), List.of(), null));
+    }
+
     /** A DaemonSet selecting on the region, which a joined node carries, counts on a new node in that region. */
     @Test
     void aDaemonSetSelectingTheRegionCountsOnANodeThere() throws Exception {

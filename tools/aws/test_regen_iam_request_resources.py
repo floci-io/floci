@@ -1607,12 +1607,28 @@ def test_the_vendored_file_is_well_formed():
          "fill": {"AggregatorAccount": "AuthorizedAccountId", "AggregatorRegion": "AuthorizedAwsRegion"}}]
     assert {"type": "ConfigurationRecorder", "fill": {"RecorderName": "ConfigurationRecorder.name"}} in operations[
         "config:PutConfigurationRecorder"]["resources"]
-    # DMS is read whole: an existing resource by the ARN its request names it by, each format ending in a literal `*`.
-    assert document["arnFormats"]["dms"]["Endpoint"] == "arn:${Partition}:dms:${Region}:${Account}:endpoint:*"
+    # DMS is read whole: an existing resource by the ARN its request names it by, each format the DMS User Guide's
+    # syntax gives where the Service Reference ends it in a wildcard (`ARN_FORMAT_SOURCES`), and a subnet group by its
+    # identifier, which the reader finds as DMS stores it.
+    assert document["arnFormats"]["dms"]["Endpoint"] == \
+        "arn:${Partition}:dms:${Region}:${Account}:endpoint:${resourcename}"
     assert "dms" in document["namespaces"] and "dms" not in document["notCovered"]
     assert without_apis(operations["dms:DeleteEndpoint"]["resources"]) == [{"types": ["Endpoint"], "arn": "EndpointArn"}]
-    # An endpoint written with no CertificateArn names no certificate.
-    assert not any(resource.get("type") == "Certificate" for resource in operations["dms:CreateEndpoint"]["resources"])
+    assert without_apis(operations["dms:DeleteReplicationSubnetGroup"]["resources"]) == [
+        {"type": "ReplicationSubnetGroup", "fill": {"resourcename": "ReplicationSubnetGroupIdentifier"}}]
+    # AWS answers a create with an ARN ending in an id DMS mints (the source's recorded `creates`), so the instance a
+    # create makes is left open, though its request names it; a subnet group's ARN ends in the identifier it is given.
+    assert {"type": "ReplicationInstance", "fill": {}, "made": True} in without_apis(
+        operations["dms:CreateReplicationInstance"]["resources"])
+    assert {"type": "ReplicationSubnetGroup", "fill": {"resourcename": "ReplicationSubnetGroupIdentifier"}} in \
+        without_apis(operations["dms:CreateReplicationSubnetGroup"]["resources"])
+    # So is the task whose tags a CreateReplicationTask checks, which its action does not act on.
+    assert without_apis(operations["dms:CreateReplicationTask"]["makes"]) == [{"type": "ReplicationTask", "fill": {}}]
+    # An endpoint written with no CertificateArn names the certificate DMS uses for one naming none, which the reader
+    # asks DMS for, and DMS has none.
+    assert [resource for resource in without_apis(operations["dms:CreateEndpoint"]["resources"])
+            if resource.get("type") == "Certificate"] == [
+        {"type": "Certificate", "fill": {}, "when": {"CertificateArn": [None]}, "default": True}]
     # ElastiCache is read whole: a cluster, group or user by the identifier its request names.
     assert "elasticache" in document["namespaces"] and "elasticache" not in document["notCovered"]
     assert operations["elasticache:DeleteCacheCluster"]["resources"][0] == {
@@ -4264,3 +4280,107 @@ def test_an_example_arn_with_a_variable_empty_names_it_empty_for_a_request_leavi
     assert r.with_empty_variables([given], examples, REPOSITORIES) == [given]
     assert r.with_empty_variables([package], [{"arn": "arn:aws:svc:r:1:package/d/r/npm/scope/react"}],
                                   REPOSITORIES) == [package]
+
+
+ACCELERATOR = "arn:${Partition}:globalaccelerator::${Account}:accelerator/${ResourceId}"
+LISTENER = "arn:${Partition}:globalaccelerator::${Account}:accelerator/${ResourceId}/listener/${ListenerId}"
+ENDPOINT_GROUP = ("arn:${Partition}:globalaccelerator::${Account}:accelerator/${ResourceId}/listener/${ListenerId}"
+                  "/endpoint-group/${EndpointGroupId}")
+
+
+def test_a_format_lies_within_another_when_every_arn_of_it_fits_the_other():
+    """A format lies within another when the other's pattern matches every ARN its own does, each variable read as the
+    reader reads it: an id takes any character, so an endpoint group's format lies within its accelerator's and its
+    listener's; the Region and the account take none or any but a colon, so an empty Region, or the account `aws`,
+    lies within a variable one; an id takes a colon too; a literal takes itself alone, and a variable may not
+    stand for one."""
+    assert r.format_within(ENDPOINT_GROUP, ACCELERATOR)
+    assert r.format_within(ENDPOINT_GROUP, LISTENER)
+    assert r.format_within(LISTENER, ACCELERATOR)
+    assert not r.format_within(ACCELERATOR, LISTENER)
+    assert r.format_within("arn:${Partition}:s3::${Account}:accesspoint/${AccessPointAlias}",
+                           "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}")
+    assert not r.format_within("arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}",
+                               "arn:${Partition}:s3::${Account}:accesspoint/${AccessPointAlias}")
+    assert r.format_within("arn:${Partition}:ram::aws:permission/${ResourcePath}",
+                           "arn:${Partition}:ram:${Region}:${Account}:permission/${ResourcePath}")
+    assert not r.format_within("arn:${Partition}:svc:${Region}:${Account}:a:${Id}",
+                               "arn:${Partition}:svc:${Region}:${Account}:a:b${Id}")
+    assert r.format_within("arn:${Partition}:svc:${Region}:${Account}:a:b:${Id}",
+                           "arn:${Partition}:svc:${Region}:${Account}:a:${Id}")
+    assert not r.format_within("arn:${Partition}:svc:${Region}:${Account}:a:${Id}",
+                               "arn:${Partition}:svc:${Region}:${Account}:${Kind}/${Id}")
+
+
+def test_a_namespace_gives_each_format_the_ones_strictly_within_it():
+    """Each type is given the types of its namespace whose formats lie within its own and not the other way, route types
+    among them; formats that only overlap, or match the same ARNs, give nothing."""
+    formats = {"globalaccelerator": {"accelerator": ACCELERATOR, "listener": LISTENER, "endpointgroup": ENDPOINT_GROUP,
+                                     "attachment": "arn:${Partition}:globalaccelerator::${Account}:attachment/${Id}"},
+               "svc": {"one": "arn:${Partition}:svc:${Region}:${Account}:thing/${Name}",
+                       "same": "arn:${Partition}:svc:${Region}:${Account}:thing/${Other}",
+                       "left": "arn:${Partition}:svc:${Region}:${Account}:a/${Id}",
+                       "right": "arn:${Partition}:svc:${Region}:${Account}:${Id}/b"}}
+    assert r.narrower_formats(formats, {"svc": {"route": "arn:${Partition}:svc:${Region}:${Account}:thing/x/y"}}) == {
+        "globalaccelerator": {"accelerator": ["endpointgroup", "listener"], "listener": ["endpointgroup"]},
+        "svc": {"one": ["route"], "same": ["route"]}}
+
+
+def test_a_built_document_gives_the_nested_formats_and_the_check_derives_them_again(isolated, tmp_path):
+    """The table gives each type the types whose formats lie within its own, and the check derives them again from
+    the formats, reporting a file that gives others."""
+    write_models(tmp_path, {"svc": model({"DescribeListener": {"ListenerArn": "String"}})})
+    formats = {kind: written.replace("globalaccelerator", "svc") for kind, written in
+               (("accelerator", ACCELERATOR), ("listener", LISTENER), ("endpointgroup", ENDPOINT_GROUP))}
+    document = r.build([reference("svc", {"DescribeListener": ["listener"]}, formats)], "test", tmp_path,
+                       "botocore test")
+    assert document["narrowerFormats"] == {"svc": {"accelerator": ["endpointgroup", "listener"],
+                                                   "listener": ["endpointgroup"]}}
+    assert r.validate(with_apis_named(document)) == [] and r.derive(document, tmp_path) == []
+    document["narrowerFormats"] = {"svc": {"accelerator": ["listener"]}}
+    assert any("narrowerFormats differ from the formats" in problem for problem in r.derive(document, tmp_path))
+
+
+def test_a_vendored_arn_format_replaces_the_reference_wildcard_alone(tmp_path, monkeypatch):
+    """A namespace's vendored ARN format takes the place of the Service Reference's where the reference ends the format
+    in a wildcard, the vendored one having a variable there; one differing anywhere else is refused, the source being
+    one the reference no longer agrees with."""
+    source = tmp_path / "dms-arn-formats.json"
+    monkeypatch.setitem(r.ARN_FORMAT_SOURCES, "dms", source)
+    document = {"Name": "dms", "Resources": [
+        {"Name": "Endpoint", "ARNFormats": ["arn:${Partition}:dms:${Region}:${Account}:endpoint:*"]},
+        {"Name": "Certificate", "ARNFormats": ["arn:${Partition}:dms:${Region}:${Account}:cert:*"]}]}
+    vendored = {"_source": {"fetcher": "tools/aws/fetch_dms_arn_formats.py"}, "arnFormats": {
+        "Endpoint": "arn:${Partition}:dms:${Region}:${Account}:endpoint:${resourcename}"}}
+    source.write_text(json.dumps(vendored), encoding="utf-8")
+    assert r.arn_formats([document], {"dms"})["dms"] == {
+        "Certificate": "arn:${Partition}:dms:${Region}:${Account}:cert:*",
+        "Endpoint": "arn:${Partition}:dms:${Region}:${Account}:endpoint:${resourcename}"}
+    for written in ("arn:${Partition}:dms:${Region}:${Account}:ep:${resourcename}",
+                    "arn:${Partition}:dms:${Region}:${Account}:endpoint:x${resourcename}"):
+        vendored["arnFormats"]["Endpoint"] = written
+        source.write_text(json.dumps(vendored), encoding="utf-8")
+        with pytest.raises(ValueError, match="fetch_dms_arn_formats"):
+            r.arn_formats([document], {"dms"})
+
+
+def test_a_create_aws_answers_with_a_minted_arn_leaves_what_it_makes_open(tmp_path, monkeypatch):
+    """A create the namespace's ARN format source records AWS answering with an ARN no member of its request gives
+    leaves the type it makes open, whatever member a rule filled it from; one recorded as named by a member, or a type
+    of another row, keeps its fill."""
+    source = tmp_path / "dms-arn-formats.json"
+    source.write_text(json.dumps({"creates": {
+        "CreateReplicationInstance": {"type": "ReplicationInstance", "arn": "minted", "evidence": []},
+        "CreateReplicationSubnetGroup": {"type": "ReplicationSubnetGroup", "arn": "named",
+                                         "member": "ReplicationSubnetGroupIdentifier", "evidence": []}}}),
+        encoding="utf-8")
+    monkeypatch.setitem(r.ARN_FORMAT_SOURCES, "dms", source)
+    r._recorded_creates.cache_clear()
+    made = {"type": "ReplicationInstance", "fill": {"resourcename": "ReplicationInstanceIdentifier"}, "made": True}
+    group = {"type": "ReplicationSubnetGroup", "fill": {"resourcename": "ReplicationSubnetGroupIdentifier"}}
+    assert r.with_recorded_mints([made, group], "dms:CreateReplicationInstance") == [
+        {"type": "ReplicationInstance", "fill": {}, "made": True}, group]
+    assert r.with_recorded_mints([group], "dms:CreateReplicationSubnetGroup") == [group]
+    assert r.with_recorded_mints([made], "elasticache:CreateReplicationInstance") == [made]
+    r._recorded_creates.cache_clear()
+

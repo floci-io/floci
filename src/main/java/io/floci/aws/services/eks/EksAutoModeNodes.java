@@ -275,13 +275,16 @@ final class EksAutoModeNodes {
         }
 
         /**
-         * A node still joining, with its pods' requests: it has its instance type's whole CPU and memory, as no
-         * kubelet has said what it reserves yet, all its pod slots, and no taints but its pool's.
+         * A node still joining, with its pods' requests: it has what a node of its instance type offers pods
+         * ({@link EksNodeCapacity#allocatable}), as no kubelet has said yet, all its pod slots, and no taints but its
+         * pool's.
          */
         PoolNode(String instanceId, NodePool pool, CatalogInstanceType instanceType, String zone, long usedCpuMillis,
                  long usedMemoryBytes) {
-            this(instanceId, pool, instanceType, zone, instanceType.vcpu * 1000L - usedCpuMillis,
-                    instanceType.memoryMib * 1024L * 1024L - usedMemoryBytes, MAX_PODS, true, List.of());
+            this(instanceId, pool, instanceType, zone,
+                    EksNodeCapacity.allocatable(instanceType).cpuMillis() - usedCpuMillis,
+                    EksNodeCapacity.allocatable(instanceType).memoryBytes() - usedMemoryBytes, MAX_PODS, true,
+                    List.of());
         }
 
         /** The taints a pod must tolerate there: the pool's and any the node carries besides. */
@@ -488,8 +491,9 @@ final class EksAutoModeNodes {
             for (String zone : zones) {
                 Map<String, String> labels = labels(type, pool, zone);
                 long[] daemon = daemonRequests(daemons, withRegion(labels, region), pool.taints());
-                if (type.vcpu * 1000L < cpuMillis + daemon[0]
-                        || type.memoryMib * 1024L * 1024L < memoryBytes + daemon[1]) {
+                // Sized by what the node offers pods once its kubelet reserves its share, as Karpenter sizes it.
+                EksNodeCapacity.Allocatable offered = EksNodeCapacity.allocatable(type);
+                if (offered.cpuMillis() < cpuMillis + daemon[0] || offered.memoryBytes() < memoryBytes + daemon[1]) {
                     continue;
                 }
                 if (poolAllows(pool, labels) && pod.fits(labels, pool.taints())) {

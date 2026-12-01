@@ -772,13 +772,19 @@ public class EksClusterManager
      * written for the cluster names that port. Only when that port is taken does the cluster get the
      * first free one, which changes its endpoint, and a warning says so. A port outside the
      * configured range is not asked for, and neither is the port of a network-mode endpoint: that
-     * endpoint names the container's own API server port, whatever host port the container gets.
+     * endpoint names the container's own API server port, whatever host port the container gets. A node this process
+     * recreates, as one that exited by itself and couldn't be adopted again, holds that port already: its reservation
+     * is given back first, so the new container takes the port rather than finding it taken by its own cluster.
      */
     private int allocateApiServerPort(Cluster cluster) {
         int basePort = config.services().eks().apiServerBasePort();
         int maxPort = config.services().eks().apiServerMaxPort();
         int previousPort = networkEndpointMode() ? -1 : endpointPort(cluster.getEndpoint());
         if (previousPort >= basePort && previousPort <= maxPort) {
+            // The host port is never persisted: one the cluster holds was reserved for it by this process.
+            if (cluster.getHostPort() == previousPort) {
+                portAllocator.release(previousPort);
+            }
             OptionalInt kept = portAllocator.allocateIfFree(previousPort);
             if (kept.isPresent()) {
                 return kept.getAsInt();
@@ -1632,6 +1638,24 @@ public class EksClusterManager
         LOG.warnv("EKS node instance type {0} is absent from the EC2 catalog; using {1}",
                 requestedType, DEFAULT_NODE_INSTANCE_TYPE);
         return DEFAULT_NODE_INSTANCE_TYPE;
+    }
+
+    /**
+     * What the kubelet of an instance of {@code type} on the Docker host reserves to offer the type's size
+     * ({@link EksNodeCapacity#hostGap}); empty when the host's size can't be read.
+     */
+    Optional<EksNodeCapacity.Reserved> hostReservation(CatalogInstanceType type) {
+        try {
+            Info host = lifecycleManager.getDockerClient().infoCmd().exec();
+            if (host.getMemTotal() == null || host.getNCPU() == null) {
+                return Optional.empty();
+            }
+            return Optional.of(EksNodeCapacity.hostGap(type, host.getMemTotal(), host.getNCPU()));
+        } catch (RuntimeException e) {
+            LOG.warnv("Docker host capacity unavailable for an instance of {0}: {1}", type.instanceType,
+                    e.getMessage());
+            return Optional.empty();
+        }
     }
 
     private EksNodeCapacity.Limits resolveNodeCapacity(Cluster cluster) {

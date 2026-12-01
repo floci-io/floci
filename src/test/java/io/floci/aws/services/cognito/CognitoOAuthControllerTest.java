@@ -77,7 +77,7 @@ class CognitoOAuthControllerTest {
         controller = new CognitoOAuthController(cognitoService, objectMapper, federationService, stateStore,
                 managedLoginService);
         client = client();
-        when(cognitoService.findClientById(CLIENT_ID)).thenReturn(client);
+        when(cognitoService.describeUserPoolClient(CLIENT_ID)).thenReturn(client);
     }
 
     @Test
@@ -95,7 +95,7 @@ class CognitoOAuthControllerTest {
 
     @Test
     void authorizeReturnsInvalidClientForUnknownClient() {
-        when(cognitoService.findClientById("missing-client"))
+        when(cognitoService.describeUserPoolClient("missing-client"))
                 .thenThrow(new AwsException("ResourceNotFoundException", "Client not found", 400));
 
         Response response = controller.authorize(requestContext(null), "missing-client", CALLBACK_URI, "code", "openid", null,
@@ -448,7 +448,7 @@ class CognitoOAuthControllerTest {
     @Test
     void tokenDoesNotConsumeAuthorizationCodeWhenClientDoesNotMatch() {
         UserPoolClient otherClient = client("other-client");
-        when(cognitoService.findClientById("other-client")).thenReturn(otherClient);
+        when(cognitoService.describeUserPoolClient("other-client")).thenReturn(otherClient);
         String code = putAuthorizationCode();
 
         Response invalid = controller.token(null, requestContext(null), form("grant_type", "authorization_code", "client_id", "other-client",
@@ -647,7 +647,7 @@ class CognitoOAuthControllerTest {
     void tokenRefreshTakesTheClientOfTheBasicHeaderOverTheBody() {
         UserPoolClient confidential = client("confidential-client");
         confidential.setClientSecret("client-secret");
-        when(cognitoService.findClientById("confidential-client")).thenReturn(confidential);
+        when(cognitoService.describeUserPoolClient("confidential-client")).thenReturn(confidential);
         when(cognitoService.getTokensFromRefreshToken("confidential-client", "refresh-token"))
                 .thenReturn(Map.of("AuthenticationResult",
                         Map.of("AccessToken", "access-token", "ExpiresIn", 3600, "TokenType", "Bearer")));
@@ -684,7 +684,7 @@ class CognitoOAuthControllerTest {
      */
     @Test
     void tokenRefreshRefusesAClientItCannotIdentifyBeforeLookingAtTheToken() throws Exception {
-        when(cognitoService.findClientById("missing-client"))
+        when(cognitoService.describeUserPoolClient("missing-client"))
                 .thenThrow(new AwsException("ResourceNotFoundException", "Client not found", 400));
         Map<String, Response> responses = new LinkedHashMap<>();
         responses.put("unknown client", controller.token(null, requestContext(null),
@@ -875,7 +875,7 @@ class CognitoOAuthControllerTest {
 
     @Test
     void revokeOnACustomDomainRefusesAnUnknownClient() {
-        when(cognitoService.findClientById("missing-client"))
+        when(cognitoService.describeUserPoolClient("missing-client"))
                 .thenThrow(new AwsException("ResourceNotFoundException", "Client not found", 400));
 
         Response response = controller.revoke(null, requestContext(POOL_ID),

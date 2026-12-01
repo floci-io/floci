@@ -14,11 +14,11 @@ import java.util.concurrent.ConcurrentHashMap;
 public class MethodConfig {
 
     private String httpMethod;
+    private String operationName;
     private String authorizationType;
     private String authorizerId;
     private List<String> authorizationScopes = new ArrayList<>();
     private String requestValidatorId;
-    private String operationName;
     private boolean apiKeyRequired;
     private Map<String, Boolean> requestParameters = new HashMap<>();
     private Map<String, String> requestModels = new HashMap<>();
@@ -27,6 +27,9 @@ public class MethodConfig {
 
     public String getHttpMethod() { return httpMethod; }
     public void setHttpMethod(String httpMethod) { this.httpMethod = httpMethod; }
+
+    public String getOperationName() { return operationName; }
+    public void setOperationName(String operationName) { this.operationName = operationName; }
 
     public String getAuthorizationType() { return authorizationType; }
     public void setAuthorizationType(String authorizationType) { this.authorizationType = authorizationType; }
@@ -41,9 +44,6 @@ public class MethodConfig {
 
     public String getRequestValidatorId() { return requestValidatorId; }
     public void setRequestValidatorId(String requestValidatorId) { this.requestValidatorId = requestValidatorId; }
-
-    public String getOperationName() { return operationName; }
-    public void setOperationName(String operationName) { this.operationName = operationName; }
 
     public boolean isApiKeyRequired() { return apiKeyRequired; }
     public void setApiKeyRequired(boolean apiKeyRequired) { this.apiKeyRequired = apiKeyRequired; }
