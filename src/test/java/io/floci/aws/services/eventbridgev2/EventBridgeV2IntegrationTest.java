@@ -95,6 +95,7 @@ class EventBridgeV2IntegrationTest {
             ResourceAlreadyExistsException e = assertThrows(ResourceAlreadyExistsException.class,
                     () -> client.createEventBus(request -> request.name(name)));
             assertEquals(409, e.statusCode());
+            assertEquals("Resource already exists", e.awsErrorDetails().errorMessage());
         }
     }
 

@@ -16,6 +16,7 @@ import software.amazon.awssdk.services.eventbridgev2.model.InvalidInputException
 import software.amazon.awssdk.services.eventbridgev2.model.InvocationType;
 import software.amazon.awssdk.services.eventbridgev2.model.InvokeConfiguration;
 import software.amazon.awssdk.services.eventbridgev2.model.PutEventsResponse;
+import software.amazon.awssdk.services.eventbridgev2.model.ResourceAlreadyExistsException;
 import software.amazon.awssdk.services.eventbridgev2.model.ResourceInUseException;
 import software.amazon.awssdk.services.eventbridgev2.model.ResourceNotFoundException;
 import software.amazon.awssdk.services.eventbridgev2.model.SubscriberState;
@@ -188,6 +189,28 @@ class EventBridgeV2SubscriberIntegrationTest {
             events.putEvents(request -> request.eventBusArn(bus).entries(
                     entry -> entry.source("com.other").detailType("t")));
             assertEquals(List.of(), receive(sqs, queueUrl));
+
+            events.deleteSubscriber(request -> request.subscriberArn(subscriber));
+            events.deleteEventBus(request -> request.eventBusArn(bus));
+            sqs.deleteQueue(request -> request.queueUrl(queueUrl));
+        }
+    }
+
+    @Test
+    void aSubscriberNameThatExistsOnTheBusIsRefused() {
+        String suffix = suffix();
+        try (EventBridgeV2Client events = events(); SqsClient sqs = sqs()) {
+            String queueUrl = sqs.createQueue(request -> request.queueName("v2-dup-" + suffix)).queueUrl();
+            String queueArn = queueArn(sqs, queueUrl);
+            String bus = events.createEventBus(request -> request.name("v2-dup-" + suffix)).eventBusArn();
+            String subscriber = events.createSubscriber(request -> request.name("same").eventBusArn(bus)
+                    .invokeConfiguration(invoke -> invoke.targetArn(queueArn).roleArn(ROLE))).subscriberArn();
+
+            ResourceAlreadyExistsException e = assertThrows(ResourceAlreadyExistsException.class,
+                    () -> events.createSubscriber(request -> request.name("same").eventBusArn(bus)
+                            .invokeConfiguration(invoke -> invoke.targetArn(queueArn).roleArn(ROLE))));
+            assertEquals(409, e.statusCode());
+            assertEquals("Resource already exists", e.awsErrorDetails().errorMessage());
 
             events.deleteSubscriber(request -> request.subscriberArn(subscriber));
             events.deleteEventBus(request -> request.eventBusArn(bus));
