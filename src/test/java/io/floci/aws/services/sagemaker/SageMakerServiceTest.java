@@ -94,6 +94,33 @@ class SageMakerServiceTest {
         assertEquals(Map.of("kind", "job"), service.storedTags(job));
     }
 
+    /**
+     * A tag operation and IAM's read of the tags reach the same resource the ARN names, its name all of the resource
+     * part after the kind's {@code /}: tagging a model named {@code blue/x} by its ARN changes that model, not the one
+     * named {@code x}, and its stored tags are the ones the tag operation changed.
+     */
+    @Test
+    void tagOperationsAndStoredTagsReachTheResourceTheArnNames() throws Exception {
+        SageMakerService service = service();
+        String nested = null;
+        for (String[] model : new String[][] {{"x", "red"}, {"blue/x", "blue"}}) {
+            String arn = service.createModel(mapper.readTree("""
+                    {"ModelName":"%s","PrimaryContainer":{"Image":"busybox:stable"},
+                     "Tags":[{"Key":"team","Value":"%s"}]}""".formatted(model[0], model[1])), "us-east-1")
+                    .path("ModelArn").asText();
+            nested = arn;
+        }
+        String plain = nested.replace("model/blue/x", "model/x");
+
+        service.addTags(mapper.readTree("{\"ResourceArn\":\"" + nested
+                + "\",\"Tags\":[{\"Key\":\"owner\",\"Value\":\"blue\"}]}"));
+
+        assertEquals(Map.of("team", "blue", "owner", "blue"), service.storedTags(nested));
+        assertEquals(Map.of("team", "red"), service.storedTags(plain));
+        assertEquals(2, service.listTags(mapper.readTree("{\"ResourceArn\":\"" + nested + "\"}"))
+                .path("Tags").size());
+    }
+
     @Test
     void modelCrudAndDuplicateValidation() throws Exception {
         SageMakerService service = service();

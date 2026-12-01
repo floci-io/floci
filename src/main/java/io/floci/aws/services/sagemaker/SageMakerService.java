@@ -469,22 +469,14 @@ public class SageMakerService {
      * this service holds. The kind is the resource part the ARN starts with, as its format names it.
      */
     public synchronized Map<String, String> storedTags(String arn) {
-        AwsArnUtils.Arn parsed;
-        try {
-            parsed = AwsArnUtils.parse(arn);
-        } catch (IllegalArgumentException expected) {
-            // Not an ARN: it names no SageMaker resource.
-            return Map.of();
-        }
         String account = regionResolver.getAccountId();
-        String resource = parsed.resource();
-        int slash = resource.indexOf('/');
-        if (!"sagemaker".equals(parsed.service()) || !account.equals(parsed.accountId()) || parsed.region().isBlank()
-                || slash < 0) {
+        Optional<Named> named = named(arn).filter(resource -> account.equals(resource.account())
+                && !resource.region().isBlank());
+        if (named.isEmpty()) {
             return Map.of();
         }
-        String key = regionKey(parsed.region(), resource.substring(slash + 1));
-        Optional<Map<String, String>> tags = switch (resource.substring(0, slash)) {
+        String key = regionKey(named.get().region(), named.get().name());
+        Optional<Map<String, String>> tags = switch (named.get().kind()) {
             case "model" -> AccountAwareStorageBackend.readInAccount(modelStore, account, key).map(model -> model.tags);
             case "endpoint-config" -> AccountAwareStorageBackend.readInAccount(endpointConfigStore, account, key)
                     .map(config -> config.tags);
@@ -677,31 +669,67 @@ public class SageMakerService {
     }
 
     private Map<String, String> resourceTags(String arn) {
-        String region = arnRegion(arn);
-        String name = arn.substring(arn.lastIndexOf('/') + 1);
-        if (arn.contains(":model/")) return model(region, name).orElseThrow(() -> validation("Could not find model \"" + name + "\".")).tags;
-        if (arn.contains(":endpoint-config/")) return endpointConfig(region, name).orElseThrow(() -> validation("Could not find endpoint configuration \"" + name + "\".")).tags;
-        if (arn.contains(":endpoint/")) return endpoint(region, name).orElseThrow(() -> validation("Could not find endpoint \"" + name + "\".")).tags;
-        if (arn.contains(":training-job/")) return trainingJob(region, name).orElseThrow(() -> validation("Could not find training job \"" + name + "\".")).tags;
-        throw validation("ResourceArn is invalid");
+        Named resource = taggable(arn);
+        String region = resource.region();
+        String name = resource.name();
+        return switch (resource.kind()) {
+            case "model" -> model(region, name)
+                    .orElseThrow(() -> validation("Could not find model \"" + name + "\".")).tags;
+            case "endpoint-config" -> endpointConfig(region, name)
+                    .orElseThrow(() -> validation("Could not find endpoint configuration \"" + name + "\".")).tags;
+            case "endpoint" -> endpoint(region, name)
+                    .orElseThrow(() -> validation("Could not find endpoint \"" + name + "\".")).tags;
+            case "training-job" -> trainingJob(region, name)
+                    .orElseThrow(() -> validation("Could not find training job \"" + name + "\".")).tags;
+            default -> throw validation("ResourceArn is invalid");
+        };
     }
 
     private void persistByArn(String arn) {
-        String region = arnRegion(arn);
-        String name = arn.substring(arn.lastIndexOf('/') + 1);
-        if (arn.contains(":model/")) model(region, name).ifPresent(v -> modelStore.put(regionKey(region, name), v));
-        else if (arn.contains(":endpoint-config/")) endpointConfig(region, name).ifPresent(v -> endpointConfigStore.put(regionKey(region, name), v));
-        else if (arn.contains(":endpoint/")) endpoint(region, name).ifPresent(v -> endpointStore.put(regionKey(region, name), v));
-        else if (arn.contains(":training-job/")) trainingJob(region, name).ifPresent(v -> trainingJobStore.put(regionKey(region, name), v));
+        Named resource = taggable(arn);
+        String region = resource.region();
+        String name = resource.name();
+        String key = regionKey(region, name);
+        switch (resource.kind()) {
+            case "model" -> model(region, name).ifPresent(v -> modelStore.put(key, v));
+            case "endpoint-config" -> endpointConfig(region, name).ifPresent(v -> endpointConfigStore.put(key, v));
+            case "endpoint" -> endpoint(region, name).ifPresent(v -> endpointStore.put(key, v));
+            case "training-job" -> trainingJob(region, name).ifPresent(v -> trainingJobStore.put(key, v));
+            default -> {
+                // resourceTags refused any other kind before the tags changed.
+            }
+        }
     }
 
-    /** ARN shape: {@code arn:aws:sagemaker:<region>:<account>:<type>/<name>}. */
-    private static String arnRegion(String arn) {
-        String region = AwsArnUtils.regionOrDefault(arn, "");
-        if (region.isBlank()) {
-            throw validation("ResourceArn is invalid");
+    /** The resource a tag operation's ARN names, refused when it names none in a Region. */
+    private static Named taggable(String arn) {
+        return named(arn).filter(resource -> !resource.region().isBlank())
+                .orElseThrow(() -> validation("ResourceArn is invalid"));
+    }
+
+    /**
+     * The SageMaker resource an ARN names ({@code arn:aws:sagemaker:<region>:<account>:<kind>/<name>}): its kind, the
+     * resource part before its first {@code /}, and its name, all after it, as each store keys it, so IAM's read of its
+     * tags and the tag operations' change of them reach the same resource; empty for no SageMaker ARN or no kind.
+     */
+    private static Optional<Named> named(String arn) {
+        AwsArnUtils.Arn parsed;
+        try {
+            parsed = AwsArnUtils.parse(arn);
+        } catch (IllegalArgumentException expected) {
+            // Not an ARN: it names no SageMaker resource.
+            return Optional.empty();
         }
-        return region;
+        String resource = parsed.resource();
+        int slash = resource.indexOf('/');
+        if (!"sagemaker".equals(parsed.service()) || slash < 0) {
+            return Optional.empty();
+        }
+        return Optional.of(new Named(parsed.accountId(), parsed.region(), resource.substring(0, slash),
+                resource.substring(slash + 1)));
+    }
+
+    private record Named(String account, String region, String kind, String name) {
     }
 
     private static String regionKey(String region, String name) {
