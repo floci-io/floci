@@ -55,9 +55,14 @@ final class EksNodeCapacity {
      * 100 MiB {@code memory.available} eviction threshold.
      */
     static Allocatable allocatable(CatalogInstanceType type) {
-        long memoryMib = type.memoryMib - (11L * maxPods(type) + 255) - EVICTION_MIB;
+        long memoryMib = type.memoryMib - kubeMemoryMib(type) - EVICTION_MIB;
         return new Allocatable(Math.max(0, type.vcpu * 1000L - cpuReservationMilli(type.vcpu)),
                 Math.max(0, memoryMib) * MIB);
+    }
+
+    /** The EKS AMI's kube reservation of memory for a node of {@code type}: 11 MiB per pod plus 255 MiB. */
+    private static long kubeMemoryMib(CatalogInstanceType type) {
+        return 11L * maxPods(type) + 255;
     }
 
     /** The pods a node of {@code type} runs, as the EKS AMI's max-pods: from its interfaces and addresses. */
@@ -104,10 +109,9 @@ final class EksNodeCapacity {
             return null;
         }
 
-        int maxPods = maxPods(type);
-        long kubeMemoryMib = 11L * maxPods + 255;
+        long kubeMemoryMib = kubeMemoryMib(type);
         long systemMemoryMib = Math.max(128, memoryMib / 10);
-        long evictionBufferMib = Math.min(100, memoryMib / 4);
+        long evictionBufferMib = Math.min(EVICTION_MIB, memoryMib / 4);
         // Only an undersized host with no explicit ceiling falls back to the old unbounded mode.
         // An operator's ceiling must remain a hard bound, even if it leaves few resources for pods.
         if (maxMemoryMib == 0 && memoryMib < kubeMemoryMib + systemMemoryMib + evictionBufferMib + 256) {
