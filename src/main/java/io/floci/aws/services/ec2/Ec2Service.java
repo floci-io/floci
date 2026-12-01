@@ -20,6 +20,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.Resettable;
+import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.resource.ExplorerResource;
@@ -159,6 +160,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BiPredicate;
@@ -180,6 +182,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private jakarta.enterprise.inject.Instance<Ec2LaunchTemplateSelections> launchTemplateSelections;
 
     private static final Logger LOG = Logger.getLogger(Ec2Service.class);
+    /** The principal of the instances EKS manages, its Auto Mode nodes (measured on AWS). */
+    private static final String EKS_PRINCIPAL = ServicePrincipals.of("eks");
+    /** Whether the coming teardown is the process shutdown, not a reset or nuke ({@link #beginShutdown}). */
+    private final AtomicBoolean shuttingDown = new AtomicBoolean();
 
     /** How long a terminated instance stays listed, as EC2 keeps one visible for about an hour. */
     static final Duration TERMINATED_INSTANCE_RETENTION = Duration.ofHours(1);
@@ -6024,11 +6030,21 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return result;
     }
 
+    /** Marks the coming teardown as the process shutdown, not a reset or nuke (see {@link #stopManagedContainers}). */
+    @Override
+    public void beginShutdown() {
+        shuttingDown.set(true);
+    }
+
     /**
      * Stops the Docker containers of running instances on emulator shutdown. Without this
      * they outlive the process as orphans. Instances flip to {@code stopped} — the container
      * really is stopped, and the id is kept so StartInstances can revive it after a restart.
      * Runs during the ShutdownEvent phase, so the state change is captured by the final flush.
+     * On the process shutdown ({@link #beginShutdown}), an instance EKS manages (an Auto Mode node, operator
+     * {@code eks.amazonaws.com}) keeps running when EKS keeps its clusters running on shutdown: it is one of a
+     * cluster's nodes, and stopping it would leave the cluster, which goes on, with a node NotReady. A restart adopts
+     * it as it does any instance still running. A reset or nuke, which deletes the records, stops it with the rest.
      */
     @Override
     public void stopManagedContainers() {
@@ -6041,6 +6057,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     || inst.getState() == null || !"running".equals(inst.getState().getName())) {
                 continue;
             }
+            if (shuttingDown.get() && managedBy(inst, EKS_PRINCIPAL) && config.services().eks().keepRunningOnShutdown()) {
+                LOG.infov("EC2 instance {0}, an EKS node, keeps running: EKS keeps its clusters running on shutdown",
+                        inst.getInstanceId());
+                continue;
+            }
             try {
                 containerManager.stopForShutdown(inst);
                 inst.setState(InstanceState.stopped());
@@ -6050,6 +6071,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         inst.getDockerContainerId(), e.getMessage());
             }
         }
+    }
+
+    /** Whether {@code principal} manages the instance, as its operator says. */
+    private static boolean managedBy(Instance inst, String principal) {
+        return inst.getOperator() != null && inst.getOperator().isManaged()
+                && principal.equals(inst.getOperator().getPrincipal());
     }
 
     /**
