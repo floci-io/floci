@@ -10,6 +10,7 @@ import io.floci.aws.services.elbv2.model.Action;
 import io.floci.aws.services.elbv2.model.Listener;
 import io.floci.aws.services.elbv2.model.LoadBalancer;
 import io.floci.aws.services.elbv2.model.Rule;
+import io.floci.aws.testing.ParallelLocks;
 import io.vertx.core.Future;
 import io.vertx.core.Handler;
 import io.vertx.core.Promise;
@@ -20,6 +21,8 @@ import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.http.HttpServerResponse;
 import io.vertx.core.net.SSLOptions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -63,6 +66,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class ElbV2ListenerOwnershipTest {
     private static final String REGION = "us-west-2";
     private static final String HOST = "shared.example.test";
@@ -80,7 +84,7 @@ class ElbV2ListenerOwnershipTest {
         CertificateMaterial broken = new CertificateMaterial(CERTIFICATE, valid.certificateBody(), other.privateKeyPem(), null);
         when(fixture.plane.certificateResolver.publishedMaterial(anyString(), eq(REGION), eq(CERTIFICATE))).thenReturn(broken);
         if (emptyDefault) {
-            listener.setCertificates(List.of());
+            listener.setDefaultCertificate(null);
         }
         AtomicInteger publications = new AtomicInteger();
         try {
@@ -89,7 +93,7 @@ class ElbV2ListenerOwnershipTest {
             assertEquals(0, publications.get());
             assertTrue(registry.isEmpty());
             assertEquals(0, fixture.creations(8443));
-            listener.setCertificates(List.of(CERTIFICATE));
+            listener.setDefaultCertificate(CERTIFICATE);
             when(fixture.plane.certificateResolver.publishedMaterial(anyString(), eq(REGION), eq(CERTIFICATE))).thenReturn(valid);
             assertTrue(fixture.plane.publishListener(listener, REGION, 8443,
                     () -> { publications.incrementAndGet(); return true; }, () -> List.of(rule("retry")), admitted -> admitted.get()));
@@ -718,7 +722,7 @@ class ElbV2ListenerOwnershipTest {
         listener.setLoadBalancerArn("arn:aws:elasticloadbalancing:us-west-2:000000000000:loadbalancer/app/shared/1");
         listener.setPort(port);
         listener.setProtocol(secure ? "HTTPS" : "HTTP");
-        listener.setCertificates(secure ? List.of(CERTIFICATE) : List.of());
+        listener.setDefaultCertificate(secure ? CERTIFICATE : null);
         return listener;
     }
 

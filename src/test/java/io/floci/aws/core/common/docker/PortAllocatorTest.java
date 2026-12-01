@@ -1,11 +1,15 @@
 package io.floci.aws.core.common.docker;
 
+import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.StartGate;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.io.IOException;
+import java.net.ServerSocket;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.OptionalInt;
 import java.util.Set;
 import java.util.concurrent.BrokenBarrierException;
 import java.util.concurrent.ConcurrentHashMap;
@@ -15,6 +19,7 @@ import java.util.concurrent.TimeoutException;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+@ResourceLock(ParallelLocks.PORTS)
 class PortAllocatorTest {
 
     @Test
@@ -73,6 +78,41 @@ class PortAllocatorTest {
         } finally {
             ports.forEach(allocator::release);
         }
+    }
+
+    @Test
+    void allocateIfFreeHandsOutThatPortOnlyWhileNothingHoldsIt() throws Exception {
+        PortAllocator allocator = new PortAllocator();
+        int port = allocator.allocate(19900, 19999);
+        allocator.release(port);
+
+        assertEquals(OptionalInt.of(port), allocator.allocateIfFree(port));
+        // Reserved now, as allocate leaves a port it hands out.
+        assertEquals(OptionalInt.empty(), allocator.allocateIfFree(port));
+        allocator.release(port);
+        try (ServerSocket bound = new ServerSocket(port)) {
+            assertEquals(OptionalInt.empty(), allocator.allocateIfFree(port));
+        }
+        assertEquals(OptionalInt.of(port), allocator.allocateIfFree(port));
+        allocator.release(port);
+    }
+
+    /**
+     * A port the caller holds is kept while nothing else holds it, and stays reserved meanwhile; one something binds
+     * is released, so it is free to allocate again once that goes.
+     */
+    @Test
+    void keepIfFreeKeepsAHeldPortReservedOnlyWhileNothingElseHoldsIt() throws Exception {
+        PortAllocator allocator = new PortAllocator();
+        int port = allocator.allocate(19900, 19999);
+
+        assertEquals(OptionalInt.of(port), allocator.keepIfFree(port));
+        assertEquals(OptionalInt.empty(), allocator.allocateIfFree(port));
+        try (ServerSocket bound = new ServerSocket(port)) {
+            assertEquals(OptionalInt.empty(), allocator.keepIfFree(port));
+        }
+        assertEquals(OptionalInt.of(port), allocator.allocateIfFree(port));
+        allocator.release(port);
     }
 
     @Test

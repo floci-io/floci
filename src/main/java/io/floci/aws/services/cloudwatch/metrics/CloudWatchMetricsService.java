@@ -16,6 +16,7 @@ import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
@@ -32,6 +33,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
+import java.math.BigInteger;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -48,6 +50,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
@@ -56,7 +59,7 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 @ApplicationScoped
-public class CloudWatchMetricsService {
+public class CloudWatchMetricsService implements Resettable {
 
     private static final Logger LOG = Logger.getLogger(CloudWatchMetricsService.class);
 
@@ -82,6 +85,7 @@ public class CloudWatchMetricsService {
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
 
     private final StorageBackend<String, MetricDatum> metricStore;
+    private final MetricKeyIndex metricKeys = new MetricKeyIndex();
     private final StorageBackend<String, Alarm> alarmStore;
     private final StorageBackend<String, AlarmHistoryItem> historyStore;
     private final RegionResolver regionResolver;
@@ -129,6 +133,45 @@ public class CloudWatchMetricsService {
         this.historyStore = historyStore;
         this.regionResolver = regionResolver;
         this.alarmSnsNotifier = alarmSnsNotifier;
+        // A store handed in directly has nothing left to load.
+        buildMetricKeyIndex();
+    }
+
+    /**
+     * Adds the store's keys to the metric key index and starts reading through it.
+     * {@code EmulatorLifecycle} calls it once storage has loaded; reads scan the store until then.
+     */
+    public void buildMetricKeyIndex() {
+        if (metricStore instanceof AccountAwareStorageBackend<MetricDatum> aware) {
+            aware.forEachKeyInAllAccounts(metricKeys::add);
+        } else {
+            String account = metricKeyAccount(null);
+            metricStore.keys().forEach(key -> metricKeys.add(account, key));
+        }
+        metricKeys.markBuilt();
+    }
+
+    /** Empties the metric key index before storage is wiped, so a datum written after the wipe keeps its key. */
+    @Override
+    public void beforeReset() {
+        metricKeys.clear();
+    }
+
+    @Override
+    public void clear() {
+    }
+
+    @Override
+    public void afterReset() {
+        buildMetricKeyIndex();
+    }
+
+    /** The account whose index partition holds {@code accountId}'s keys; the request's when null. */
+    private String metricKeyAccount(String accountId) {
+        if (metricStore instanceof AccountAwareStorageBackend<?> aware) {
+            return accountId != null ? accountId : aware.accountId();
+        }
+        return "";
     }
 
     public void putMetricData(String namespace, List<MetricDatum> datums, String region) {
@@ -148,7 +191,7 @@ public class CloudWatchMetricsService {
                 datum.setTimestamp(nowSeconds);
             }
             // Synthesize StatisticValues if only a scalar value was provided
-            if (datum.getSampleCount() == 0 && datum.getSum() == 0) {
+            if (!datum.hasSampleCount() && datum.getSum() == 0) {
                 datum.setSampleCount(1);
                 datum.setSum(datum.getValue());
                 datum.setMinimum(datum.getValue());
@@ -189,7 +232,7 @@ public class CloudWatchMetricsService {
     private void storeDatum(String accountId, String namespace, MetricDatum datum, String region, String id) {
         String key = region + "::" + namespace + "::" + datum.getMetricName()
                 + "::" + buildDimKey(datum.getDimensions()) + "::"
-                + String.format("%013d", datum.getTimestamp()) + "::" + id;
+                + MetricKeyIndex.timestampSegment(datum.getTimestamp()) + "::" + id;
         if (accountId != null && metricStore instanceof AccountAwareStorageBackend<?> rawAware) {
             @SuppressWarnings("unchecked")
             AccountAwareStorageBackend<MetricDatum> aware = (AccountAwareStorageBackend<MetricDatum>) rawAware;
@@ -197,6 +240,7 @@ public class CloudWatchMetricsService {
         } else {
             metricStore.put(key, datum);
         }
+        metricKeys.add(metricKeyAccount(accountId), key);
     }
 
     /**
@@ -205,7 +249,35 @@ public class CloudWatchMetricsService {
      */
     public void deleteMetricDataBefore(String namespace, Instant cutoff) {
         long cutoffSeconds = cutoff.getEpochSecond();
+        // Index first: a read skips a key whose datum is gone, but cannot find a datum without a key.
+        metricKeys.removeBefore(namespace, cutoffSeconds);
         deleteInEveryAccount(metricStore, d -> namespace.equals(d.getNamespace()) && d.getTimestamp() < cutoffSeconds);
+    }
+
+    /**
+     * Drops the oldest {@code namespace} datapoints of every account holding more than {@code ceiling} of
+     * them, down to nine tenths of it so that the next calls find nothing to sort. A service that writes
+     * its own metrics each minute calls it: that history grows without a request, and would outgrow the
+     * heap well inside the 15 days it is kept for. Counting reads the key index, so nothing is dropped
+     * before storage has loaded.
+     */
+    public void deleteOldestMetricData(String namespace, int ceiling) {
+        if (!metricKeys.isBuilt()) {
+            return;
+        }
+        // Index first, as in deleteMetricDataBefore.
+        Map<String, Set<String>> oldestByAccount = metricKeys.removeOldest(namespace, ceiling, ceiling - ceiling / 10);
+        if (oldestByAccount.isEmpty()) {
+            return;
+        }
+        if (metricStore instanceof AccountAwareStorageBackend<MetricDatum> aware) {
+            aware.deleteAllAtomicallyForAccounts(oldestByAccount);
+        } else {
+            oldestByAccount.values().forEach(metricStore::deleteAllAtomically);
+        }
+        oldestByAccount.forEach((account, oldest) -> LOG.debugv(
+                "Dropped the {0} oldest {1} datapoint(s) of account {2} to stay within the ceiling of {3}",
+                oldest.size(), namespace, account, ceiling));
     }
 
     private static <V> void deleteInEveryAccount(StorageBackend<String, V> store, Predicate<V> expired) {
@@ -312,20 +384,13 @@ public class CloudWatchMetricsService {
         String prefix = region + "::" + namespace + "::" + metricName + "::" + dimKey + "::";
 
         long startEpoch = startTime != null ? startTime.getEpochSecond() : 0;
-        long endEpoch = endTime != null ? endTime.getEpochSecond() : Long.MAX_VALUE;
+        // An end time with a fractional second includes datapoints stamped in that second.
+        long endExclusive = endTime == null ? Long.MAX_VALUE
+                : endTime.getEpochSecond() + (endTime.getNano() > 0 ? 1 : 0);
 
-        List<MetricDatum> matching = metricStore.scan(k -> {
-            if (!k.startsWith(prefix)) return false;
-            // Extract timestamp from key segment
-            String[] parts = k.split("::");
-            if (parts.length < 6) return false;
-            try {
-                long ts = Long.parseLong(parts[parts.length - 2]);
-                return ts >= startEpoch && ts <= endEpoch;
-            } catch (NumberFormatException e) {
-                return false;
-            }
-        });
+        List<MetricDatum> matching = metricKeys.isBuilt()
+                ? indexedDatapoints(prefix, startEpoch, endExclusive)
+                : scannedDatapoints(prefix, startEpoch, endExclusive);
 
         if (unit != null && !unit.isBlank() && !"None".equals(unit)) {
             matching = matching.stream()
@@ -359,6 +424,33 @@ public class CloudWatchMetricsService {
         }
         result.sort(Comparator.comparing(Datapoint::timestamp));
         return result;
+    }
+
+    private List<MetricDatum> indexedDatapoints(String prefix, long startEpoch, long endExclusive) {
+        List<MetricDatum> matching = new ArrayList<>();
+        for (String key : metricKeys.keysBetween(metricKeyAccount(null), prefix, startEpoch, endExclusive)) {
+            // A key deleted since the index listed it is skipped.
+            metricStore.get(key).ifPresent(matching::add);
+        }
+        return matching;
+    }
+
+    private List<MetricDatum> scannedDatapoints(String prefix, long startEpoch, long endExclusive) {
+        return metricStore.scan(k -> {
+            if (!k.startsWith(prefix)) {
+                return false;
+            }
+            String[] parts = k.split("::");
+            if (parts.length < 6) {
+                return false;
+            }
+            try {
+                long ts = Long.parseLong(parts[parts.length - 2]);
+                return ts >= startEpoch && ts < endExclusive;
+            } catch (NumberFormatException e) {
+                return false;
+            }
+        });
     }
 
     public List<MetricDataResult> getMetricData(
@@ -419,11 +511,57 @@ public class CloudWatchMetricsService {
      * a child changes state.
      */
     public synchronized void putMetricAlarm(MetricAlarm alarm, String region) {
+        putMetricAlarm(alarm, region, null);
+    }
+
+    /**
+     * Creates or updates a metric alarm. An {@code evaluationInterval}, an integer of any size, is checked after
+     * the alarm name and against its range of 10 to 3600, then against the alarm: the PutMetricAlarm reference
+     * says it "cannot be specified" for an alarm configured with MetricName or Metrics.
+     */
+    public synchronized void putMetricAlarm(MetricAlarm alarm, String region, BigInteger evaluationInterval) {
+        if (evaluationInterval != null) {
+            rejectEvaluationInterval(alarm.getAlarmName(), evaluationInterval,
+                    alarm.getMetricName() != null || !alarm.getMetrics().isEmpty());
+        }
+        if (alarm.getStatistic() != null && !alarm.getStatistic().isBlank()
+                && alarm.getExtendedStatistic() != null && !alarm.getExtendedStatistic().isBlank()) {
+            throw new AwsException("ValidationError",
+                    "PutMetricAlarm request can not be made with both Statistic and ExtendedStatistic parameters. "
+                            + "Only one of them should be present", 400);
+        }
         boolean created = alarmStore.get(region + "::" + alarm.getAlarmName()).isEmpty();
         putAlarm(alarm, region);
         if (created) {
             evaluateComposites(region, Set.of(alarm.getAlarmName()));
         }
+    }
+
+    /**
+     * Refuses an {@code EvaluationInterval} as {@code PutMetricAlarm} does: by the alarm name, then the range, then
+     * the alarm's configuration. Public for the CloudFormation provisioner, which does not keep a template's
+     * {@code Metrics} on the alarm it passes to {@link #putMetricAlarm(MetricAlarm, String, BigInteger)}.
+     */
+    public static void rejectEvaluationInterval(String alarmName, BigInteger interval, boolean metricConfigured) {
+        List<String> violations = Stream.of(alarmNameViolation(alarmName), rangeViolation(interval))
+                .filter(Objects::nonNull).toList();
+        if (!violations.isEmpty()) {
+            throw SmithyValidationErrors.validationError(violations);
+        }
+        if (metricConfigured) {
+            throw CloudWatchMetricsException.invalidParameterCombination(
+                    "EvaluationInterval cannot be specified for alarms configured with MetricName or Metrics.");
+        }
+    }
+
+    private static String rangeViolation(BigInteger interval) {
+        if (interval.compareTo(BigInteger.valueOf(10)) < 0) {
+            return SmithyValidationErrors.valueTooSmall("evaluationInterval", interval.toString(), 10);
+        }
+        if (interval.compareTo(BigInteger.valueOf(3600)) > 0) {
+            return SmithyValidationErrors.valueTooLarge("evaluationInterval", interval.toString(), 3600);
+        }
+        return null;
     }
 
     public void putCompositeAlarm(CompositeAlarm alarm, String region) {
@@ -466,13 +604,19 @@ public class CloudWatchMetricsService {
                 .collect(Collectors.toCollection(LinkedHashSet::new));
     }
 
-    private void putAlarm(Alarm alarm, String region) {
-        String name = alarm.getAlarmName();
+    /** The violation of the alarm name's constraints, or null for a name that meets them. */
+    private static String alarmNameViolation(String name) {
         String violation = name == null ? SmithyValidationErrors.notNull("alarmName")
                 : SmithyValidationErrors.lengthOutOfRange("alarmName", name, 1, 255);
         if (violation == null && name.isBlank()) {
             violation = SmithyValidationErrors.lengthTooShort("alarmName", name, 1);
         }
+        return violation;
+    }
+
+    private void putAlarm(Alarm alarm, String region) {
+        String name = alarm.getAlarmName();
+        String violation = alarmNameViolation(name);
         if (violation != null) {
             throw SmithyValidationErrors.validationError(violation);
         }
@@ -530,10 +674,37 @@ public class CloudWatchMetricsService {
         return node;
     }
 
-    /** Metric alarms evaluated by the existing metric evaluator. */
+    /** The metric alarms of the caller's account. */
     public List<MetricAlarm> allAlarms() {
         return alarmStore.scan(k -> true).stream().filter(MetricAlarm.class::isInstance)
                 .map(MetricAlarm.class::cast).toList();
+    }
+
+    /**
+     * The metric alarms of every account, each with the account that owns it, for the evaluator,
+     * which runs outside any request and so has no account of its own.
+     */
+    public List<AccountAwareStorageBackend.AccountEntry<MetricAlarm>> metricAlarmsInEveryAccount() {
+        List<AccountAwareStorageBackend.AccountEntry<MetricAlarm>> alarms = new ArrayList<>();
+        for (AccountAwareStorageBackend.AccountEntry<Alarm> entry : AccountAwareStorageBackend.entriesInEveryAccount(
+                alarmStore, regionResolver.getDefaultAccountId(), k -> true)) {
+            if (entry.value() instanceof MetricAlarm alarm) {
+                alarms.add(new AccountAwareStorageBackend.AccountEntry<>(entry.accountId(), entry.key(), alarm));
+            }
+        }
+        return alarms;
+    }
+
+    /**
+     * Reads current action settings after metric evaluation. Handlers run outside this monitor;
+     * disabling actions does not cancel work already admitted by this lookup.
+     */
+    public synchronized Optional<MetricAlarm> enabledMetricAlarm(String name, String region) {
+        Alarm current = alarmStore.get(region + "::" + name).orElse(null);
+        if (current instanceof MetricAlarm alarm && alarm.isActionsEnabled()) {
+            return Optional.of(alarm);
+        }
+        return Optional.empty();
     }
 
     public List<MetricAlarm> describeAlarms(List<String> names, String prefix, String region) {
@@ -833,6 +1004,32 @@ public class CloudWatchMetricsService {
         return "Alarm \"" + name + "\" created";
     }
 
+    /** Changes action execution for metric and composite alarms while preserving their state and other configuration. */
+    public synchronized void setAlarmActionsEnabled(List<String> alarmNames, boolean enabled, String region) {
+        String violation = alarmNames == null ? SmithyValidationErrors.notNull("alarmNames")
+                : SmithyValidationErrors.sizeOutOfRange("alarmNames", alarmNames.size(), 0, 100);
+        if (violation != null) {
+            throw SmithyValidationErrors.validationError(violation);
+        }
+        for (int i = 0; i < alarmNames.size(); i++) {
+            String name = alarmNames.get(i);
+            String path = "alarmNames.member." + (i + 1);
+            violation = name == null ? SmithyValidationErrors.notNull(path)
+                    : SmithyValidationErrors.lengthOutOfRange(path, name, 1, 255);
+            if (violation != null) {
+                throw SmithyValidationErrors.validationError(violation);
+            }
+        }
+        for (String name : new LinkedHashSet<>(alarmNames)) {
+            Alarm alarm = alarmStore.get(region + "::" + name).orElse(null);
+            if (alarm != null && alarm.isActionsEnabled() != enabled) {
+                Alarm updated = MAPPER.convertValue(alarm, alarm.getClass());
+                updated.setActionsEnabled(enabled);
+                putAlarm(updated, region);
+            }
+        }
+    }
+
     /**
      * Deletes the named alarms, or none of them: CloudWatch refuses a request that names more than one
      * composite alarm, or an alarm that a composite alarm's rule names, even when the request deletes
@@ -912,7 +1109,7 @@ public class CloudWatchMetricsService {
         synchronized (this) {
             String key = region + "::" + alarmName;
             Alarm alarm = alarmStore.get(key)
-                    .orElseThrow(() -> new AwsException("ResourceNotFound", "Alarm not found: " + alarmName, 404));
+                    .orElseThrow(() -> new AwsException("ResourceNotFound", null, 404));
 
             String oldState = alarm.getStateValue();
             changeState(alarm, region, stateValue, stateReason, stateReasonData);
@@ -1042,19 +1239,17 @@ public class CloudWatchMetricsService {
      * and {@code GetDashboard} declare; the SDK maps the two codes to two exception classes,
      * so the tag path uses the longer one rather than the code used elsewhere in this service.
      *
-     * <p>The message names the ARN rather than asserting it was an alarm, because both tag
-     * handlers route every ARN that is not a dashboard and not a metric stream here. That
-     * includes kinds AWS considers taggable and Floci does not serve, a Contributor Insights
-     * {@code insight-rule/} ARN being the one AWS documents; reporting that no resource
-     * matches the ARN is true of those, where "alarm not found" would not be.
+     * <p>The refusal carries no message, as AWS sends it, so it is the same whichever kind of
+     * resource the ARN named. Both tag handlers route every ARN that is not a dashboard and not a
+     * metric stream here, including kinds AWS considers taggable and Floci does not serve, a
+     * Contributor Insights {@code insight-rule/} ARN being the one AWS documents.
      */
     private Alarm requireAlarm(String resourceArn, String region) {
         return alarmStore.scan(k -> k.startsWith(region + "::"))
                 .stream()
                 .filter(a -> a.getAlarmArn() != null && a.getAlarmArn().equals(resourceArn))
                 .findFirst()
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                        "No CloudWatch resource matches the ARN " + resourceArn + ".", 404));
+                .orElseThrow(() -> new AwsException("ResourceNotFoundException", null, 404));
     }
 
     public synchronized Map<String, String> listTagsForResource(String resourceArn, String region) {

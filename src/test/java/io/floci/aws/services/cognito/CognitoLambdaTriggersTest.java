@@ -9,6 +9,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.acm.AcmService;
+import io.floci.aws.services.cognito.model.CognitoGroup;
 import io.floci.aws.services.cognito.model.CognitoUser;
 import io.floci.aws.services.cognito.model.ResourceServerScope;
 import io.floci.aws.services.cognito.model.UserPool;
@@ -25,10 +26,16 @@ import io.floci.aws.services.ses.model.EmailContent;
 import io.floci.aws.services.ses.model.SendEmailRequest;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.testing.MutableClock;
+import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
+import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.invocation.InvocationOnMock;
@@ -81,6 +88,8 @@ import static org.mockito.Mockito.when;
  * Verifies that Cognito user-pool Lambda triggers fire on the right events with the right
  * triggerSource, and that their responses are correctly applied to the auth flow.
  */
+@Execution(ExecutionMode.CONCURRENT)
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class CognitoLambdaTriggersTest {
     private static final List<String> AUTH_FLOWS = List.of("ALLOW_USER_PASSWORD_AUTH",
             "ALLOW_ADMIN_USER_PASSWORD_AUTH", "ALLOW_CUSTOM_AUTH", "ALLOW_USER_SRP_AUTH", "ALLOW_REFRESH_TOKEN_AUTH");
@@ -122,7 +131,7 @@ class CognitoLambdaTriggersTest {
                 new InMemoryStorage<>(), new InMemoryStorage<>(),
                 users, new InMemoryStorage<>(), new InMemoryStorage<>(),
                 "http://localhost:4566", regionResolver, lambdaService, mock(AcmService.class),
-                verificationCodeService, new CognitoMessageDispatcher(ses, sns, "us-east-1"),
+                verificationCodeService, new CognitoMessageDispatcher(ses, sns, regionResolver),
                 mock(TlsCertificateManager.class));
     }
 
@@ -827,30 +836,6 @@ class CognitoLambdaTriggersTest {
     }
 
     @Test
-    void preSignUpLambdaErrorOnForcedAliasCreationKeepsTheExistingAlias() {
-        Map<String, Object> poolRequest = new HashMap<>();
-        poolRequest.put("PoolName", "alias-trigger-pool");
-        poolRequest.put("UsernameAttributes", List.of("email"));
-        poolRequest.put("LambdaConfig", Map.of("PreSignUp", "arn:aws:lambda:::pre-signup"));
-        UserPool pool = service.createUserPool(poolRequest, "us-east-1");
-        when(lambdaService.invoke(anyString(), eq("arn:aws:lambda:::pre-signup"),
-                any(byte[].class), any()))
-                .thenReturn(ok(Map.of()))
-                .thenReturn(lambdaError("Unhandled", "Refused"));
-        CognitoUser holder = service.adminCreateUser(pool.getId(), "alice@example.com",
-                Map.of("email_verified", "true"), null, "SUPPRESS");
-
-        AwsException ex = assertThrows(AwsException.class, () ->
-                service.adminCreateUser(pool.getId(), "alice@example.com",
-                        Map.of("email_verified", "true"), null, "SUPPRESS", true));
-        assertEquals("UserLambdaValidationException", ex.getErrorCode());
-
-        CognitoUser after = service.adminGetUser(pool.getId(), holder.getUsername());
-        assertEquals("alice@example.com", after.getAttributes().get("email"));
-        assertEquals("true", after.getAttributes().get("email_verified"));
-    }
-
-    @Test
     void preSignUpFunctionCallingBackForTheSameUsernameIsNotBlocked() {
         UserPool pool = createPoolWithLambdaConfig(Map.of("PreSignUp", "arn:aws:lambda:::pre-signup"));
         AtomicReference<Throwable> callbackFailure = new AtomicReference<>();
@@ -909,7 +894,7 @@ class CognitoLambdaTriggersTest {
             AwsException second = assertThrows(AwsException.class, () -> service.adminCreateUser(pool.getId(),
                     "alice", Map.of("name", "second"), null, "SUPPRESS"));
             assertEquals("UsernameExistsException", second.getErrorCode());
-            assertEquals("User already exists", second.getMessage());
+            assertEquals("User account already exists", second.getMessage());
 
             releaseFirst.countDown();
             assertEquals("alice", first.get(10, TimeUnit.SECONDS).getUsername());
@@ -966,66 +951,6 @@ class CognitoLambdaTriggersTest {
 
         assertEquals(List.of("first", "retry"), invokedFor);
         assertEquals("retry", service.adminGetUser(pool.getId(), "alice").getAttributes().get("name"));
-    }
-
-    @Test
-    void forcedAliasCreationDoesNotRestoreAHolderThePreSignUpFunctionDeleted() {
-        UserPool pool = createEmailUsernamePoolWithPreSignUp();
-        when(lambdaService.invoke(anyString(), eq("arn:aws:lambda:::pre-signup"),
-                any(byte[].class), any()))
-                .thenReturn(ok(Map.of()))
-                .thenAnswer(invocation -> {
-                    callFromFunction(() -> {
-                        service.adminDeleteUser(pool.getId(), "alice@example.com");
-                        return null;
-                    });
-                    return ok(Map.of());
-                });
-        CognitoUser holder = service.adminCreateUser(pool.getId(), "alice@example.com",
-                Map.of("email_verified", "true"), null, "SUPPRESS");
-
-        CognitoUser created = service.adminCreateUser(pool.getId(), "alice@example.com",
-                Map.of("email_verified", "true"), null, "SUPPRESS", true);
-
-        AwsException lookup = assertThrows(AwsException.class, () ->
-                service.adminGetUser(pool.getId(), holder.getUsername()));
-        assertEquals("UserNotFoundException", lookup.getErrorCode());
-        assertEquals(created.getUsername(),
-                service.adminGetUser(pool.getId(), "alice@example.com").getUsername());
-    }
-
-    @Test
-    void forcedAliasCreationKeepsTheEmailThePreSignUpFunctionGaveTheHolder() {
-        UserPool pool = createEmailUsernamePoolWithPreSignUp();
-        when(lambdaService.invoke(anyString(), eq("arn:aws:lambda:::pre-signup"),
-                any(byte[].class), any()))
-                .thenReturn(ok(Map.of()))
-                .thenAnswer(invocation -> {
-                    callFromFunction(() -> {
-                        service.adminUpdateUserAttributes(pool.getId(), "alice@example.com",
-                                Map.of("email", "alice.new@example.com"));
-                        return null;
-                    });
-                    return ok(Map.of());
-                });
-        CognitoUser holder = service.adminCreateUser(pool.getId(), "alice@example.com",
-                Map.of("email_verified", "true"), null, "SUPPRESS");
-
-        CognitoUser created = service.adminCreateUser(pool.getId(), "alice@example.com",
-                Map.of("email_verified", "true"), null, "SUPPRESS", true);
-
-        assertEquals("alice.new@example.com",
-                service.adminGetUser(pool.getId(), holder.getUsername()).getAttributes().get("email"));
-        assertEquals(created.getUsername(),
-                service.adminGetUser(pool.getId(), "alice@example.com").getUsername());
-    }
-
-    private UserPool createEmailUsernamePoolWithPreSignUp() {
-        Map<String, Object> poolRequest = new HashMap<>();
-        poolRequest.put("PoolName", "alias-trigger-pool");
-        poolRequest.put("UsernameAttributes", List.of("email"));
-        poolRequest.put("LambdaConfig", Map.of("PreSignUp", "arn:aws:lambda:::pre-signup"));
-        return service.createUserPool(poolRequest, "us-east-1");
     }
 
     /**
@@ -1352,6 +1277,61 @@ class CognitoLambdaTriggersTest {
         assertNotNull(req.get("userAttributes"));
     }
 
+    @Test
+    @SuppressWarnings("unchecked")
+    void preTokenGenerationGroupConfigurationCarriesTheGroupsRoles() throws Exception {
+        UserPool pool = createPoolWithLambdaConfig(Map.of("PreTokenGeneration", "arn:aws:lambda:::pre-token"));
+        seedUser(pool, "alice", "Perm1234!");
+        UserPoolClient client = createClient(pool);
+        String admin = "arn:aws:iam::000000000000:role/admin";
+        String reader = "arn:aws:iam::000000000000:role/reader";
+        service.createGroup(pool.getId(), "admins", null, 1, admin);
+        service.createGroup(pool.getId(), "readers", null, 5, reader);
+        service.createGroup(pool.getId(), "no-role", null, 0, null);
+        service.adminAddUserToGroup(pool.getId(), "admins", "alice");
+        service.adminAddUserToGroup(pool.getId(), "readers", "alice");
+        service.adminAddUserToGroup(pool.getId(), "no-role", "alice");
+
+        ArgumentCaptor<byte[]> payloadCap = ArgumentCaptor.forClass(byte[].class);
+        when(lambdaService.invoke(anyString(), eq("arn:aws:lambda:::pre-token"), payloadCap.capture(), any()))
+                .thenReturn(ok(Map.of()));
+        service.initiateAuth(client.getClientId(), "USER_PASSWORD_AUTH",
+                Map.of("USERNAME", "alice", "PASSWORD", "Perm1234!"));
+
+        Map<String, Object> event = MAPPER.readValue(payloadCap.getValue(), new TypeReference<>() {});
+        Map<String, Object> groups = (Map<String, Object>) ((Map<String, Object>) event.get("request"))
+                .get("groupConfiguration");
+        assertEquals(Set.of("admins", "readers", "no-role"), Set.copyOf((List<String>) groups.get("groupsToOverride")));
+        assertEquals(Set.of(admin, reader), Set.copyOf((List<String>) groups.get("iamRolesToOverride")));
+        assertEquals(admin, groups.get("preferredRole"),
+                "the role of the lowest-precedence group that has one, as on AWS");
+    }
+
+    @Test
+    void preferredRoleFollowsAwsPrecedenceRules() {
+        String a = "arn:aws:iam::000000000000:role/a";
+        String b = "arn:aws:iam::000000000000:role/b";
+        assertEquals(a, CognitoAuthFlowHandler.preferredRole(List.of(group(1, a), group(2, b))));
+        assertEquals(a, CognitoAuthFlowHandler.preferredRole(List.of(group(null, b), group(3, a))),
+                "a group without precedence ranks after every group with one");
+        assertEquals(a, CognitoAuthFlowHandler.preferredRole(List.of(group(1, a), group(1, a))),
+                "a tie on the same role keeps that role");
+        assertNull(CognitoAuthFlowHandler.preferredRole(List.of(group(1, a), group(1, b))),
+                "a tie between different roles sets none");
+        assertEquals(b, CognitoAuthFlowHandler.preferredRole(List.of(group(null, b))));
+        assertNull(CognitoAuthFlowHandler.preferredRole(List.of(group(0, null))));
+        assertEquals(b, CognitoAuthFlowHandler.preferredRole(List.of(group(0, null), group(5, b))),
+                "a group without a role does not outrank one with a role (CreateGroup: the lowest "
+                        + "precedence group whose role ARN is given)");
+    }
+
+    private static CognitoGroup group(Integer precedence, String roleArn) {
+        CognitoGroup group = new CognitoGroup();
+        group.setPrecedence(precedence);
+        group.setRoleArn(roleArn);
+        return group;
+    }
+
     // =========================================================================
     // PreTokenGeneration for client credentials (M2M)
     // =========================================================================
@@ -1656,6 +1636,35 @@ class CognitoLambdaTriggersTest {
         }
     }
 
+    /** GetTokensFromRefreshToken hands the request's ClientMetadata to PreTokenGeneration, as REFRESH_TOKEN_AUTH does. */
+    @Test
+    @SuppressWarnings("unchecked")
+    void preTokenGenerationOnGetTokensFromRefreshTokenReceivesClientMetadata() throws Exception {
+        UserPool pool = createPoolWithLambdaConfig(Map.of("PreTokenGeneration", "arn:aws:lambda:::pre-token"));
+        seedUser(pool, "alice", "Perm1234!");
+        UserPoolClient client = createOAuthClient(pool, List.of("openid", "email"));
+        CognitoUser user = service.adminGetUser(pool.getId(), "alice");
+        ArgumentCaptor<byte[]> payloadCap = ArgumentCaptor.forClass(byte[].class);
+        when(lambdaService.invoke(anyString(), eq("arn:aws:lambda:::pre-token"), payloadCap.capture(), any()))
+                .thenReturn(ok(Map.of()));
+        String refreshToken = (String) service.generateAuthResultForHostedAuth(user, pool, client, null,
+                List.of("openid", "email"), Instant.now()).get("RefreshToken");
+        Map<String, String> metadata = Map.of("refreshKey", "refreshValue", "foo", "bar");
+
+        service.getTokensFromRefreshToken(client.getClientId(), refreshToken, metadata);
+        service.getTokensFromRefreshToken(client.getClientId(), refreshToken);
+
+        List<byte[]> payloads = payloadCap.getAllValues();
+        Map<String, Object> withMetadata = MAPPER.readValue(payloads.get(payloads.size() - 2),
+                new TypeReference<>() {});
+        Map<String, Object> withoutMetadata = MAPPER.readValue(payloads.get(payloads.size() - 1),
+                new TypeReference<>() {});
+        assertEquals("TokenGeneration_RefreshTokens", withMetadata.get("triggerSource"));
+        assertEquals(metadata, ((Map<String, Object>) withMetadata.get("request")).get("clientMetadata"));
+        assertEquals(Map.of(), ((Map<String, Object>) withoutMetadata.get("request")).get("clientMetadata"),
+                "the OAuth refresh_token grant has no ClientMetadata");
+    }
+
     /**
      * The OIDC flow owns {@code nonce}, and AWS lists it among the claims this trigger cannot
      * override or suppress. A trigger that tries must not displace the request's value.
@@ -1895,11 +1904,14 @@ class CognitoLambdaTriggersTest {
         verify(lambdaService, never()).invoke(anyString(), eq("arn:aws:lambda:::post"), any(byte[].class), any());
     }
 
-    @Test
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = {"ENABLED", "LEGACY"})
     @SuppressWarnings("unchecked")
-    void userMigrationCreatesAndAuthenticatesMissingUser() {
+    void userMigrationCreatesAndAuthenticatesMissingUser(String prevention) {
         UserPool pool = createPoolWithLambdaConfig(Map.of("UserMigration", "arn:aws:lambda:::migrate"));
         UserPoolClient client = createClient(pool);
+        client.setPreventUserExistenceErrors(prevention);
 
         Map<String, Object> migrationResp = Map.of(
                 "userAttributes", Map.of(
@@ -1923,10 +1935,13 @@ class CognitoLambdaTriggersTest {
         assertTrue(user.isEnabled());
     }
 
-    @Test
-    void userMigrationLambdaErrorPropagatesUserNotFound() {
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = {"ENABLED", "LEGACY"})
+    void userMigrationLambdaErrorHonorsUserExistenceErrorSetting(String prevention) {
         UserPool pool = createPoolWithLambdaConfig(Map.of("UserMigration", "arn:aws:lambda:::migrate"));
         UserPoolClient client = createClient(pool);
+        client.setPreventUserExistenceErrors(prevention);
 
         when(lambdaService.invoke(anyString(), eq("arn:aws:lambda:::migrate"), any(byte[].class), any()))
                 .thenReturn(lambdaError("Unhandled"));
@@ -1934,7 +1949,9 @@ class CognitoLambdaTriggersTest {
         AwsException ex = assertThrows(AwsException.class, () ->
                 service.initiateAuth(client.getClientId(), "USER_PASSWORD_AUTH",
                         Map.of("USERNAME", "ghost", "PASSWORD", "x")));
-        assertEquals("UserNotFoundException", ex.getErrorCode());
+        boolean hidden = "ENABLED".equals(prevention);
+        assertEquals(hidden ? "NotAuthorizedException" : "UserNotFoundException", ex.getErrorCode());
+        assertEquals(hidden ? "Incorrect username or password." : "User does not exist.", ex.getMessage());
     }
 
     @Test

@@ -1,0 +1,109 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/aws-backup/latest/devguide/access-control.html",
+      "https://servicereference.us-east-1.amazonaws.com/v1/backup/backup.json"
+    ],
+    "fetcher": "tools/aws/fetch_backup_arn_formats.py",
+    "retrieved": "2026-12-01",
+    "note": "The Developer Guide's recovery point ARNs, copied as they stand, each with the account or nothing in the account's place; each Service Reference AWS Backup format with a wildcard there, with the account variable in its place; and each recovery point ARN as a format."
+  },
+  "recoveryPoints": [
+    {
+      "resourceType": "Recovery point for Amazon EBS",
+      "format": "arn:aws:ec2:<region>::snapshot/*"
+    },
+    {
+      "resourceType": "Recovery point for Amazon EC2 images",
+      "format": "arn:aws:ec2:<region>::image/ami-*"
+    },
+    {
+      "resourceType": "Recovery point for Amazon RDS",
+      "format": "arn:aws:rds:<region>:<account-id>:snapshot:awsbackup:*"
+    },
+    {
+      "resourceType": "Recovery point for Aurora",
+      "format": "arn:aws:rds:<region>:<account-id>:cluster-snapshot:awsbackup:*"
+    },
+    {
+      "resourceType": "Recovery point for Aurora DSQL",
+      "format": "arn:<aws-partition>:backup:<region>:<account-id>:recovery-point:<recovery-point-id>"
+    },
+    {
+      "resourceType": "Recovery point for Storage Gateway",
+      "format": "arn:aws:ec2:<region>::snapshot/*"
+    },
+    {
+      "resourceType": "Recovery point for DynamoDB without Advanced DynamoDB backup",
+      "format": "arn:aws:dynamodb:<region>:<account-id>:table/*/backup/*"
+    },
+    {
+      "resourceType": "Recovery point for DynamoDB with Advanced DynamoDB backup enabled",
+      "format": "arn:aws:backup:<region>:<account-id>:recovery-point:*"
+    },
+    {
+      "resourceType": "Recovery point for Amazon EFS",
+      "format": "arn:aws:backup:<region>:<account-id>:recovery-point:*"
+    },
+    {
+      "resourceType": "Recovery point for Amazon FSx",
+      "format": "arn:aws:fsx:<region>:<account-id>:backup/backup-*"
+    },
+    {
+      "resourceType": "Recovery point for virtual machine",
+      "format": "arn:aws:backup:<region>:<account-id>:recovery-point:*"
+    },
+    {
+      "resourceType": "Recovery point for Amazon S3 continuous backup",
+      "format": "arn:aws:backup:<region>:<account-id>:recovery-point:*"
+    },
+    {
+      "resourceType": "Recovery point for S3 periodic backup",
+      "format": "arn:aws:backup:<region>:<account-id>:recovery-point:*"
+    },
+    {
+      "resourceType": "Recovery point for Amazon DocumentDB",
+      "format": "arn:aws:rds:<region>:<account-id>:cluster-snapshot:awsbackup:*"
+    },
+    {
+      "resourceType": "Recovery point for Neptune",
+      "format": "arn:aws:rds:<region>:<account-id>:cluster-snapshot:awsbackup:*"
+    },
+    {
+      "resourceType": "Recovery point for Amazon Redshift",
+      "format": "arn:aws:redshift:<region>:<account-id>:snapshot:<resource>/awsbackup:*"
+    },
+    {
+      "resourceType": "Recovery point for Amazon Redshift Serverless",
+      "format": "arn:aws:redshift-serverless:<region>:<account-id>:snapshot:<resource>/awsbackup:*"
+    },
+    {
+      "resourceType": "Recovery point for Amazon Timestream",
+      "format": "arn:aws:backup:<region>:<account-id>:recovery-point:*"
+    },
+    {
+      "resourceType": "Recovery point for AWS CloudFormation template",
+      "format": "arn:aws:backup:<region>:<account-id>:recovery-point:*"
+    },
+    {
+      "resourceType": "Recovery point for SAP HANA database on Amazon EC2 instance",
+      "format": "arn:aws:backup:<region>:<account-id>:recovery-point:*"
+    }
+  ],
+  "arnFormats": {
+    "recoveryPoint": "arn:${Partition}:${Vendor}:${Region}:${Account}:${ResourceType}:${RecoveryPointId}"
+  },
+  "alternateFormats": {
+    "recoveryPoint": [
+      "arn:${Partition}:backup:${Region}:${Account}:recovery-point:${RecoveryPointId}",
+      "arn:${Partition}:dynamodb:${Region}:${Account}:table/${Resource}/backup/${RecoveryPointId}",
+      "arn:${Partition}:ec2:${Region}::image/ami-${RecoveryPointId}",
+      "arn:${Partition}:ec2:${Region}::snapshot/${RecoveryPointId}",
+      "arn:${Partition}:fsx:${Region}:${Account}:backup/backup-${RecoveryPointId}",
+      "arn:${Partition}:rds:${Region}:${Account}:cluster-snapshot:awsbackup:${RecoveryPointId}",
+      "arn:${Partition}:rds:${Region}:${Account}:snapshot:awsbackup:${RecoveryPointId}",
+      "arn:${Partition}:redshift-serverless:${Region}:${Account}:snapshot:${Resource}/awsbackup:${RecoveryPointId}",
+      "arn:${Partition}:redshift:${Region}:${Account}:snapshot:${Resource}/awsbackup:${RecoveryPointId}"
+    ]
+  }
+}

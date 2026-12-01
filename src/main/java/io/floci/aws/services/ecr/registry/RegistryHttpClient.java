@@ -36,21 +36,6 @@ public class RegistryHttpClient {
                 .build();
     }
 
-    /** Returns true if the registry responds to {@code GET /v2/}. */
-    public boolean ping() {
-        try {
-            HttpResponse<Void> resp = http.send(
-                    HttpRequest.newBuilder(URI.create(baseUrl + "/v2/"))
-                            .timeout(Duration.ofSeconds(5))
-                            .GET()
-                            .build(),
-                    HttpResponse.BodyHandlers.discarding());
-            return resp.statusCode() < 500;
-        } catch (Exception e) {
-            return false;
-        }
-    }
-
     /**
      * Lists all repository names known to the backing registry, following the
      * {@code Link} header pagination that {@code GET /v2/_catalog} uses
@@ -206,6 +191,26 @@ public class RegistryHttpClient {
         String digest = resp.headers().firstValue("Docker-Content-Digest").orElse(null);
         String mediaType = resp.headers().firstValue("Content-Type").orElse(null);
         return new ManifestResult(digest, resp.body(), mediaType);
+    }
+
+    /**
+     * Strict DELETE of a manifest by digest: true once deleted, false when the registry does not hold it, and an
+     * {@link IOException} for any other answer, so a caller can tell a failed delete from a missing manifest.
+     */
+    public boolean deleteManifestStrict(String name, String digest) throws IOException, InterruptedException {
+        HttpResponse<Void> resp = http.send(
+                HttpRequest.newBuilder(URI.create(baseUrl + "/v2/" + name + "/manifests/" + digest))
+                        .timeout(Duration.ofSeconds(10))
+                        .DELETE()
+                        .build(),
+                HttpResponse.BodyHandlers.discarding());
+        if (resp.statusCode() == 404) {
+            return false;
+        }
+        if (resp.statusCode() >= 400) {
+            throw new IOException("Registry DELETE manifest " + name + "/" + digest + " returned " + resp.statusCode());
+        }
+        return true;
     }
 
     /** DELETE a manifest by digest. Returns true on 202/200, false on 404. */

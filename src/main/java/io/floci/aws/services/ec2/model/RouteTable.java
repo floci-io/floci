@@ -20,6 +20,18 @@ public class RouteTable {
 
     public RouteTable() {}
 
+    public RouteTable withRoutes(List<Route> newRoutes) {
+        RouteTable copy = new RouteTable();
+        copy.routeTableId = routeTableId;
+        copy.vpcId = vpcId;
+        copy.ownerId = ownerId;
+        copy.region = region;
+        copy.associations = associations;
+        copy.tags = tags;
+        copy.routes = newRoutes;
+        return copy;
+    }
+
     public String getRouteTableId() { return routeTableId; }
     public void setRouteTableId(String routeTableId) { this.routeTableId = routeTableId; }
 

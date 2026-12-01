@@ -2,6 +2,7 @@ package io.floci.aws.services.autoscaling;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.services.autoscaling.model.AsgInstance;
 import io.floci.aws.services.autoscaling.model.AsgOptionalFields;
 import io.floci.aws.services.autoscaling.model.AutoScalingGroup;
@@ -42,6 +43,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
 
+import static io.floci.aws.services.autoscaling.TargetMatchers.onlyTarget;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -94,9 +96,10 @@ class AutoScalingStandbyTest {
         service.ec2Service = ec2;
         handler = new AutoScalingQueryHandler(service);
         reconciler = new AutoScalingReconciler(service, ec2, elbV2, elbClassic, null);
-        when(ec2.isInstanceContainerRunning(anyString())).thenAnswer(invocation -> {
+        when(ec2.instanceContainerLiveness(anyString())).thenAnswer(invocation -> {
             InstanceState state = ec2States.get(invocation.<String>getArgument(0));
-            return state != null && "running".equals(state.getName());
+            return state != null && "running".equals(state.getName())
+                    ? ContainerLiveness.RUNNING : ContainerLiveness.NOT_RUNNING;
         });
         // As Ec2Service does, an id EC2 has no record of fails the whole call with InvalidInstanceID.NotFound.
         when(ec2.describeInstances(eq(REGION), anyList(), isNull())).thenAnswer(invocation -> {
@@ -316,6 +319,29 @@ class AutoScalingStandbyTest {
         assertEquals("InService", lifecycle("i-replacement-1"));
         assertEquals("Standby", lifecycle("i-a"));
         assertEquals(1, launches.get());
+    }
+
+    /**
+     * An instance leaves an elbv2 traffic source as it enters standby and joins it again as it comes back into
+     * service, as it does a target group attached as one.
+     */
+    @Test
+    void anElbV2TrafficSourceIsLeftInStandbyAndJoinedAgainOnTheWayBack() {
+        String source = "arn:aws:elasticloadbalancing:us-east-1:000000000000:targetgroup/source/0123456789abcdef";
+        AutoScalingGroup group = group();
+        group.getTrafficSourceTypeByIdentifier().put(source, "elbv2");
+        service.saveAutoScalingGroupIfPresent(group);
+
+        ok(enterStandby(true, "i-a"));
+        reconciler.reconcile(group());
+        assertEquals("Standby", lifecycle("i-a"));
+        verify(elbV2).deregisterTargets(eq(REGION), eq(source), onlyTarget("i-a"));
+        clearInvocations(elbV2);
+
+        ok(exitStandby("i-a"));
+        reconciler.reconcile(group());
+        assertEquals("InService", lifecycle("i-a"));
+        verify(elbV2).registerTargets(eq(REGION), eq(source), onlyTarget("i-a"));
     }
 
     @Test
@@ -783,8 +809,9 @@ class AutoScalingStandbyTest {
             doThrow(failure).doNothing().when(elbV2).registerTargets(eq(REGION), eq(TARGET_GROUP), anyList());
         }
 
-        List<LogRecord> records = LogCapture.capture(AutoScalingReconciler.class,
-                () -> reconciler.reconcile(group()));
+        // Both are registered through AutoScalingService's registerWithTargetGroups and
+        // registerWithClassicLoadBalancers, which log there.
+        List<LogRecord> records = LogCapture.capture(AutoScalingService.class, () -> reconciler.reconcile(group()));
 
         List<LogRecord> warnings = records.stream()
                 .filter(record -> record.getLevel().intValue() == Level.WARNING.intValue()).toList();

@@ -1,10 +1,14 @@
 package io.floci.aws.services.elasticache.proxy;
 
+import io.floci.aws.testing.ParallelLocks;
 import org.jboss.logging.Logger;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
@@ -17,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class AbstractRedisAuthProxyHandshakeTest {
 
     private static final int SOCKET_TIMEOUT_MILLIS = 2_000;
@@ -25,7 +30,7 @@ class AbstractRedisAuthProxyHandshakeTest {
 
     @Test
     void helloAuthStripsCredentialsBeforeForwardingToBackend() throws Exception {
-        try (ServerSocket backendServer = new ServerSocket(0)) {
+        try (ServerSocket backendServer = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
             TestProxy proxy = startProxy(backendServer, true, USERNAME, PASSWORD);
             try (Socket client = openClient(proxy.proxyPort())) {
                 write(client, respArray("HELLO", "3", "AUTH", USERNAME, PASSWORD,
@@ -46,7 +51,7 @@ class AbstractRedisAuthProxyHandshakeTest {
 
     @Test
     void helloAuthPreservesDefaultUsernameForValidator() throws Exception {
-        try (ServerSocket backendServer = new ServerSocket(0)) {
+        try (ServerSocket backendServer = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
             TestProxy proxy = startProxy(backendServer, true, "default", PASSWORD);
             try (Socket client = openClient(proxy.proxyPort())) {
                 write(client, respArray("HELLO", "2", "AUTH", "default", PASSWORD));
@@ -66,7 +71,7 @@ class AbstractRedisAuthProxyHandshakeTest {
 
     @Test
     void invalidClientNameIsRejectedBeforeAuthenticationAndAllowsRetry() throws Exception {
-        try (ServerSocket backendServer = new ServerSocket(0)) {
+        try (ServerSocket backendServer = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
             TestProxy proxy = startProxy(backendServer, true, USERNAME, PASSWORD);
             try (Socket client = openClient(proxy.proxyPort())) {
                 write(client, respArray("HELLO", "3", "AUTH", USERNAME, PASSWORD,
@@ -96,7 +101,7 @@ class AbstractRedisAuthProxyHandshakeTest {
 
     @Test
     void helloSyntaxErrorSanitizesNewlinesAndAllowsRetry() throws Exception {
-        try (ServerSocket backendServer = new ServerSocket(0)) {
+        try (ServerSocket backendServer = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
             TestProxy proxy = startProxy(backendServer, true, USERNAME, PASSWORD);
             try (Socket client = openClient(proxy.proxyPort())) {
                 write(client, respArray("HELLO", "3", "BAD\r\n+INJECTED"));
@@ -119,7 +124,7 @@ class AbstractRedisAuthProxyHandshakeTest {
 
     @Test
     void helloWithoutAuthReturnsNoAuthAndAllowsRetry() throws Exception {
-        try (ServerSocket backendServer = new ServerSocket(0)) {
+        try (ServerSocket backendServer = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
             TestProxy proxy = startProxy(backendServer, true, USERNAME, PASSWORD);
             try (Socket client = openClient(proxy.proxyPort())) {
                 write(client, respArray("HELLO", "3"));
@@ -144,7 +149,7 @@ class AbstractRedisAuthProxyHandshakeTest {
 
     @Test
     void wrongHelloPasswordReturnsWrongPassAndAllowsRetry() throws Exception {
-        try (ServerSocket backendServer = new ServerSocket(0)) {
+        try (ServerSocket backendServer = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
             TestProxy proxy = startProxy(backendServer, true, USERNAME, PASSWORD);
             try (Socket client = openClient(proxy.proxyPort())) {
                 write(client, respArray("HELLO", "3", "AUTH", USERNAME, "wrong"));
@@ -167,7 +172,7 @@ class AbstractRedisAuthProxyHandshakeTest {
 
     @Test
     void invalidHelloRetryIsClosedAfterHandshakeTimeout() throws Exception {
-        try (ServerSocket backendServer = new ServerSocket(0)) {
+        try (ServerSocket backendServer = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
             TestProxy proxy = startProxy(backendServer, true, USERNAME, PASSWORD, 200);
             try (Socket client = openClient(proxy.proxyPort())) {
                 write(client, respArray("HELLO", "3", "AUTH", USERNAME, "wrong"));
@@ -183,7 +188,7 @@ class AbstractRedisAuthProxyHandshakeTest {
 
     @Test
     void stopClosesClientWaitingForHelloRetry() throws Exception {
-        try (ServerSocket backendServer = new ServerSocket(0)) {
+        try (ServerSocket backendServer = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
             TestProxy proxy = startProxy(backendServer, true, USERNAME, PASSWORD, 5_000);
             try (Socket client = openClient(proxy.proxyPort())) {
                 write(client, respArray("HELLO", "3", "AUTH", USERNAME, "wrong"));
@@ -200,7 +205,7 @@ class AbstractRedisAuthProxyHandshakeTest {
 
     @Test
     void successfulHelloRetryClearsHandshakeTimeout() throws Exception {
-        try (ServerSocket backendServer = new ServerSocket(0)) {
+        try (ServerSocket backendServer = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
             TestProxy proxy = startProxy(backendServer, true, USERNAME, PASSWORD, 200);
             try (Socket client = openClient(proxy.proxyPort())) {
                 write(client, respArray("HELLO", "3", "AUTH", USERNAME, "wrong"));
@@ -229,7 +234,7 @@ class AbstractRedisAuthProxyHandshakeTest {
 
     @Test
     void helloOnOpenCacheIsForwardedVerbatim() throws Exception {
-        try (ServerSocket backendServer = new ServerSocket(0)) {
+        try (ServerSocket backendServer = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
             TestProxy proxy = startProxy(backendServer, false, USERNAME, PASSWORD);
             try (Socket client = openClient(proxy.proxyPort())) {
                 byte[] command = respArray("HELLO", "3", "SETNAME", "test-client");
@@ -250,7 +255,7 @@ class AbstractRedisAuthProxyHandshakeTest {
 
     @Test
     void helloWithAuthOnOpenCacheAuthenticatesAndStripsCredentials() throws Exception {
-        try (ServerSocket backendServer = new ServerSocket(0)) {
+        try (ServerSocket backendServer = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
             TestProxy proxy = startProxy(backendServer, false, USERNAME, PASSWORD);
             try (Socket client = openClient(proxy.proxyPort())) {
                 write(client, respArray("HELLO", "3", "AUTH", USERNAME, PASSWORD));
@@ -271,7 +276,7 @@ class AbstractRedisAuthProxyHandshakeTest {
 
     @Test
     void helloWithWrongAuthOnOpenCacheRejectsWithWrongPass() throws Exception {
-        try (ServerSocket backendServer = new ServerSocket(0)) {
+        try (ServerSocket backendServer = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
             TestProxy proxy = startProxy(backendServer, false, USERNAME, PASSWORD);
             try (Socket client = openClient(proxy.proxyPort())) {
                 write(client, respArray("HELLO", "3", "AUTH", USERNAME, "wrong"));
@@ -294,8 +299,8 @@ class AbstractRedisAuthProxyHandshakeTest {
                                         String username, String password,
                                         int handshakeTimeoutMillis) throws IOException {
         int proxyPort = 0;
-        TestProxy proxy = new TestProxy("127.0.0.1", backendServer.getLocalPort(), proxyPort,
-                authRequired, username, password, handshakeTimeoutMillis);
+        TestProxy proxy = new TestProxy(backendServer.getInetAddress().getHostAddress(), backendServer.getLocalPort(),
+                proxyPort, authRequired, username, password, handshakeTimeoutMillis);
         proxy.start(proxyPort);
         return proxy;
     }

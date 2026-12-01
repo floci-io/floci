@@ -17,6 +17,36 @@ class EksNodeCapacityTest {
     private static final long MIB = 1024L * 1024L;
     private final Ec2InstanceTypeCatalog catalog = new Ec2InstanceTypeCatalog();
 
+    /**
+     * A node reserves the host's size beyond its instance type's, less what nodeadm's CPU tiers take from the host's 8
+     * cores beyond a c7a.large's 2 (90m against 70m), so it offers the 1930m a c7a.large does; nothing on a host
+     * smaller than the type.
+     */
+    @Test
+    void hostGapIsTheHostsSizeBeyondTheInstanceTypes() {
+        CatalogInstanceType type = catalog.find("c7a.large").orElseThrow();
+        EksNodeCapacity.Reserved reserved = EksNodeCapacity.hostGap(type, 24576 * MIB, 8);
+
+        assertEquals(new EksNodeCapacity.Reserved(5980, 24576 - type.memoryMib), reserved);
+        // What nodeadm leaves: the host's 8000m less this, less its tiers on 8 cores.
+        assertEquals(EksNodeCapacity.allocatable(type).cpuMillis(), 8000 - reserved.cpuMilli() - 90);
+        assertEquals(new EksNodeCapacity.Reserved(0, 0), EksNodeCapacity.hostGap(type, 2048 * MIB, 1));
+    }
+
+    /**
+     * A node offers pods its type less the EKS AMI's kube reservation and eviction threshold: a c7a.large keeps 1930m
+     * (6% of the first core, 1% of the second) and its memory less 11 MiB per pod plus 255 MiB and 100 MiB.
+     */
+    @Test
+    void allocatableIsTheTypeLessTheKubeletsReservations() {
+        CatalogInstanceType type = catalog.find("c7a.large").orElseThrow();
+        int maxPods = type.networkCards.getFirst().maximumNetworkInterfaces
+                * (type.ipv4AddressesPerInterface - 1) + 2;
+
+        assertEquals(new EksNodeCapacity.Allocatable(1930, (type.memoryMib - (11L * maxPods + 255) - 100) * MIB),
+                EksNodeCapacity.allocatable(type));
+    }
+
     @Test
     void reservationsFollowTheAppliedLimitAndTheInstancePodDensity() {
         CatalogInstanceType type = catalog.find("m5.large").orElseThrow();
