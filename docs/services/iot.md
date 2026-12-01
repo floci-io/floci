@@ -380,8 +380,9 @@ Differences from AWS and limits:
   its members has a persistent session.
 - A shared subscription gets no retained message on subscribe. The AWS documentation does not say
   whether it should.
-- `iot:Subscribe` is checked against `topicfilter/$share/<share name>/<topic filter>`; AWS does not
-  document the resource it checks for a shared subscription.
+- AWS does not document the resource it checks `iot:Subscribe` against for a shared subscription.
+  Floci requires both `topicfilter/$share/<share name>/<topic filter>` and `topicfilter/<topic filter>`
+  to be allowed, so a deny on either refuses it, and a policy that allows only one is refused too.
 - The shared subscription quotas (subscribers per group, queued messages per group) are not enforced.
 
 ## Reserved Topics

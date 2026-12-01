@@ -783,7 +783,7 @@ public class IotMqttBrokerService implements Resettable {
                 reasonCodes.add(MqttSubAckReasonCode.qosGranted(MqttQoS.FAILURE));
                 continue;
             }
-            if (!isAllowed(session, "iot:Subscribe", "topicfilter/" + topicFilter)) {
+            if (!isSubscribeAllowed(session, topicFilter)) {
                 if (session.endpoint().protocolVersion() != 5) {
                     endSession(session, AUTH_ERROR);
                     session.endpoint().close();
@@ -811,6 +811,25 @@ public class IotMqttBrokerService implements Resettable {
 
         session.endpoint().subscribeAcknowledge(message.messageId(), reasonCodes, MqttProperties.NO_PROPERTIES);
         deliverRetained(session, accepted);
+    }
+
+    /**
+     * AWS does not document which resource it checks for a shared subscription, so one is allowed only
+     * when both {@code topicfilter/$share/<name>/<filter>} and {@code topicfilter/<filter>} are: a deny on
+     * the plain filter cannot be sidestepped through {@code $share/}.
+     */
+    private boolean isSubscribeAllowed(ClientSession session, String topicFilter) {
+        boolean allowed = isAllowed(session, "iot:Subscribe", "topicfilter/" + topicFilter);
+        if (!allowed || !topicFilter.startsWith(SHARED_SUBSCRIPTION_PREFIX)) {
+            return allowed;
+        }
+        return isAllowed(session, "iot:Subscribe", "topicfilter/" + sharedTopicFilter(topicFilter));
+    }
+
+    /** The topic filter of a {@code $share/<name>/<filter>} subscription. */
+    private static String sharedTopicFilter(String topicFilter) {
+        int shareNameEnd = topicFilter.indexOf('/', SHARED_SUBSCRIPTION_PREFIX.length());
+        return topicFilter.substring(shareNameEnd + 1);
     }
 
     private void handleUnsubscribe(ClientSession session, MqttUnsubscribeMessage message) {
@@ -1286,8 +1305,7 @@ public class IotMqttBrokerService implements Resettable {
         }
 
         String sharedTopicFilter() {
-            String group = sharedGroup();
-            return group.substring(group.indexOf('/') + 1);
+            return IotMqttBrokerService.sharedTopicFilter(topicFilter);
         }
     }
 
