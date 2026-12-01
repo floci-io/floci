@@ -24,6 +24,29 @@ class RedshiftSqlInterceptorTest {
         assertSame(sql, rewritten, "Fast-path must return the identical string reference");
     }
 
+    @Test
+    void defaultSourceReadsBecomePgGetExpr() {
+        String connectorQuery = "select a.attname from pg_class c, pg_attribute a, pg_attrdef d where c.oid = "
+                + "(select oid from pg_class where relname='orders_out' and relnamespace=(select oid from "
+                + "pg_namespace where nspname='public')) and c.oid = a.attrelid and c.relkind = 'r' and "
+                + "a.attrelid = d.adrelid and a.attnum = d.adnum and d.adsrc like '%identity%' order by 1;";
+
+        assertEquals(connectorQuery.replace("d.adsrc", "pg_catalog.pg_get_expr(d.adbin, d.adrelid)"),
+                RedshiftSqlInterceptor.rewrite(connectorQuery));
+        assertEquals("SELECT pg_catalog.pg_get_expr(adbin, adrelid) FROM pg_attrdef",
+                RedshiftSqlInterceptor.rewrite("SELECT adsrc FROM pg_attrdef"));
+    }
+
+    @Test
+    void adsrcIsLeftAloneOutsideDefaultSourceReads() {
+        for (String sql : new String[] {
+                "SELECT adsrc FROM my_table",
+                "SELECT 'adsrc' FROM pg_attrdef",
+                "SELECT \"adsrc\", my_adsrc, t.adsrc_x FROM pg_attrdef t"}) {
+            assertSame(sql, RedshiftSqlInterceptor.rewrite(sql), sql);
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"ALL", "EVEN", "KEY", "AUTO", "all", "even", "key", "auto"})
     void shouldRemoveDiststyle(String style) {

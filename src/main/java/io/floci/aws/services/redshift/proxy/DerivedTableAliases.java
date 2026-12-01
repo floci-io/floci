@@ -12,9 +12,11 @@ import java.util.Set;
  * {@code SELECT * FROM (SELECT ...)}, and the Spark Redshift connector wraps every UNLOAD query that way,
  * while the PostgreSQL 15 backing a cluster rejects it with "subquery in FROM must have an alias".
  *
- * <p>Only a parenthesis that follows {@code FROM} or {@code JOIN}, holds a {@code SELECT} or {@code WITH},
- * and is followed by no alias gets one. A parenthesized join is left alone: naming it would hide the
- * qualifiers of the tables inside it.
+ * <p>Only a parenthesis that opens a table gets a name: one right after {@code JOIN}, or after the
+ * {@code FROM} of a {@code SELECT} at the same nesting level, holding a {@code SELECT} or {@code WITH} and
+ * followed by no alias. A {@code FROM} inside an expression ({@code EXTRACT(year FROM ...)},
+ * {@code x IS DISTINCT FROM (...)}) never opens a table, and a parenthesized join is left alone, since
+ * naming it would hide the qualifiers of the tables inside it.
  */
 final class DerivedTableAliases {
 
@@ -26,23 +28,69 @@ final class DerivedTableAliases {
             "UNION", "INTERSECT", "EXCEPT", "MINUS",
             "JOIN", "INNER", "LEFT", "RIGHT", "FULL", "CROSS", "NATURAL", "ON", "USING");
 
+    /** One parenthesis level: whether it opened a derived table, and whether a SELECT has begun in it. */
+    private static final class Level {
+        final boolean derivedTable;
+        boolean selectSeen;
+
+        Level(boolean derivedTable) {
+            this.derivedTable = derivedTable;
+        }
+    }
+
     private DerivedTableAliases() {
     }
 
     static String nameUnnamed(String sql) {
         List<Integer> insertions = new ArrayList<>();
-        Deque<Boolean> open = new ArrayDeque<>();
+        Deque<Level> levels = new ArrayDeque<>();
+        levels.push(new Level(false));
+        String previousWord = "";
+        String lastWord = "";
+        boolean tableMayFollow = false;
         int length = sql.length();
-        for (int i = 0; i < length; i++) {
+        int i = 0;
+        while (i < length) {
             char c = sql.charAt(i);
-            if (c == '\'') {
-                i = closingQuote(sql, i, '\'');
-            } else if (c == '"') {
-                i = closingQuote(sql, i, '"');
+            if (c == '\'' || c == '"') {
+                i = closingQuote(sql, i, c) + 1;
+                previousWord = lastWord;
+                lastWord = "";
+                tableMayFollow = false;
+            } else if (isWordChar(c)) {
+                int end = i;
+                while (end < length && isWordChar(sql.charAt(end))) {
+                    end++;
+                }
+                previousWord = lastWord;
+                lastWord = sql.substring(i, end).toUpperCase(Locale.ROOT);
+                if (lastWord.equals("SELECT")) {
+                    levels.peek().selectSeen = true;
+                }
+                tableMayFollow = lastWord.equals("JOIN")
+                        || (lastWord.equals("FROM") && levels.peek().selectSeen && !previousWord.equals("DISTINCT"));
+                i = end;
             } else if (c == '(') {
-                open.push(followsFromOrJoin(sql, i) && opensQuery(sql, i + 1));
-            } else if (c == ')' && !open.isEmpty() && open.pop() && !aliasFollows(sql, i + 1)) {
-                insertions.add(i + 1);
+                levels.push(new Level(tableMayFollow && opensQuery(sql, i + 1)));
+                previousWord = lastWord;
+                lastWord = "";
+                tableMayFollow = false;
+                i++;
+            } else if (c == ')') {
+                if (levels.size() > 1 && levels.pop().derivedTable && !aliasFollows(sql, i + 1)) {
+                    insertions.add(i + 1);
+                }
+                previousWord = lastWord;
+                lastWord = "";
+                tableMayFollow = false;
+                i++;
+            } else {
+                if (!Character.isWhitespace(c)) {
+                    previousWord = lastWord;
+                    lastWord = "";
+                    tableMayFollow = false;
+                }
+                i++;
             }
         }
         if (insertions.isEmpty()) {
@@ -68,19 +116,6 @@ final class DerivedTableAliases {
             i++;
         }
         return sql.length();
-    }
-
-    private static boolean followsFromOrJoin(String sql, int paren) {
-        int end = paren;
-        while (end > 0 && Character.isWhitespace(sql.charAt(end - 1))) {
-            end--;
-        }
-        int start = end;
-        while (start > 0 && isWordChar(sql.charAt(start - 1))) {
-            start--;
-        }
-        String word = sql.substring(start, end).toUpperCase(Locale.ROOT);
-        return word.equals("FROM") || word.equals("JOIN");
     }
 
     private static boolean opensQuery(String sql, int from) {

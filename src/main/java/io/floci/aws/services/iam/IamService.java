@@ -6046,21 +6046,12 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
                                                    String secretAccessKey, String sessionToken, String roleArn,
                                                    String roleSessionName, String assumedRoleId,
                                                    String sessionPolicyDocument) {
-        if (accountId == null || accountId.isBlank()) {
-            throw new IllegalArgumentException("Lambda function account ID must not be blank");
-        }
         SessionCredential session = new SessionCredential(
                 sessionAccessKeyId, secretAccessKey, sessionToken, roleArn, null, null, accountId);
-        session.setLambdaExecutionRole(true);
         session.setRoleSessionName(roleSessionName);
         session.setAssumedRoleId(assumedRoleId);
         session.setSessionPolicyDocument(sessionPolicyDocument);
-        issuedNow(session);
-        if (sessions instanceof AccountAwareStorageBackend<SessionCredential> aware) {
-            aware.putForAccount(accountId, sessionAccessKeyId, session);
-        } else {
-            sessions.put(sessionAccessKeyId, session);
-        }
+        storeWorkloadSession(accountId, session);
         LOG.debugv("Registered Lambda execution-role session {0} under account {1} for {2}",
                 sessionAccessKeyId, accountId, roleArn);
     }
@@ -6073,20 +6064,28 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
      */
     public void registerWorkloadAccountSession(String accountId, String sessionAccessKeyId,
                                                String secretAccessKey, String sessionToken) {
-        if (accountId == null || accountId.isBlank()) {
-            throw new IllegalArgumentException("Workload account ID must not be blank");
-        }
         SessionCredential session = new SessionCredential(
                 sessionAccessKeyId, secretAccessKey, sessionToken, null, null, null, accountId);
         session.setIssuerArn(regionResolver.buildGlobalArn("iam", accountId, "root"));
+        storeWorkloadSession(accountId, session);
+        LOG.debugv("Registered workload account session {0} under account {1}", sessionAccessKeyId, accountId);
+    }
+
+    /**
+     * Stores a non-expiring session a workload container runs with, under its account and outside request
+     * scope, with the mark that lets the startup sweep remove it once the container's process is gone.
+     */
+    private void storeWorkloadSession(String accountId, SessionCredential session) {
+        if (accountId == null || accountId.isBlank()) {
+            throw new IllegalArgumentException("Workload session account ID must not be blank");
+        }
         session.setLambdaExecutionRole(true);
         issuedNow(session);
         if (sessions instanceof AccountAwareStorageBackend<SessionCredential> aware) {
-            aware.putForAccount(accountId, sessionAccessKeyId, session);
+            aware.putForAccount(accountId, session.getAccessKeyId(), session);
         } else {
-            sessions.put(sessionAccessKeyId, session);
+            sessions.put(session.getAccessKeyId(), session);
         }
-        LOG.debugv("Registered workload account session {0} under account {1}", sessionAccessKeyId, accountId);
     }
 
     /** Registers an IMDS session in the profile's account, outside request scope. */

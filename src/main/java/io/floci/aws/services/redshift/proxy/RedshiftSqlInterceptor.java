@@ -8,7 +8,8 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Rewrites Redshift-specific table DDL so a plain PostgreSQL backend accepts it.
+ * Rewrites Redshift-specific table DDL so a plain PostgreSQL backend accepts it, and reads of
+ * {@code pg_attrdef.adsrc}, which Redshift keeps and PostgreSQL 12 removed.
  *
  * <p>The rewrite is deliberately narrow so the "fail-open" contract stays honest:
  * we must never silently drop a column or clause from a statement we do not
@@ -83,6 +84,14 @@ public final class RedshiftSqlInterceptor {
     private static final Pattern TABLE_FROM_QUERY_PATTERN = Pattern.compile("(?is)\\bAS\\s*\\(?\\s*(?:SELECT|WITH)\\b");
     private static final Pattern DOUBLE_COMMA_PATTERN = Pattern.compile(",(?:\\s*,)+");
     private static final Pattern COMMA_CLOSE_PAREN_PATTERN = Pattern.compile(",\\s*\\)");
+    /** A query of the default-value catalog, which still has {@code adsrc} on Redshift. */
+    private static final Pattern PG_ATTRDEF_PROBE = Pattern.compile("(?i)\\bpg_attrdef\\b");
+    /**
+     * {@code pg_attrdef.adsrc}, qualified or bare. PostgreSQL 12 removed the column, and
+     * {@code pg_get_expr(adbin, adrelid)} returns the same text.
+     */
+    private static final Pattern ADSRC_PATTERN = Pattern.compile(
+            "(?i)(?<![\\w$.\"])(?:([A-Za-z_][\\w$]*)\\.)?adsrc\\b(?![\\w$\"])");
 
     /** Non-word, non-whitespace control char that cannot occur in a PostgreSQL statement. */
     private static final String MASK_SENTINEL = String.valueOf((char) 1);
@@ -103,12 +112,15 @@ public final class RedshiftSqlInterceptor {
         String[] statements = masked.split(";", -1);
         boolean anyRewritten = false;
         for (int i = 0; i < statements.length; i++) {
-            if (TABLE_DDL_PROBE.matcher(statements[i]).find()) {
-                String rewritten = rewriteTableDdl(statements[i]);
-                if (!rewritten.equals(statements[i])) {
-                    statements[i] = rewritten;
-                    anyRewritten = true;
-                }
+            String rewritten = statements[i];
+            if (TABLE_DDL_PROBE.matcher(rewritten).find()) {
+                rewritten = rewriteTableDdl(rewritten);
+            } else if (PG_ATTRDEF_PROBE.matcher(rewritten).find()) {
+                rewritten = rewriteDefaultSource(rewritten);
+            }
+            if (!rewritten.equals(statements[i])) {
+                statements[i] = rewritten;
+                anyRewritten = true;
             }
         }
 
@@ -132,6 +144,18 @@ public final class RedshiftSqlInterceptor {
         s = DOUBLE_COMMA_PATTERN.matcher(s).replaceAll(",");
         s = COMMA_CLOSE_PAREN_PATTERN.matcher(s).replaceAll(")");
         return s;
+    }
+
+    private static String rewriteDefaultSource(String masked) {
+        Matcher m = ADSRC_PATTERN.matcher(masked);
+        StringBuilder sb = new StringBuilder(masked.length());
+        while (m.find()) {
+            String qualifier = m.group(1) == null ? "" : m.group(1) + ".";
+            m.appendReplacement(sb, Matcher.quoteReplacement(
+                    "pg_catalog.pg_get_expr(" + qualifier + "adbin, " + qualifier + "adrelid)"));
+        }
+        m.appendTail(sb);
+        return sb.toString();
     }
 
     private static String maskStringLiterals(String sql, List<String> out) {
