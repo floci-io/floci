@@ -42,10 +42,10 @@ import static org.hamcrest.Matchers.notNullValue;
  * table on Redshift. Uses AWS's large Glue 5.0 image and runs in nightly checks.
  */
 @QuarkusTest
-@TestProfile(GlueRedshiftEtlNightlyIntegrationTest.DockerGlueRunnerProfile.class)
+@TestProfile(GlueRedshiftEtlDockerNightlyIntegrationTest.DockerGlueRunnerProfile.class)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @EnabledIfSystemProperty(named = "nightly.checks.enabled", matches = "true")
-class GlueRedshiftEtlNightlyIntegrationTest {
+class GlueRedshiftEtlDockerNightlyIntegrationTest {
 
     public static final class DockerGlueRunnerProfile implements QuarkusTestProfile {
         @Override

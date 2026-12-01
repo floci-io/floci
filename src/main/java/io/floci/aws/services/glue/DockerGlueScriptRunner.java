@@ -305,11 +305,11 @@ public class DockerGlueScriptRunner implements GlueScriptRunner, ContainerTeardo
             if (enforcement) {
                 throw new IllegalArgumentException("Glue job " + run.jobName() + " has no IAM role.");
             }
-            return Optional.empty();
+            return connectionSession(run);
         }
         String roleArn = resolveRoleArn(run, roleRef, enforcement);
         if (roleArn == null) {
-            return Optional.empty();
+            return connectionSession(run);
         }
         if (enforcement) {
             requireUsableRole(run, roleArn);
@@ -321,8 +321,20 @@ public class DockerGlueScriptRunner implements GlueScriptRunner, ContainerTeardo
             }
             LOG.debugv("Glue job run {0} uses fallback credentials; role {1} was not found in IAM",
                     run.runId(), roleRef);
+            return connectionSession(run);
         }
         return session;
+    }
+
+    /**
+     * A run on fallback credentials would share its account's key with every other caller, so GetConnection could
+     * not tell the job's calls apart: a run that declares connections gets a session of its own, assuming no role.
+     */
+    private Optional<SessionCreds> connectionSession(Run run) {
+        if (connectionResolver == null || run.connections().isEmpty()) {
+            return Optional.empty();
+        }
+        return Optional.of(roleCredentials.forAccount(run.accountId()));
     }
 
     private String resolveRoleArn(Run run, String roleRef, boolean enforcement) {

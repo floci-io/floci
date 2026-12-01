@@ -102,7 +102,8 @@ public class GlueJobConnectionResolver {
         if (containerHost == null || containerHost.isBlank()) {
             return connection;
         }
-        String rewritten = containerJdbcUrl(jdbcUrl, containerHost, backend.port(), backend.database());
+        // Only the address changes: the job reaches the database its URL names, which a cluster may hold besides dev.
+        String rewritten = containerJdbcUrl(jdbcUrl, containerHost, backend.port(), parsed.database());
         return copyWithJdbcUrl(connection, rewritten);
     }
 

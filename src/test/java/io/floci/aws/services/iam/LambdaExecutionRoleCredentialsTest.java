@@ -67,6 +67,21 @@ class LambdaExecutionRoleCredentialsTest {
     }
 
     @Test
+    void anAccountSessionResolvesToItsAccountUntilItIsRevoked() {
+        SessionCreds first = credentials.forAccount("111122223333");
+        SessionCreds second = credentials.forAccount("111122223333");
+
+        assertTrue(first.accessKeyId().startsWith("ASIA"));
+        assertNotEquals(first.accessKeyId(), second.accessKeyId());
+        assertEquals(Optional.of("111122223333"), iamService.resolveAccountId(first.accessKeyId()));
+
+        credentials.unregister("111122223333", first.accessKeyId());
+
+        assertEquals(Optional.empty(), iamService.resolveAccountId(first.accessKeyId()));
+        assertEquals(Optional.of("111122223333"), iamService.resolveAccountId(second.accessKeyId()));
+    }
+
+    @Test
     void publishedVersionWithoutAccountIdResolvesAccountFromFunctionArn() {
         // publishVersion builds the snapshot field by field and never copies accountId, so a
         // version-qualified invoke must resolve the account from the function ARN. Keying off the

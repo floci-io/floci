@@ -1,6 +1,7 @@
 package io.floci.aws.services.lambda.launcher;
 
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.SessionCreds;
@@ -93,15 +94,33 @@ public class LambdaExecutionRoleCredentials {
             return Optional.empty();
         }
 
-        SessionCreds credentials = new SessionCreds(
-                "ASIA" + random(UPPER_ALPHANUMERIC, 16),
-                random(SECRET_CHARACTERS, 40),
-                random(SECRET_CHARACTERS, 200));
+        SessionCreds credentials = mint();
         String assumedRoleId = role.get().getRoleId() != null ? role.get().getRoleId() + ":" + functionName : null;
         iamService.registerLambdaExecutionRoleSession(
                 functionAccountId, credentials.accessKeyId(), credentials.secretAccessKey(),
                 credentials.sessionToken(), roleArn, functionName, assumedRoleId, sessionPolicy);
         return Optional.of(credentials);
+    }
+
+    /**
+     * A session of {@code accountId}'s root that assumes no role, as GetSessionToken mints for the root, for a
+     * workload that runs with IAM enforcement off and a role IAM does not hold. It acts as the account's fallback
+     * credentials do, and its own access key tells its calls apart from every other caller of the account.
+     * Revoked with {@link #unregister}.
+     */
+    public SessionCreds forAccount(String accountId) {
+        SessionCreds credentials = mint();
+        // The account id is a key IAM holds nowhere, so it names the account root as the session's issuer.
+        RequestScopes.runAs(accountId, () -> iamService.registerIssuedSession(credentials.accessKeyId(),
+                credentials.secretAccessKey(), credentials.sessionToken(), null, null, null, accountId, accountId));
+        return credentials;
+    }
+
+    private static SessionCreds mint() {
+        return new SessionCreds(
+                "ASIA" + random(UPPER_ALPHANUMERIC, 16),
+                random(SECRET_CHARACTERS, 40),
+                random(SECRET_CHARACTERS, 200));
     }
 
     public void unregister(String accountId, String accessKeyId) {

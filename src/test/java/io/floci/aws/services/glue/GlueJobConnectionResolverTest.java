@@ -82,6 +82,20 @@ class GlueJobConnectionResolverTest {
     }
 
     @Test
+    void keepsTheDatabaseTheConnectionUrlNamesWhenRewritingTheAddress() {
+        GlueJobConnectionResolver resolver = resolver();
+        resolver.registerSession("ASIAGLUE123");
+        when(redshiftTargets.resolve(eq("000000000000"), eq("us-east-1"), any(RedshiftJdbcUrl.class)))
+                .thenReturn(new RedshiftJdbcTargets.Backend("cluster orders", "127.0.0.1", 54321, "dev", "admin"));
+        Connection stored = connection("jdbc:redshift://orders.abc123.us-east-1.redshift.amazonaws.com:5439/warehouse");
+
+        Connection resolved = resolver.resolveForCaller(stored, AUTH, "us-east-1");
+
+        assertEquals("jdbc:redshift://host.docker.internal:54321/warehouse?ssl=false",
+                resolved.getConnectionProperties().get("JDBC_CONNECTION_URL"));
+    }
+
+    @Test
     void preservesExistingQueryParametersWhenRewritingServerlessUrl() {
         GlueJobConnectionResolver resolver = resolver();
         resolver.registerSession("ASIAGLUE123");

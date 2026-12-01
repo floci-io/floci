@@ -57,6 +57,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class DockerGlueScriptRunnerTest {
@@ -210,6 +211,46 @@ class DockerGlueScriptRunnerTest {
 
         verify(connectionResolver).registerSession("ASIAGLUE");
         verify(connectionResolver).unregisterSession("ASIAGLUE");
+    }
+
+    @Test
+    void aFallbackRunThatDeclaresConnectionsGetsASessionOfItsOwn() {
+        GlueService glueService = mock(GlueService.class);
+        GlueJobConnectionResolver connectionResolver = mock(GlueJobConnectionResolver.class);
+        SessionCreds session = new SessionCreds("ASIAFALLBACK", "secret", "token");
+        when(roleCredentials.forRole(ROLE, "000000000000", "jr_1")).thenReturn(Optional.empty());
+        when(roleCredentials.forAccount("000000000000")).thenReturn(session);
+        DockerGlueScriptRunner runner = runnerWithConnections(container("script", false, 0L),
+                glueService, connectionResolver);
+        inS3("glue-demo", "scripts/job.py", "pass");
+
+        runner.run(runWithConnections(List.of("rs-conn")), progress);
+
+        verify(awsEnv).sdkBaselineEnv("us-east-1", Optional.empty(), Optional.of(session), "000000000000");
+        verify(connectionResolver).registerSession("ASIAFALLBACK");
+        verify(connectionResolver).unregisterSession("ASIAFALLBACK");
+        verify(roleCredentials).unregister("000000000000", "ASIAFALLBACK");
+    }
+
+    @Test
+    void aFallbackRunWithoutConnectionsKeepsTheAccountsFallbackCredentials() {
+        GlueJobConnectionResolver connectionResolver = mock(GlueJobConnectionResolver.class);
+        when(roleCredentials.forRole(ROLE, "000000000000", "jr_1")).thenReturn(Optional.empty());
+        DockerGlueScriptRunner runner = runnerWithConnections(container("script", false, 0L),
+                mock(GlueService.class), connectionResolver);
+        inS3("glue-demo", "scripts/job.py", "pass");
+
+        runner.run(request(Duration.ZERO), progress);
+
+        verify(roleCredentials, never()).forAccount(anyString());
+        verify(awsEnv).sdkBaselineEnv("us-east-1", Optional.empty(), Optional.empty(), "000000000000");
+        verifyNoInteractions(connectionResolver);
+    }
+
+    private GlueScriptRunner.Run runWithConnections(List<String> connections) {
+        return new GlueScriptRunner.Run("jr_1", "etl", "000000000000", "us-east-1", ROLE, SCRIPT,
+                List.of("--JOB_NAME", "etl"), "public.ecr.aws/glue/aws-glue-libs:5", null,
+                clock.instant(), Duration.ZERO, connections);
     }
 
     private DockerGlueScriptRunner runnerWithConnections(String id,
