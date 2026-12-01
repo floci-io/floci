@@ -82,6 +82,23 @@ class LambdaExecutionRoleCredentialsTest {
     }
 
     @Test
+    void anAccountSessionActsAsTheAccountRoot() {
+        SessionCreds session = credentials.forAccount("111122223333");
+
+        assertEquals(Optional.of("arn:aws:iam::111122223333:root"),
+                iamService.resolveCallerArn(session.accessKeyId()));
+    }
+
+    @Test
+    void anAccountSessionLeftByAStoppedProcessIsSweptAtStartup() {
+        SessionCreds orphaned = credentials.forAccount("111122223333");
+
+        assertEquals(1, iamService.sweepOrphanedLambdaExecutionRoleSessions());
+
+        assertEquals(Optional.empty(), iamService.resolveAccountId(orphaned.accessKeyId()));
+    }
+
+    @Test
     void publishedVersionWithoutAccountIdResolvesAccountFromFunctionArn() {
         // publishVersion builds the snapshot field by field and never copies accountId, so a
         // version-qualified invoke must resolve the account from the function ARN. Keying off the

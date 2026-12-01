@@ -6065,6 +6065,30 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
                 sessionAccessKeyId, accountId, roleArn);
     }
 
+    /**
+     * Stores a non-expiring session of {@code accountId}'s root, assuming no role, for a workload
+     * container that runs with IAM enforcement off and a role IAM does not hold. It carries the same
+     * workload mark as an execution-role session, so the startup sweep removes it once the process
+     * that ran the container is gone.
+     */
+    public void registerWorkloadAccountSession(String accountId, String sessionAccessKeyId,
+                                               String secretAccessKey, String sessionToken) {
+        if (accountId == null || accountId.isBlank()) {
+            throw new IllegalArgumentException("Workload account ID must not be blank");
+        }
+        SessionCredential session = new SessionCredential(
+                sessionAccessKeyId, secretAccessKey, sessionToken, null, null, null, accountId);
+        session.setIssuerArn(regionResolver.buildGlobalArn("iam", accountId, "root"));
+        session.setLambdaExecutionRole(true);
+        issuedNow(session);
+        if (sessions instanceof AccountAwareStorageBackend<SessionCredential> aware) {
+            aware.putForAccount(accountId, sessionAccessKeyId, session);
+        } else {
+            sessions.put(sessionAccessKeyId, session);
+        }
+        LOG.debugv("Registered workload account session {0} under account {1}", sessionAccessKeyId, accountId);
+    }
+
     /** Registers an IMDS session in the profile's account, outside request scope. */
     public void registerEc2InstanceSession(SessionCredential session) {
         if (session.getOriginAccountId() == null || session.getOriginAccountId().isBlank()

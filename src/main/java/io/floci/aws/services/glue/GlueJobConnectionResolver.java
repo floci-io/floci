@@ -12,7 +12,6 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.net.URI;
-import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -104,7 +103,7 @@ public class GlueJobConnectionResolver {
         }
         // Only the address changes: the job reaches the database its URL names, which a cluster may hold besides dev.
         String rewritten = containerJdbcUrl(jdbcUrl, containerHost, backend.port(), parsed.database());
-        return copyWithJdbcUrl(connection, rewritten);
+        return connection.withJdbcUrl(rewritten);
     }
 
     static String containerJdbcUrl(String originalUrl, String containerHost, int port, String database) {
@@ -131,29 +130,5 @@ public class GlueJobConnectionResolver {
             }
         }
         return false;
-    }
-
-    private static Connection copyWithJdbcUrl(Connection source, String jdbcUrl) {
-        Connection copy = new Connection();
-        copy.setName(source.getName());
-        copy.setDescription(source.getDescription());
-        copy.setConnectionType(source.getConnectionType());
-        copy.setMatchCriteria(source.getMatchCriteria());
-        Map<String, String> properties = new LinkedHashMap<>(source.getConnectionProperties());
-        properties.put("JDBC_CONNECTION_URL", jdbcUrl);
-        copy.setConnectionProperties(properties);
-        copy.setSparkProperties(source.getSparkProperties());
-        copy.setAthenaProperties(source.getAthenaProperties());
-        copy.setPythonProperties(source.getPythonProperties());
-        copy.setPhysicalConnectionRequirements(source.getPhysicalConnectionRequirements());
-        copy.setAuthenticationConfiguration(source.getAuthenticationConfiguration());
-        copy.setConnectionSchemaVersion(source.getConnectionSchemaVersion());
-        copy.setCreationTime(source.getCreationTime());
-        copy.setLastUpdatedTime(source.getLastUpdatedTime());
-        copy.setLastUpdatedBy(source.getLastUpdatedBy());
-        copy.setStatus(source.getStatus());
-        copy.setStatusReason(source.getStatusReason());
-        copy.setLastConnectionValidationTime(source.getLastConnectionValidationTime());
-        return copy;
     }
 }

@@ -7,9 +7,9 @@ import io.floci.aws.services.redshift.model.Cluster;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.GlueRequests;
+import io.floci.aws.testing.IndependentServiceSettingsProfile;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
-import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.ValidatableResponse;
 import jakarta.inject.Inject;
@@ -42,17 +42,10 @@ import static org.hamcrest.Matchers.notNullValue;
  * table on Redshift. Uses AWS's large Glue 5.0 image and runs in nightly checks.
  */
 @QuarkusTest
-@TestProfile(GlueRedshiftEtlDockerNightlyIntegrationTest.DockerGlueRunnerProfile.class)
+@TestProfile(IndependentServiceSettingsProfile.class)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @EnabledIfSystemProperty(named = "nightly.checks.enabled", matches = "true")
 class GlueRedshiftEtlDockerNightlyIntegrationTest {
-
-    public static final class DockerGlueRunnerProfile implements QuarkusTestProfile {
-        @Override
-        public Map<String, String> getConfigOverrides() {
-            return Map.of("floci.services.glue.runner-mode", "docker");
-        }
-    }
 
     private static final String ACCOUNT_ID = "000000000000";
     private static final String REGION = "us-east-1";
