@@ -1110,22 +1110,24 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
         private final String failureReason;
         private boolean cancelled;
 
-        QueryRecord(List<LinkedHashMap<String, String>> rows, long recordsScanned, long completeAtMs) {
-            this(rows, recordsScanned, completeAtMs, null);
+        QueryRecord(List<LinkedHashMap<String, String>> rows, long recordsScanned,
+                    long recordsMatched, long completeAtMs) {
+            this(rows, recordsScanned, recordsMatched, completeAtMs, null);
         }
 
-        private QueryRecord(List<LinkedHashMap<String, String>> rows, long recordsScanned, long completeAtMs,
+        private QueryRecord(List<LinkedHashMap<String, String>> rows, long recordsScanned,
+                             long recordsMatched, long completeAtMs,
                              String failureReason) {
             this.rows = rows;
             this.recordsScanned = recordsScanned;
-            this.recordsMatched = rows.size();
+            this.recordsMatched = recordsMatched;
             this.completeAtMs = completeAtMs;
             this.failureReason = failureReason;
         }
 
         /** A query whose string could not be fully evaluated: it never produces rows and ends up {@code Failed}. */
         static QueryRecord failed(long recordsScanned, long completeAtMs, String failureReason) {
-            return new QueryRecord(List.of(), recordsScanned, completeAtMs, failureReason);
+            return new QueryRecord(List.of(), recordsScanned, 0, completeAtMs, failureReason);
         }
 
         private InsightsQueryStatus status(long nowMs) {
@@ -1221,9 +1223,10 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
         }
 
         int effectiveLimit = (limit != null && limit > 0) ? Math.min(limit, maxEventsPerQuery) : maxEventsPerQuery;
-        List<LinkedHashMap<String, String>> rows = parsedQuery.evaluate(gathered, effectiveLimit);
+        LogsInsightsQuery.Evaluation evaluation = parsedQuery.evaluate(gathered, effectiveLimit);
+        List<LinkedHashMap<String, String>> rows = evaluation.rows();
 
-        insightsQueries.put(queryId, new QueryRecord(rows, gathered.size(), completeAtMs));
+        insightsQueries.put(queryId, new QueryRecord(rows, gathered.size(), evaluation.recordsMatched(), completeAtMs));
         LOG.infov("Logs Insights query {0}: scanned {1} event(s) across {2} group(s) -> {3} row(s)",
                 queryId, gathered.size(), distinctGroups.size(), rows.size());
         return queryId;
