@@ -10,14 +10,13 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.SsrfProtection;
+import io.floci.aws.services.apigateway.ApiGatewayIntegrationAuthorizer;
 import io.floci.aws.services.apigateway.AwsServiceRouter;
 import io.floci.aws.services.apigateway.VtlTemplateEngine;
 import io.floci.aws.services.apigatewayv2.model.Integration;
 import io.floci.aws.services.apigatewayv2.proxy.PinnedHttpClient;
 import io.floci.aws.services.iam.IamAuthorizedActions;
-import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.lambda.LambdaArnUtils;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
@@ -76,16 +75,16 @@ public class WebSocketIntegrationInvoker {
     private final VtlTemplateEngine vtlEngine;
     private final HttpClient httpClient;
     private final AddressResolver addressResolver;
-    private final ServiceCallAuthorizer serviceCallAuthorizer;
+    private final ApiGatewayIntegrationAuthorizer integrationAuthorizer;
     private final RegionResolver regionResolver;
 
     @Inject
     public WebSocketIntegrationInvoker(LambdaService lambdaService, AwsServiceRouter serviceRouter,
                                        ObjectMapper objectMapper, VtlTemplateEngine vtlEngine,
-                                       EmulatorConfig config, ServiceCallAuthorizer serviceCallAuthorizer,
+                                       EmulatorConfig config, ApiGatewayIntegrationAuthorizer integrationAuthorizer,
                                        RegionResolver regionResolver) {
         this(lambdaService, serviceRouter, objectMapper, vtlEngine, InetAddress::getAllByName,
-                ContainerCaBundle.sslContext(config).orElse(null), serviceCallAuthorizer, regionResolver);
+                ContainerCaBundle.sslContext(config).orElse(null), integrationAuthorizer, regionResolver);
     }
 
     public WebSocketIntegrationInvoker(LambdaService lambdaService, AwsServiceRouter serviceRouter,
@@ -102,14 +101,14 @@ public class WebSocketIntegrationInvoker {
     private WebSocketIntegrationInvoker(LambdaService lambdaService, AwsServiceRouter serviceRouter,
                                         ObjectMapper objectMapper, VtlTemplateEngine vtlEngine,
                                         AddressResolver addressResolver, SSLContext sslContext,
-                                        ServiceCallAuthorizer serviceCallAuthorizer, RegionResolver regionResolver) {
+                                        ApiGatewayIntegrationAuthorizer integrationAuthorizer, RegionResolver regionResolver) {
         this.lambdaService = lambdaService;
         this.serviceRouter = serviceRouter;
         this.objectMapper = objectMapper;
         this.vtlEngine = vtlEngine;
         this.httpClient = ContainerCaBundle.httpClientBuilder(sslContext).build();
         this.addressResolver = addressResolver;
-        this.serviceCallAuthorizer = serviceCallAuthorizer;
+        this.integrationAuthorizer = integrationAuthorizer;
         this.regionResolver = regionResolver;
     }
 
@@ -318,8 +317,8 @@ public class WebSocketIntegrationInvoker {
             params.putSingle("QueueUrl", target.path().contains("/") ? "sqs://queue/" + target.path() : target.path());
         }
 
-        if (!apiGatewayMayCallSqs(integration, params, target.region(), apiRegion, routeKey, eventJson)) {
-            throw new AwsException("AccessDeniedException", "The queue policy does not allow API Gateway to call "
+        if (!apiGatewayMayCallSqs(integration, params, target.region(), apiRegion, routeKey, eventJson, stageVariables)) {
+            throw new AwsException("AccessDeniedException", "API Gateway is not allowed to call "
                     + params.getFirst("Action") + " for integration " + integration.getIntegrationId(), 403);
         }
 
@@ -334,16 +333,15 @@ public class WebSocketIntegrationInvoker {
     }
 
     /**
-     * Whether the queue policy lets API Gateway make this call. The source ARN names the API, the stage and
-     * the route. An integration with {@code credentialsArn} calls as that role instead, so the queue policy
-     * is not consulted for it. A request without an {@code Action} is left for the dispatch to refuse.
+     * Whether API Gateway may make this call. The source ARN names the API, the stage and the route. An
+     * integration with {@code credentialsArn} calls as that role; one without is decided by the queue policy
+     * alone. A request without an {@code Action} is left for the dispatch to refuse.
      */
     private boolean apiGatewayMayCallSqs(Integration integration, MultivaluedMap<String, String> params,
                                          String queueRegion, String apiRegion, String routeKey,
-                                         String eventJson) {
+                                         String eventJson, Map<String, String> stageVariables) {
         String action = params.getFirst("Action");
-        if (serviceCallAuthorizer == null || action == null || action.isBlank()
-                || (integration.getCredentialsArn() != null && !integration.getCredentialsArn().isBlank())) {
+        if (integrationAuthorizer == null || action == null || action.isBlank()) {
             return true;
         }
         JsonNode context;
@@ -359,8 +357,8 @@ public class WebSocketIntegrationInvoker {
                         queueRegion, account);
         String sourceArn = AwsArnUtils.Arn.of("execute-api", apiRegion, account, context.path("apiId").asText()
                 + "/" + context.path("stage").asText() + "/" + routeKey).toString();
-        return serviceCallAuthorizer.authorize("apigateway", IamAuthorizedActions.actionFor("sqs", action),
-                queueArn, sourceArn, account) == Decision.ALLOW;
+        return integrationAuthorizer.mayCall(substituteStageVariables(integration.getCredentialsArn(), stageVariables),
+                IamAuthorizedActions.actionFor("sqs", action), queueArn, sourceArn, account);
     }
 
     /**

@@ -647,7 +647,7 @@ in that map, return `BadRequestException` rather than silently discarding or cha
 | `contentHandling` | `CONVERT_TO_TEXT` base64-encodes a binary request for mapping templates; `CONVERT_TO_BINARY` base64-decodes a text request before sending it |
 | `connectionType` / `connectionId` | `VPC_LINK` requires `connectionId` to name an existing, available VPC link; an unknown link yields `502` |
 | `cacheNamespace` / `cacheKeyParameters` | Form the response cache key (see below) |
-| `credentials` | Persisted and returned. The role is not assumed, and even with IAM enforcement on neither its trust policy nor its identity policies are checked |
+| `credentials` | Persisted and returned. With IAM enforcement on, a Lambda integration calls as this role: it must exist in the API's account, trust `apigateway.amazonaws.com` and be allowed `lambda:InvokeFunction`, by its own policies together with the function policy, or the call answers `500`. `arn:aws:iam::*:user/*` (the caller's identity) and the role of any other integration are not checked |
 
 Integration responses additionally accept `contentHandling`, applied as an output conversion after response templates.
 
@@ -1074,7 +1074,7 @@ name any queue in the emulator. A sent message answers `200` with
 required parameter that resolves to nothing, such as an empty body for `$request.body`, answers
 `400` with `{"Error":{"Code":"MissingParameter",...}}` (a value of only whitespace is sent as it is,
 since SQS accepts it), and an SQS error is relayed in the same
-shape with its status. `credentialsArn` is stored but not enforced, as for every other integration.
+shape with its status. `credentialsArn` is stored but not enforced, as for every other HTTP API integration.
 
 A Lambda proxy integration's response is read as AWS reads it (measured): a function that raises, a
 format 1.0 result that is not an object with a `statusCode`, and a `statusCode` that is not a whole
@@ -1273,7 +1273,7 @@ DELETE /execute-api/{apiId}/{stageName}/@connections/{connectionId}  — Disconn
 
   The `@connections` management API is likewise reachable on the execute-api host (`http://{apiId}.execute-api.{region}.localhost:4566/{stage}/@connections/{connectionId}`).
 - **Mapping templates**: in a request template of an `AWS` or `HTTP` integration, `$input` is the message as the client sent it (base64 for a binary frame, empty on `$connect` and `$disconnect`). In a response template it is the integration's reply. In both, `$context` holds the route's request context: `connectionId`, `routeKey`, `eventType`, `apiId`, `stage`, `requestId`, `extendedRequestId`, `connectedAt`, `requestTime`, `requestTimeEpoch`, `domainName`, `identity.sourceIp` and `identity.userAgent`. `$context.messageId` is not set, and `$context.authorizer` is set on `$connect` only.
-- **SQS integrations**: an `AWS` integration whose URI is `arn:aws:apigateway:<region>:sqs:path/<account>/<queue>` sends its rendered request template to SQS as a form-encoded query request, such as `Action=SendMessage&MessageBody=$util.urlEncode($input.body)`. The URI's region and account select the queue, unless the template sets `QueueUrl`. The response template's `$input` is the SQS XML reply. A request SQS refuses is logged and refuses the upgrade on `$connect`. With IAM enforcement on, an integration without `credentialsArn` needs the queue policy to allow `apigateway.amazonaws.com`, with the route's execute-api ARN as `aws:SourceArn`, and a refused call fails the route with `Internal server error`. `credentialsArn` turns that check off, but the role's own permissions are not checked. `requestParameters` are stored but not applied. Other AWS services fail the route with `Internal server error`.
+- **SQS integrations**: an `AWS` integration whose URI is `arn:aws:apigateway:<region>:sqs:path/<account>/<queue>` sends its rendered request template to SQS as a form-encoded query request, such as `Action=SendMessage&MessageBody=$util.urlEncode($input.body)`. The URI's region and account select the queue, unless the template sets `QueueUrl`. The response template's `$input` is the SQS XML reply. A request SQS refuses is logged and refuses the upgrade on `$connect`. With IAM enforcement on, an integration without `credentialsArn` needs the queue policy to allow `apigateway.amazonaws.com`, with the route's execute-api ARN as `aws:SourceArn`, and a refused call fails the route with `Internal server error`. One with `credentialsArn` calls as that role, which must exist in the API's account, trust `apigateway.amazonaws.com` and be allowed the action by its own policies together with the queue policy. `arn:aws:iam::*:user/*` is not checked. `requestParameters` are stored but not applied. Other AWS services fail the route with `Internal server error`.
 - **Idle timeout**: 10 minutes (matching AWS default). Not configurable per-API.
 - **Max connection duration**: 2 hours (matching AWS). Connections are closed automatically.
 - **Payload size limit**: 128 KB per frame (matching AWS). Oversized messages receive an error frame.

@@ -42,8 +42,8 @@ import static org.mockito.Mockito.verify;
  * function policy allows apigateway.amazonaws.com to, for the request's execute-api ARN when the
  * grant names one. That ARN carries the concrete request path and the function's Region. A refused
  * call is answered with the gateway's 500 "Internal server error" and never reaches the function.
- * An integration that names {@code credentials} invokes as that role, so the function policy does
- * not decide it.
+ * An integration that names {@code credentials} invokes as that role, which has to trust API Gateway
+ * and be allowed to invoke the function.
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -147,9 +147,125 @@ class ApiGatewayLambdaPermissionIntegrationTest {
     }
 
     @Test
-    void integrationWithCredentialsIsNotDecidedByTheFunctionPolicy() {
-        String functionArn = createFunction("role-invoked-" + suffix());
-        String apiId = createApi("AWS_PROXY", functionArn, "arn:aws:iam::" + ACCOUNT + ":role/apigateway-invoke");
+    void roleAllowedToInvokeInvokesWithoutAFunctionPolicy() {
+        String functionArn = createFunction("role-" + suffix());
+        String role = createRole(ACCOUNT, "apigateway.amazonaws.com", null);
+        IntegrationRoleFixtures.allow(role, "lambda:InvokeFunction", functionArn);
+        String apiId = createApi("AWS_PROXY", functionArn, role);
+
+        execute(apiId).statusCode(200);
+
+        verify(lambdaService).invokeTarget(any(), eq(functionArn), any(), eq(InvocationType.RequestResponse));
+    }
+
+    @Test
+    void roleOfANonProxyIntegrationIsChecked() {
+        String functionArn = createFunction("role-" + suffix());
+        String role = createRole(ACCOUNT, "apigateway.amazonaws.com", null);
+        String apiId = createApi("AWS", functionArn, role);
+
+        execute(apiId)
+                .statusCode(500)
+                .body("message", equalTo("Internal server error"));
+
+        verify(lambdaService, never()).invokeTarget(any(), any(), any(), any());
+    }
+
+    @Test
+    void missingRoleIsRefused() {
+        String functionArn = createFunction("role-" + suffix());
+        String apiId = createApi("AWS_PROXY", functionArn, "arn:aws:iam::" + ACCOUNT + ":role/missing");
+
+        execute(apiId)
+                .statusCode(500)
+                .body("message", equalTo("Internal server error"));
+
+        verify(lambdaService, never()).invokeTarget(any(), any(), any(), any());
+    }
+
+    @Test
+    void malformedRoleIsRefused() {
+        String functionArn = createFunction("role-" + suffix());
+        String apiId = createApi("AWS_PROXY", functionArn, "not-a-role");
+
+        execute(apiId)
+                .statusCode(500)
+                .body("message", equalTo("Internal server error"));
+
+        verify(lambdaService, never()).invokeTarget(any(), any(), any(), any());
+    }
+
+    @Test
+    void roleOfAnotherAccountIsRefused() {
+        String functionArn = createFunction("role-" + suffix());
+        String role = createRole("111111111111", "apigateway.amazonaws.com", null);
+        IntegrationRoleFixtures.allow(role, "lambda:InvokeFunction", functionArn);
+        String apiId = createApi("AWS_PROXY", functionArn, role);
+
+        execute(apiId)
+                .statusCode(500)
+                .body("message", equalTo("Internal server error"));
+
+        verify(lambdaService, never()).invokeTarget(any(), any(), any(), any());
+    }
+
+    @Test
+    void roleThatDoesNotTrustApiGatewayIsRefused() {
+        String functionArn = createFunction("role-" + suffix());
+        String role = createRole(ACCOUNT, "lambda.amazonaws.com", null);
+        IntegrationRoleFixtures.allow(role, "lambda:InvokeFunction", functionArn);
+        String apiId = createApi("AWS_PROXY", functionArn, role);
+
+        execute(apiId)
+                .statusCode(500)
+                .body("message", equalTo("Internal server error"));
+
+        verify(lambdaService, never()).invokeTarget(any(), any(), any(), any());
+    }
+
+    @Test
+    void roleThatTrustsAnotherApiOnlyIsRefused() {
+        String functionArn = createFunction("role-" + suffix());
+        String role = createRole(ACCOUNT, "apigateway.amazonaws.com", "arn:aws:execute-api:*:*:otherapi/*");
+        IntegrationRoleFixtures.allow(role, "lambda:InvokeFunction", functionArn);
+        String apiId = createApi("AWS_PROXY", functionArn, role);
+
+        execute(apiId)
+                .statusCode(500)
+                .body("message", equalTo("Internal server error"));
+
+        verify(lambdaService, never()).invokeTarget(any(), any(), any(), any());
+    }
+
+    @Test
+    void roleWithoutAPermissionIsRefusedWhateverTheFunctionPolicyGrantsApiGateway() {
+        String functionArn = createFunction("role-" + suffix());
+        String role = createRole(ACCOUNT, "apigateway.amazonaws.com", null);
+        String apiId = createApi("AWS_PROXY", functionArn, role);
+
+        addPermission(functionArn, "arn:aws:execute-api:" + REGION + ":" + ACCOUNT + ":" + apiId + "/*/GET/items");
+
+        execute(apiId)
+                .statusCode(500)
+                .body("message", equalTo("Internal server error"));
+
+        verify(lambdaService, never()).invokeTarget(any(), any(), any(), any());
+    }
+
+    @Test
+    void callerCredentialsAreNotChecked() {
+        String functionArn = createFunction("role-" + suffix());
+        String apiId = createApi("AWS_PROXY", functionArn, "arn:aws:iam::*:user/*");
+
+        execute(apiId).statusCode(200);
+
+        verify(lambdaService).invokeTarget(any(), eq(functionArn), any(), eq(InvocationType.RequestResponse));
+    }
+
+    @Test
+    void callerCredentialsOfAnotherPartitionAreNotChecked() {
+        String functionArn = createFunction("role-" + suffix());
+        String apiId = createApi("AWS_PROXY", functionArn, "arn:aws-cn:iam::*:user/*");
 
         execute(apiId).statusCode(200);
 
@@ -209,6 +325,12 @@ class ApiGatewayLambdaPermissionIntegrationTest {
         execute(apiId).statusCode(500);
 
         verify(lambdaService, never()).invokeTarget(any(), any(), any(), any());
+    }
+
+    private String createRole(String account, String service, String sourceArn) {
+        String role = IntegrationRoleFixtures.createRole(account, service, sourceArn);
+        cleanup.push(() -> IntegrationRoleFixtures.deleteRole(role));
+        return role;
     }
 
     private static String suffix() {
