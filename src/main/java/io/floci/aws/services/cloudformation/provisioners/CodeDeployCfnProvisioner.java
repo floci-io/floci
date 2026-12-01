@@ -25,6 +25,7 @@ public class CodeDeployCfnProvisioner implements CfnResourceProvisioner {
     private static final String CONFIG = "AWS::CodeDeploy::DeploymentConfig";
     private static final int CONFIG_NAME_MAX_LENGTH = 100;
     private static final String CONFIGURATION_ATTR = CfnRollback.USES_ATTR_PREFIX + "CodeDeployConfiguration";
+    private static final String UNCHANGED_CONFIG_ATTR = "__FlociCodeDeployUnchangedConfiguration";
     private static final int APPLICATION_NAME_MAX_LENGTH = 100;
     private static final ObjectMapper MAPPER = new ObjectMapper();
     /** The tags an in-place update is about to change, for {@link #rollbackUpdate} to put back. */
@@ -75,25 +76,33 @@ public class CodeDeployCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public UpdateCleanupResult completeUpdate(StackResource resource) {
-        resource.getAttributes().remove(SNAPSHOT_ATTR);
+        clearUpdateSnapshot(resource);
         return ReplacementCleanup.complete(resource, this::delete);
     }
 
     @Override
     public void clearUpdate(StackResource resource) {
-        resource.getAttributes().remove(SNAPSHOT_ATTR);
+        clearUpdateSnapshot(resource);
         ReplacementCleanup.clear(resource);
+    }
+
+    private static void clearUpdateSnapshot(StackResource resource) {
+        resource.getAttributes().remove(SNAPSHOT_ATTR);
+        resource.getAttributes().remove(UNCHANGED_CONFIG_ATTR);
     }
 
     /**
      * A replacement or a stub migration is undone through the cleanup record, and an in-place update
-     * from the tag snapshot taken before it. The snapshot is spent only once the restore succeeded,
-     * so one that throws leaves it for ContinueUpdateRollback to retry.
+     * from the tag snapshot taken before it. An unchanged deployment configuration has no backing
+     * changes to undo. The tag snapshot survives a failed restore for ContinueUpdateRollback to retry.
      */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
         if (ReplacementCleanup.rollback(resource, this::delete)) {
             return true;
+        }
+        if (CONFIG.equals(resource.getResourceType())) {
+            return resource.getAttributes().remove(UNCHANGED_CONFIG_ATTR) != null;
         }
         JsonNode snapshot = CfnRollback.updateSnapshot(resource, SNAPSHOT_ATTR);
         if (snapshot == null) {
@@ -112,7 +121,7 @@ public class CodeDeployCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
-        r.getAttributes().remove(SNAPSHOT_ATTR);
+        clearUpdateSnapshot(r);
         if (ctx.isUpdate()) {
             ReplacementCleanup.endRollbackRetry(r);
         }
@@ -190,6 +199,7 @@ public class CodeDeployCfnProvisioner implements CfnResourceProvisioner {
             boolean nameRemoved = ctx.changes(CONFIG, props).dropped().contains("DeploymentConfigName");
             if (!nameRemoved && settings.equals(resource.getAttributes().get(CONFIGURATION_ATTR))) {
                 codeDeployService.getDeploymentConfig(ctx.region(), name);
+                resource.getAttributes().put(UNCHANGED_CONFIG_ATTR, "true");
                 return;
             }
             if (explicitName != null) {

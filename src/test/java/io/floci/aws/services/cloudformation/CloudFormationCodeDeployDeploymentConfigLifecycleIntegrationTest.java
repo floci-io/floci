@@ -53,6 +53,19 @@ class CloudFormationCodeDeployDeploymentConfigLifecycleIntegrationTest {
         }
     }
 
+    @Test
+    void unchangedConfigurationRollsBackWhenADependentResourceFails() {
+        try (Fixture fixture = new Fixture("000000000000", "us-east-1")) {
+            String originalSettings = canary(25);
+            DeploymentConfigInfo original = fixture.create(originalSettings);
+            String quotedPercentage = originalSettings.replace("\"CanaryPercentage\":25", "\"CanaryPercentage\":\"25\"");
+            DeploymentConfigInfo restored = fixture.update(quotedPercentage, true, "UPDATE_ROLLBACK_COMPLETE");
+
+            assertEquals(original.deploymentConfigId(), restored.deploymentConfigId());
+            assertEquals(Set.of(original.deploymentConfigName()), fixture.generatedConfigurations());
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"us-east-1", "us-gov-west-1"})
     void serverConfigurationMapsHostCountsAndZoneDurationsAndRequiresANewExplicitName(String region) {
