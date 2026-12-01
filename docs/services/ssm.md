@@ -382,6 +382,8 @@ or create the AWS RAM resource share AWS makes for a shared parameter.
 ## Parameter Types
 
 All AWS parameter types are accepted: `String`, `StringList`, `SecureString`.
+An overwrite that omits `Type` keeps the parameter's stored type, as on AWS, and a create
+without a `Type` stores a `String`.
 
 `PutParameter` encrypts a `SecureString` with Floci's KMS under the parameter's key
 (`alias/aws/ssm` when none was given), with the encryption context `PARAMETER_ARN` set to the
