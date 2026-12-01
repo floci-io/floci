@@ -343,14 +343,13 @@ public class S3TablesService {
      * Gives a table bucket, and each namespace and table in it, persisted before they had ids the ids they would
      * keep: derived from the bucket's ARN and the namespace's name rather than minted, so every read gives the same
      * one, after a restart too, whether or not a later save stores it. Such a namespace takes its bucket's owner as
-     * its own. One pass fills them all, and a bucket that has its id holds only namespaces and tables created with
-     * theirs, so only a bucket without one is walked.
+     * its own. A background flush can save a bucket while this fills it, so every read walks the whole bucket, even
+     * one that has its id, and fills only what is missing.
      */
     private TableBucket withIds(TableBucket bucket) {
-        if (bucket.getTableBucketId() != null) {
-            return bucket;
+        if (bucket.getTableBucketId() == null) {
+            bucket.setTableBucketId(derivedId(bucket.getArn()));
         }
-        bucket.setTableBucketId(derivedId(bucket.getArn()));
         for (Namespace namespace : bucket.getNamespaces().values()) {
             if (namespace.getNamespaceId() == null) {
                 namespace.setNamespaceId(derivedId(bucket.getArn() + NAMESPACE_INFIX + namespace.getName()));

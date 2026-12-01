@@ -272,10 +272,7 @@ class S3TablesServiceTest {
         Path snapshot = directory.resolve("s3tables.json");
         Path unsaved = directory.resolve("unsaved.json");
         String arn = "arn:aws:s3tables:" + REGION + ":" + ACCOUNT_ID + ":bucket/" + BUCKET;
-        StorageBackend<String, TableBucket> seed = openSnapshot(snapshot);
-        persisted(seed).put(REGION + "::" + BUCKET, legacyBucket(arn));
-        StorageTestBackends.close(seed);
-        withoutIdKeys(snapshot);
+        seed(snapshot, legacyBucket(arn), false);
         Files.copy(snapshot, unsaved);
 
         StorageBackend<String, TableBucket> first = openSnapshot(snapshot);
@@ -301,6 +298,38 @@ class S3TablesServiceTest {
             } finally {
                 StorageTestBackends.close(backend);
             }
+        }
+    }
+
+    /**
+     * A background flush can save a bucket that has its derived id before its namespace and table have theirs. That
+     * bucket reads the ids and the owner that the same bucket saved with no ids reads.
+     */
+    @Test
+    void bucketSavedWithItsIdButNotItsNamespacesAndTablesReadsTheIdsOfOneSavedWithNone(@TempDir Path directory)
+            throws Exception {
+        String arn = "arn:aws:s3tables:" + REGION + ":" + ACCOUNT_ID + ":bucket/" + BUCKET;
+        Path none = directory.resolve("none.json");
+        Path partial = directory.resolve("partial.json");
+        seed(none, legacyBucket(arn), false);
+        List<String> expected;
+        StorageBackend<String, TableBucket> unmigrated = openSnapshot(none);
+        try {
+            expected = ids(persistentService(unmigrated), arn);
+        } finally {
+            StorageTestBackends.close(unmigrated);
+        }
+        TableBucket bucket = legacyBucket(arn);
+        bucket.setTableBucketId(expected.getFirst());
+        seed(partial, bucket, true);
+
+        StorageBackend<String, TableBucket> backend = openSnapshot(partial);
+        try {
+            S3TablesService reader = persistentService(backend);
+            assertEquals(expected, ids(reader, arn));
+            assertEquals(ACCOUNT_ID, reader.getNamespace(arn, "analytics", REGION).getOwnerAccountId());
+        } finally {
+            StorageTestBackends.close(backend);
         }
     }
 
@@ -495,17 +524,27 @@ class S3TablesServiceTest {
                 namespace.getTableBucketId(), table.getNamespaceId(), table.getTableBucketId());
     }
 
+    /** Saves {@code bucket} to {@code snapshot}, then rewrites it as {@link #withoutIdKeys} does. */
+    private static void seed(Path snapshot, TableBucket bucket, boolean keepBucketId) throws IOException {
+        StorageBackend<String, TableBucket> backend = openSnapshot(snapshot);
+        persisted(backend).put(REGION + "::" + BUCKET, bucket);
+        StorageTestBackends.close(backend);
+        withoutIdKeys(snapshot, keepBucketId);
+    }
+
     /**
      * Rewrites {@code snapshot} as a Floci from before ids wrote it: without the id keys, not with null ones, and
-     * without a namespace's owner. A namespace is the object holding {@code tables}.
+     * without a namespace's owner. A bucket is the object holding {@code namespaces}, a namespace the one holding
+     * {@code tables}, and a table the one holding {@code versionToken}. With {@code keepBucketId} the bucket keeps
+     * its id, as a flush in the middle of filling them would save it.
      */
-    private static void withoutIdKeys(Path snapshot) throws IOException {
+    private static void withoutIdKeys(Path snapshot, boolean keepBucketId) throws IOException {
         ObjectMapper mapper = new ObjectMapper();
         JsonNode root = mapper.readTree(snapshot.toFile());
         List<JsonNode> pending = new ArrayList<>(List.of(root));
         while (!pending.isEmpty()) {
             JsonNode node = pending.removeLast();
-            if (node instanceof ObjectNode object) {
+            if (node instanceof ObjectNode object && !(keepBucketId && object.has("namespaces"))) {
                 object.remove(List.of("tableBucketId", "namespaceId"));
                 if (object.has("tables")) {
                     object.remove("ownerAccountId");
@@ -515,11 +554,19 @@ class S3TablesServiceTest {
         }
         mapper.writeValue(snapshot.toFile(), root);
         String written = Files.readString(snapshot);
-        assertTrue(written.contains("\"analytics\"") && !written.contains("tableBucketId")
-                && !written.contains("namespaceId"), written);
-        assertFalse(root.findValues("tables").isEmpty(), written);
-        for (JsonNode namespace : root.findParents("tables")) {
-            assertFalse(namespace.has("ownerAccountId"), written);
+        List<JsonNode> buckets = root.findParents("namespaces");
+        List<JsonNode> namespaces = root.findParents("tables");
+        List<JsonNode> tables = root.findParents("versionToken");
+        assertFalse(buckets.isEmpty() || namespaces.isEmpty() || tables.isEmpty(), written);
+        for (JsonNode bucket : buckets) {
+            assertEquals(keepBucketId, bucket.has("tableBucketId"), written);
+        }
+        for (JsonNode namespace : namespaces) {
+            assertFalse(namespace.has("namespaceId") || namespace.has("tableBucketId")
+                    || namespace.has("ownerAccountId"), written);
+        }
+        for (JsonNode table : tables) {
+            assertFalse(table.has("namespaceId") || table.has("tableBucketId"), written);
         }
     }
 
