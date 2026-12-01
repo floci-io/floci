@@ -47,6 +47,7 @@ import io.vertx.mqtt.messages.MqttPublishMessage;
 import io.vertx.mqtt.messages.MqttSubscribeMessage;
 import io.vertx.mqtt.messages.MqttUnsubscribeMessage;
 import io.vertx.mqtt.messages.codes.MqttDisconnectReasonCode;
+import io.vertx.mqtt.messages.codes.MqttSubAckReasonCode;
 import jakarta.enterprise.inject.Instance;
 import org.eclipse.paho.client.mqttv3.IMqttDeliveryToken;
 import org.eclipse.paho.client.mqttv3.MqttCallback;
@@ -551,6 +552,48 @@ class IotMqttBrokerServiceTest {
         } finally {
             disconnect(subscriber);
         }
+    }
+
+    /** As documented for AWS IoT: a share name is required and holds no /, + or #, and at most 128 characters. */
+    @Test
+    void subscribeRefusesASharedSubscriptionWithoutAValidShareName() throws Exception {
+        startBrokerWithRuleWriting(mock(DynamoDbItemAccess.class));
+        AtomicReference<Handler<MqttSubscribeMessage>> subscribeHandler = new AtomicReference<>();
+        MqttEndpoint endpoint = mock(MqttEndpoint.class);
+        when(endpoint.clientIdentifier()).thenReturn("shared");
+        when(endpoint.isConnected()).thenReturn(true);
+        when(endpoint.subscribeHandler(any())).thenAnswer(invocation -> {
+            subscribeHandler.set(invocation.getArgument(0));
+            return endpoint;
+        });
+        List<String> filters = List.of(
+                "$share/devices",
+                "$share//devices/#",
+                "$share/a+b/devices/#",
+                "$share/a#b/devices/#",
+                "$share/" + "s".repeat(129) + "/devices/#",
+                "$share/workers/devices/#/events",
+                "$share/" + "s".repeat(128) + "/devices/#");
+        List<MqttTopicSubscription> requested = new ArrayList<>();
+        for (String filter : filters) {
+            MqttTopicSubscription subscription = mock(MqttTopicSubscription.class);
+            when(subscription.topicName()).thenReturn(filter);
+            when(subscription.qualityOfService()).thenReturn(MqttQoS.AT_MOST_ONCE);
+            requested.add(subscription);
+        }
+        MqttSubscribeMessage subscribe = mock(MqttSubscribeMessage.class);
+        when(subscribe.messageId()).thenReturn(7);
+        when(subscribe.topicSubscriptions()).thenReturn(requested);
+        broker.handleEndpoint(endpoint, false);
+
+        subscribeHandler.get().handle(subscribe);
+
+        List<MqttSubAckReasonCode> expected = new ArrayList<>();
+        for (int i = 0; i < filters.size() - 1; i++) {
+            expected.add(MqttSubAckReasonCode.qosGranted(MqttQoS.FAILURE));
+        }
+        expected.add(MqttSubAckReasonCode.qosGranted(MqttQoS.AT_MOST_ONCE));
+        verify(endpoint).subscribeAcknowledge(eq(7), eq(expected), any());
     }
 
     /**

@@ -313,6 +313,27 @@ Blueprints are not emulated.
 | UpdateClassifier | Partially updates a classifier without changing its type. |
 | DeleteClassifier | Deletes a classifier by name. |
 
+#### Custom sensitive-data patterns
+
+| Action | Description |
+|--------|-------------|
+| CreateCustomEntityType | Saves a named regular expression with optional context words and tags. |
+| GetCustomEntityType | Returns the name, regular expression and any context words. |
+| BatchGetCustomEntityTypes | Reads 1 to 50 named definitions. `CustomEntityTypesNotFound` lists any requested names that were missing. |
+| ListCustomEntityTypes | Lists definitions that match all supplied tags. Use `MaxResults` and `NextToken` to page through them. |
+| DeleteCustomEntityType | Deletes a definition and makes its name available again. |
+
+Definitions belong to the calling account and Region. `floci.storage.mode` controls whether they
+survive a restart. Their tags use the shared tagging store, which inherits that setting unless you
+override `floci.storage.services.tagging.mode`. With persistent definitions and in-memory tagging,
+a restart keeps the definitions and clears their tags.
+
+Floci stores the pattern for these configuration calls. With IAM enforcement enabled, each call needs its
+corresponding Glue action on `*`. Creating a definition with tags also needs `glue:TagResource`.
+Use `GetTags`, `TagResource` and `UntagResource` with the definition's `customEntityType/<name>` ARN.
+Tag changes apply to list filters and to `aws:ResourceTag` conditions on the tagging calls. Deleting
+and recreating a definition starts it with the tags from the new request.
+
 #### Data quality rulesets
 
 | Action | Description |

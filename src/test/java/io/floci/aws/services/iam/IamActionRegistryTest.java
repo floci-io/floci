@@ -930,6 +930,8 @@ class IamActionRegistryTest {
         }
         // s3:DeleteBucketTagging is not an IAM action; AWS checks DeleteBucketTagging as PutBucketTagging.
         assertEquals("s3:PutBucketTagging", s3Action("DELETE", "/bucket", "tagging"));
+        assertEquals("s3:PutBucketAbac", s3Action("PUT", "/bucket", "abac"));
+        assertEquals("s3:GetBucketAbac", s3Action("GET", "/bucket", "abac"));
     }
 
     @Test

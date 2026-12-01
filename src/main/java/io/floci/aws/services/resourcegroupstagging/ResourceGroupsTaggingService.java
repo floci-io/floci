@@ -153,6 +153,26 @@ public class ResourceGroupsTaggingService implements Resettable {
         }
     }
 
+    /** Replaces the owner's complete tag mapping, or removes it when empty. A failed commit leaves the old mapping intact. */
+    public synchronized void replaceResourceTags(String arn, Map<String, String> tags, String region) {
+        String storeKey = key(region, arn);
+        if (tags.isEmpty()) {
+            if (storage == null) {
+                store.remove(storeKey);
+            } else if (store.containsKey(storeKey)) {
+                storage.deleteAllAtomically(Set.of(storeKey));
+            }
+            return;
+        }
+        ResourceTagMapping replacement = new ResourceTagMapping(arn);
+        replacement.setTags(new LinkedHashMap<>(tags));
+        if (storage == null) {
+            store.put(storeKey, replacement);
+        } else {
+            storage.putAllAtomically(Map.of(storeKey, replacement));
+        }
+    }
+
     public void clear() {
         store.clear();
     }

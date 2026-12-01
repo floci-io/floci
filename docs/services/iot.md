@@ -360,6 +360,30 @@ Differences from AWS and limits:
 - A broker shutdown publishes no disconnected events.
 - `connect_failed`, `subscribed` and `unsubscribed` events are not emitted.
 
+### Shared subscriptions
+
+A subscription to `$share/<share name>/<topic filter>`, over MQTT 3.1.1 or MQTT 5, joins the group
+that every subscription with the same share name and topic filter belongs to. As on AWS:
+
+- Each message whose topic the filter matches goes to one connected member of each group, chosen at
+  random, at the lower of the publish's and that member's subscription QoS.
+- The share name is required, holds no `/`, `+` or `#`, and is at most 128 characters. The topic
+  filter follows the ordinary filter rules and is at most 256 characters. Any other `$share/` filter
+  is refused in the `SUBACK`.
+- A shared subscription gets no retained message on subscribe.
+
+A client unsubscribes with the same `$share/...` filter, and `ListSubscriptions` reports it in that
+form. The AWS documentation describes neither.
+
+Differences from AWS and limits:
+
+- A group with no connected member gets nothing. AWS queues a QoS 1 message for the group when one of
+  its members has a persistent session.
+- AWS does not document the resource it checks `iot:Subscribe` against for a shared subscription.
+  Floci requires both `topicfilter/$share/<share name>/<topic filter>` and `topicfilter/<topic filter>`
+  to be allowed, so a deny on either refuses it, and a policy that allows only one is refused too.
+- The shared subscription quotas (subscribers per group, queued messages per group) are not enforced.
+
 ## Reserved Topics
 
 AWS IoT reserved topics such as `$aws/things/{thingName}/shadow/update` are service control topics, not ordinary application topics. Floci should handle these publishes by invoking IoT shadow behavior and then publishing the AWS-compatible response topics through the broker.

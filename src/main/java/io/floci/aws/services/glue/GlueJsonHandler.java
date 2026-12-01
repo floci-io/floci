@@ -350,6 +350,12 @@ public class GlueJsonHandler {
                 yield Response.ok(pageResponse("JobRuns", page.items(), page.nextToken())).build();
             }
             case "BatchStopJobRun" -> handleBatchStopJobRun(request);
+            case "CreateCustomEntityType" -> Response.ok(glueService.customEntities().create(request, region)).build();
+            case "BatchGetCustomEntityTypes" ->
+                    Response.ok(glueService.customEntities().batchGet(request, region)).build();
+            case "GetCustomEntityType" -> Response.ok(glueService.customEntities().get(request, region)).build();
+            case "DeleteCustomEntityType" -> Response.ok(glueService.customEntities().delete(request, region)).build();
+            case "ListCustomEntityTypes" -> Response.ok(glueService.customEntities().list(request, region)).build();
             case "CreateClassifier" -> {
                 Classifier classifier = mapper.treeToValue(request, Classifier.class);
                 glueService.createClassifier(classifier);

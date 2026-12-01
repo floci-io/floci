@@ -251,7 +251,7 @@ class NativeDynamoDbTableServiceTest {
         TableDefinition created = tableService.createTable(
                 createRequestWithGsi(settings(null, true, "NEW_AND_OLD_IMAGES", true, "KMS")), "ACTIVE", REGION);
         TableSettings update = new TableSettings("PAY_PER_REQUEST", true, "STANDARD_INFREQUENT_ACCESS",
-                new OnDemandThroughput(100, 200), true, "NEW_IMAGE", false, null, null);
+                new OnDemandThroughput(100, 200), null, null, false, null, null);
         List<GsiThroughputUpdate> gsiUpdates = List.of(
                 new GsiThroughputUpdate(GSI, new Throughput(7L, null), new OnDemandThroughput(30, null), null));
 
@@ -274,7 +274,7 @@ class NativeDynamoDbTableServiceTest {
         assertNull(gsi.getOnDemandMaxWriteRequestUnits());
 
         assertTrue(persisted.isStreamEnabled());
-        assertEquals("NEW_IMAGE", persisted.getStreamViewType());
+        assertEquals("NEW_AND_OLD_IMAGES", persisted.getStreamViewType());
         assertEquals(created.getStreamArn(), persisted.getStreamArn());
 
         assertFalse(persisted.isSseEnabled());
@@ -283,8 +283,8 @@ class NativeDynamoDbTableServiceTest {
 
         StreamDescription stream = new DynamoDbStreamService(mapper, diskStore(file))
                 .listStreams(TABLE, ACCOUNT, REGION).get(0);
-        assertEquals("NEW_IMAGE", stream.getStreamViewType(),
-                "a restarted stream must not resume the old image shape");
+        assertEquals("NEW_AND_OLD_IMAGES", stream.getStreamViewType(),
+                "a restarted stream must keep the view type the update left alone");
     }
 
     @Test

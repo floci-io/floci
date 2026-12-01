@@ -490,6 +490,7 @@ public class NativeDynamoDbTableService {
         }
 
         requireUpdateWarmThroughput(request, region);
+        requireStreamStatusChange(settings, tableName, region);
 
         Throughput throughput = request.provisionedThroughput();
         TableDefinition table = dynamoDbService.updateTable(tableName,
@@ -880,6 +881,21 @@ public class NativeDynamoDbTableService {
         List<String> violations = sseSpecificationViolations(sseType, kmsMasterKeyId);
         if (!violations.isEmpty()) {
             throw SmithyValidationErrors.validationException(violations);
+        }
+    }
+
+    private void requireStreamStatusChange(TableSettings settings, String tableName, String region) {
+        if (settings.streamEnabled() == null) {
+            return;
+        }
+        TableDefinition current = dynamoDbService.describeTable(tableName, region);
+        if (settings.streamEnabled() && current.isStreamEnabled()) {
+            throw new AwsException("ValidationException",
+                    "Table already has an enabled stream: TableName: " + current.getTableName(), 400);
+        }
+        if (!settings.streamEnabled() && !current.isStreamEnabled()) {
+            throw new AwsException("ValidationException",
+                    "Table has no stream to disable: TableName: " + current.getTableName(), 400);
         }
     }
 

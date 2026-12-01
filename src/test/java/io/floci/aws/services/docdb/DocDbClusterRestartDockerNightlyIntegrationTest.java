@@ -3,7 +3,6 @@ package io.floci.aws.services.docdb;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.core.common.RequestScopes;
-import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.docdb.container.DocDbContainerHandle;
 import io.floci.aws.services.docdb.container.DocDbContainerManager;
@@ -25,6 +24,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
+import static io.floci.aws.services.docdb.DocDbTestShell.mongosh;
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -152,7 +152,7 @@ class DocDbClusterRestartDockerNightlyIntegrationTest {
     /** Writes a document holding {@code value} into the cluster, through mongosh inside its container. */
     private void write(String containerId, String value) {
         await("document written").atMost(Duration.ofMinutes(1)).pollInterval(Duration.ofSeconds(2))
-                .until(() -> mongosh(containerId,
+                .until(() -> mongosh(dockerClient, containerId,
                         "db.getSiblingDB('app').items.insertOne({_id: 'kept', value: '" + value + "'})")
                         .exitCode() == 0);
     }
@@ -163,16 +163,10 @@ class DocDbClusterRestartDockerNightlyIntegrationTest {
      */
     private String read(String containerId) {
         return await("document read").atMost(Duration.ofMinutes(1)).pollInterval(Duration.ofSeconds(2))
-                .until(() -> mongosh(containerId,
+                .until(() -> mongosh(dockerClient, containerId,
                         "print(db.getSiblingDB('app').items.findOne({_id: 'kept'}).value)"),
                         result -> result.exitCode() == 0)
                 .stdout().trim();
-    }
-
-    private ContainerExec.Result mongosh(String containerId, String script) {
-        return ContainerExec.run(dockerClient, containerId, new String[] {"mongosh", "--quiet",
-                "--username", USERNAME, "--password", PASSWORD, "--authenticationDatabase", "admin",
-                "--eval", script}, 60);
     }
 
     private static String call(String auth, String action, Map<String, String> params) {

@@ -1937,20 +1937,90 @@ class ResourceArnBuilderTest {
         return builder.buildResources("config", "config:" + operation, ctx, "us-east-1", ACCOUNT, "aws");
     }
 
+    // ── ARN formats within others ───────────────────────────────────────────────
+
+    /**
+     * An ARN a member names that fits its own type's format and a narrower one the table gives as lying within it is
+     * the narrower type's, not checked as the member's own: an endpoint group's ARN named as an accelerator, and an AWS
+     * managed RAM permission's named as a customer managed one, leave the request checked on {@code *}, while the
+     * member's own type's ARN is checked on itself.
+     */
+    @Test
+    void anArnOfANarrowerTypeIsNotCheckedAsTheMembersOwn() {
+        String accelerator = "arn:aws:globalaccelerator::000000000000:accelerator/1234abcd";
+        setJsonBody("{\"AcceleratorArn\":\"" + accelerator + "\"}");
+        assertEquals(List.of(accelerator), builder.buildResources("globalaccelerator",
+                "globalaccelerator:DescribeAccelerator", ctx, "us-west-2", ACCOUNT, "aws"));
+        setJsonBody("{\"AcceleratorArn\":\"" + accelerator + "/listener/0123abcd/endpoint-group/0123456789ab\"}");
+        assertEquals(List.of("*"), builder.buildResources("globalaccelerator",
+                "globalaccelerator:DescribeAccelerator", ctx, "us-west-2", ACCOUNT, "aws"));
+
+        when(ctx.getMethod()).thenReturn("POST");
+        request("/updatepermission");
+        String permission = "arn:aws:ram:us-east-1:000000000000:permission/mine";
+        setJsonBody("{\"permissionArn\":\"" + permission + "\"}");
+        assertEquals(List.of(permission),
+                builder.buildResources("ram", "ram:UpdatePermission", ctx, "us-east-1", ACCOUNT, "aws"));
+        setJsonBody("{\"permissionArn\":\"arn:aws:ram::aws:permission/AWSRAMDefaultPermissionSubnet\"}");
+        assertEquals(List.of("*"),
+                builder.buildResources("ram", "ram:UpdatePermission", ctx, "us-east-1", ACCOUNT, "aws"));
+    }
+
+    // ── AWS Backup ──────────────────────────────────────────────────────────────
+
+    /**
+     * An AWS Backup request naming a recovery point by its ARN in its path is checked on that ARN, the account in the
+     * place the AWS Backup Developer Guide gives it, whether the ARN is sent encoded, as an SDK sends it, or not; a
+     * recovery point the guide gives with no colon between its type and id, an EBS snapshot's, is checked on its ARN
+     * too, sent as an SDK sends it, the {@code /} in it encoded within the one path segment its label takes.
+     */
+    @Test
+    void backupChecksARecoveryPointOnTheArnItsRequestNames() {
+        String arn = "arn:aws:backup:us-east-1:000000000000:recovery-point:1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
+        when(ctx.getMethod()).thenReturn("GET");
+        for (String sent : List.of(arn, URLEncoder.encode(arn, StandardCharsets.UTF_8))) {
+            request("/backup-vaults/vault-1/recovery-points/" + sent);
+            assertEquals(List.of(arn),
+                    builder.buildResources("backup", "backup:DescribeRecoveryPoint", ctx, "us-east-1", ACCOUNT, "aws"));
+        }
+        String ebs = "arn:aws:ec2:us-east-1::snapshot/snap-0d40e49137e31d9e0";
+        request("/backup-vaults/vault-1/recovery-points/" + URLEncoder.encode(ebs, StandardCharsets.UTF_8));
+        assertEquals(List.of(ebs),
+                builder.buildResources("backup", "backup:DescribeRecoveryPoint", ctx, "us-east-1", ACCOUNT, "aws"));
+    }
+
+    /**
+     * A restore is checked on the recovery point it names and not on the role it passes, which {@code iam:PassRole} is
+     * checked on, even a role whose path holds a colon and so fits a recovery point's format.
+     */
+    @Test
+    void backupChecksARestoreOnItsRecoveryPointAndNotOnTheRoleItPasses() {
+        String point = "arn:aws:backup:us-east-1:000000000000:recovery-point:1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
+        when(ctx.getMethod()).thenReturn("PUT");
+        request("/restore-jobs");
+        for (String role : List.of("arn:aws:iam::000000000000:role/backup",
+                "arn:aws:iam::000000000000:role/team:prod/restore")) {
+            setJsonBody("{\"RecoveryPointArn\":\"" + point + "\",\"IamRoleArn\":\"" + role + "\",\"Metadata\":{}}");
+            assertEquals(List.of(point),
+                    builder.buildResources("backup", "backup:StartRestoreJob", ctx, "us-east-1", ACCOUNT, "aws"), role);
+        }
+    }
+
     // ── AWS DMS ─────────────────────────────────────────────────────────────────
 
     /**
-     * The Service Reference gives each DMS type an ARN format ending in a literal {@code *}, which the reader matches
-     * as written, so a request naming an endpoint by its ARN matches no format and is checked on {@code *}, and one
-     * naming a subnet group by its identifier is checked on the format itself.
+     * Each DMS type's ARN is {@code arn:aws:dms:<region>:<account>:<resourcetype>:<resourcename>}, as the DMS User
+     * Guide gives it where the Service Reference ends the format in a wildcard, so a request naming an endpoint by its
+     * ARN is checked on that ARN, and one naming a subnet group by its identifier on the ARN that identifier gives,
+     * with no service to find it in.
      */
     @Test
-    void dmsChecksASubnetGroupOnTheFormatTheReferenceGivesIt() {
+    void dmsChecksAResourceOnTheArnItsRequestNames() {
         setJsonBody("{\"EndpointArn\":\"arn:aws:dms:us-east-1:000000000000:endpoint:ABCDEFGHIJKLMNOP\"}");
-        assertEquals(List.of("*"),
+        assertEquals(List.of("arn:aws:dms:us-east-1:000000000000:endpoint:ABCDEFGHIJKLMNOP"),
                 builder.buildResources("dms", "dms:DeleteEndpoint", ctx, "us-east-1", ACCOUNT, "aws"));
         setJsonBody("{\"ReplicationSubnetGroupIdentifier\":\"default\"}");
-        assertEquals(List.of("arn:aws:dms:us-east-1:000000000000:subgrp:*"),
+        assertEquals(List.of("arn:aws:dms:us-east-1:000000000000:subgrp:default"),
                 builder.buildResources("dms", "dms:DeleteReplicationSubnetGroup", ctx, "us-east-1", ACCOUNT, "aws"));
         setJsonBody("{}");
         assertEquals(List.of("*"),

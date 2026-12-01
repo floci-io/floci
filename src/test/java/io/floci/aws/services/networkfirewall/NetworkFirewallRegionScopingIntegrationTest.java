@@ -117,6 +117,26 @@ class NetworkFirewallRegionScopingIntegrationTest {
         }
     }
 
+    @Test
+    void tagsAreReachedOnlyInTheRegionOfTheResource() {
+        String name = "rg-" + UUID.randomUUID().toString().substring(0, 8);
+        String arn = call(HOME, "CreateRuleGroup", "{\"RuleGroupName\":\"" + name + "\",\"Type\":\"STATEFUL\","
+                + "\"Capacity\":10,\"Rules\":\"pass tcp any any -> any any (sid:1;)\"}")
+                .statusCode(200).extract().path("RuleGroupResponse.RuleGroupArn");
+        call(HOME, "TagResource", "{\"ResourceArn\":\"" + arn + "\",\"Tags\":[{\"Key\":\"k\",\"Value\":\"v\"}]}")
+                .statusCode(200);
+        notFound(call(OTHER, "ListTagsForResource", "{\"ResourceArn\":\"" + arn + "\"}"));
+        notFound(call(OTHER, "TagResource", "{\"ResourceArn\":\"" + arn + "\",\"Tags\":[{\"Key\":\"x\",\"Value\":\"y\"}]}"));
+        notFound(call(OTHER, "UntagResource", "{\"ResourceArn\":\"" + arn + "\",\"TagKeys\":[\"k\"]}"));
+        call(HOME, "ListTagsForResource", "{\"ResourceArn\":\"" + arn + "\"}").statusCode(200)
+                .body("Tags.Key", equalTo(List.of("k")));
+        // A tag with no Key is refused, not stored.
+        call(HOME, "TagResource", "{\"ResourceArn\":\"" + arn + "\",\"Tags\":[{\"Value\":\"x\"}]}")
+                .statusCode(400).body("__type", equalTo("InvalidRequestException"));
+        call(HOME, "ListTagsForResource", "{\"ResourceArn\":\"" + arn + "\"}").statusCode(200)
+                .body("Tags.Key", equalTo(List.of("k")));
+    }
+
     private static ValidatableResponse call(String region, String action, String body) {
         return given()
                 .contentType("application/x-amz-json-1.0")

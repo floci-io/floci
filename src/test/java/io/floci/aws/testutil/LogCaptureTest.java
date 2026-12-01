@@ -60,6 +60,26 @@ class LogCaptureTest {
             logger.setLevel(originalLevel);
         }
     }
+
+    @Test
+    void captureFromThisThreadLeavesOutWhatAnotherThreadLogs() {
+        Logger logger = Logger.getLogger(LogCaptureTest.class.getName());
+
+        List<LogRecord> records = LogCapture.captureFromThisThread(LogCaptureTest.class, () -> {
+            Thread other = new Thread(() -> logger.info("from another thread"));
+            other.start();
+            try {
+                other.join(5000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(e);
+            }
+            logger.info("from this thread");
+        });
+
+        assertEquals(List.of("from this thread"), records.stream().map(LogRecord::getMessage).toList());
+    }
+
     @Test
     void awaitsMatchingRecordAfterActionReturns() throws Exception {
         Logger logger = Logger.getLogger(LogCaptureTest.class.getName());

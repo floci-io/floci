@@ -41,6 +41,11 @@ import java.util.Map;
  *   address to every mock instance whose launch asks for a public one, and an Elastic IP on its
  *   primary private address shows it too. {@code Ec2MockFixedPublicAddressIntegrationTest} relies on
  *   them.</li>
+ *   <li>{@code floci.services.iam.outbound-federation-issuer-id} fixes the default account's
+ *   outbound web identity federation issuer to the UUID {@value #OUTBOUND_FEDERATION_ISSUER_ID}
+ *   rather than one minted on the first enable, so
+ *   {@code FixedOutboundFederationIssuerIntegrationTest} can name the issuer URL and the key set
+ *   route a relying party is configured with before either exists.</li>
  * </ul>
  *
  * <p>Each is inert for the other classes. Only the three ECS classes and the Lambda leftovers class
@@ -55,7 +60,11 @@ import java.util.Map;
  * settings answer differently. Every other class signs its requests for the commercial partition,
  * where AWS publishes each service it calls. Only
  * {@code Ec2MockFixedPublicAddressIntegrationTest} launches an instance. It stays apart from
- * {@link IndependentServiceSettingsProfile}, which runs EC2 for real.
+ * {@link IndependentServiceSettingsProfile}, which runs EC2 for real. The issuer id names only the
+ * default account's outbound web identity federation, which no class here but
+ * {@code FixedOutboundFederationIssuerIntegrationTest} enables, and that class reaches only IAM, STS
+ * and the unauthenticated discovery routes, so the ECS, Docker, CORS, partition and EC2 settings
+ * above never answer one of its requests differently.
  *
  * <p>A class joins if every setting here is either one it relies on or one that never reaches its
  * requests, and if any setting it adds never reaches the requests of a class already here.
@@ -64,6 +73,9 @@ public class ScopedServiceSettingsProfile implements QuarkusTestProfile {
 
     /** The public address a mock instance gets when its launch asks for one. */
     public static final String MOCK_PUBLIC_ADDRESS = "192.168.65.2";
+
+    /** The outbound web identity federation issuer the default account is fixed on. */
+    public static final String OUTBOUND_FEDERATION_ISSUER_ID = "a1d2b0fd-1177-4468-9351-2f7a90bc1723";
 
     @Override
     public Map<String, String> getConfigOverrides() {
@@ -81,6 +93,8 @@ public class ScopedServiceSettingsProfile implements QuarkusTestProfile {
                 Map.entry("floci.security.cors-allow-private-network", "true"),
                 Map.entry("floci.partitions.strict", "true"),
                 Map.entry("floci.services.ec2.mock-public-addresses", "fixed"),
-                Map.entry("floci.services.ec2.mock-public-address", MOCK_PUBLIC_ADDRESS));
+                Map.entry("floci.services.ec2.mock-public-address", MOCK_PUBLIC_ADDRESS),
+                Map.entry("floci.services.iam.outbound-federation-issuer-id",
+                        OUTBOUND_FEDERATION_ISSUER_ID));
     }
 }

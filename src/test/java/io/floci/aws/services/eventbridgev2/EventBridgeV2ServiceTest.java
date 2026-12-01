@@ -213,6 +213,7 @@ class EventBridgeV2ServiceTest {
         AwsException e = assertThrows(AwsException.class,
                 () -> service.createEventBus(json("{\"Name\":\"orders\"}"), REGION));
         assertEquals("ResourceAlreadyExistsException", e.getErrorCode());
+        assertEquals("Resource already exists", e.getMessage());
         assertEquals(409, e.getHttpStatus());
         // A bus name is unique per Region.
         service.createEventBus(json("{\"Name\":\"orders\"}"), "eu-west-1");
@@ -264,6 +265,7 @@ class EventBridgeV2ServiceTest {
         AwsException e = assertThrows(AwsException.class, () -> service.createEventBus(
                 json("{\"Name\":\"orders\",\"ClientToken\":\"token-2\"}"), REGION));
         assertEquals("ResourceAlreadyExistsException", e.getErrorCode());
+        assertEquals("Resource already exists", e.getMessage());
     }
 
     @Test
@@ -400,6 +402,7 @@ class EventBridgeV2ServiceTest {
         AwsException e = assertThrows(AwsException.class,
                 () -> service.createSubscriber(json(subscriberRequest("s", bus, "")), REGION));
         assertEquals("ResourceAlreadyExistsException", e.getErrorCode());
+        assertEquals("Resource already exists", e.getMessage());
     }
 
     @ParameterizedTest
@@ -525,6 +528,7 @@ class EventBridgeV2ServiceTest {
 
         AwsException e = assertThrows(AwsException.class, () -> service.restoreSubscriber(deleted, REGION));
         assertEquals("ResourceAlreadyExistsException", e.getErrorCode());
+        assertEquals("Resource already exists", e.getMessage());
     }
 
     @Test

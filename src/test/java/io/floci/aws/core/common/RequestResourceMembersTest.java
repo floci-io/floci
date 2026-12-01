@@ -44,6 +44,111 @@ class RequestResourceMembersTest {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
+    /**
+     * The types the table gives as lying within a type's format are its narrower ones, which an ARN fitting both is
+     * read as; a list naming a type its namespace has no format for, the type itself, or nothing, is refused.
+     */
+    @Test
+    void theNarrowerFormatsOfATypeAreReadAndChecked() throws Exception {
+        ObjectNode document = (ObjectNode) MAPPER.readTree("""
+                {
+                  "namespaces": {"example": ["example"]},
+                  "arnFormats": {"example": {
+                    "accelerator": "arn:${Partition}:example::${Account}:accelerator/${Id}",
+                    "listener": "arn:${Partition}:example::${Account}:accelerator/${Id}/listener/${ListenerId}"
+                  }},
+                  "narrowerFormats": {"example": {"accelerator": ["listener"]}},
+                  "operations": {"example:Read": {"resources": []}}
+                }
+                """);
+        Map<String, ArnFormat> formats = parse(document.toString()).formats().get("example");
+        assertEquals(Set.of("listener"), formats.get("accelerator").narrower());
+        assertEquals(Set.of(), formats.get("listener").narrower());
+        for (String invalid : List.of("{\"example\":{\"accelerator\":[\"unknown\"]}}",
+                "{\"example\":{\"unknown\":[\"listener\"]}}", "{\"example\":{\"accelerator\":[\"accelerator\"]}}",
+                "{\"example\":{\"accelerator\":[]}}", "{\"example\":{\"accelerator\":\"listener\"}}",
+                "{\"unknown\":{\"accelerator\":[\"listener\"]}}")) {
+            ObjectNode changed = document.deepCopy();
+            changed.set("narrowerFormats", MAPPER.readTree(invalid));
+            IllegalStateException failure = assertThrows(IllegalStateException.class, () -> parse(changed.toString()));
+            assertTrue(failure.getMessage().contains("narrower formats"), failure.getMessage());
+        }
+    }
+
+    /**
+     * An ARN fits a type when it fits the type's format or one of the alternate formats the table gives it; a list of
+     * a type its namespace has no format for, of anything but ARN formats, or empty, is refused.
+     */
+    @Test
+    void theAlternateFormatsOfATypeAreMatchedAndChecked() throws Exception {
+        ObjectNode document = (ObjectNode) MAPPER.readTree("""
+                {
+                  "namespaces": {"example": ["example"]},
+                  "arnFormats": {"example": {
+                    "point": "arn:${Partition}:${Vendor}:${Region}:${Account}:${ResourceType}:${PointId}"
+                  }},
+                  "alternateFormats": {"example": {"point": ["arn:${Partition}:ec2:${Region}::snapshot/${PointId}"]}},
+                  "operations": {"example:Read": {"resources": []}}
+                }
+                """);
+        ArnFormat format = parse(document.toString()).formats().get("example").get("point");
+        for (String arn : List.of("arn:aws:backup:us-east-1:000000000000:recovery-point:1",
+                "arn:aws:ec2:us-east-1::snapshot/snap-1")) {
+            assertTrue(format.pattern().matcher(arn).matches(), arn);
+        }
+        assertFalse(format.pattern().matcher("arn:aws:ec2:us-east-1::image/ami-1").matches());
+        for (String invalid : List.of(
+                "{\"example\":{\"unknown\":[\"arn:${Partition}:ec2:${Region}::snapshot/${Id}\"]}}",
+                "{\"example\":{\"point\":[\"snapshot/${Id}\"]}}", "{\"example\":{\"point\":[]}}",
+                "{\"example\":{\"point\":\"arn:${Partition}:ec2:${Region}::snapshot/${Id}\"}}")) {
+            ObjectNode changed = document.deepCopy();
+            changed.set("alternateFormats", MAPPER.readTree(invalid));
+            IllegalStateException failure = assertThrows(IllegalStateException.class, () -> parse(changed.toString()));
+            assertTrue(failure.getMessage().contains("alternate formats"), failure.getMessage());
+        }
+    }
+
+    /**
+     * A type the table gives a tag parent has the parent's ARN filled from its own, each id as short as the ARN
+     * allows; an ARN of another type, or of none, has none; a parent of no type of the namespace, the type itself, or
+     * with a variable the type's format does not give, is refused.
+     */
+    @Test
+    void theTagParentOfATypeIsFilledFromItsArnAndChecked() throws Exception {
+        ObjectNode document = (ObjectNode) MAPPER.readTree("""
+                {
+                  "namespaces": {"example": ["example"]},
+                  "arnFormats": {"example": {
+                    "api": "arn:${Partition}:example:${Region}::/restapis/${RestApiId}",
+                    "stage": "arn:${Partition}:example:${Region}::/restapis/${ApiId}/stages/${StageName}",
+                    "rule": "arn:${Partition}:example:${Region}:${Account}:/domains/${Name}/rules/${RuleId}",
+                    "domain": "arn:${Partition}:example:${Region}::/domains/${Name}"
+                  }},
+                  "tagParents": {"example": {
+                    "stage": {"type": "api", "arn": "arn:${Partition}:example:${Region}::/restapis/${ApiId}"},
+                    "rule": {"type": "domain", "arn": "arn:${Partition}:example:${Region}::/domains/${Name}"}
+                  }},
+                  "operations": {"example:Read": {"resources": []}}
+                }
+                """);
+        RequestResourceMembers.Table table = parse(document.toString());
+        assertEquals(Optional.of("arn:aws:example:eu-west-1::/restapis/a1"),
+                table.tagParent("arn:aws:example:eu-west-1::/restapis/a1/stages/prod/stages/x"));
+        assertEquals(Optional.of("arn:aws-cn:example:cn-north-1::/domains/d.example.com"),
+                table.tagParent("arn:aws-cn:example:cn-north-1:000000000000:/domains/d.example.com/rules/r1"));
+        assertEquals(Optional.empty(), table.tagParent("arn:aws:example:eu-west-1::/restapis/a1"));
+        assertEquals(Optional.empty(), table.tagParent("not-an-arn"));
+        for (String invalid : List.of("{\"example\":{\"stage\":{\"type\":\"unknown\",\"arn\":\"arn:${Partition}:x\"}}}",
+                "{\"example\":{\"api\":{\"type\":\"api\",\"arn\":\"arn:${Partition}:example:${Region}::/x\"}}}",
+                "{\"example\":{\"stage\":{\"type\":\"api\",\"arn\":\"arn:${Partition}:example::/r/${RestApiId}\"}}}",
+                "{\"example\":{\"unknown\":{\"type\":\"api\",\"arn\":\"arn:${Partition}:example::/r\"}}}")) {
+            ObjectNode changed = document.deepCopy();
+            changed.set("tagParents", MAPPER.readTree(invalid));
+            IllegalStateException failure = assertThrows(IllegalStateException.class, () -> parse(changed.toString()));
+            assertTrue(failure.getMessage().contains("tag parent"), failure.getMessage());
+        }
+    }
+
     @Test
     void modeledIntegerArnVariablesNormalizeOnlyTheirOwnValues() throws Exception {
         ObjectNode document = (ObjectNode) MAPPER.readTree("""

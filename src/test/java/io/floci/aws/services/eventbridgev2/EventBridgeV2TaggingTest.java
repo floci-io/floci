@@ -438,7 +438,7 @@ class EventBridgeV2TaggingTest {
 
     @Test
     void createEventBusAnswersTheNameClashBeforeTheLimit() {
-        assertError("ResourceAlreadyExistsException", 409, "Event bus orders already exists.",
+        assertError("ResourceAlreadyExistsException", 409, "Resource already exists",
                 () -> service.createEventBus(bus("orders", tagsOf(51), "other"), REGION));
     }
 
@@ -518,7 +518,7 @@ class EventBridgeV2TaggingTest {
         String missing = withOtherId(busArn);
         assertError("ResourceNotFoundException", 404, "Event bus " + missing + " does not exist.",
                 () -> service.createSubscriber(subscriber("new", missing, tagsOf(51), null), REGION));
-        assertError("ResourceAlreadyExistsException", 409, "Subscriber sub already exists on event bus orders.",
+        assertError("ResourceAlreadyExistsException", 409, "Resource already exists",
                 () -> service.createSubscriber(subscriber("sub", busArn, tagsOf(51), "other"), REGION));
     }
 

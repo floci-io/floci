@@ -154,6 +154,7 @@ services:
 - **Domain ID format:** `{accountId}/{domainName}`
 - **`Created` flag:** `true` immediately in mock mode; set to `true` by the readiness poller in real mode once `/_cluster/health` reports `green` or `yellow`.
 - **`Processing` flag:** `false` immediately in mock mode; `true` until the container is ready in real mode.
+- **`DomainProcessingStatus`:** `Creating` while `Processing` is `true`, `Active` once it is `false`, and `Deleting` for a deleted domain.
 - **Engine version default:** `OpenSearch_2.19`
 - **Supported engine versions:** `OpenSearch_3.7`, `OpenSearch_3.6`, `OpenSearch_3.5`, `OpenSearch_3.4`, `OpenSearch_3.3`, `OpenSearch_3.2`, `OpenSearch_3.1`, `OpenSearch_3.0`, `OpenSearch_2.19`, `OpenSearch_2.17`, `OpenSearch_2.15`, `OpenSearch_2.13`, `OpenSearch_2.11`, `OpenSearch_2.9`, `OpenSearch_2.7`, `OpenSearch_2.5`, `OpenSearch_2.3`, `OpenSearch_1.3`, `OpenSearch_1.2`, `OpenSearch_1.1`, `OpenSearch_1.0`, `Elasticsearch_7.10`, `Elasticsearch_7.9`, `Elasticsearch_7.8`, `Elasticsearch_7.7`, `Elasticsearch_7.4`, `Elasticsearch_7.1`
 - **Elasticsearch 7.1, 7.4 and 7.7 images:** published for amd64 only, so on arm64 hosts Docker runs them under emulation (slower; emulation must be enabled).

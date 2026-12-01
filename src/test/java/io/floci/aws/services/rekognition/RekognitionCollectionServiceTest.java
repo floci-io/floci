@@ -50,6 +50,30 @@ class RekognitionCollectionServiceTest {
                 mapper, resolver, mocks);
     }
 
+    /**
+     * The tags a collection was created with are what IAM reads by its ARN, as a copy; an ARN of another account,
+     * Region or kind, or of a collection no longer held, has none.
+     */
+    @Test
+    void storedTagsReadTheCollectionTheArnNames() {
+        ObjectNode tagged = request();
+        tagged.putObject("Tags").put("team", "blue");
+        String arn = service.createCollection(tagged, REGION).path("CollectionArn").asText();
+
+        Map<String, String> tags = service.storedTags(arn);
+        assertEquals(Map.of("team", "blue"), tags);
+        tags.put("team", "red");
+        assertEquals(Map.of("team", "blue"), service.storedTags(arn));
+        assertEquals(Map.of(), service.storedTags(arn.replace(ACCOUNT, "210987654321")));
+        assertEquals(Map.of(), service.storedTags(arn.replace(REGION, "eu-west-1")));
+        assertEquals(Map.of(), service.storedTags(arn.replace("arn:aws:", "arn:aws-cn:")));
+        assertEquals(Map.of(), service.storedTags(arn.replace(":collection/", ":streamprocessor/")));
+        assertEquals(Map.of(), service.storedTags("arn:aws:rekognition:us-east-1:" + ACCOUNT + ":collection/"));
+        assertEquals(Map.of(), service.storedTags("tenant"));
+        service.deleteCollection(request(), REGION);
+        assertEquals(Map.of(), service.storedTags(arn));
+    }
+
     @Test
     void collectionLifecycleAndRegionIsolation() {
         ObjectNode created = service.createCollection(request(), REGION);

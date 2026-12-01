@@ -165,6 +165,8 @@ public class EksClusterManager
             "--disable-network-policy", "--kube-controller-manager-arg=allocate-node-cidrs=false");
     /** Whether the node runs k3s's ServiceLB, which an EKS Auto Mode node with load balancing on runs without. */
     static final String SERVICE_LB_LABEL = "io.floci.eks.service-lb";
+    /** On a node whose API server dials kubelets directly ({@code --egress-selector-mode=disabled}): {@code disabled}. */
+    static final String EGRESS_SELECTOR_LABEL = "io.floci.eks.egress-selector";
     private static final Pattern HOSTNAME = Pattern.compile(
             "[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*");
 
@@ -772,14 +774,19 @@ public class EksClusterManager
      * written for the cluster names that port. Only when that port is taken does the cluster get the
      * first free one, which changes its endpoint, and a warning says so. A port outside the
      * configured range is not asked for, and neither is the port of a network-mode endpoint: that
-     * endpoint names the container's own API server port, whatever host port the container gets.
+     * endpoint names the container's own API server port, whatever host port the container gets. A node this process
+     * recreates, as one that exited by itself and couldn't be adopted again, holds that port already: it keeps it
+     * ({@link PortAllocator#keepIfFree}) rather than finding it taken by its own cluster, the reservation never let go
+     * of, so a cluster created meanwhile can't take it.
      */
     private int allocateApiServerPort(Cluster cluster) {
         int basePort = config.services().eks().apiServerBasePort();
         int maxPort = config.services().eks().apiServerMaxPort();
         int previousPort = networkEndpointMode() ? -1 : endpointPort(cluster.getEndpoint());
         if (previousPort >= basePort && previousPort <= maxPort) {
-            OptionalInt kept = portAllocator.allocateIfFree(previousPort);
+            // The host port is never persisted: one the cluster holds was reserved for it by this process.
+            OptionalInt kept = cluster.getHostPort() == previousPort
+                    ? portAllocator.keepIfFree(previousPort) : portAllocator.allocateIfFree(previousPort);
             if (kept.isPresent()) {
                 return kept.getAsInt();
             }
@@ -930,6 +937,7 @@ public class EksClusterManager
                 labels.put(REGISTRY_MIRROR_LABEL, registryMirrorLabel(registries));
             }
             labels.put(SERVICE_LB_LABEL, String.valueOf(serviceLb));
+            labels.put(EGRESS_SELECTOR_LABEL, "disabled");
             if (!"localhost".equals(endpointHost)) {
                 labels.put(ENDPOINT_HOST_LABEL, endpointHost);
             }
@@ -1198,7 +1206,12 @@ public class EksClusterManager
         // label ran ServiceLB.
         boolean serviceLbChanged = serviceLb(cluster) != (existingLabels == null
                 || !"false".equals(existingLabels.get(SERVICE_LB_LABEL)));
-        if (capacityChanged || privateMounts || serviceLbChanged || onAnotherNetwork(existing.get())
+        // A node from before its API server dialled kubelets directly reaches them through k3s's agent tunnel, which
+        // the nodes of Auto Mode images that run their own kubelet don't open, so their pods' logs, exec and
+        // port-forward fail: with Auto Mode compute on, it's replaced too. Without it, no such node can join.
+        boolean egressTunnelled = computeOn(cluster) && (existingLabels == null
+                || !"disabled".equals(existingLabels.get(EGRESS_SELECTOR_LABEL)));
+        if (capacityChanged || privateMounts || serviceLbChanged || egressTunnelled || onAnotherNetwork(existing.get())
                 || !endpointHost.equals(certificateHost(existingLabels)) || podNetworkChanged(cluster, existingLabels)
                 || registryMirrorChanged(cluster, existingLabels)) {
             replaceClusterContainer(cluster, null);
@@ -1632,6 +1645,24 @@ public class EksClusterManager
         LOG.warnv("EKS node instance type {0} is absent from the EC2 catalog; using {1}",
                 requestedType, DEFAULT_NODE_INSTANCE_TYPE);
         return DEFAULT_NODE_INSTANCE_TYPE;
+    }
+
+    /**
+     * What the kubelet of an instance of {@code type} on the Docker host reserves to offer the type's size
+     * ({@link EksNodeCapacity#hostGap}); empty when the host's size can't be read.
+     */
+    Optional<EksNodeCapacity.Reserved> hostReservation(CatalogInstanceType type) {
+        try {
+            Info host = lifecycleManager.getDockerClient().infoCmd().exec();
+            if (host.getMemTotal() == null || host.getNCPU() == null) {
+                return Optional.empty();
+            }
+            return Optional.of(EksNodeCapacity.hostGap(type, host.getMemTotal(), host.getNCPU()));
+        } catch (RuntimeException e) {
+            LOG.warnv("Docker host capacity unavailable for an instance of {0}: {1}", type.instanceType,
+                    e.getMessage());
+            return Optional.empty();
+        }
     }
 
     private EksNodeCapacity.Limits resolveNodeCapacity(Cluster cluster) {

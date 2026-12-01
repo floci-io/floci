@@ -205,7 +205,6 @@ starts EmrContainersGatewayNightlyIntegrationTest \
 
 # package token in shard.txt -> images its tests are known to launch
 # (measured inline pulls; update alongside image-catalog changes)
-grep -q '/docdb/'       "$SHARD_FILE" && pull mongo:7.0
 configured_image() {
     image="$(bash .github/ci/service-image.sh "$1" "$2")"
     if [ -n "$image" ]; then
@@ -224,8 +223,10 @@ if starts NeptuneGraphVolumeDockerNightlyIntegrationTest NeptuneClusterRestartDo
     configured_image neptune default-image
     configured_image neptune default-neo4j-image
 fi
-# DocDbClusterRestartDockerNightlyIntegrationTest restarts clusters on the configured MongoDB image.
-starts DocDbClusterRestartDockerNightlyIntegrationTest && configured_image docdb default-image
+if starts DocDbClusterRestartDockerNightlyIntegrationTest DocDbClusterSnapshotDockerNightlyIntegrationTest \
+    || grep -q '/docdb/' "$SHARD_FILE"; then
+    configured_image docdb default-image
+fi
 grep -q '/elasticache/' "$SHARD_FILE" && { pull valkey/valkey:8; pull memcached:1.6; }
 grep -q '/memorydb/'    "$SHARD_FILE" && pull valkey/valkey:8
 grep -q '/ecr/'         "$SHARD_FILE" && pull registry:2

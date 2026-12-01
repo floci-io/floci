@@ -217,6 +217,11 @@ floci:
       enforcement-enabled: false        # Set to true to enforce IAM policies on all requests
       seed-deployer-principal: false    # Set to true to create a local floci-deployer admin principal
       seed-deployer-access-key-id: floci  # Access key ID of the seeded deployer's key
+      # outbound-federation-issuer-id: ""  # UUID to fix the default account's outbound web identity
+                                           # federation issuer on, so a relying party and the key set
+                                           # route its UUID keys can be configured before any token
+                                           # exists. Unset mints one, as AWS does for a new account.
+                                           # Env: FLOCI_SERVICES_IAM_OUTBOUND_FEDERATION_ISSUER_ID
 
     networkfirewall:
       enabled: true

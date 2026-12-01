@@ -672,9 +672,27 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         }
     }
 
+    /** AWS PutMethod: a verb already on the resource is a ConflictException, not an overwrite. */
     public MethodConfig putMethod(String region, String apiId, String resourceId, String httpMethod, Map<String, Object> request) {
+        return putMethod(region, apiId, resourceId, httpMethod, request, false);
+    }
+
+    /** Internal callers (OpenAPI import, CloudFormation update) re-define methods and rely on {@code replace}. */
+    public MethodConfig putMethodReplacing(String region, String apiId, String resourceId, String httpMethod, Map<String, Object> request) {
+        return putMethod(region, apiId, resourceId, httpMethod, request, true);
+    }
+
+    private synchronized MethodConfig putMethod(String region, String apiId, String resourceId, String httpMethod, Map<String, Object> request, boolean replace) {
         ApiGatewayResource resource = getResource(region, apiId, resourceId);
+        if (!replace && resource.getResourceMethods().containsKey(httpMethod.toUpperCase())) {
+            throw new AwsException("ConflictException", "Method already exists for this resource", 409);
+        }
+        Object operationName = request.get("operationName");
+        if (operationName != null && !(operationName instanceof String)) {
+            throw new AwsException("BadRequestException", "Invalid operationName: must be a string", 400);
+        }
         MethodConfig method = new MethodConfig();
+        method.setOperationName((String) operationName);
         method.setHttpMethod(httpMethod.toUpperCase());
         method.setAuthorizationType((String) request.getOrDefault("authorizationType", "NONE"));
         method.setAuthorizerId((String) request.get("authorizerId"));
@@ -1085,6 +1103,8 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
 
     // ──────────────────────────── Stages ────────────────────────────
 
+    private static final String STAGE_METHOD_PATH = "/methodSettings/";
+
     public synchronized Stage createStage(String region, String apiId, Map<String, Object> request) {
         getRestApi(region, apiId);
         String stageName = (String) request.get("stageName");
@@ -1123,6 +1143,13 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
             stage.setAccessLogSettings(new Stage.AccessLogSettings(
                     logs.get("destinationArn") instanceof String arn ? arn : null,
                     logs.get("format") instanceof String format ? format : null));
+        }
+        if (request.get("methodSettings") instanceof Map<?, ?> methods) {
+            methods.forEach((key, value) -> {
+                if (key instanceof String name && value instanceof MethodSetting setting) {
+                    stage.getMethodSettings().put(name, setting);
+                }
+            });
         }
 
         stageStore.put(stageKey(region, apiId, stageName), stage);
@@ -1181,8 +1208,11 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
 
     /** Stack patch: capture only changed fields under the same monitor as direct stage edits. */
     public synchronized Map<String, String> updateStageForStack(String region, String apiId, String stageName,
-                                                               Map<String, String> changes) {
-        return applyStackStagePatch(region, apiId, stageName, changes);
+                                                               Map<String, String> changes,
+                                                               Map<String, ObjectNode> methodChanges) {
+        Map<String, String> patch = new HashMap<>(changes);
+        methodChanges.forEach((key, fields) -> patch.put(STAGE_METHOD_PATH + key, fields == null ? null : fields.toString()));
+        return applyStackStagePatch(region, apiId, stageName, patch);
     }
 
     /** Restores the changed fields at the same API and stage name. Missing keys keep their live values. */
@@ -1195,6 +1225,10 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         Stage stage = getStage(region, apiId, stageName);
         Map<String, String> prior = new HashMap<>();
         changes.forEach((path, value) -> {
+            if (path.startsWith(STAGE_METHOD_PATH)) {
+                collectMethodSettingUndo(stage, path, value, prior);
+                return;
+            }
             Stage.AccessLogSettings logs = stage.getAccessLogSettings();
             String old = switch (path) {
                 case "/deploymentId" -> stage.getDeploymentId();
@@ -1231,6 +1265,31 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         return prior;
     }
 
+    private static void collectMethodSettingUndo(Stage stage, String path, String value, Map<String, String> prior) {
+        MethodSetting before = stage.getMethodSettings().get(path.substring(STAGE_METHOD_PATH.length()));
+        if (before == null) {
+            if (value != null) {
+                prior.put(path, null);
+            }
+        } else if (value == null) {
+            prior.put(path, JSON.valueToTree(before).toString());
+        } else {
+            ObjectNode fields = readMethodFields(value);
+            ObjectNode old = JSON.valueToTree(before);
+            ObjectNode updated = JSON.valueToTree(mergeMethodFields(before, fields));
+            ObjectNode undo = JSON.createObjectNode();
+            fields.properties().forEach(field -> {
+                String name = field.getKey();
+                if (!Objects.equals(old.get(name), updated.get(name))) {
+                    undo.set(name, old.get(name));
+                }
+            });
+            if (!undo.isEmpty()) {
+                prior.put(path, undo.toString());
+            }
+        }
+    }
+
     private static boolean emptyStageLogs(Stage.AccessLogSettings logs) {
         return logs != null && logs.destinationArn() == null && logs.format() == null;
     }
@@ -1240,9 +1299,36 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
             stage.setDescription(value);
         } else if ("/deploymentId".equals(path)) {
             stage.setDeploymentId(value);
+        } else if (path.startsWith(STAGE_METHOD_PATH)) {
+            String key = path.substring(STAGE_METHOD_PATH.length());
+            if (value == null) {
+                stage.getMethodSettings().remove(key);
+            } else {
+                stage.getMethodSettings().put(key, mergeMethodFields(stage.getMethodSettings().get(key), readMethodFields(value)));
+            }
         } else {
             setStageLogField(stage, path, value);
         }
+    }
+
+    private static ObjectNode readMethodFields(String value) {
+        try {
+            return JSON.readValue(value, ObjectNode.class);
+        } catch (JsonProcessingException failure) {
+            throw new IllegalArgumentException("Invalid stack method setting", failure);
+        }
+    }
+
+    private static MethodSetting mergeMethodFields(MethodSetting before, ObjectNode fields) {
+        ObjectNode result = before == null ? JSON.createObjectNode() : JSON.valueToTree(before);
+        fields.properties().forEach(field -> {
+            if (field.getValue().isNull()) {
+                result.remove(field.getKey());
+            } else {
+                result.set(field.getKey(), field.getValue());
+            }
+        });
+        return JSON.convertValue(result, MethodSetting.class);
     }
 
     private static void setStageLogField(Stage stage, String path, String value) {
@@ -4051,6 +4137,9 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                         throw new AwsException("BadRequestException", "Invalid boolean value '" + value + "' for apiKeyRequired. Must be 'true' or 'false'", 400);
                     }
                 }
+                if ("/authorizationScopes".equals(path) && "replace".equals(opType)) {
+                    parseAuthorizationScopes(value);
+                }
                 // Checked here, before anything is applied: the method is the live stored object,
                 // so a failure halfway through the apply loop would leave earlier ops in place.
                 if (path.startsWith("/requestParameters/") && ("add".equals(opType) || "replace".equals(opType))) {
@@ -4082,18 +4171,20 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                     }
                     continue;
                 }
+                if ("/operationName".equals(path) && "remove".equals(opType)) {
+                    method.setOperationName(null);
+                    continue;
+                }
                 if (!"replace".equals(opType)) continue;
                 if ("/authorizationType".equals(path)) method.setAuthorizationType(value);
                 else if ("/authorizerId".equals(path)) method.setAuthorizerId(value);
                 else if ("/authorizationScopes".equals(path)) {
-                    try {
-                        method.setAuthorizationScopes(value == null || value.isBlank()
-                                ? List.of() : JSON.readValue(value, new TypeReference<List<String>>() {}));
-                    } catch (Exception e) {
-                        throw new AwsException("BadRequestException", "Invalid authorizationScopes", 400);
-                    }
+                    method.setAuthorizationScopes(parseAuthorizationScopes(value));
                 }
                 else if ("/apiKeyRequired".equals(path)) method.setApiKeyRequired(Boolean.parseBoolean(value));
+                else if ("/operationName".equals(path)) {
+                    method.setOperationName(value == null || value.isEmpty() ? null : value);
+                }
                 else if ("/requestValidatorId".equals(path)) {
                     method.setRequestValidatorId(value == null || value.isEmpty() ? null : value);
                 }
@@ -4101,6 +4192,15 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         }
         resourceStore.put(resourceKey(region, apiId, resourceId), getResource(region, apiId, resourceId));
         return method;
+    }
+
+    private List<String> parseAuthorizationScopes(String value) {
+        try {
+            return value == null || value.isBlank()
+                    ? List.of() : JSON.readValue(value, new TypeReference<List<String>>() {});
+        } catch (Exception e) {
+            throw new AwsException("BadRequestException", "Invalid authorizationScopes", 400);
+        }
     }
 
     public Integration updateIntegration(String region, String apiId, String resourceId, String httpMethod, List<Map<String, String>> patchOperations) {
@@ -4250,17 +4350,76 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         return getRestApi(region, apiId).getTags();
     }
 
-    public void tagResource(String region, String apiId, Map<String, String> tags) {
+    /**
+     * Both REST API tag writes hold the service's monitor and replace the API's tag map instead of changing it in
+     * place, so {@link #storedTags} and a {@code GetTags} in flight copy a map no writer changes.
+     */
+    public synchronized void tagResource(String region, String apiId, Map<String, String> tags) {
         RestApi api = getRestApi(region, apiId);
         ReservedTags.rejectApiGatewayReservedTagsOnUpdate(tags, apiId);
-        api.getTags().putAll(ReservedTags.stripApiGatewayReservedTags(tags));
+        Map<String, String> merged = new HashMap<>(api.getTags());
+        merged.putAll(ReservedTags.stripApiGatewayReservedTags(tags));
+        api.setTags(merged);
         apiStore.put(apiKey(region, apiId), api);
     }
 
-    public void untagResource(String region, String apiId, List<String> tagKeys) {
+    public synchronized void untagResource(String region, String apiId, List<String> tagKeys) {
         RestApi api = getRestApi(region, apiId);
-        tagKeys.forEach(api.getTags()::remove);
+        Map<String, String> remaining = new HashMap<>(api.getTags());
+        tagKeys.forEach(remaining::remove);
+        api.setTags(remaining);
         apiStore.put(apiKey(region, apiId), api);
+    }
+
+    /**
+     * The tags API Gateway holds on the caller's REST API, stage, custom domain name, API key, usage plan or VPC link
+     * the ARN names, in the ARN's Region, the ones its tag operations read; none for an ARN of another account, of no
+     * such resource, or naming nothing this service holds. The kind is the first segment of the ARN's resource path, as
+     * its format names it. Read in place from each store, no legacy entry moved, under the monitor the REST API's and
+     * the stage's tag writes hold; the other kinds' writes replace their maps rather than change them.
+     */
+    public synchronized Map<String, String> storedTags(String arn) {
+        AwsArnUtils.Arn parsed;
+        try {
+            parsed = AwsArnUtils.parse(arn);
+        } catch (IllegalArgumentException expected) {
+            // Not an ARN: it names no API Gateway resource.
+            return Map.of();
+        }
+        String account = regionResolver.getAccountId();
+        String region = parsed.region();
+        String[] path = parsed.resource().split("/", -1);
+        if (!"apigateway".equals(parsed.service()) || region.isBlank() || path.length < 3 || !path[0].isEmpty()
+                || path[2].isEmpty() || !(parsed.accountId().isEmpty() || parsed.accountId().equals(account))) {
+            return Map.of();
+        }
+        String id = path[2];
+        Optional<Map<String, String>> tags = switch (path[1]) {
+            case "restapis" -> AccountAwareStorageBackend.readInAccount(apiStore, account, apiKey(region, id))
+                    .flatMap(api -> path.length == 3 ? Optional.ofNullable(api.getTags())
+                            : path.length == 5 && "stages".equals(path[3]) && !path[4].isEmpty()
+                            ? AccountAwareStorageBackend.readInAccount(stageStore, account,
+                                    stageKey(region, id, path[4])).map(Stage::getTags)
+                            : Optional.empty());
+            case "domainnames" -> path.length == 3
+                    ? AccountAwareStorageBackend.readInAccount(domainStore, account, domainKey(region, id))
+                            .map(CustomDomain::getTags)
+                    : Optional.empty();
+            case "apikeys" -> path.length == 3
+                    ? AccountAwareStorageBackend.readInAccount(apiKeyStore, account, apiKeyGlobalKey(region, id))
+                            .map(ApiKey::getTags)
+                    : Optional.empty();
+            case "usageplans" -> path.length == 3
+                    ? AccountAwareStorageBackend.readInAccount(usagePlanStore, account, usagePlanKey(region, id))
+                            .map(UsagePlan::getTags)
+                    : Optional.empty();
+            case "vpclinks" -> path.length == 3
+                    ? AccountAwareStorageBackend.readInAccount(vpcLinkStore, account, vpcLinkKey(region, id))
+                            .map(VpcLink::getTags)
+                    : Optional.empty();
+            default -> Optional.empty();
+        };
+        return tags.filter(Objects::nonNull).<Map<String, String>>map(LinkedHashMap::new).orElse(Map.of());
     }
 
     public Map<String, String> getStageTags(String region, String apiId, String stageName) {
@@ -5184,7 +5343,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
             methodRequest.put("requestValidatorId", defaultValidatorId);
         }
 
-        putMethod(region, apiId, resourceId, httpMethod, methodRequest);
+        putMethodReplacing(region, apiId, resourceId, httpMethod, methodRequest);
 
         // Extract x-amazon-apigateway-integration extension
         Map<String, Object> integrationExt = null;

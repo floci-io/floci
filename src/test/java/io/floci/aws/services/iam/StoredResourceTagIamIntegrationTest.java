@@ -1,5 +1,6 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.EnforcementFixtures.UserCredentials;
@@ -21,6 +22,7 @@ import software.amazon.awssdk.services.config.model.Owner;
 import software.amazon.awssdk.services.efs.EfsClient;
 
 import java.net.URI;
+import java.util.Locale;
 import java.util.UUID;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
@@ -34,8 +36,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * A condition on {@code aws:ResourceTag} reads the tags a service keeps on the resource a request names, for the types
  * the request-resources table gives resource-tag keys: a Config rule, an EFS file system, a Route 53 Resolver rule, a
- * Transfer Family server, an SES configuration set and an SES tenant. A caller allowed an action only on resources
- * tagged {@code team=blue} may act on the blue one and is refused the red one.
+ * Transfer Family server, an SES configuration set, an SES tenant, a DMS endpoint, a DMS subnet group, a SageMaker
+ * model, a BCM Data Exports export and a Rekognition collection. A caller allowed an action only on resources tagged
+ * {@code team=blue} may act on the blue one and is refused the red one.
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -43,6 +46,8 @@ class StoredResourceTagIamIntegrationTest {
 
     private static final String ACCOUNT = "000000000000";
     private static final Region REGION = Region.US_EAST_1;
+    private static final String SUBNET_A = Ec2Service.defaultSubnetId("us-east-1", "a", ACCOUNT);
+    private static final String SUBNET_B = Ec2Service.defaultSubnetId("us-east-1", "b", ACCOUNT);
     private static final String BLUE_ONLY = "\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/team\":\"blue\"}}";
 
     @TestHTTPResource("/")
@@ -202,6 +207,121 @@ class StoredResourceTagIamIntegrationTest {
         given().port(endpoint.getPort()).header("Authorization", caller).contentType("application/json")
                 .body("{\"TenantName\":\"" + names[0] + "\"}").when().post("/v2/email/tenants/get").then()
                 .statusCode(200).body("Tenant.TenantName", equalTo(names[0]));
+    }
+
+    @Test
+    void aDmsEndpointIsCheckedWithItsTags() {
+        String admin = auth(ACCOUNT, REGION.id(), "dms");
+        String[] arns = new String[2];
+        for (int i = 0; i < 2; i++) {
+            String team = i == 0 ? "blue" : "red";
+            String arn = json("AmazonDMSv20160101.CreateEndpoint", """
+                    {"EndpointIdentifier":"%s","EndpointType":"source","EngineName":"mysql",
+                     "Tags":[{"Key":"team","Value":"%s"}]}""".formatted(team + "-" + suffix(), team), admin)
+                    .statusCode(200).extract().path("Endpoint.EndpointArn");
+            cleanup.register(() -> json("AmazonDMSv20160101.DeleteEndpoint",
+                    "{\"EndpointArn\":\"" + arn + "\"}", admin));
+            arns[i] = arn;
+        }
+        String caller = auth(user("dms:DeleteEndpoint").accessKeyId(), REGION.id(), "dms");
+        json("AmazonDMSv20160101.DeleteEndpoint", "{\"EndpointArn\":\"" + arns[1] + "\"}", caller)
+                .statusCode(400).body(containsString("not authorized to perform: dms:DeleteEndpoint"));
+        json("AmazonDMSv20160101.DeleteEndpoint", "{\"EndpointArn\":\"" + arns[0] + "\"}", caller)
+                .statusCode(200);
+    }
+
+    /**
+     * A DMS subnet group a request names by its identifier, in any case, is the one DMS finds under it, and is checked
+     * with its tags.
+     */
+    @Test
+    void aDmsSubnetGroupNamedByItsIdentifierIsCheckedWithItsTags() {
+        String admin = auth(ACCOUNT, REGION.id(), "dms");
+        String[] ids = new String[2];
+        for (int i = 0; i < 2; i++) {
+            String team = i == 0 ? "blue" : "red";
+            String id = team + "-" + suffix();
+            json("AmazonDMSv20160101.CreateReplicationSubnetGroup", """
+                    {"ReplicationSubnetGroupIdentifier":"%s","ReplicationSubnetGroupDescription":"tags",
+                     "SubnetIds":["%s","%s"],"Tags":[{"Key":"team","Value":"%s"}]}""".formatted(id, SUBNET_A, SUBNET_B,
+                    team), admin).statusCode(200);
+            cleanup.register(() -> json("AmazonDMSv20160101.DeleteReplicationSubnetGroup",
+                    "{\"ReplicationSubnetGroupIdentifier\":\"" + id + "\"}", admin));
+            ids[i] = id;
+        }
+        String caller = auth(user("dms:DeleteReplicationSubnetGroup").accessKeyId(), REGION.id(), "dms");
+        json("AmazonDMSv20160101.DeleteReplicationSubnetGroup",
+                "{\"ReplicationSubnetGroupIdentifier\":\"" + ids[1] + "\"}", caller)
+                .statusCode(400).body(containsString("not authorized to perform: dms:DeleteReplicationSubnetGroup"));
+        json("AmazonDMSv20160101.DeleteReplicationSubnetGroup",
+                "{\"ReplicationSubnetGroupIdentifier\":\"" + ids[0].toUpperCase(Locale.ROOT) + "\"}", caller)
+                .statusCode(200);
+    }
+
+    @Test
+    void aSageMakerModelIsCheckedWithItsTags() {
+        String admin = auth(ACCOUNT, REGION.id(), "sagemaker");
+        String[] names = new String[2];
+        for (int i = 0; i < 2; i++) {
+            String team = i == 0 ? "blue" : "red";
+            String name = team + "-" + suffix();
+            json("SageMaker.CreateModel", """
+                    {"ModelName":"%s","PrimaryContainer":{"Image":"busybox:stable"},
+                     "Tags":[{"Key":"team","Value":"%s"}]}""".formatted(name, team), admin).statusCode(200);
+            cleanup.register(() -> json("SageMaker.DeleteModel", "{\"ModelName\":\"" + name + "\"}", admin));
+            names[i] = name;
+        }
+        String caller = auth(user("sagemaker:DescribeModel").accessKeyId(), REGION.id(), "sagemaker");
+        json("SageMaker.DescribeModel", "{\"ModelName\":\"" + names[1] + "\"}", caller)
+                .statusCode(400).body(containsString("not authorized to perform: sagemaker:DescribeModel"));
+        json("SageMaker.DescribeModel", "{\"ModelName\":\"" + names[0] + "\"}", caller)
+                .statusCode(200).body("ModelName", equalTo(names[0]));
+    }
+
+    @Test
+    void aRekognitionCollectionIsCheckedWithItsTags() {
+        String admin = auth(ACCOUNT, REGION.id(), "rekognition");
+        String[] ids = new String[2];
+        for (int i = 0; i < 2; i++) {
+            String team = i == 0 ? "blue" : "red";
+            String id = team + "-" + suffix();
+            json("RekognitionService.CreateCollection",
+                    "{\"CollectionId\":\"" + id + "\",\"Tags\":{\"team\":\"" + team + "\"}}", admin)
+                    .statusCode(200);
+            cleanup.register(() -> json("RekognitionService.DeleteCollection",
+                    "{\"CollectionId\":\"" + id + "\"}", admin));
+            ids[i] = id;
+        }
+        String caller = auth(user("rekognition:DescribeCollection").accessKeyId(), REGION.id(), "rekognition");
+        json("RekognitionService.DescribeCollection", "{\"CollectionId\":\"" + ids[1] + "\"}", caller)
+                .statusCode(400).body(containsString("not authorized to perform: rekognition:DescribeCollection"));
+        json("RekognitionService.DescribeCollection", "{\"CollectionId\":\"" + ids[0] + "\"}", caller)
+                .statusCode(200).body("CollectionARN", containsString(":collection/" + ids[0]));
+    }
+
+    @Test
+    void aBcmDataExportIsCheckedWithItsTags() {
+        String admin = auth(ACCOUNT, REGION.id(), "bcm-data-exports");
+        String[] arns = new String[2];
+        for (int i = 0; i < 2; i++) {
+            String team = i == 0 ? "blue" : "red";
+            String arn = json("AWSBillingAndCostManagementDataExports.CreateExport", """
+                    {"Export":{"Name":"%s","DataQuery":{"QueryStatement":"SELECT * FROM COST_AND_USAGE_REPORT"},
+                     "DestinationConfigurations":{"S3Destination":{"S3Bucket":"tags-bucket","S3Prefix":"out/",
+                     "S3Region":"us-east-1","S3OutputConfigurations":{"Format":"PARQUET","Compression":"PARQUET",
+                     "OutputType":"CUSTOM","Overwrite":"OVERWRITE_REPORT"}}},
+                     "RefreshCadence":{"Frequency":"SYNCHRONOUS"}},
+                     "ResourceTags":[{"Key":"team","Value":"%s"}]}""".formatted(team + "-" + suffix(), team), admin)
+                    .statusCode(200).extract().path("ExportArn");
+            cleanup.register(() -> json("AWSBillingAndCostManagementDataExports.DeleteExport",
+                    "{\"ExportArn\":\"" + arn + "\"}", admin));
+            arns[i] = arn;
+        }
+        String caller = auth(user("bcm-data-exports:GetExport").accessKeyId(), REGION.id(), "bcm-data-exports");
+        json("AWSBillingAndCostManagementDataExports.GetExport", "{\"ExportArn\":\"" + arns[1] + "\"}", caller)
+                .statusCode(400).body(containsString("not authorized to perform: bcm-data-exports:GetExport"));
+        json("AWSBillingAndCostManagementDataExports.GetExport", "{\"ExportArn\":\"" + arns[0] + "\"}", caller)
+                .statusCode(200);
     }
 
     /**

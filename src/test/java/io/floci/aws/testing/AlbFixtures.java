@@ -5,13 +5,17 @@ import io.vertx.core.Handler;
 import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.http.WebSocket;
 
+import java.net.Socket;
+import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
 import static io.restassured.RestAssured.given;
+import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.anyOf;
 import static org.hamcrest.Matchers.equalTo;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * An application load balancer in front of a test's own target, for the classes that send traffic
@@ -44,6 +48,15 @@ public final class AlbFixtures {
                 .statusCode(200)
                 .extract()
                 .path("CreateLoadBalancerResponse.CreateLoadBalancerResult.LoadBalancers.member.LoadBalancerArn");
+    }
+
+    /** Waits until the listener's port accepts connections, without sending a request to its target. */
+    public static void awaitListenerSocket(int port) {
+        await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> {
+            try (Socket socket = new Socket("127.0.0.1", port)) {
+                assertTrue(socket.isConnected());
+            }
+        });
     }
 
     public static String loadBalancerDnsName(String loadBalancerArn) {

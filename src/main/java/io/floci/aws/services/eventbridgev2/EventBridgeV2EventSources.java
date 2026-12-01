@@ -152,7 +152,7 @@ public class EventBridgeV2EventSources implements Resettable {
         }
         String key = EventBridgeV2Service.storageKey(region, name);
         if (sources.get(key).isPresent()) {
-            throw new AwsException("ResourceAlreadyExistsException", "Resource already exists", 409);
+            throw EventBridgeV2Service.resourceAlreadyExists();
         }
         if (kmsKey != null) {
             refuseAwsManagedKey(keyIdentifier, kmsKey, region);
@@ -235,7 +235,7 @@ public class EventBridgeV2EventSources implements Resettable {
         String name = request.get("Name").textValue();
         String key = EventBridgeV2Service.storageKey(region, name);
         if (sources.get(key).isPresent()) {
-            throw new AwsException("ResourceAlreadyExistsException", "Resource already exists", 409);
+            throw EventBridgeV2Service.resourceAlreadyExists();
         }
         EventBridgeV2Service.requireStoredTagLimit(tags.size());
 

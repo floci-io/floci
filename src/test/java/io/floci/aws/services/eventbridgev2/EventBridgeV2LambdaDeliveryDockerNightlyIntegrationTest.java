@@ -78,6 +78,7 @@ class EventBridgeV2LambdaDeliveryDockerNightlyIntegrationTest {
                         .invokeConfiguration(invoke -> invoke.targetArn(functionArn).roleArn(ROLE)
                                 .lambdaParameters(parameters -> parameters.qualifier("live").invocationType("EVENT")))
                         .transformer(transformer -> transformer.type("WITH_METADATA"))
+                        .batchConfiguration(batch -> batch.maxBatchSize(1))
                         .filterConfiguration(filter("meta")));
 
                 List<PutEventsRequestEntry> entries = new ArrayList<>();
@@ -101,8 +102,8 @@ class EventBridgeV2LambdaDeliveryDockerNightlyIntegrationTest {
                 JsonNode meta = invocations.stream().filter(invocation -> invocation.path("arn").asText()
                         .startsWith(functionArn + ":")).findFirst()
                         .orElseThrow(() -> new AssertionError("no qualified invocation: " + invocations));
-                assertEquals(1, meta.path("events").size(), meta.toString());
-                JsonNode withMetadata = meta.path("events").get(0);
+                assertTrue(meta.path("events").isObject(), meta.toString());
+                JsonNode withMetadata = meta.path("events");
                 assertEquals("meta", withMetadata.at("/Data/detail-type").asText(), withMetadata.toString());
                 assertEquals(9, withMetadata.at("/Data/detail/n").asInt(), withMetadata.toString());
                 assertTrue(withMetadata.path("Metadata").isObject(), withMetadata.toString());
