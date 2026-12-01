@@ -1,18 +1,14 @@
 package io.floci.aws.services.cloudwatch.logs;
 
+import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
-import io.restassured.RestAssured;
 import org.junit.jupiter.api.Test;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
-import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudwatchlogs.CloudWatchLogsClient;
 import software.amazon.awssdk.services.cloudwatchlogs.model.InvalidParameterException;
 import software.amazon.awssdk.services.cloudwatchlogs.model.ResourceNotFoundException;
 import software.amazon.awssdk.services.cloudwatchlogs.model.ResourcePolicy;
 
-import java.net.URI;
 import java.util.List;
 import java.util.UUID;
 
@@ -48,9 +44,10 @@ class CloudWatchLogsResourcePolicyIntegrationTest {
     @Test
     void deleteResourcePolicyOnAnUnknownNameIsResourceNotFound() {
         try (CloudWatchLogsClient logs = client()) {
+            String name = "absent-" + UUID.randomUUID();
             ResourceNotFoundException e = assertThrows(ResourceNotFoundException.class,
-                    () -> logs.deleteResourcePolicy(request -> request.policyName("absent-" + UUID.randomUUID())));
-            assertEquals("The specified resource does not exist.", e.awsErrorDetails().errorMessage());
+                    () -> logs.deleteResourcePolicy(request -> request.policyName(name)));
+            assertEquals("Policy with name [" + name + "] does not exist.", e.awsErrorDetails().errorMessage());
         }
     }
 
@@ -62,11 +59,6 @@ class CloudWatchLogsResourcePolicyIntegrationTest {
     }
 
     private static CloudWatchLogsClient client() {
-        return CloudWatchLogsClient.builder()
-                .endpointOverride(URI.create("http://localhost:" + RestAssured.port))
-                .httpClientBuilder(UrlConnectionHttpClient.builder())
-                .region(Region.US_EAST_1)
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")))
-                .build();
+        return AwsTestClients.create(CloudWatchLogsClient.builder(), "test", Region.US_EAST_1);
     }
 }

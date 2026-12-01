@@ -1408,7 +1408,8 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
     public void deleteResourcePolicy(String policyName, String region) {
         String key = resourcePolicyKey(region, policyName);
         if (resourcePolicyStore.get(key).isEmpty()) {
-            throw new AwsException("ResourceNotFoundException", "The specified resource does not exist.", 400);
+            throw new AwsException("ResourceNotFoundException",
+                    "Policy with name [" + policyName + "] does not exist.", 400);
         }
         resourcePolicyStore.delete(key);
     }
