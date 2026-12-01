@@ -108,7 +108,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -142,7 +141,6 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
-import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
@@ -1780,8 +1778,8 @@ class EksClusterManagerTest {
 
         /**
          * A node this process recreates, as one restarted after it exited by itself whose survivor can't be adopted,
-         * still holds the endpoint's port from its adoption: the reservation is given back first, so the new
-         * container takes that port rather than finding it taken by its own cluster.
+         * still holds the endpoint's port from its adoption: it keeps it, rather than finding it taken by its own
+         * cluster, without ever releasing it for another to take.
          */
         @Test
         void recreatingANodeThisProcessAdoptedKeepsTheApiServerPortItHolds() {
@@ -1790,11 +1788,9 @@ class EksClusterManagerTest {
             when(lifecycleManager.adopt("cid-1", List.of(6443), Optional.empty()))
                     .thenThrow(new RuntimeException("the survivor did not start"));
             stubFreshStart("cid-new", 6440);
-            Set<Integer> reserved = new HashSet<>(Set.of(6457));
-            doAnswer(invocation -> reserved.remove(invocation.<Integer>getArgument(0))).when(portAllocator)
-                    .release(anyInt());
-            when(portAllocator.allocateIfFree(6457)).thenAnswer(invocation -> reserved.add(6457)
-                    ? OptionalInt.of(6457) : OptionalInt.empty());
+            // The allocator refuses the port to anyone else, as this process reserved it for the cluster.
+            when(portAllocator.allocateIfFree(6457)).thenReturn(OptionalInt.empty());
+            when(portAllocator.keepIfFree(6457)).thenReturn(OptionalInt.of(6457));
             Cluster cluster = cluster();
             cluster.setEndpoint("https://localhost:6457");
             cluster.setHostPort(6457);
@@ -1806,6 +1802,8 @@ class EksClusterManagerTest {
             assertEquals("https://localhost:6457", cluster.getEndpoint());
             verify(builder).withPortBinding(6443, 6457);
             verify(portAllocator, never()).allocate(6440, 6499);
+            // Kept in one step, never released for another cluster to take.
+            verify(portAllocator, never()).release(6457);
         }
 
         @Test
