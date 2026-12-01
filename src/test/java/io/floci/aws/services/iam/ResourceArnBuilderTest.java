@@ -1966,6 +1966,46 @@ class ResourceArnBuilderTest {
                 builder.buildResources("ram", "ram:UpdatePermission", ctx, "us-east-1", ACCOUNT, "aws"));
     }
 
+    // ── AWS Backup ──────────────────────────────────────────────────────────────
+
+    /**
+     * An AWS Backup request naming a recovery point by its ARN in its path is checked on that ARN, the account in the
+     * place the AWS Backup Developer Guide gives it, whether the ARN is sent encoded, as an SDK sends it, or not; a
+     * recovery point the guide gives with no colon between its type and id, an EBS snapshot's, is checked on its ARN
+     * too, sent as an SDK sends it, the {@code /} in it encoded within the one path segment its label takes.
+     */
+    @Test
+    void backupChecksARecoveryPointOnTheArnItsRequestNames() {
+        String arn = "arn:aws:backup:us-east-1:000000000000:recovery-point:1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
+        when(ctx.getMethod()).thenReturn("GET");
+        for (String sent : List.of(arn, URLEncoder.encode(arn, StandardCharsets.UTF_8))) {
+            request("/backup-vaults/vault-1/recovery-points/" + sent);
+            assertEquals(List.of(arn),
+                    builder.buildResources("backup", "backup:DescribeRecoveryPoint", ctx, "us-east-1", ACCOUNT, "aws"));
+        }
+        String ebs = "arn:aws:ec2:us-east-1::snapshot/snap-0d40e49137e31d9e0";
+        request("/backup-vaults/vault-1/recovery-points/" + URLEncoder.encode(ebs, StandardCharsets.UTF_8));
+        assertEquals(List.of(ebs),
+                builder.buildResources("backup", "backup:DescribeRecoveryPoint", ctx, "us-east-1", ACCOUNT, "aws"));
+    }
+
+    /**
+     * A restore is checked on the recovery point it names and not on the role it passes, which {@code iam:PassRole} is
+     * checked on, even a role whose path holds a colon and so fits a recovery point's format.
+     */
+    @Test
+    void backupChecksARestoreOnItsRecoveryPointAndNotOnTheRoleItPasses() {
+        String point = "arn:aws:backup:us-east-1:000000000000:recovery-point:1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
+        when(ctx.getMethod()).thenReturn("PUT");
+        request("/restore-jobs");
+        for (String role : List.of("arn:aws:iam::000000000000:role/backup",
+                "arn:aws:iam::000000000000:role/team:prod/restore")) {
+            setJsonBody("{\"RecoveryPointArn\":\"" + point + "\",\"IamRoleArn\":\"" + role + "\",\"Metadata\":{}}");
+            assertEquals(List.of(point),
+                    builder.buildResources("backup", "backup:StartRestoreJob", ctx, "us-east-1", ACCOUNT, "aws"), role);
+        }
+    }
+
     // ── AWS DMS ─────────────────────────────────────────────────────────────────
 
     /**

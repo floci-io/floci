@@ -75,6 +75,39 @@ class RequestResourceMembersTest {
         }
     }
 
+    /**
+     * An ARN fits a type when it fits the type's format or one of the alternate formats the table gives it; a list of
+     * a type its namespace has no format for, of anything but ARN formats, or empty, is refused.
+     */
+    @Test
+    void theAlternateFormatsOfATypeAreMatchedAndChecked() throws Exception {
+        ObjectNode document = (ObjectNode) MAPPER.readTree("""
+                {
+                  "namespaces": {"example": ["example"]},
+                  "arnFormats": {"example": {
+                    "point": "arn:${Partition}:${Vendor}:${Region}:${Account}:${ResourceType}:${PointId}"
+                  }},
+                  "alternateFormats": {"example": {"point": ["arn:${Partition}:ec2:${Region}::snapshot/${PointId}"]}},
+                  "operations": {"example:Read": {"resources": []}}
+                }
+                """);
+        ArnFormat format = parse(document.toString()).formats().get("example").get("point");
+        for (String arn : List.of("arn:aws:backup:us-east-1:000000000000:recovery-point:1",
+                "arn:aws:ec2:us-east-1::snapshot/snap-1")) {
+            assertTrue(format.pattern().matcher(arn).matches(), arn);
+        }
+        assertFalse(format.pattern().matcher("arn:aws:ec2:us-east-1::image/ami-1").matches());
+        for (String invalid : List.of(
+                "{\"example\":{\"unknown\":[\"arn:${Partition}:ec2:${Region}::snapshot/${Id}\"]}}",
+                "{\"example\":{\"point\":[\"snapshot/${Id}\"]}}", "{\"example\":{\"point\":[]}}",
+                "{\"example\":{\"point\":\"arn:${Partition}:ec2:${Region}::snapshot/${Id}\"}}")) {
+            ObjectNode changed = document.deepCopy();
+            changed.set("alternateFormats", MAPPER.readTree(invalid));
+            IllegalStateException failure = assertThrows(IllegalStateException.class, () -> parse(changed.toString()));
+            assertTrue(failure.getMessage().contains("alternate formats"), failure.getMessage());
+        }
+    }
+
     @Test
     void modeledIntegerArnVariablesNormalizeOnlyTheirOwnValues() throws Exception {
         ObjectNode document = (ObjectNode) MAPPER.readTree("""

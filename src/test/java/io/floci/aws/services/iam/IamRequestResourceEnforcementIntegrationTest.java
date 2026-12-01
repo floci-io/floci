@@ -32,6 +32,8 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Locale;
@@ -40,6 +42,7 @@ import java.util.UUID;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
+import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
@@ -3527,6 +3530,40 @@ class IamRequestResourceEnforcementIntegrationTest {
     }
 
     /**
+     * A recovery point a request names by its ARN is checked on that ARN, the account in the place the AWS Backup
+     * Developer Guide gives it: a grant on one recovery point's ARN lets the caller describe that one and not another.
+     */
+    @Test
+    void aBackupRecoveryPointIsCheckedOnTheArnItsRequestNames() {
+        String vault = "res-backup-" + suffix();
+        admin("backup").contentType("application/json").body("{}").put("/backup-vaults/" + vault).then()
+                .statusCode(200);
+        cleanup.register(() -> admin("backup").delete("/backup-vaults/" + vault));
+        List<String> jobs = new ArrayList<>();
+        for (int i = 0; i < 2; i++) {
+            jobs.add(admin("backup").contentType("application/json").body("""
+                    {"BackupVaultName":"%s","IamRoleArn":"arn:aws:iam::%s:role/backup",
+                     "ResourceArn":"arn:aws:dynamodb:%s:%s:table/res-backup-%d"}""".formatted(vault, ACCOUNT, REGION,
+                    ACCOUNT, i)).put("/backup-jobs").then().statusCode(200).extract().path("BackupJobId"));
+        }
+        List<String> arns = new ArrayList<>();
+        for (String job : jobs) {
+            String arn = await().atMost(Duration.ofSeconds(10)).until(
+                    () -> admin("backup").get("/backup-jobs/" + job).then().statusCode(200).extract()
+                            .<String>path("RecoveryPointArn"),
+                    found -> found != null && !found.isEmpty());
+            cleanup.register(() -> admin("backup").delete("/backup-vaults/" + vault + "/recovery-points/" + arn));
+            arns.add(arn);
+        }
+        User user = user("res-backup-point");
+        user.policy(allowOn("backup:DescribeRecoveryPoint", arns.get(0)));
+        refused(user.rest("backup").get("/backup-vaults/" + vault + "/recovery-points/" + arns.get(1)).then(),
+                "backup:DescribeRecoveryPoint");
+        user.rest("backup").get("/backup-vaults/" + vault + "/recovery-points/" + arns.get(0)).then().statusCode(200)
+                .body("RecoveryPointArn", equalTo(arns.get(0)));
+    }
+
+    /**
      * A DMS endpoint a request names by its ARN is checked on that ARN, the format the DMS User Guide gives it: a grant
      * on one endpoint's ARN lets the caller delete that endpoint and not another.
      */
@@ -4413,6 +4450,10 @@ class IamRequestResourceEnforcementIntegrationTest {
 
         RequestSpecification query(String service, String action) {
             return given().header("Authorization", auth(accessKeyId, service)).formParam("Action", action);
+        }
+
+        RequestSpecification rest(String service) {
+            return given().header("Authorization", auth(accessKeyId, service));
         }
 
         RequestSpecification json(String service, String target, String version) {

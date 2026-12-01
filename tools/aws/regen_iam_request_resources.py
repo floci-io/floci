@@ -349,6 +349,7 @@ from pathlib import Path
 
 import fetch_apigateway_arn_formats
 import fetch_athena_glue_ddl_permissions
+import fetch_backup_arn_formats
 import fetch_codeartifact_permissions
 import fetch_dms_arn_formats
 import fetch_dynamodb_permissions
@@ -626,18 +627,24 @@ PERMISSION_FETCHERS = {
 }
 
 # ---------------------------------------------------------------------------------------------------------------------
-# ARN_FORMAT_SOURCES: the namespaces whose Service Reference formats end in a wildcard where the resource goes, and the
-# vendored pages that say what goes there.
+# ARN_FORMAT_SOURCES: the namespaces whose Service Reference formats have a wildcard where the resource or the account
+# goes, and the vendored pages that say what goes there.
 #
-# Granted for DMS alone. Its User Guide gives the syntax of a DMS ARN ("An ARN for an AWS DMS resource uses the
-# following syntax: arn:aws:dms:region:account number:resourcetype:resourcename"; "resourcename is the resource name
+# Granted for DMS and AWS Backup. DMS's User Guide gives the syntax of a DMS ARN ("An ARN for an AWS DMS resource uses
+# the following syntax: arn:aws:dms:region:account number:resourcetype:resourcename"; "resourcename is the resource name
 # assigned to the AWS DMS resource"), where the Service Reference ends each DMS format in a wildcard
 # (`arn:${Partition}:dms:${Region}:${Account}:endpoint:*`), which no ARN a request names matches as written.
 # tools/aws/fetch_dms_arn_formats.py vendors the page, pairs its syntax with each such format by its resource type and
-# writes the format with the page's placeholder where the wildcard was; `arn_formats` takes those formats as they
-# stand, each checked to differ from the Service Reference's only there. Nothing about a format is stated here.
+# writes the format with the page's placeholder where the wildcard was; `arn_formats` takes those formats as they stand,
+# each checked to differ from the Service Reference's only there. AWS Backup's Developer Guide gives each kind of
+# recovery point's ARN with the account, or nothing, where the Service Reference's recovery point format has a wildcard
+# (`arn:${Partition}:${Vendor}:${Region}:*:${ResourceType}:${RecoveryPointId}`); tools/aws/fetch_backup_arn_formats.py
+# vendors that table and writes the format with the account variable there, and each row as a format of its own
+# (`alternateFormats`), which `alternate_formats` takes where the type's format does not fit it already: an EBS
+# snapshot's `snapshot/${RecoveryPointId}`, no colon between its type and id. Nothing about a format is stated here.
 # ---------------------------------------------------------------------------------------------------------------------
 ARN_FORMAT_SOURCES: dict[str, Path] = {
+    "backup": REPO_ROOT / "tools/aws/sources/backup-arn-formats.json",
     "dms": REPO_ROOT / "tools/aws/sources/dms-arn-formats.json",
 }
 # A source may also record what AWS answers each of the namespace's creates with (`creates`), from AWS's recorded
@@ -645,6 +652,7 @@ ARN_FORMAT_SOURCES: dict[str, Path] = {
 # member gives, which `with_recorded_mints` leaves open, as the rule for a variable a create's response answers does.
 # The script that writes each namespace's ARN format source, whose pages `verify_sources` reads it against.
 ARN_FORMAT_FETCHERS = {
+    "backup": fetch_backup_arn_formats,
     "dms": fetch_dms_arn_formats,
 }
 
@@ -680,6 +688,10 @@ FROM_METADATA_RE = re.compile(r"\bcan get the (?P<thing>[A-Za-z ]+?) from metada
 # `regen_iam_authorized_actions.py` writes, whose `authorizedByMethod` and `authorizedByModel` IamAuthorizedActions
 # reads.
 AUTHORIZED_ACTIONS = REPO_ROOT / "src/main/resources/aws/iam-authorized-actions.json"
+# The generated table of the roles each operation passes to a service (`make iam-passed-roles-sync`), read as it
+# stands, as AUTHORIZED_ACTIONS is: a member it gives as a role the operation passes holds an IAM role's ARN, which
+# `iam:PassRole` is checked on, so no resource of the operation's action is read from it (`without_passed_roles`).
+PASSED_ROLES = REPO_ROOT / "src/main/resources/aws/iam-passed-roles.json"
 # The ARN format the guide gives a namespace's resources, the path naming one after its empty account.
 RESOURCE_PATH_FORMAT_RE = re.compile(r"arn:aws:(?P<namespace>[a-z0-9-]+):\{region}::\{resource-path-specifier}")
 # A label of a route's path, `{restapi_id}`, or one taking the rest of it, `{resource_arn+}`.
@@ -967,7 +979,7 @@ def _shape_name(kind: str) -> str:
 def arn_formats(documents: list[dict], namespaces: set[str]) -> dict[str, dict[str, str]]:
     """Each resource type of the namespaces given, as its first ARN format, its account `${Account}` where the
     reference names it `${AccountId}` (DataSync's, IAM Identity Center's applications), and, in a namespace granted
-    an ARN format source (`ARN_FORMAT_SOURCES`), the vendored format of a type whose format ends in a wildcard."""
+    an ARN format source (`ARN_FORMAT_SOURCES`), the vendored format of a type whose format has a wildcard."""
     formats = {}
     for document in documents:
         if document["Name"] in namespaces:
@@ -983,15 +995,16 @@ def arn_formats(documents: list[dict], namespaces: set[str]) -> dict[str, dict[s
 
 def with_vendored_formats(namespace: str, formats: dict[str, str], source: dict) -> dict[str, str]:
     """`formats` with each vendored format of the namespace's ARN format source (its `arnFormats`) in place of the
-    Service Reference's: one that is not the reference's with a variable where the reference ends in a wildcard is
-    refused, the source being one the reference no longer agrees with."""
+    Service Reference's: one that is not the reference's with a variable for each of its wildcards, and nothing else
+    changed, is refused, the source being one the reference no longer agrees with."""
     vendored = source.get("arnFormats", {})
     for kind, written in sorted(vendored.items()):
         listed = formats.get(kind, "")
-        if not listed.endswith("*") or VARIABLE_RE.fullmatch(written[len(listed) - 1:]) is None \
-                or written[:len(listed) - 1] != listed[:-1]:
+        each = re.compile("".join(r"\$\{\w+}" if part == "*" else re.escape(part)
+                                  for part in re.split(r"(\*)", listed)))
+        if "*" not in listed or each.fullmatch(written) is None:
             raise ValueError(f"{ARN_FORMAT_SOURCES[namespace].name} gives {namespace}'s {kind} the format {written}, "
-                             f"not the Service Reference's {listed or 'none'} with a variable for its wildcard: run "
+                             f"not the Service Reference's {listed or 'none'} with a variable for each wildcard: run "
                              f"{source['_source']['fetcher']}")
     return {kind: vendored.get(kind, written) for kind, written in formats.items()}
 
@@ -1077,18 +1090,47 @@ def format_sample(format_: str) -> str:
     return VARIABLE_RE.sub("x", format_)
 
 
-def narrower_formats(formats: dict[str, dict[str, str]],
-                     path_formats: dict[str, dict[str, str]]) -> dict[str, dict[str, list[str]]]:
+def alternate_formats(formats: dict[str, dict[str, str]]) -> dict[str, dict[str, list[str]]]:
+    """Each type an ARN format source gives formats of its own for (`alternateFormats`), with those its format from
+    the Service Reference does not fit already, in the namespaces the file reads: an ARN fitting any of them is of the
+    type, as one fitting its format is (an AWS Backup recovery point that is an EBS snapshot,
+    `arn:${Partition}:ec2:${Region}::snapshot/...`). A format of a type the namespace does not have, or not an ARN's,
+    is refused, the source being one the reference no longer agrees with."""
+    alternates: dict[str, dict[str, list[str]]] = {}
+    for namespace, path in sorted(ARN_FORMAT_SOURCES.items()):
+        if namespace not in formats:
+            continue
+        source = json.loads(path.read_text(encoding="utf-8"))
+        for kind, written in sorted(source.get("alternateFormats", {}).items()):
+            listed = formats.get(namespace, {}).get(kind)
+            if listed is None or not all(format_.startswith("arn:${Partition}:") for format_ in written):
+                raise ValueError(f"{path.name} gives {namespace}'s {kind} the formats {written}, of no type of its "
+                                 f"with an ARN format or not an ARN's: run {source['_source']['fetcher']}")
+            kept = sorted(format_ for format_ in set(written) if not format_within(format_, listed))
+            if kept:
+                alternates.setdefault(namespace, {})[kind] = kept
+    return alternates
+
+
+def narrower_formats(formats: dict[str, dict[str, str]], path_formats: dict[str, dict[str, str]],
+                     alternates: dict[str, dict[str, list[str]]] | None = None) -> dict[str, dict[str, list[str]]]:
     """Each namespace's types, with the types of its own whose formats lie within theirs and not the other way
     (`format_within`): an ARN of such a type fits the wider format too, and is the narrower type's, an endpoint group's
     ARN under its accelerator's. The reader takes an ARN a member names as the type it fits only when no narrower type
-    the resource does not read fits it as well. Read from the formats as they stand, route types' among them."""
+    the resource does not read fits it as well. Read from the formats as they stand, route types' and a type's
+    alternate formats among them: a type lies within another when each of its formats lies within one of the other's."""
     narrower: dict[str, dict[str, list[str]]] = {}
+    alternates = alternates or {}
     for namespace in sorted(set(formats) | set(path_formats)):
-        kinds = {**formats.get(namespace, {}), **path_formats.get(namespace, {})}
+        kinds = {kind: [written, *alternates.get(namespace, {}).get(kind, [])] for kind, written in
+                 {**formats.get(namespace, {}), **path_formats.get(namespace, {})}.items()}
+
+        def within(inner: list[str], outer: list[str]) -> bool:
+            return all(any(format_within(narrow, wide) for wide in outer) for narrow in inner)
+
         for outer, wide in sorted(kinds.items()):
             inner = sorted(kind for kind, narrow in kinds.items()
-                           if kind != outer and format_within(narrow, wide) and not format_within(wide, narrow))
+                           if kind != outer and within(narrow, wide) and not within(wide, narrow))
             if inner:
                 narrower.setdefault(namespace, {})[outer] = inner
     return narrower
@@ -2747,6 +2789,22 @@ def with_recorded_mints(resources: list[dict], operation: str) -> list[dict]:
             and not {"find", "when", "unless", "default"} & set(resource) else resource for resource in resources]
 
 
+@functools.lru_cache(maxsize=None)
+def _passed_role_members(path: str) -> dict[str, frozenset[str]]:
+    operations = json.loads(Path(path).read_text(encoding="utf-8")).get("operations", {})
+    return {operation: frozenset(role["member"] for role in entry.get("roles", []))
+            for operation, entry in operations.items()}
+
+
+def without_passed_roles(resources: list[dict], operation: str) -> list[dict]:
+    """The resources, or the ones a create's tags are checked on (`makes`), but those read as an ARN from a member the
+    passed-roles table gives as a role the operation passes (PASSED_ROLES): the member holds an IAM role's ARN, which
+    `iam:PassRole` is checked on, not the action, whatever type the rule for an ARN member gives it (AWS Backup's
+    `StartRestoreJob` `IamRoleArn`: a role whose path holds a colon fits the recovery point's format)."""
+    roles = _passed_role_members(str(PASSED_ROLES)).get(operation, frozenset())
+    return [resource for resource in resources if resource.get("arn") not in roles] if roles else resources
+
+
 def with_made(resources: list[dict], operation: str, formats: dict[str, str]) -> list[dict]:
     """The resources, those a create makes marked `made` when it names others too (the pipeline a webhook connects
     to, the namespace a service is created in), so that its tags are checked on what it makes alone: of a type, or
@@ -3418,6 +3476,7 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
     # An entry naming only another action AWS checks gives the operation no resources of its own.
     if uses is not None and not (uses and all("action" in use for use in uses)):
         resources = measured_resources(operation, types, formats, resources)
+    resources = without_passed_roles(resources, operation)
     entry = {"action": upstream["action"], "types": types, **({"actions": actions} if actions else {}),
              "resources": resources}
     unread = body_only_identifiers(types, formats, resources, models, operation.split(":", 1)[1])
@@ -3426,9 +3485,9 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
     creates = creates_for(operation, types, formats, members)
     if creates:
         entry["creates"] = creates
-    makes = with_recorded_mints(makes_for(operation, types, formats, members, arn_members,
-                                          path_labels(models, operation.split(":", 1)[1]),
-                                          alias_members(models, operation.split(":", 1)[1]), models), operation)
+    makes = without_passed_roles(with_recorded_mints(makes_for(
+        operation, types, formats, members, arn_members, path_labels(models, operation.split(":", 1)[1]),
+        alias_members(models, operation.split(":", 1)[1]), models), operation), operation)
     if makes:
         entry["makes"] = makes
     named = _named(resources) | _named(creates) | _named(makes)
@@ -5522,6 +5581,7 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
             operation, value, {**formats.get(namespace_of(operation), {}), **path_formats.get(namespace_of(operation), {})},
             models, prefixes.get(namespace_of(operation)), forwarded, routed.get(operation)), operation, models)
     unqualified = unqualified_types(formats, operations, namespaces, data)
+    alternates = alternate_formats(formats)
     return {
         "_source": {
             "generator": "tools/aws/regen_iam_request_resources.py",
@@ -5543,7 +5603,8 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
         "mintedIds": minted,
         "mintedSuffixes": suffixes,
         "integerVariables": integer_variables(operations, namespaces, data),
-        "narrowerFormats": narrower_formats(formats, path_formats),
+        "alternateFormats": alternates,
+        "narrowerFormats": narrower_formats(formats, path_formats, alternates),
         "forwardedActions": forwarded,
         "statementActions": statement_types,
         "statements": statements_for(sources, statement_types, formats),
@@ -5707,7 +5768,8 @@ def render(document: dict) -> str:
     lines = ["{"]
     for key in ("_source", "namespaces", "notCovered", "otherNamespaces", "arnFormats", "pathFormats",
                 "resourceTagKeys",
-                "resourceKeys", "unqualified", "mintedIds", "mintedSuffixes", "integerVariables", "narrowerFormats",
+                "resourceKeys", "unqualified", "mintedIds", "mintedSuffixes", "integerVariables", "alternateFormats",
+                "narrowerFormats",
                 "forwardedActions",
                 "statementActions", "statements"):
         lines.append(f'  "{key}": {json.dumps(document[key])},')
@@ -6146,7 +6208,10 @@ def derive(document: dict, data: Path) -> list[str]:
     integers = integer_variables(document["operations"], document["namespaces"], data)
     if document.get("integerVariables", {}) != integers:
         problems.append(f"integerVariables differ from botocore: expected {json.dumps(integers)}")
-    narrower = narrower_formats(document["arnFormats"], document.get("pathFormats", {}))
+    alternates = alternate_formats(document["arnFormats"])
+    if document.get("alternateFormats", {}) != alternates:
+        problems.append(f"alternateFormats differ from the ARN format sources: expected {json.dumps(alternates)}")
+    narrower = narrower_formats(document["arnFormats"], document.get("pathFormats", {}), alternates)
     if document.get("narrowerFormats", {}) != narrower:
         problems.append(f"narrowerFormats differ from the formats: expected {json.dumps(narrower)}")
     unqualified = unqualified_types(document["arnFormats"], document["operations"], document["namespaces"], data)
