@@ -30,6 +30,12 @@ a rename keeps it. `GetTable` takes either `tableArn` or the table bucket's
 ARN, namespace and name. A table created by an earlier Floci keeps the ARN it
 was stored with, which ends in its name.
 
+Table buckets and namespaces get an id too, which `GetTableBucket`,
+`GetNamespace`, `GetTable` and the list operations return as `tableBucketId`
+and `namespaceId`. A bucket or namespace created by an earlier Floci gets one
+derived from its bucket's ARN and its name, so it reads the same id every time,
+after a restart too.
+
 ## Supported operations
 
 | Area | Operations |
