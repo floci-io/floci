@@ -9,7 +9,6 @@ import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.DockerHostResolver;
-import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.VpcAddressRelays;
@@ -89,28 +88,8 @@ public class RdsEndpointAddresses implements VpcDependencyProvider, ContainerTea
                 new VpcContainerLeases(ec2Service, "RDS endpoint", lifecycleManager::getDockerClient),
                 containerBuilder, lifecycleManager, config, SERVICE, config.services().ec2().socatImage(),
                 config.services().rds().dockerNetwork().orElse(null),
-                stored(storageFactory.create("rds", "rds-endpoint-relays.json",
+                VpcAddressRelays.Placements.stored(storageFactory.create("rds", "rds-endpoint-relays.json",
                         new TypeReference<Map<String, VpcAddressRelays.Placement>>() {}))));
-    }
-
-    /** The relays that may exist, kept with RDS's records so a restart finds every one. */
-    private static VpcAddressRelays.Placements stored(AccountAwareStorageBackend<VpcAddressRelays.Placement> store) {
-        return new VpcAddressRelays.Placements() {
-            @Override
-            public void put(VpcAddressRelays.Placement placement) {
-                store.putForAccount(placement.relay().accountId(), placement.relay().id(), placement);
-            }
-
-            @Override
-            public void remove(VpcAddressRelays.Placement placement) {
-                store.deleteForAccount(placement.relay().accountId(), placement.relay().id());
-            }
-
-            @Override
-            public List<VpcAddressRelays.Placement> all() {
-                return store.scanAllAccounts();
-            }
-        };
     }
 
     RdsEndpointAddresses(EmulatorConfig config, RegionResolver regionResolver, DockerHostResolver dockerHostResolver,
