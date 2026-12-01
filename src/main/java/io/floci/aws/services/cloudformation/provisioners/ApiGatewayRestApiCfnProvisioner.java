@@ -947,6 +947,10 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
             req.put("authorizerId", authorizerId);
         }
         req.put("apiKeyRequired", Boolean.parseBoolean(ctx.resolveOrDefault(props, "ApiKeyRequired", "false")));
+        String operationName = ctx.resolveOptional(props, "OperationName");
+        if (operationName != null) {
+            req.put("operationName", operationName);
+        }
         String requestValidatorId = ctx.resolveOptional(props, "RequestValidatorId");
         if (requestValidatorId != null) {
             req.put("requestValidatorId", requestValidatorId);
@@ -955,7 +959,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
             req.put("requestModels", resolveStringMap(props, "RequestModels", engine));
         }
 
-        apiGatewayService.putMethod(region, apiId, resourceId, httpMethod, req);
+        apiGatewayService.putMethodReplacing(region, apiId, resourceId, httpMethod, req);
         // putMethod upper-cases the method, so a change of case alone names the same method. The
         // prior id stays, or the cleanup would delete the method as the one this update replaced.
         String physicalId = apiId + "-" + resourceId + "-" + httpMethod;

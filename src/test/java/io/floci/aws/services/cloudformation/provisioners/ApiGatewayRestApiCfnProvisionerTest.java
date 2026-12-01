@@ -565,7 +565,7 @@ class ApiGatewayRestApiCfnProvisionerTest {
                 """), ctx());
 
         assertEquals("api-1-res-1-GET", r.getPhysicalId());
-        verify(api).putMethod(eq("us-east-1"), eq("api-1"), eq("res-1"), eq("GET"), anyMap());
+        verify(api).putMethodReplacing(eq("us-east-1"), eq("api-1"), eq("res-1"), eq("GET"), anyMap());
         verify(api).putIntegration(eq("us-east-1"), eq("api-1"), eq("res-1"), eq("GET"), anyMap());
     }
 
@@ -596,7 +596,7 @@ class ApiGatewayRestApiCfnProvisionerTest {
                 """), ctx("a1b2c3-d4e5f6-get"));
 
         assertEquals("a1b2c3-d4e5f6-get", r.getPhysicalId());
-        verify(api).putMethod(eq("us-east-1"), eq("a1b2c3"), eq("d4e5f6"), eq("GET"), anyMap());
+        verify(api).putMethodReplacing(eq("us-east-1"), eq("a1b2c3"), eq("d4e5f6"), eq("GET"), anyMap());
         assertFalse(provisioner.hasReplacementUpdate(r));
     }
 
@@ -621,9 +621,21 @@ class ApiGatewayRestApiCfnProvisionerTest {
                 """), ctx());
 
         ArgumentCaptor<Map<String, Object>> request = ArgumentCaptor.forClass(Map.class);
-        verify(api).putMethod(eq("us-east-1"), eq("api-1"), eq("res-1"), eq("PUT"), request.capture());
+        verify(api).putMethodReplacing(eq("us-east-1"), eq("api-1"), eq("res-1"), eq("PUT"), request.capture());
         assertEquals("val-1", request.getValue().get("requestValidatorId"));
         assertEquals(Map.of("application/json", "Item"), request.getValue().get("requestModels"));
+    }
+
+    @Test
+    void methodPassesItsOperationName() throws Exception {
+        StackResource r = resource("AWS::ApiGateway::Method", "Get");
+        provisioner.provision(r, props("""
+                {"RestApiId": "api-1", "ResourceId": "res-1", "HttpMethod": "GET", "OperationName": "listPets"}
+                """), ctx());
+
+        ArgumentCaptor<Map<String, Object>> request = ArgumentCaptor.forClass(Map.class);
+        verify(api).putMethodReplacing(eq("us-east-1"), eq("api-1"), eq("res-1"), eq("GET"), request.capture());
+        assertEquals("listPets", request.getValue().get("operationName"));
     }
 
     @Test
