@@ -12,6 +12,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -416,6 +417,14 @@ final class RequestResourceMembers {
      * ReEncrypt, {@code kms:ReEncryptFrom} on its source key and {@code kms:ReEncryptTo} on its destination key; a
      * DynamoDB transaction's items and PartiQL statements), and none in {@code operations}.
      */
+    /**
+     * The resource whose tags a type's resources inherit ({@code tagParents}): its type, and its ARN format in the
+     * variables of the type's, which an ARN of the type fills (an API Gateway method's REST API,
+     * {@code arn:${Partition}:apigateway:${Region}::/restapis/${RestApiId}}).
+     */
+    record TagParent(String type, String arn) {
+    }
+
     record Table(Map<String, List<Resource>> operations, Map<String, List<String>> types,
                  Map<String, List<Created>> creates, Map<String, List<Resource>> makes,
                  Map<String, Targets> targets,
@@ -426,7 +435,58 @@ final class RequestResourceMembers {
                  Set<String> namespaces, Set<String> notCovered, Set<String> otherNamespaces,
                  Map<String, List<Forwarded>> forwarded, Map<String, Map<String, List<StatementRequest>>> statements,
                  Map<String, Map<String, Map<String, String>>> locatedApart, Set<String> unread,
-                 Map<String, Map<String, List<Resource>>> checkedAs) {
+                 Map<String, Map<String, List<Resource>>> checkedAs, Map<String, Map<String, TagParent>> tagParents) {
+
+        /**
+         * The ARN of the resource whose tags the resource {@code arn} names inherits ({@code tagParents}): the parent's
+         * format filled with the values the ARN gives the variables of its type's format, each id as short as the ARN
+         * allows; empty for an ARN of no type the table gives a parent. Its own tags take precedence over the parent's,
+         * which {@link IamConditionContextResolver} lays them over.
+         */
+        Optional<String> tagParent(String arn) {
+            if (!AwsArnUtils.isArn(arn)) {
+                return Optional.empty();
+            }
+            String namespace = AwsArnUtils.parse(arn).service();
+            Map<String, ArnFormat> kinds = formats.getOrDefault(namespace, Map.of());
+            return tagParents.getOrDefault(namespace, Map.of()).entrySet().stream()
+                    .sorted(Map.Entry.comparingByKey())
+                    .flatMap(child -> variables(kinds.get(child.getKey()).format(), arn).stream()
+                            .map(values -> filled(child.getValue().arn(), values)))
+                    .findFirst();
+        }
+    }
+
+    /** The values an ARN gives a format's variables, each as short as the ARN allows; empty when it fits no format. */
+    private static Optional<Map<String, String>> variables(String format, String arn) {
+        StringBuilder regex = new StringBuilder("^");
+        List<String> names = new ArrayList<>();
+        Matcher variable = VARIABLE.matcher(format);
+        int at = 0;
+        while (variable.find()) {
+            regex.append(Pattern.quote(format.substring(at, variable.start()))).append(switch (variable.group(1)) {
+                case "Partition" -> "([^:]+)";
+                case "Region", "Account" -> "([^:]*)";
+                default -> "(.+?)";
+            });
+            names.add(variable.group(1));
+            at = variable.end();
+        }
+        Matcher values = Pattern.compile(regex.append(Pattern.quote(format.substring(at))).append('$').toString())
+                .matcher(arn);
+        if (!values.matches()) {
+            return Optional.empty();
+        }
+        Map<String, String> found = new LinkedHashMap<>();
+        for (int group = 0; group < names.size(); group++) {
+            found.put(names.get(group), values.group(group + 1));
+        }
+        return Optional.of(found);
+    }
+
+    /** The format with the value given each of its variables in its place. */
+    private static String filled(String format, Map<String, String> values) {
+        return VARIABLE.matcher(format).replaceAll(found -> Matcher.quoteReplacement(values.get(found.group(1))));
     }
 
     private static final class Holder {
@@ -725,7 +785,40 @@ final class RequestResourceMembers {
                 Map.copyOf(resourceTagKeys), resourceKeys, namespaces,
                 Set.copyOf(document.path("notCovered").propertyStream().map(Map.Entry::getKey).toList()),
                 names(document.path("otherNamespaces")), Map.copyOf(forwarded), statements(document, formats),
-                Map.copyOf(locatedApart), Set.copyOf(unread), Map.copyOf(checkedAs));
+                Map.copyOf(locatedApart), Set.copyOf(unread), Map.copyOf(checkedAs), tagParents(document, formats));
+    }
+
+    /**
+     * The table's {@code tagParents}: each type of a namespace with the resource whose tags its resources inherit,
+     * refused when the type or the parent has no ARN format, or the parent's format names a variable the type's does
+     * not give.
+     */
+    private static Map<String, Map<String, TagParent>> tagParents(JsonNode document,
+                                                                  Map<String, Map<String, ArnFormat>> formats) {
+        Map<String, Map<String, TagParent>> parents = new LinkedHashMap<>();
+        document.path("tagParents").properties().forEach(namespace -> {
+            Map<String, ArnFormat> kinds = formats.getOrDefault(namespace.getKey(), Map.of());
+            Map<String, TagParent> children = new LinkedHashMap<>();
+            namespace.getValue().properties().forEach(type -> {
+                String parent = type.getValue().path("type").asText("");
+                String arn = type.getValue().path("arn").asText("");
+                ArnFormat child = kinds.get(type.getKey());
+                if (child == null || !kinds.containsKey(parent) || parent.equals(type.getKey())
+                        || !arn.startsWith("arn:${Partition}:") || !variableNames(child.format())
+                        .containsAll(variableNames(arn))) {
+                    throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + "'s "
+                            + type.getKey() + " the tag parent " + type.getValue()
+                            + ", no other type of its namespace whose format its own fills");
+                }
+                children.put(type.getKey(), new TagParent(parent, arn));
+            });
+            parents.put(namespace.getKey(), Map.copyOf(children));
+        });
+        return Map.copyOf(parents);
+    }
+
+    private static Set<String> variableNames(String format) {
+        return VARIABLE.matcher(format).results().map(found -> found.group(1)).collect(Collectors.toSet());
     }
 
     /**

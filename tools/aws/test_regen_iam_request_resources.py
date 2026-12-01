@@ -4326,6 +4326,47 @@ def test_a_namespace_gives_each_format_the_ones_strictly_within_it():
         "svc": {"one": ["route"], "same": ["route"]}}
 
 
+REST_API = "arn:${Partition}:apigateway:${Region}::/restapis/${RestApiId}"
+REST_STAGE = "arn:${Partition}:apigateway:${Region}::/restapis/${ApiId}/stages/${StageName}"
+DOMAIN_NAME = "arn:${Partition}:apigateway:${Region}::/domainnames/${DomainName}"
+ROUTING_RULE = "arn:${Partition}:apigateway:${Region}:${Account}:/domainnames/${DomainName}/routingrules/${RuleId}"
+
+
+def test_a_type_whose_path_continues_a_parent_s_has_the_parent_s_format_in_its_names():
+    """A type whose resource path continues a parent's past a `/` is under it, the parent's variables standing where the
+    type's do, whatever the account part; a path that continues the parent's otherwise, or with a literal where the
+    parent has a variable, or of another Region, is not."""
+    assert r.parent_format(REST_API, REST_STAGE) == "arn:${Partition}:apigateway:${Region}::/restapis/${ApiId}"
+    assert r.parent_format(DOMAIN_NAME, ROUTING_RULE) == DOMAIN_NAME
+    assert r.parent_format(DOMAIN_NAME, "arn:${Partition}:apigateway:${Region}::/domainnames/${DomainName}"
+                                        "+${DomainIdentifier}/basepathmappings/${BasePath}") is None
+    assert r.parent_format(REST_API, "arn:${Partition}:apigateway:${Region}::/restapis/models/${ModelName}/template") \
+        is None
+    assert r.parent_format(REST_API, REST_API) is None
+    assert r.parent_format(REST_API, REST_STAGE.replace("${Region}", "us-east-1")) is None
+
+
+def test_the_types_under_a_parent_the_source_names_inherit_its_tags(tmp_path, monkeypatch):
+    """Each type under a parent the tag inheritance source names is given it, the parents' own types and the types
+    under no named parent nothing; a parent the namespace lacks is refused."""
+    source = tmp_path / "apigateway-tag-inheritance.json"
+    monkeypatch.setattr(r, "TAG_INHERITANCE_SOURCES", {"apigateway": source})
+    vendored = {"_source": {"fetcher": "tools/aws/fetch_apigateway_tag_inheritance.py"},
+                "parents": [{"type": "RestApi"}, {"type": "DomainName"}]}
+    source.write_text(json.dumps(vendored), encoding="utf-8")
+    formats = {"apigateway": {"RestApi": REST_API, "DomainName": DOMAIN_NAME, "RoutingRule": ROUTING_RULE,
+                              "Api": "arn:${Partition}:apigateway:${Region}::/apis/${ApiId}",
+                              "Route": "arn:${Partition}:apigateway:${Region}::/apis/${ApiId}/routes/${RouteId}"}}
+    assert r.tag_parents(formats, {"apigateway": {"Stage (REST API resources)": REST_STAGE}}) == {"apigateway": {
+        "RoutingRule": {"type": "DomainName", "arn": DOMAIN_NAME},
+        "Stage (REST API resources)": {"type": "RestApi",
+                                       "arn": "arn:${Partition}:apigateway:${Region}::/restapis/${ApiId}"}}}
+    vendored["parents"].append({"type": "UsagePlan"})
+    source.write_text(json.dumps(vendored), encoding="utf-8")
+    with pytest.raises(ValueError, match="fetch_apigateway_tag_inheritance"):
+        r.tag_parents(formats, {})
+
+
 def test_a_built_document_gives_the_nested_formats_and_the_check_derives_them_again(isolated, tmp_path):
     """The table gives each type the types whose formats lie within its own, and the check derives them again from
     the formats, reporting a file that gives others."""
@@ -4339,6 +4380,10 @@ def test_a_built_document_gives_the_nested_formats_and_the_check_derives_them_ag
     assert r.validate(with_apis_named(document)) == [] and r.derive(document, tmp_path) == []
     document["narrowerFormats"] = {"svc": {"accelerator": ["listener"]}}
     assert any("narrowerFormats differ from the formats" in problem for problem in r.derive(document, tmp_path))
+    assert document["tagParents"] == {}
+    document["tagParents"] = {"svc": {"listener": {"type": "accelerator", "arn": formats["accelerator"]}}}
+    assert any("tagParents differ from the tag inheritance sources" in problem
+               for problem in r.derive(document, tmp_path))
 
 
 def test_a_vendored_arn_format_replaces_the_reference_wildcard_alone(tmp_path, monkeypatch):

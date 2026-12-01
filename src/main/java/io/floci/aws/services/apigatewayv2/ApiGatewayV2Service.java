@@ -1634,66 +1634,107 @@ public class ApiGatewayV2Service {
                 "Cannot extract apiId from ResourceArn: " + resourceArn, 400);
     }
 
-    public void tagResource(String resourceArn, Map<String, String> tags) {
+    /**
+     * Both tag writes hold the service's monitor and replace the resource's tag map instead of changing it in place,
+     * so {@link #storedTags} and a {@code GetTags} in flight copy a map no writer changes.
+     */
+    public synchronized void tagResource(String resourceArn, Map<String, String> tags) {
         TaggedResource target = parseArn(resourceArn);
         if (target.isVpcLink()) {
             ReservedTags.rejectApiGatewayReservedTagsOnUpdate(tags);
             VpcLink link = getVpcLink(target.region(), target.vpcLinkId());
-            if (tags != null && !tags.isEmpty()) {
-                if (link.getTags() == null) {
-                    link.setTags(new HashMap<>());
-                }
-                link.getTags().putAll(tags);
-            }
+            link.setTags(withTags(link.getTags(), tags));
             vpcLinkStore.put(vpcLinkKey(target.region(), target.vpcLinkId()), link);
             return;
         }
         if (target.isStage()) {
             ReservedTags.rejectApiGatewayReservedTagsOnUpdate(tags);
             Stage stage = getStage(target.region(), target.apiId(), target.stageName());
-            if (tags != null && !tags.isEmpty()) {
-                if (stage.getTags() == null) {
-                    stage.setTags(new HashMap<>());
-                }
-                stage.getTags().putAll(tags);
-            }
+            stage.setTags(withTags(stage.getTags(), tags));
             stageStore.put(stageKey(target.region(), target.apiId(), target.stageName()), stage);
             return;
         }
         Api api = getApi(target.region(), target.apiId());
         ReservedTags.rejectApiGatewayReservedTagsOnUpdate(tags, target.apiId());
-        if (tags != null && !tags.isEmpty()) {
-            if (api.getTags() == null) {
-                api.setTags(new HashMap<>());
-            }
-            api.getTags().putAll(ReservedTags.stripApiGatewayReservedTags(tags));
-        }
+        api.setTags(withTags(api.getTags(), tags == null ? null : ReservedTags.stripApiGatewayReservedTags(tags)));
         apiStore.put(apiKey(target.region(), target.apiId()), api);
     }
 
-    public void untagResource(String resourceArn, List<String> tagKeys) {
+    public synchronized void untagResource(String resourceArn, List<String> tagKeys) {
         TaggedResource target = parseArn(resourceArn);
         if (target.isVpcLink()) {
             VpcLink link = getVpcLink(target.region(), target.vpcLinkId());
-            if (tagKeys != null && link.getTags() != null) {
-                tagKeys.forEach(k -> link.getTags().remove(k));
-            }
+            link.setTags(withoutTags(link.getTags(), tagKeys));
             vpcLinkStore.put(vpcLinkKey(target.region(), target.vpcLinkId()), link);
             return;
         }
         if (target.isStage()) {
             Stage stage = getStage(target.region(), target.apiId(), target.stageName());
-            if (tagKeys != null && stage.getTags() != null) {
-                tagKeys.forEach(k -> stage.getTags().remove(k));
-            }
+            stage.setTags(withoutTags(stage.getTags(), tagKeys));
             stageStore.put(stageKey(target.region(), target.apiId(), target.stageName()), stage);
             return;
         }
         Api api = getApi(target.region(), target.apiId());
-        if (tagKeys != null && api.getTags() != null) {
-            tagKeys.forEach(k -> api.getTags().remove(k));
-        }
+        api.setTags(withoutTags(api.getTags(), tagKeys));
         apiStore.put(apiKey(target.region(), target.apiId()), api);
+    }
+
+    /** A new map of the tags held with those given added; the held map itself when none are given. */
+    private static Map<String, String> withTags(Map<String, String> held, Map<String, String> added) {
+        if (added == null || added.isEmpty()) {
+            return held;
+        }
+        Map<String, String> merged = held == null ? new HashMap<>() : new HashMap<>(held);
+        merged.putAll(added);
+        return merged;
+    }
+
+    /** A new map of the tags held without the keys given; the held map itself when it or the keys are none. */
+    private static Map<String, String> withoutTags(Map<String, String> held, List<String> removed) {
+        if (held == null || removed == null) {
+            return held;
+        }
+        Map<String, String> remaining = new HashMap<>(held);
+        removed.forEach(remaining::remove);
+        return remaining;
+    }
+
+    /**
+     * The tags API Gateway holds on the caller's HTTP or WebSocket API, its stage, or VPC link the ARN names, in the
+     * ARN's Region, the ones {@code GetTags} reads; none for an ARN of another account, of no such resource, or naming
+     * nothing this service holds. The kind is the first segment of the ARN's resource path, as its format names it.
+     * Read in place from each store, no legacy entry moved, under the monitor the tag writes hold.
+     */
+    public synchronized Map<String, String> storedTags(String arn) {
+        AwsArnUtils.Arn parsed;
+        try {
+            parsed = AwsArnUtils.parse(arn);
+        } catch (IllegalArgumentException expected) {
+            // Not an ARN: it names no API Gateway resource.
+            return Map.of();
+        }
+        String account = regionResolver.getAccountId();
+        String region = parsed.region();
+        String[] path = parsed.resource().split("/", -1);
+        if (!"apigateway".equals(parsed.service()) || region.isBlank() || path.length < 3 || !path[0].isEmpty()
+                || path[2].isEmpty() || !(parsed.accountId().isEmpty() || parsed.accountId().equals(account))) {
+            return Map.of();
+        }
+        String id = path[2];
+        Optional<Map<String, String>> tags = switch (path[1]) {
+            case "apis" -> AccountAwareStorageBackend.readInAccount(apiStore, account, apiKey(region, id))
+                    .flatMap(api -> path.length == 3 ? Optional.ofNullable(api.getTags())
+                            : path.length == 5 && "stages".equals(path[3]) && !path[4].isEmpty()
+                            ? AccountAwareStorageBackend.readInAccount(stageStore, account,
+                                    stageKey(region, id, path[4])).map(Stage::getTags)
+                            : Optional.empty());
+            case "vpclinks" -> path.length == 3
+                    ? AccountAwareStorageBackend.readInAccount(vpcLinkStore, account, vpcLinkKey(region, id))
+                            .map(VpcLink::getTags)
+                    : Optional.empty();
+            default -> Optional.empty();
+        };
+        return tags.filter(Objects::nonNull).<Map<String, String>>map(LinkedHashMap::new).orElse(Map.of());
     }
 
     public Map<String, String> getTags(String resourceArn) {

@@ -348,6 +348,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import fetch_apigateway_arn_formats
+import fetch_apigateway_tag_inheritance
 import fetch_athena_glue_ddl_permissions
 import fetch_backup_arn_formats
 import fetch_codeartifact_permissions
@@ -654,6 +655,19 @@ ARN_FORMAT_SOURCES: dict[str, Path] = {
 ARN_FORMAT_FETCHERS = {
     "backup": fetch_backup_arn_formats,
     "dms": fetch_dms_arn_formats,
+}
+
+# TAG_INHERITANCE_SOURCES: the namespaces whose resources inherit the tags of a parent, and the vendored page that says
+# which parents. Granted for API Gateway alone. Its Developer Guide says that in its V1 API "child resources inherit the
+# tags that are set on parent resources", naming RestApi, DomainName and UsagePlan as the parents, and that a
+# resource's own tag "takes precedence"; tools/aws/fetch_apigateway_tag_inheritance.py vendors those sentences, and
+# `tag_parents` gives each type whose resource path continues a named parent's that parent (`tagParents`). Nothing
+# about a parent is stated here.
+TAG_INHERITANCE_SOURCES: dict[str, Path] = {
+    "apigateway": REPO_ROOT / "tools/aws/sources/apigateway-tag-inheritance.json",
+}
+TAG_INHERITANCE_FETCHERS = {
+    "apigateway": fetch_apigateway_tag_inheritance,
 }
 
 # Fetched API response examples supplement the identifier prefixes in botocore.
@@ -1110,6 +1124,59 @@ def alternate_formats(formats: dict[str, dict[str, str]]) -> dict[str, dict[str,
             if kept:
                 alternates.setdefault(namespace, {})[kind] = kept
     return alternates
+
+
+def _format_tokens(format_: str) -> list[str]:
+    """A format's resource part, past its account, as its literal runs and its variables, in order."""
+    return [token for token in re.split(r"(\$\{\w+})", format_.split(":", 5)[5]) if token]
+
+
+def parent_format(parent: str, child: str) -> str | None:
+    """The parent's format in the child's variable names, when the child's resource path continues the parent's past a
+    `/`, each variable of the parent's standing where one of the child's does (a REST API's method,
+    `/restapis/${RestApiId}/resources/...`, continues its REST API's `/restapis/${RestApiId}`); None otherwise, or when
+    the two are of another service or Region."""
+    if parent.split(":", 5)[:4] != child.split(":", 5)[:4]:
+        return None
+    above, below = _format_tokens(parent), _format_tokens(child)
+    if len(above) >= len(below) or not below[len(above)].startswith("/"):
+        return None
+    names = {}
+    for token, under in zip(above, below):
+        if VARIABLE_RE.fullmatch(token) and VARIABLE_RE.fullmatch(under):
+            names[token] = under
+        elif token != under:
+            return None
+    head, resource = parent.split(":", 5)[:5], "".join(names.get(token, token) for token in above)
+    return ":".join(head + [resource])
+
+
+def tag_parents(formats: dict[str, dict[str, str]],
+                path_formats: dict[str, dict[str, str]]) -> dict[str, dict[str, dict[str, str]]]:
+    """Each type of a namespace with a tag inheritance source (`TAG_INHERITANCE_SOURCES`) whose resource path continues
+    that of a parent the source names, with the parent and the parent's format in the type's variable names, which an
+    ARN of the type fills: an API Gateway method's tags are its REST API's, `arn:${Partition}:apigateway:${Region}::
+    /restapis/${RestApiId}`. A parent the namespace has no type of, or a type under two parents, is refused, the
+    source being one the reference no longer agrees with."""
+    parents: dict[str, dict[str, dict[str, str]]] = {}
+    for namespace, path in sorted(TAG_INHERITANCE_SOURCES.items()):
+        if namespace not in formats:
+            continue
+        source = json.loads(path.read_text(encoding="utf-8"))
+        kinds = {**formats.get(namespace, {}), **path_formats.get(namespace, {})}
+        named = [parent["type"] for parent in source.get("parents", [])]
+        if not named or not set(named) <= set(kinds):
+            raise ValueError(f"{path.name} names {namespace}'s parents {named}, not types of its with an ARN format: "
+                             f"run {source['_source']['fetcher']}")
+        for kind, written in sorted(kinds.items()):
+            under = {parent: parent_format(kinds[parent], written) for parent in named if parent != kind}
+            under = {parent: arn for parent, arn in under.items() if arn is not None}
+            if len(under) > 1:
+                raise ValueError(f"{namespace}'s {kind} continues the paths of {sorted(under)}, two parents "
+                                 f"{path.name} names: run {source['_source']['fetcher']}")
+            for parent, arn in under.items():
+                parents.setdefault(namespace, {})[kind] = {"type": parent, "arn": arn}
+    return parents
 
 
 def narrower_formats(formats: dict[str, dict[str, str]], path_formats: dict[str, dict[str, str]],
@@ -5605,6 +5672,7 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
         "integerVariables": integer_variables(operations, namespaces, data),
         "alternateFormats": alternates,
         "narrowerFormats": narrower_formats(formats, path_formats, alternates),
+        "tagParents": tag_parents(formats, path_formats),
         "forwardedActions": forwarded,
         "statementActions": statement_types,
         "statements": statements_for(sources, statement_types, formats),
@@ -5769,7 +5837,7 @@ def render(document: dict) -> str:
     for key in ("_source", "namespaces", "notCovered", "otherNamespaces", "arnFormats", "pathFormats",
                 "resourceTagKeys",
                 "resourceKeys", "unqualified", "mintedIds", "mintedSuffixes", "integerVariables", "alternateFormats",
-                "narrowerFormats",
+                "narrowerFormats", "tagParents",
                 "forwardedActions",
                 "statementActions", "statements"):
         lines.append(f'  "{key}": {json.dumps(document[key])},')
@@ -6211,6 +6279,9 @@ def derive(document: dict, data: Path) -> list[str]:
     alternates = alternate_formats(document["arnFormats"])
     if document.get("alternateFormats", {}) != alternates:
         problems.append(f"alternateFormats differ from the ARN format sources: expected {json.dumps(alternates)}")
+    parents = tag_parents(document["arnFormats"], document.get("pathFormats", {}))
+    if document.get("tagParents", {}) != parents:
+        problems.append(f"tagParents differ from the tag inheritance sources: expected {json.dumps(parents)}")
     narrower = narrower_formats(document["arnFormats"], document.get("pathFormats", {}), alternates)
     if document.get("narrowerFormats", {}) != narrower:
         problems.append(f"narrowerFormats differ from the formats: expected {json.dumps(narrower)}")
@@ -6440,8 +6511,10 @@ def main(argv: list[str] | None = None) -> int:
         try:
             untrue += verify_statements(document, documents)
             untrue += verify_path_sources()
-            untrue += verify_sources({**PERMISSION_SOURCES, **ID_EXAMPLE_SOURCES, **ARN_FORMAT_SOURCES},
-                                     {**PERMISSION_FETCHERS, **ID_EXAMPLE_FETCHERS, **ARN_FORMAT_FETCHERS})
+            untrue += verify_sources({**PERMISSION_SOURCES, **ID_EXAMPLE_SOURCES, **ARN_FORMAT_SOURCES,
+                                      **TAG_INHERITANCE_SOURCES},
+                                     {**PERMISSION_FETCHERS, **ID_EXAMPLE_FETCHERS, **ARN_FORMAT_FETCHERS,
+                                      **TAG_INHERITANCE_FETCHERS})
             untrue += verify_required_type_source()
         except OSError as e:
             print(f"error: {e}", file=sys.stderr)
