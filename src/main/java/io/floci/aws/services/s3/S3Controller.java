@@ -61,6 +61,8 @@ import jakarta.ws.rs.core.StreamingOutput;
 import jakarta.ws.rs.core.UriInfo;
 import org.jboss.logging.Logger;
 import org.jboss.resteasy.reactive.server.ServerExceptionMapper;
+import org.w3c.dom.Element;
+import org.w3c.dom.Node;
 
 import javax.xml.stream.XMLStreamConstants;
 import javax.xml.stream.XMLStreamException;
@@ -346,6 +348,10 @@ public class S3Controller {
                 s3Service.authorizeBucketWrite(bucket, "s3:PutBucketVersioning", authorization);
                 return handlePutBucketVersioning(bucket, body);
             }
+            if (hasQueryParam(uriInfo, "abac")) {
+                s3Service.authorizeBucketWrite(bucket, "s3:PutBucketAbac", authorization);
+                return handlePutBucketAbac(bucket, body);
+            }
             if (hasQueryParam(uriInfo, "tagging")) {
                 s3Service.authorizeBucketWrite(bucket, "s3:PutBucketTagging", authorization);
                 return handlePutBucketTagging(bucket, body);
@@ -497,12 +503,10 @@ public class S3Controller {
                     httpHeaders.getHeaderString("x-amz-grant-write"),
                     httpHeaders.getHeaderString("x-amz-grant-full-control"),
                     httpHeaders.getHeaderString("x-amz-grant-read-acp"),
-                    httpHeaders.getHeaderString("x-amz-grant-write-acp"));
-            // CreateBucketConfiguration may carry a <Tags> array; AWS applies those tags to the
-            // new bucket, so a follow-up GetBucketTagging / ListTagsForResource must return them.
-            if (!creationTags.isEmpty()) {
-                s3Service.putBucketTagging(bucket, creationTags);
-            }
+                    httpHeaders.getHeaderString("x-amz-grant-write-acp"),
+                    // CreateBucketConfiguration may carry a <Tags> array; AWS applies those tags to the new
+                    // bucket, so a follow-up GetBucketTagging / ListTagsForResource must return them.
+                    creationTags);
             String lockEnabled = httpHeaders.getHeaderString("x-amz-bucket-object-lock-enabled");
             if ("true".equalsIgnoreCase(lockEnabled)) {
                 s3Service.enableObjectLockOnCreate(bucket);
@@ -526,7 +530,7 @@ public class S3Controller {
                     s3Service.isAuthEnforced(), httpHeaders, uriInfo);
             if (hasQueryParam(uriInfo, "tagging")) {
                 s3Service.authorizeBucketWrite(bucket, "s3:PutBucketTagging", authorization);
-                s3Service.deleteBucketTagging(bucket);
+                s3Service.deleteBucketTaggingOutsideAbac(bucket);
                 return Response.noContent().build();
             }
             if (hasQueryParam(uriInfo, "website")) {
@@ -631,6 +635,10 @@ public class S3Controller {
             if (params.has("versioning")) {
                 s3Service.authorizeBucketRead(bucket, "s3:GetBucketVersioning", authorization);
                 return handleGetBucketVersioning(bucket);
+            }
+            if (params.has("abac")) {
+                s3Service.authorizeBucketRead(bucket, "s3:GetBucketAbac", authorization);
+                return handleGetBucketAbac(bucket);
             }
             if (params.has("versions")) {
                 s3Service.authorizeBucketRead(bucket, "s3:ListBucketVersions", authorization);
@@ -2183,6 +2191,52 @@ public class S3Controller {
         return Response.ok().build();
     }
 
+    private Response handlePutBucketAbac(String bucket, byte[] body) {
+        s3Service.putBucketAbac(bucket, abacStatus(body));
+        return Response.ok().build();
+    }
+
+    /**
+     * The {@code Status} of a PutBucketAbac body, which must be a whole XML document whose root is {@code AbacStatus}
+     * holding one {@code Status} of text alone; anything else, a broken document or markup inside {@code Status}
+     * among it, is {@code MalformedXML}, the bucket's status left as it was.
+     */
+    private static String abacStatus(byte[] body) {
+        Element root;
+        try {
+            root = XmlParser.parseDocument(body).getDocumentElement();
+        } catch (Exception malformed) {
+            // A body no parser reads whole is not the document PutBucketAbac takes; AWS answers it MalformedXML.
+            throw S3Service.malformedAbacXml();
+        }
+        List<Element> statuses = new ArrayList<>();
+        for (Node child = root.getFirstChild(); child != null; child = child.getNextSibling()) {
+            if (child instanceof Element element && "Status".equals(element.getLocalName())) {
+                statuses.add(element);
+            }
+        }
+        if (!"AbacStatus".equals(root.getLocalName()) || statuses.size() != 1) {
+            throw S3Service.malformedAbacXml();
+        }
+        Element status = statuses.getFirst();
+        for (Node child = status.getFirstChild(); child != null; child = child.getNextSibling()) {
+            if (child instanceof Element) {
+                throw S3Service.malformedAbacXml();
+            }
+        }
+        return status.getTextContent();
+    }
+
+    private Response handleGetBucketAbac(String bucket) {
+        String xml = new XmlBuilder()
+                .raw("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
+                .start("AbacStatus", AwsNamespaces.S3)
+                .elem("Status", s3Service.getBucketAbac(bucket))
+                .end("AbacStatus")
+                .build();
+        return Response.ok(xml).type(MediaType.APPLICATION_XML).build();
+    }
+
     private Response handleGetBucketVersioning(String bucket) {
         String status = s3Service.getBucketVersioning(bucket);
         XmlBuilder xml = new XmlBuilder()
@@ -2729,7 +2783,7 @@ public class S3Controller {
     private Response handlePutBucketTagging(String bucket, byte[] body) {
         String xml = new String(body, StandardCharsets.UTF_8);
         Map<String, String> tags = XmlParser.extractPairs(xml, "Tag", "Key", "Value");
-        s3Service.putBucketTagging(bucket, tags);
+        s3Service.putBucketTaggingOutsideAbac(bucket, tags);
         return Response.noContent().build();
     }
 

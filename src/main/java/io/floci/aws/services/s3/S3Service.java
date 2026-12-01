@@ -611,23 +611,36 @@ public class S3Service implements Resettable, ResourceProvider {
                                String cannedAcl, String grantRead, String grantWrite,
                                String grantFullControl, String grantReadAcp, String grantWriteAcp) {
         return createBucket(bucketName, region, requestedOwnership, cannedAcl, grantRead, grantWrite,
-                grantFullControl, grantReadAcp, grantWriteAcp, false, false);
+                grantFullControl, grantReadAcp, grantWriteAcp, Map.of());
+    }
+
+    /**
+     * CreateBucket with the tags its {@code CreateBucketConfiguration} carries, set on the new bucket before it is
+     * stored, so no other request sees it untagged; a repeated create of a bucket the caller already owns, which the
+     * default Region answers as done, leaves that bucket's tags as they are, ABAC or not.
+     */
+    public Bucket createBucket(String bucketName, String region, String requestedOwnership,
+                               String cannedAcl, String grantRead, String grantWrite,
+                               String grantFullControl, String grantReadAcp, String grantWriteAcp,
+                               Map<String, String> tags) {
+        return createBucket(bucketName, region, requestedOwnership, cannedAcl, grantRead, grantWrite,
+                grantFullControl, grantReadAcp, grantWriteAcp, false, false, tags);
     }
 
     /** Creates an account-scoped Floci staging bucket, independently of the public bucket namespace. */
     public Bucket createInternalBucket(String bucketName, String region) {
-        return createBucket(bucketName, region, null, null, null, null, null, null, null, true, false);
+        return createBucket(bucketName, region, null, null, null, null, null, null, null, true, false, Map.of());
     }
 
     /** Creates service-owned S3 state without adding a bucket to the customer's ListBuckets result. */
     public Bucket createServiceOwnedBucket(String bucketName, String region) {
-        return createBucket(bucketName, region, null, null, null, null, null, null, null, true, true);
+        return createBucket(bucketName, region, null, null, null, null, null, null, null, true, true, Map.of());
     }
 
     private Bucket createBucket(String bucketName, String region, String requestedOwnership,
                                 String cannedAcl, String grantRead, String grantWrite,
                                 String grantFullControl, String grantReadAcp, String grantWriteAcp,
-                                boolean internal, boolean serviceOwned) {
+                                boolean internal, boolean serviceOwned, Map<String, String> tags) {
         requirePathSafeBucketName(bucketName);
         String ownership = requestedOwnership == null ? "BucketOwnerEnforced" : requestedOwnership;
         if (!OBJECT_OWNERSHIP_VALUES.contains(ownership)) {
@@ -649,11 +662,11 @@ public class S3Service implements Resettable, ResourceProvider {
         }
         // Share deletion's name lock so checking availability and publishing an owner are atomic.
         return withLock(multipartBucketLock(bucketName).writeLock(),
-                () -> createBucketLocked(bucketName, region, ownership, requestedAcl, internal, serviceOwned));
+                () -> createBucketLocked(bucketName, region, ownership, requestedAcl, internal, serviceOwned, tags));
     }
 
     private Bucket createBucketLocked(String bucketName, String region, String ownership, String requestedAcl,
-                                      boolean internal, boolean serviceOwned) {
+                                      boolean internal, boolean serviceOwned, Map<String, String> tags) {
         Optional<Bucket> existing = bucketStore.get(bucketName);
         if (existing.isPresent()) {
             Bucket bucket = existing.get();
@@ -676,6 +689,9 @@ public class S3Service implements Resettable, ResourceProvider {
         bucket.setServiceOwned(serviceOwned);
         bucket.setOwnershipControlsConfiguration(ownershipControlsXml(ownership));
         bucket.setAcl(requestedAcl);
+        if (!tags.isEmpty()) {
+            bucket.setTags(new HashMap<>(tags));
+        }
         bucketStore.put(bucketName, bucket);
         LOG.infov("Created bucket: {0} in region: {1}", bucketName, region);
         return bucket;
@@ -4100,11 +4116,12 @@ public class S3Service implements Resettable, ResourceProvider {
 
     /** Replaces the tags of the bucket a control-plane tagging ARN names, in the partition it names. */
     public void putBucketTaggingForAccount(String accountId, String bucketName, Map<String, String> tags) {
-        updateBucketTaggingForAccount(accountId, bucketName, existing -> tags != null ? tags : new HashMap<>());
+        updateBucketTaggingForAccount(accountId, bucketName, false,
+                existing -> tags != null ? tags : new HashMap<>());
     }
 
     public void mergeBucketTaggingForAccount(String accountId, String bucketName, Map<String, String> tags) {
-        updateBucketTaggingForAccount(accountId, bucketName, existing -> {
+        updateBucketTaggingForAccount(accountId, bucketName, false, existing -> {
             Map<String, String> updated = new HashMap<>(existing);
             updated.putAll(tags);
             return updated;
@@ -4112,17 +4129,24 @@ public class S3Service implements Resettable, ResourceProvider {
     }
 
     public void removeBucketTagsForAccount(String accountId, String bucketName, List<String> tagKeys) {
-        updateBucketTaggingForAccount(accountId, bucketName, existing -> {
+        updateBucketTaggingForAccount(accountId, bucketName, false, existing -> {
             Map<String, String> updated = new HashMap<>(existing);
             tagKeys.forEach(updated::remove);
             return updated;
         });
     }
 
-    private void updateBucketTaggingForAccount(String accountId, String bucketName,
+    /**
+     * Applies {@code update} to the bucket's tags under its lock; {@code refusedUnderAbac} refuses the change, the tags
+     * left as they were, when the bucket has ABAC enabled, as PutBucketTagging and DeleteBucketTagging are then.
+     */
+    private void updateBucketTaggingForAccount(String accountId, String bucketName, boolean refusedUnderAbac,
                                                UnaryOperator<Map<String, String>> update) {
         Bucket bucket = bucketForAccount(accountId, bucketName);
         synchronized (bucket) {
+            if (refusedUnderAbac && ABAC_ENABLED.equals(bucket.getAbacStatus())) {
+                throw taggingRefusedUnderAbac();
+            }
             Map<String, String> existing = bucket.getTags() != null ? bucket.getTags() : Map.of();
             bucket.setTags(update.apply(existing));
             writeBucketForAccount(namedAccount(accountId), bucketName, bucket);
@@ -4328,8 +4352,63 @@ public class S3Service implements Resettable, ResourceProvider {
         putBucketTagging(bucketName, Map.of());
     }
 
+    /**
+     * PutBucketTagging, which a bucket with ABAC enabled refuses: its tags then change only by TagResource and
+     * UntagResource, and the refused request leaves them as they were.
+     */
+    public void putBucketTaggingOutsideAbac(String bucketName, Map<String, String> tags) {
+        updateBucketTaggingForAccount(null, bucketName, true, existing -> tags != null ? tags : new HashMap<>());
+    }
+
+    /** DeleteBucketTagging, which a bucket with ABAC enabled refuses as it does PutBucketTagging. */
+    public void deleteBucketTaggingOutsideAbac(String bucketName) {
+        updateBucketTaggingForAccount(null, bucketName, true, existing -> Map.of());
+    }
+
+    // --- ABAC ---
+
+    /**
+     * Sets whether the bucket's tags control access to it (PutBucketAbac): {@code Enabled} or {@code Disabled}, spelled
+     * so; any other status is refused, the bucket's left as it was. Written to the bucket's owner, as its other
+     * configurations are.
+     */
+    public void putBucketAbac(String bucketName, String status) {
+        if (!ABAC_ENABLED.equals(status) && !ABAC_DISABLED.equals(status)) {
+            throw malformedAbacXml();
+        }
+        // Under the lock the tag writes hold: a PutBucketTagging that saw ABAC disabled finishes before it is set.
+        mutateBucket(bucketName, bucket -> {
+            synchronized (bucket) {
+                bucket.setAbacStatus(status);
+            }
+        });
+        LOG.infov("Set ABAC for bucket {0}: {1}", bucketName, status);
+    }
+
+    /**
+     * The bucket's ABAC status (GetBucketAbac): {@code Disabled} until PutBucketAbac sets another. Read from the
+     * bucket's owner, as {@link #putBucketAbac} writes it.
+     */
+    public String getBucketAbac(String bucketName) {
+        String status = resolveBucket(bucketName).orElseThrow(S3Service::noSuchBucket).getAbacStatus();
+        return status != null ? status : ABAC_DISABLED;
+    }
+
+    static AwsException malformedAbacXml() {
+        return new AwsException("MalformedXML",
+                "The XML you provided was not well-formed or did not validate against our published schema", 400);
+    }
+
+    private static AwsException taggingRefusedUnderAbac() {
+        return new AwsException("BadRequest", "This S3 general purpose bucket has attribute-based access control "
+                + "(ABAC) enabled. To add tags to this bucket, initiate a TagResource request. To delete tags from "
+                + "this bucket, initiate an UntagResource request.", 400);
+    }
+
     // --- Metrics Configurations ---
 
+    private static final String ABAC_ENABLED = "Enabled";
+    private static final String ABAC_DISABLED = "Disabled";
     private static final String S3_XML_DECLARATION = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>";
 
     /**
