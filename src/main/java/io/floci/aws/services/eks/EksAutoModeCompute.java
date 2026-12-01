@@ -308,7 +308,9 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
                     neverRegistered.stream().map(Instance::getInstanceId).toList(), cluster.getName(),
                     REGISTRATION_WAIT);
         }
-        EksAutoModeNodes.Room room = EksAutoModeNodes.withoutRoom(pods, poolNodes);
+        // Where the cluster's pods run by zone, for zone spread constraints; the room check adds the pods it places.
+        EksAutoModeNodes.Zones zones = EksAutoModeNodes.Zones.of(podList, nodesByName);
+        EksAutoModeNodes.Room room = EksAutoModeNodes.withoutRoom(pods, poolNodes, zones);
         Map<String, String> replacing = consolidation.replacing(cluster.getArn());
         // A replacement waiting for its pods is no empty node to remove.
         Set<String> counted = new HashSet<>(room.counted());
@@ -351,7 +353,7 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
         }
         Placing placing = placing(cluster, region);
         for (Launch launch : EksAutoModeNodes.plan(List.copyOf(pools.values()), withoutRoom,
-                instanceTypes.instanceTypes(), placing.zonesByNodeClass(), daemons, region, poolUsed)) {
+                instanceTypes.instanceTypes(), placing.zonesByNodeClass(), daemons, region, poolUsed, zones)) {
             try {
                 launch(cluster, region, launch, claims, placing.nodeClasses().get(launch.pool().nodeClass()),
                         placing.subnetZones(), poolItems.getOrDefault(launch.pool().name(), MAPPER.createObjectNode()));

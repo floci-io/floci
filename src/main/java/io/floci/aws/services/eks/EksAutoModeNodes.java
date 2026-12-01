@@ -10,8 +10,10 @@ import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -196,7 +198,16 @@ final class EksAutoModeNodes {
     /** A pod the scheduler couldn't place, with what it asks of a node and the resources it requests. */
     record PendingPod(String namespace, String name, long cpuMillis, long memoryBytes,
                       Map<String, String> nodeSelector, List<List<Requirement>> affinityTerms,
-                      List<Toleration> tolerations, Map<String, String> labels, List<PodTerm> antiAffinity) {
+                      List<Toleration> tolerations, Map<String, String> labels, List<PodTerm> antiAffinity,
+                      List<ZoneSpread> zoneSpread) {
+
+        /** A pod with no zone spread constraint. */
+        PendingPod(String namespace, String name, long cpuMillis, long memoryBytes, Map<String, String> nodeSelector,
+                   List<List<Requirement>> affinityTerms, List<Toleration> tolerations, Map<String, String> labels,
+                   List<PodTerm> antiAffinity) {
+            this(namespace, name, cpuMillis, memoryBytes, nodeSelector, affinityTerms, tolerations, labels,
+                    antiAffinity, List.of());
+        }
 
         /** A pod with no labels and no pod anti-affinity. */
         PendingPod(String namespace, String name, long cpuMillis, long memoryBytes, Map<String, String> nodeSelector,
@@ -246,6 +257,125 @@ final class EksAutoModeNodes {
                 }
             }
             return matchExpressions.stream().allMatch(r -> r.matches(labels));
+        }
+    }
+
+    /**
+     * A pod's topology spread constraint on {@code topology.kubernetes.io/zone} that the scheduler enforces
+     * ({@code whenUnsatisfiable: DoNotSchedule}): the pods it counts, in the pod's own namespace, and how many more of
+     * them one zone may have than the zone with the fewest.
+     */
+    record ZoneSpread(PodTerm selector, int maxSkew) {
+    }
+
+    /**
+     * Where the cluster's pods run by zone, as the scheduler counts them for zone spread constraints: each zone's
+     * pods, and its nodes' labels, which decide the zones a pod could run in. Placing a pod adds it to its zone.
+     */
+    static final class Zones {
+        private final Map<String, List<BoundPod>> pods;
+        private final Map<String, List<Map<String, String>>> nodes;
+
+        private Zones(Map<String, List<BoundPod>> pods, Map<String, List<Map<String, String>>> nodes) {
+            this.pods = pods;
+            this.nodes = nodes;
+        }
+
+        /** No pod and no node known: a zone spread constraint allows any zone. */
+        static Zones none() {
+            return new Zones(new LinkedHashMap<>(), new LinkedHashMap<>());
+        }
+
+        /**
+         * The zones of {@code nodesByName} (the cluster's nodes, by name) and the pods of {@code kubectl get pods -A
+         * -o json} bound to them that haven't finished or begun to go.
+         */
+        static Zones of(JsonNode podList, Map<String, JsonNode> nodesByName) {
+            Zones zones = none();
+            Map<String, String> zoneOfNode = new HashMap<>();
+            nodesByName.forEach((name, node) -> {
+                Map<String, String> labels = new LinkedHashMap<>();
+                node.path("metadata").path("labels").properties()
+                        .forEach(e -> labels.put(e.getKey(), e.getValue().asText()));
+                String zone = labels.get(ZONE_LABEL);
+                if (zone != null) {
+                    zoneOfNode.put(name, zone);
+                    zones.nodes.computeIfAbsent(zone, z -> new ArrayList<>()).add(labels);
+                }
+            });
+            for (JsonNode item : podList.path("items")) {
+                String zone = zoneOfNode.get(item.path("spec").path("nodeName").asText(""));
+                String phase = item.path("status").path("phase").asText();
+                if (zone == null || "Succeeded".equals(phase) || "Failed".equals(phase)
+                        || !item.path("metadata").path("deletionTimestamp").isMissingNode()) {
+                    continue;
+                }
+                zones.pods.computeIfAbsent(zone, z -> new ArrayList<>()).add(
+                        new BoundPod(item.path("metadata").path("namespace").asText(), podLabels(item), List.of()));
+            }
+            return zones;
+        }
+
+        /** A copy, which placing pods leaves this one as it was. */
+        Zones copy() {
+            Map<String, List<BoundPod>> podsCopy = new LinkedHashMap<>();
+            pods.forEach((zone, list) -> podsCopy.put(zone, new ArrayList<>(list)));
+            return new Zones(podsCopy, nodes);
+        }
+
+        /** Counts {@code pod} in {@code zone}, as placed there. */
+        void add(String zone, PendingPod pod) {
+            if (zone != null) {
+                pods.computeIfAbsent(zone, z -> new ArrayList<>()).add(pod.bound());
+            }
+        }
+
+        /**
+         * Whether {@code pod} may go to {@code zone} by its zone spread constraints, as the scheduler checks them:
+         * the zone's matching pods, with this one, may exceed those of the zone with the fewest by at most
+         * {@code maxSkew}, over the zones whose nodes the pod could run on, {@code launchable} ones (where a new node
+         * could go) and {@code zone} itself. A zone not known allows it.
+         */
+        boolean allows(PendingPod pod, String zone, List<String> launchable) {
+            if (zone == null) {
+                return true;
+            }
+            for (ZoneSpread spread : pod.zoneSpread()) {
+                Set<String> domains = new LinkedHashSet<>();
+                nodes.forEach((name, labels) -> {
+                    if (labels.stream().anyMatch(node -> pod.fits(node, List.of()))) {
+                        domains.add(name);
+                    }
+                });
+                launchable.stream().filter(Objects::nonNull).forEach(domains::add);
+                domains.add(zone);
+                long fewest = domains.stream().mapToLong(d -> matching(spread, pod, d)).min().orElse(0);
+                if (matching(spread, pod, zone) + 1 - fewest > spread.maxSkew()) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        /**
+         * The zones of {@code zones} that {@code pod}'s zone spread constraints allow a new node in, those with the
+         * fewest matching pods first, as Karpenter places a node to keep the spread; all of them, as given, for a pod
+         * without such a constraint.
+         */
+        List<String> preferred(PendingPod pod, List<String> zones) {
+            if (pod.zoneSpread().isEmpty()) {
+                return zones;
+            }
+            return zones.stream()
+                    .filter(zone -> allows(pod, zone, zones))
+                    .sorted(Comparator.comparingLong((String zone) -> pod.zoneSpread().stream()
+                            .mapToLong(spread -> matching(spread, pod, zone)).sum()))
+                    .toList();
+        }
+
+        private long matching(ZoneSpread spread, PendingPod pod, String zone) {
+            return pods.getOrDefault(zone, List.of()).stream()
+                    .filter(other -> spread.selector().matches(other.namespace(), other.labels())).count();
         }
     }
 
@@ -388,6 +518,19 @@ final class EksAutoModeNodes {
     static List<Launch> plan(List<NodePool> pools, List<PendingPod> pods, List<CatalogInstanceType> types,
                              Map<String, List<String>> zonesByNodeClass, List<PendingPod> daemons, String region,
                              Map<String, Capacity> used) {
+        return plan(pools, pods, types, zonesByNodeClass, daemons, region, used, Zones.none());
+    }
+
+    /**
+     * As above; with where the cluster's pods run by zone: a pod with a zone spread constraint gets its node in a
+     * zone the constraint allows, the one with the fewest matching pods first, as Karpenter places one to keep the
+     * spread, and the pods of a pool that spread over zones get a node in each. A pod no zone of a pool allows goes to
+     * the next pool, or waits.
+     */
+    static List<Launch> plan(List<NodePool> pools, List<PendingPod> pods, List<CatalogInstanceType> types,
+                             Map<String, List<String>> zonesByNodeClass, List<PendingPod> daemons, String region,
+                             Map<String, Capacity> used, Zones zones) {
+        Zones placed = zones.copy();
         List<NodePool> ordered = pools.stream()
                 .sorted(Comparator.comparingInt(NodePool::weight).reversed().thenComparing(NodePool::name))
                 .toList();
@@ -396,37 +539,50 @@ final class EksAutoModeNodes {
                 .sorted(Comparator.comparingInt((CatalogInstanceType t) -> t.vcpu)
                         .thenComparingInt(t -> t.memoryMib).thenComparing(t -> t.instanceType))
                 .toList();
-        Map<String, List<PendingPod>> byPool = new LinkedHashMap<>();
+        // By pool, then by the zone a spreading pod was given (null for the pool's others), each group one node.
+        Map<String, Map<String, List<PendingPod>>> byPool = new LinkedHashMap<>();
         for (PendingPod pod : pods) {
             for (NodePool pool : ordered) {
-                if (candidate(pool, sized, zonesOf(pool, zonesByNodeClass), pod, pod.cpuMillis(), pod.memoryBytes(),
-                        daemons, region, used)
-                        .isPresent()) {
-                    byPool.computeIfAbsent(pool.name(), k -> new ArrayList<>()).add(pod);
+                List<String> placesIn = placed.preferred(pod, zonesOf(pool, zonesByNodeClass));
+                if (placesIn.isEmpty()) {
+                    continue;
+                }
+                Optional<Placement> placement = candidate(pool, sized, placesIn, pod, pod.cpuMillis(),
+                        pod.memoryBytes(), daemons, region, used);
+                if (placement.isPresent()) {
+                    String zone = pod.zoneSpread().isEmpty() ? null : placement.get().zone();
+                    placed.add(zone, pod);
+                    byPool.computeIfAbsent(pool.name(), k -> new LinkedHashMap<>())
+                            .computeIfAbsent(zone, k -> new ArrayList<>()).add(pod);
                     break;
                 }
             }
         }
         List<Launch> launches = new ArrayList<>();
         for (NodePool pool : ordered) {
-            List<PendingPod> group = byPool.get(pool.name());
-            if (group == null) {
-                continue;
+            for (Map.Entry<String, List<PendingPod>> zoned : byPool.getOrDefault(pool.name(), Map.of()).entrySet()) {
+                launches.addAll(launch(pool, zoned.getValue(), zoned.getKey() != null ? List.of(zoned.getKey())
+                        : zonesOf(pool, zonesByNodeClass), sized, daemons, region, used));
             }
-            long cpu = group.stream().mapToLong(PendingPod::cpuMillis).sum();
-            long memory = group.stream().mapToLong(PendingPod::memoryBytes).sum();
-            PendingPod largest = group.stream().max(Comparator.comparingLong(PendingPod::cpuMillis)
-                    .thenComparingLong(PendingPod::memoryBytes)).orElseThrow();
-            List<String> placesIn = zonesOf(pool, zonesByNodeClass);
-            Optional<Placement> placement = candidate(pool, sized, placesIn, largest, cpu, memory, daemons, region,
-                    used)
-                    .filter(p -> group.stream().allMatch(pod -> pod.fits(labels(p.type(), pool, p.zone()), pool.taints())))
-                    .or(() -> candidate(pool, sized, placesIn, largest, largest.cpuMillis(), largest.memoryBytes(),
-                            daemons, region, used));
-            placement.ifPresent(p -> launches.add(new Launch(pool, p.type(), p.zone(),
-                    labels(p.type(), pool, p.zone()), List.copyOf(group))));
         }
         return launches;
+    }
+
+    /** A node for {@code group}, pods of {@code pool}, in one of {@code placesIn}: none when no type fits. */
+    private static List<Launch> launch(NodePool pool, List<PendingPod> group, List<String> placesIn,
+                                       List<CatalogInstanceType> sized, List<PendingPod> daemons, String region,
+                                       Map<String, Capacity> used) {
+        long cpu = group.stream().mapToLong(PendingPod::cpuMillis).sum();
+        long memory = group.stream().mapToLong(PendingPod::memoryBytes).sum();
+        PendingPod largest = group.stream().max(Comparator.comparingLong(PendingPod::cpuMillis)
+                .thenComparingLong(PendingPod::memoryBytes)).orElseThrow();
+        Optional<Placement> placement = candidate(pool, sized, placesIn, largest, cpu, memory, daemons, region,
+                used)
+                .filter(p -> group.stream().allMatch(pod -> pod.fits(labels(p.type(), pool, p.zone()), pool.taints())))
+                .or(() -> candidate(pool, sized, placesIn, largest, largest.cpuMillis(), largest.memoryBytes(),
+                        daemons, region, used));
+        return placement.map(p -> List.of(new Launch(pool, p.type(), p.zone(),
+                labels(p.type(), pool, p.zone()), List.copyOf(group)))).orElse(List.of());
     }
 
     /**
@@ -438,6 +594,15 @@ final class EksAutoModeNodes {
      * has no room.
      */
     static Room withoutRoom(List<PendingPod> pods, List<PoolNode> nodes) {
+        return withoutRoom(pods, nodes, Zones.none());
+    }
+
+    /**
+     * As above; with where the cluster's pods run by zone: a node has room for a pod only in a zone its zone spread
+     * constraints allow, as the scheduler places it. Each pod placed is counted in {@code zones}, so a launch after
+     * this sees the pods counted on nodes still joining.
+     */
+    static Room withoutRoom(List<PendingPod> pods, List<PoolNode> nodes, Zones zones) {
         long[] freeCpu = new long[nodes.size()];
         long[] freeMemory = new long[nodes.size()];
         int[] freePods = new int[nodes.size()];
@@ -458,7 +623,9 @@ final class EksAutoModeNodes {
                 if (node.schedulable() && freePods[i] > 0 && freeCpu[i] >= pod.cpuMillis()
                         && freeMemory[i] >= pod.memoryBytes()
                         && pod.fits(labels(node.instanceType(), node.pool(), node.zone()), node.taints())
-                        && onNode.get(i).stream().noneMatch(other -> other.conflicts(pod))) {
+                        && onNode.get(i).stream().noneMatch(other -> other.conflicts(pod))
+                        && zones.allows(pod, node.zone(), List.of())) {
+                    zones.add(node.zone(), pod);
                     freeCpu[i] -= pod.cpuMillis();
                     freeMemory[i] -= pod.memoryBytes();
                     freePods[i]--;
@@ -697,7 +864,32 @@ final class EksAutoModeNodes {
         long[] requests = requests(spec);
         return Optional.of(new PendingPod(item.path("metadata").path("namespace").asText(),
                 item.path("metadata").path("name").asText(), requests[0], requests[1], ask.get().nodeSelector(),
-                ask.get().affinityTerms(), ask.get().tolerations(), podLabels(item), antiAffinity(item)));
+                ask.get().affinityTerms(), ask.get().tolerations(), podLabels(item), antiAffinity(item),
+                zoneSpread(item)));
+    }
+
+    /**
+     * A pod's topology spread constraints on {@code topology.kubernetes.io/zone} that the scheduler enforces
+     * ({@code whenUnsatisfiable: DoNotSchedule}, the default), counting pods of its own namespace; those that only
+     * prefer a spread ({@code ScheduleAnyway}), and those on another topology key, aren't modelled. One without a
+     * label selector counts no pod.
+     */
+    private static List<ZoneSpread> zoneSpread(JsonNode item) {
+        List<ZoneSpread> spreads = new ArrayList<>();
+        String own = item.path("metadata").path("namespace").asText();
+        for (JsonNode constraint : item.path("spec").path("topologySpreadConstraints")) {
+            JsonNode selector = constraint.path("labelSelector");
+            if (!ZONE_LABEL.equals(constraint.path("topologyKey").asText())
+                    || !"DoNotSchedule".equals(constraint.path("whenUnsatisfiable").asText("DoNotSchedule"))
+                    || selector.isMissingNode() || selector.isNull()) {
+                continue;
+            }
+            Map<String, String> matchLabels = new LinkedHashMap<>();
+            selector.path("matchLabels").properties().forEach(e -> matchLabels.put(e.getKey(), e.getValue().asText()));
+            spreads.add(new ZoneSpread(new PodTerm(matchLabels, requirements(selector.path("matchExpressions")),
+                    Set.of(own)), Math.max(1, constraint.path("maxSkew").asInt(1))));
+        }
+        return List.copyOf(spreads);
     }
 
     /**

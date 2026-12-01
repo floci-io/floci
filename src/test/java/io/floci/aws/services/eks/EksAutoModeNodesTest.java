@@ -6,6 +6,7 @@ import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog.CatalogInstanceType;
 import io.floci.aws.services.eks.EksAutoModeNodes.Launch;
 import io.floci.aws.services.eks.EksAutoModeNodes.NodePool;
 import io.floci.aws.services.eks.EksAutoModeNodes.PendingPod;
+import io.floci.aws.services.eks.EksAutoModeNodes.PoolNode;
 import io.floci.aws.services.eks.EksAutoModeNodes.Requirement;
 import io.floci.aws.services.eks.EksAutoModeNodes.Toleration;
 import org.junit.jupiter.api.Test;
@@ -114,6 +115,91 @@ class EksAutoModeNodesTest {
 
         assertFalse(EksAutoModeConsolidation.holds(launch, List.of(pod("web", "1950m", "64Mi")), List.of(), null));
         assertTrue(EksAutoModeConsolidation.holds(launch, List.of(pod("web", "1900m", "64Mi")), List.of(), null));
+    }
+
+    /**
+     * A pod's zone spread constraint the scheduler enforces ({@code DoNotSchedule}, the default) is read, counting the
+     * pods its selector names in its own namespace; one that only prefers a spread, or spreads over another key, isn't.
+     */
+    @Test
+    void aPendingPodsEnforcedZoneSpreadIsRead() throws Exception {
+        String pods = """
+                {"items": [{"metadata": {"namespace": "shop", "name": "web-1", "labels": {"app": "web"}},
+                  "spec": {"containers": [{"resources": {"requests": {"cpu": "100m"}}}],
+                           "topologySpreadConstraints": [
+                             {"maxSkew": 2, "topologyKey": "topology.kubernetes.io/zone",
+                              "labelSelector": {"matchLabels": {"app": "web"}}},
+                             {"maxSkew": 1, "topologyKey": "topology.kubernetes.io/zone",
+                              "whenUnsatisfiable": "ScheduleAnyway", "labelSelector": {"matchLabels": {"app": "web"}}},
+                             {"maxSkew": 1, "topologyKey": "kubernetes.io/hostname",
+                              "whenUnsatisfiable": "DoNotSchedule", "labelSelector": {"matchLabels": {"app": "web"}}}]},
+                  "status": {"phase": "Pending", "conditions": [{"type": "PodScheduled", "status": "False",
+                             "reason": "Unschedulable"}]}}]}""";
+
+        PendingPod pod = EksAutoModeNodes.unschedulablePods(json(pods)).getFirst();
+
+        assertEquals(List.of(new EksAutoModeNodes.ZoneSpread(new EksAutoModeNodes.PodTerm(Map.of("app", "web"),
+                List.of(), Set.of("shop")), 2)), pod.zoneSpread());
+    }
+
+    /**
+     * A node in a zone a pod's spread refuses has no room for it, as the scheduler won't place it there: with a web
+     * pod in zone a already, the next goes to the node in zone b; with only zone a's node, it waits for a new one.
+     */
+    @Test
+    void aNodeInAZoneTheSpreadRefusesHasNoRoom() throws Exception {
+        NodePool pool = pools().getFirst();
+        PoolNode inA = new PoolNode("i-a", pool, TYPES.get(2), "eu-a", 0, 0);
+        PoolNode inB = new PoolNode("i-b", pool, TYPES.get(2), "eu-b", 0, 0);
+
+        EksAutoModeNodes.Room both = EksAutoModeNodes.withoutRoom(List.of(spreadingPod("web-2")), List.of(inA, inB),
+                webPodInZoneA());
+        EksAutoModeNodes.Room onlyA = EksAutoModeNodes.withoutRoom(List.of(spreadingPod("web-2")), List.of(inA),
+                webPodInZoneA());
+
+        assertEquals(Set.of("i-b"), both.counted());
+        assertEquals(List.of("web-2"), onlyA.left().stream().map(PendingPod::name).toList());
+    }
+
+    /** A spreading pod's new node goes to the pool's zone with the fewest of the pods it counts. */
+    @Test
+    void aSpreadingPodsNodeGoesToTheZoneWithTheFewest() throws Exception {
+        List<Launch> launches = EksAutoModeNodes.plan(pools(), List.of(spreadingPod("web-2")), TYPES,
+                Map.of("default", List.of("eu-a", "eu-b")), List.of(), null, Map.of(), webPodInZoneA());
+
+        assertEquals(List.of("eu-b"), launches.stream().map(Launch::zone).toList());
+    }
+
+    /**
+     * Two spreading pods with none placed yet get a node in each zone, as Karpenter spreads them, where pods without
+     * a spread share one node.
+     */
+    @Test
+    void twoSpreadingPodsGetANodeInEachZone() throws Exception {
+        List<Launch> launches = EksAutoModeNodes.plan(pools(), List.of(spreadingPod("web-1"), spreadingPod("web-2")),
+                TYPES, Map.of("default", List.of("eu-a", "eu-b")), List.of(), null, Map.of(),
+                EksAutoModeNodes.Zones.none());
+        List<Launch> unspread = EksAutoModeNodes.plan(pools(), List.of(pod("a", "100m", "64Mi"),
+                pod("b", "100m", "64Mi")), TYPES, Map.of("default", List.of("eu-a", "eu-b")));
+
+        assertEquals(List.of("eu-a", "eu-b"), launches.stream().map(Launch::zone).toList());
+        assertEquals(1, unspread.size());
+    }
+
+    /** A pod labelled {@code app: web} in {@code default} that the spread of web pods over zones keeps to a skew of 1. */
+    private static PendingPod spreadingPod(String name) {
+        return new PendingPod("default", name, 100, 64L << 20, Map.of("karpenter.sh/nodepool", "general-purpose"),
+                List.of(), List.of(), Map.of("app", "web"), List.of(), List.of(new EksAutoModeNodes.ZoneSpread(
+                new EksAutoModeNodes.PodTerm(Map.of("app", "web"), List.of(), Set.of("default")), 1)));
+    }
+
+    /** Nodes in zones eu-a and eu-b, and one web pod, on the node in eu-a. */
+    private static EksAutoModeNodes.Zones webPodInZoneA() throws Exception {
+        String node = "{\"metadata\": {\"name\": \"%s\", \"labels\": {\"topology.kubernetes.io/zone\": \"%s\", "
+                + "\"karpenter.sh/nodepool\": \"general-purpose\"}}}";
+        return EksAutoModeNodes.Zones.of(json("{\"items\": [{\"metadata\": {\"namespace\": \"default\", \"name\": \"web-1\", "
+                        + "\"labels\": {\"app\": \"web\"}}, \"spec\": {\"nodeName\": \"n-a\"}, \"status\": {\"phase\": \"Running\"}}]}"),
+                Map.of("n-a", json(node.formatted("n-a", "eu-a")), "n-b", json(node.formatted("n-b", "eu-b"))));
     }
 
     /** A DaemonSet selecting on the region, which a joined node carries, counts on a new node in that region. */
