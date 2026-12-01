@@ -2436,6 +2436,7 @@ public class ApiGatewayController {
             node.set("authorizationScopes", objectMapper.valueToTree(m.getAuthorizationScopes()));
         }
         if (m.getRequestValidatorId() != null) node.put("requestValidatorId", m.getRequestValidatorId());
+        if (m.getOperationName() != null) node.put("operationName", m.getOperationName());
         if (m.getRequestParameters() != null && !m.getRequestParameters().isEmpty()) {
             ObjectNode params = node.putObject("requestParameters");
             m.getRequestParameters().forEach(params::put);

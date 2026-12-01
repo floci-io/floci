@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.anyOf;
 import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.nullValue;
@@ -147,8 +148,8 @@ class ApiGatewayUpdateMethodIntegrationTest {
         String url = newMethod();
         for (String skipped : new String[] {
                 "{\"op\":\"move\",\"path\":\"/authorizationScopes\"}",
-                "{\"op\":\"add\",\"path\":\"/authorizationType\",\"value\":\"NONE\"}",
-                "{\"op\":\"remove\",\"path\":\"/requestValidatorId\"}",
+                "{\"op\":\"remove\",\"path\":\"/authorizationType\"}",
+                "{\"op\":\"remove\",\"path\":\"/apiKeyRequired\"}",
                 "{\"op\":\"add\",\"path\":\"/requestModels/application~1json\"}"}) {
             patch(url, "{\"op\":\"replace\",\"path\":\"/apiKeyRequired\",\"value\":\"true\"}," + skipped)
                     .statusCode(400);
@@ -211,5 +212,53 @@ class ApiGatewayUpdateMethodIntegrationTest {
         String url = newMethod();
         patch(url, "{\"op\":\"add\",\"path\":\"/authorizationScopes/\"}").statusCode(400);
         given().get(url).then().body("authorizationScopes", anyOf(nullValue(), empty()));
+    }
+
+    @Test
+    void testAddOnScalarPathsActsAsReplace() {
+        String url = newMethod();
+        patch(url, "{\"op\":\"add\",\"path\":\"/apiKeyRequired\",\"value\":\"true\"},"
+                + "{\"op\":\"add\",\"path\":\"/authorizationType\",\"value\":\"AWS_IAM\"},"
+                + "{\"op\":\"add\",\"path\":\"/operationName\",\"value\":\"getIt\"},"
+                + "{\"op\":\"add\",\"path\":\"/requestValidatorId\",\"value\":\"v1\"}").statusCode(200);
+        given().get(url).then().body("apiKeyRequired", equalTo(true))
+                .body("authorizationType", equalTo("AWS_IAM")).body("operationName", equalTo("getIt"))
+                .body("requestValidatorId", equalTo("v1"));
+    }
+
+    @Test
+    void testReplaceOperationNameStored() {
+        String url = newMethod();
+        patch(url, "{\"op\":\"replace\",\"path\":\"/operationName\",\"value\":\"getIt\"}").statusCode(200);
+        given().get(url).then().body("operationName", equalTo("getIt"));
+    }
+
+    @Test
+    void testRemoveClearsOptionalScalars() {
+        String url = newMethod();
+        patch(url, "{\"op\":\"add\",\"path\":\"/operationName\",\"value\":\"getIt\"},"
+                + "{\"op\":\"add\",\"path\":\"/requestValidatorId\",\"value\":\"v1\"},"
+                + "{\"op\":\"add\",\"path\":\"/authorizerId\",\"value\":\"a1\"}").statusCode(200);
+        patch(url, "{\"op\":\"remove\",\"path\":\"/operationName\"},"
+                + "{\"op\":\"remove\",\"path\":\"/requestValidatorId\"},"
+                + "{\"op\":\"remove\",\"path\":\"/authorizerId\"}").statusCode(200);
+        given().get(url).then().body("operationName", nullValue()).body("requestValidatorId", nullValue())
+                .body("authorizerId", nullValue());
+    }
+
+    @Test
+    void testRemoveAuthorizerIdOnCustomMethodRefusedAndAddAuthorizationTypeGuarded() {
+        String url = newMethod("CUSTOM");
+        patch(url, "{\"op\":\"add\",\"path\":\"/authorizationType\",\"value\":\"COGNITO_USER_POOLS\"}")
+                .statusCode(400).body("message", containsString("Invalid authorizer ID specified"));
+        String apiId = url.split("/")[2];
+        String authorizerId = given().contentType("application/json")
+                .body("{\"name\":\"auth\",\"type\":\"TOKEN\",\"authorizerUri\":\"arn:aws:lambda:us-east-1:000000000000:function:f\","
+                        + "\"identitySource\":\"method.request.header.Authorization\"}")
+                .post("/restapis/" + apiId + "/authorizers").then().statusCode(201).extract().path("id");
+        patch(url, "{\"op\":\"add\",\"path\":\"/authorizerId\",\"value\":\"" + authorizerId + "\"}").statusCode(200);
+        patch(url, "{\"op\":\"remove\",\"path\":\"/authorizerId\"}").statusCode(400)
+                .body("message", containsString("Invalid authorizer ID specified"));
+        given().get(url).then().body("authorizerId", equalTo(authorizerId));
     }
 }

@@ -4036,8 +4036,10 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         }
     }
 
-    private static final Set<String> UPDATE_METHOD_SCALARS = Set.of("/authorizationType", "/apiKeyRequired",
-            "/authorizerId", "/requestValidatorId", "/operationName");
+    // Scalar members: the first set always has a value so it cannot be removed, the second can.
+    private static final Set<String> UPDATE_METHOD_REQUIRED_SCALARS = Set.of("/authorizationType", "/apiKeyRequired");
+    private static final Set<String> UPDATE_METHOD_OPTIONAL_SCALARS =
+            Set.of("/authorizerId", "/requestValidatorId", "/operationName");
 
     /**
      * The one table of what UpdateMethod patches: whether the apply loop executes this (op, path),
@@ -4053,7 +4055,8 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
             return add || remove;
         }
         if ("/authorizationScopes".equals(path)) return add || remove || replace;
-        if (UPDATE_METHOD_SCALARS.contains(path)) return replace;
+        if (UPDATE_METHOD_REQUIRED_SCALARS.contains(path)) return add || replace;
+        if (UPDATE_METHOD_OPTIONAL_SCALARS.contains(path)) return add || remove || replace;
         return null;
     }
 
@@ -4086,11 +4089,13 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                     throw new AwsException("BadRequestException",
                             "Invalid patch operation specified. Must be 'add'|'remove'|'replace'", 400);
                 }
-                if ("replace".equals(opType)) {
+                if ("add".equals(opType) || "replace".equals(opType)) {
                     if ("/authorizationType".equals(path)) nextAuthType = value;
                     else if ("/authorizerId".equals(path)) nextAuthorizerId = value;
-                    else if ("/authorizationScopes".equals(path)) parseAuthorizationScopes(value);
+                } else if ("remove".equals(opType) && "/authorizerId".equals(path)) {
+                    nextAuthorizerId = null;
                 }
+                if ("replace".equals(opType) && "/authorizationScopes".equals(path)) parseAuthorizationScopes(value);
                 if ("/authorizationScopes".equals(path) && ("add".equals(opType) || "remove".equals(opType))
                         && (value == null || value.isBlank())) {
                     throw new AwsException("BadRequestException",
@@ -4153,13 +4158,16 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                     method.setAuthorizationScopes(scopes);
                     continue;
                 }
-                if (!"replace".equals(opType)) continue;
-                if ("/authorizationType".equals(path)) method.setAuthorizationType(value);
-                else if ("/authorizerId".equals(path)) method.setAuthorizerId(value);
-                else if ("/authorizationScopes".equals(path)) method.setAuthorizationScopes(parseAuthorizationScopes(value));
+                // add acts as replace on a scalar, and remove clears an optional one.
+                String scalar = "remove".equals(opType) ? null : value;
+                if ("/authorizationScopes".equals(path)) {
+                    if ("replace".equals(opType)) method.setAuthorizationScopes(parseAuthorizationScopes(value));
+                } else if ("/authorizationType".equals(path)) method.setAuthorizationType(value);
                 else if ("/apiKeyRequired".equals(path)) method.setApiKeyRequired(Boolean.parseBoolean(value));
+                else if ("/authorizerId".equals(path)) method.setAuthorizerId(scalar);
+                else if ("/operationName".equals(path)) method.setOperationName(scalar);
                 else if ("/requestValidatorId".equals(path)) {
-                    method.setRequestValidatorId(value == null || value.isEmpty() ? null : value);
+                    method.setRequestValidatorId(scalar == null || scalar.isEmpty() ? null : scalar);
                 }
             }
         }
