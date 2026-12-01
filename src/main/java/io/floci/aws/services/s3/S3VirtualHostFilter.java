@@ -4,10 +4,13 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.LocalStackParity;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestHost;
 import io.floci.aws.core.common.RequestUriRewrite;
+import io.floci.aws.core.common.ResteasyRequests;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerDetector;
+import io.floci.aws.lifecycle.ControlPlaneNotFoundFilter;
 import io.floci.aws.services.apigateway.ApiGatewayCustomDomainFilter;
 import io.floci.aws.services.cloudfront.CloudFrontDistributionFilter;
 import io.floci.aws.services.cognito.CognitoCustomDomainFilter;
@@ -32,10 +35,11 @@ import java.util.Set;
 @ApplicationScoped
 public class S3VirtualHostFilter implements ContainerRequestFilter {
 
-    static final String ORIGINAL_REQUEST_URI_PROPERTY = S3VirtualHostFilter.class.getName() + ".originalRequestUri";
+    public static final String ORIGINAL_REQUEST_URI_PROPERTY = S3VirtualHostFilter.class.getName() + ".originalRequestUri";
 
     private final String baseHostname;
     private final Instance<S3Service> s3ServiceInstance;
+    private final RequestContext requestState;
 
     /**
      * Hostname suffixes for which a bare {@code s3.<suffix>} Host header is Floci's own
@@ -62,7 +66,8 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
             "execute-api",      // ApiGatewayExecuteApiHostFilter: <api-id>.execute-api[.<region>].<host>
             "lambda-url",       // LambdaUrlRoutingFilter: <url-id>.lambda-url.<region>.<host>
             "lambda-web",       // LambdaWebDataPlane: <id>.<shard>.lambda-web.<region>.<host>, <id>.lambda-web.global.<host>
-            "emr-serverless",   // EmrServerlessRouteFilter: emr-serverless.<host>
+            "events-webhook",   // EventBridgeV2WebhookDataPlane: <id>.c01.events-webhook.<region>.<host>
+            "emr-serverless",   // emr-serverless.<host>, an EMR Serverless endpoint, never a bucket
             "cloudfront");      // CloudFrontDistributionFilter: <dist-id>.cloudfront.net
 
     /**
@@ -73,13 +78,14 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
 
     @Inject
     public S3VirtualHostFilter(EmulatorConfig config, ContainerDetector containerDetector,
-                               Instance<S3Service> s3ServiceInstance) {
+                               Instance<S3Service> s3ServiceInstance, RequestContext requestState) {
         this.baseHostname = config.hostname()
                 .orElseGet(() -> containerDetector.isRunningInContainer()
                         ? EmbeddedDnsServer.DEFAULT_SUFFIX
                         : extractHostnameFromUrl(config.baseUrl()));
         this.serviceHostSuffixes = buildServiceHostSuffixes(config.hostname(), LocalStackParity.withDnsSuffixes(config.dns().extraSuffixes()));
         this.s3ServiceInstance = s3ServiceInstance;
+        this.requestState = requestState;
     }
 
     S3VirtualHostFilter() {
@@ -90,12 +96,14 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
         this.baseHostname = hostname.orElse("localhost");
         this.serviceHostSuffixes = buildServiceHostSuffixes(hostname, extraSuffixes);
         this.s3ServiceInstance = null;
+        this.requestState = new RequestContext();
     }
 
     S3VirtualHostFilter(Instance<S3Service> s3ServiceInstance) {
         this.baseHostname = "localhost";
         this.serviceHostSuffixes = buildServiceHostSuffixes(Optional.empty(), Optional.empty());
         this.s3ServiceInstance = s3ServiceInstance;
+        this.requestState = new RequestContext();
     }
 
     /**
@@ -117,16 +125,16 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
 
     @Override
     public void filter(ContainerRequestContext requestContext) {
-        URI uri = requestContext.getUriInfo().getRequestUri();
-
         // HTTP/2 (RFC 9113) has no "Host" header — the authority travels in the
         // ":authority" pseudo-header, surfaced here as the request URI authority.
         // Falling back to it keeps virtual-hosted-style routing working when a
         // browser negotiates HTTP/2 over HTTPS (where the Host header is absent).
         // Reverse proxies (e.g. Traefik, Nginx) preserve the client's original host
         // in X-Forwarded-Host when Host is rewritten to the internal upstream.
-        String host = resolveHost(requestContext.getHeaderString("Host"),
-                requestContext.getHeaderString("X-Forwarded-Host"), uri);
+        String hostHeader = requestContext.getHeaderString("Host");
+        // Every request of every service passes here, so the URI is parsed only when the host or a bucket needs it.
+        URI hostUri = hostHeader == null || hostHeader.isBlank() ? requestContext.getUriInfo().getRequestUri() : null;
+        String host = resolveHost(hostHeader, requestContext.getHeaderString("X-Forwarded-Host"), hostUri);
         if (host == null) return;
 
         // Do not hijack requests meant for other AWS services
@@ -136,7 +144,7 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
         if (hasAuthorizationCredential && !headerSignedForS3) {
             return;
         }
-        String queryCredential = requestContext.getUriInfo().getQueryParameters()
+        String queryCredential = ResteasyRequests.queryParameters(requestContext)
                 .getFirst("X-Amz-Credential");
         boolean signedForS3 = headerSignedForS3
                 || queryCredential != null && queryCredential.contains("/s3/aws4_request");
@@ -150,17 +158,28 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
             return;
         }
 
+        if (isEndpointRoot(host)) {
+            return;
+        }
         String bucket = extractBucket(host, baseHostname, serviceHostSuffixes);
         if (bucket == null && signedForS3 && s3ServiceInstance != null && s3ServiceInstance.isResolvable()) {
             bucket = extractBucketFromExisting(host, s3ServiceInstance.get());
         }
         if (bucket == null) return;
 
+        URI uri = requestContext.getUriInfo().getRequestUri();
         String path = uri.getRawPath();
 
         // Do not rewrite S3 Control API paths — the account ID appears as a host label
         // in the S3ControlClient but the path belongs to the S3 Control service, not S3.
         if (path.startsWith("/v20180820/")) {
+            return;
+        }
+
+        // The Floci control plane is matched before any service routing, so a health probe sent with a
+        // bucket-style Host still reaches it. The cost is that a virtual-hosted request cannot address
+        // an object key under _floci/ or _localstack/; a path-style request still can.
+        if (ControlPlaneNotFoundFilter.isControlPlanePath(path)) {
             return;
         }
 
@@ -181,6 +200,7 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
                 .build();
 
         requestContext.setProperty(ORIGINAL_REQUEST_URI_PROPERTY, uri);
+        requestState.setS3VirtualHostBucket(bucket);
         RequestUriRewrite.apply(requestContext, newUri);
     }
 
@@ -268,6 +288,9 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
 
         // Strip port if present
         String hostname = stripPort(host);
+        if (isEndpointRoot(hostname, baseHostname, serviceHostSuffixes)) {
+            return null;
+        }
 
         // Need at least one dot for a subdomain to exist
         int firstDot = hostname.indexOf('.');
@@ -315,6 +338,19 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
         }
 
         return bucketBeforeS3Qualifier(hostname);
+    }
+
+    /** Whether the host names a configured endpoint rather than a bucket, including controller fallback paths. */
+    boolean isEndpointRoot(String host) {
+        return isEndpointRoot(host, baseHostname, serviceHostSuffixes);
+    }
+
+    private static boolean isEndpointRoot(String host, String baseHostname, Set<String> serviceHostSuffixes) {
+        String withoutPort = stripPort(host);
+        String hostname = withoutPort.endsWith(".")
+                ? withoutPort.substring(0, withoutPort.length() - 1) : withoutPort;
+        return hostname.equalsIgnoreCase(baseHostname)
+                || serviceHostSuffixes.stream().anyMatch(hostname::equalsIgnoreCase);
     }
 
     /**

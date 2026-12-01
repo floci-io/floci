@@ -2,8 +2,11 @@ package io.floci.aws.services.redshift.spectrum;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.glue.GlueService;
+import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.util.List;
 import java.util.Optional;
@@ -11,6 +14,7 @@ import java.util.Optional;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class SpectrumQueryPreparationTest {
     private static final SpectrumSession SESSION = new SpectrumSession("000000000000", "000000000000:c",
             "dev", List.of(), false);
@@ -28,7 +32,7 @@ class SpectrumQueryPreparationTest {
         materializer = mock(ExternalTableMaterializer.class);
         backend = mock(BackendSql.class);
         when(registry.list(SESSION.accountId(), SESSION.clusterKey(), "dev")).thenReturn(List.of(BINDING));
-        when(materializer.ensureCurrent(any(), any(), any(), anyString(), anyString()))
+        when(materializer.ensureCurrent(any(), any(), any(), anyString(), anyString(), any()))
                 .thenReturn(ExternalTableMaterializer.Outcome.CURRENT);
         glue = mock(GlueService.class);
         preparation = new SpectrumQueryPreparation(registry, materializer, new ExternalStatementParser(),
@@ -62,7 +66,7 @@ class SpectrumQueryPreparationTest {
         String sql = "SELECT a.id, SUM(b.amount) FROM lake.sales a JOIN lake.sales b "
                 + "ON a.id=b.id JOIN public.customers c ON c.id=a.id GROUP BY a.id ORDER BY a.id";
         assertFalse(preparation.prepare(sql, SESSION, backend));
-        verify(materializer).ensureCurrent(backend, SESSION, BINDING, "sales", sql);
+        verify(materializer).ensureCurrent(backend, SESSION, BINDING, "sales", sql, List.of());
     }
 
     @Test
@@ -81,7 +85,7 @@ class SpectrumQueryPreparationTest {
 
     @Test
     void missingGlueTableDoesNotUseCachedRelation() {
-        when(materializer.ensureCurrent(backend, SESSION, BINDING, "sales", "SELECT * FROM lake.sales"))
+        when(materializer.ensureCurrent(backend, SESSION, BINDING, "sales", "SELECT * FROM lake.sales", List.of()))
                 .thenReturn(ExternalTableMaterializer.Outcome.NOT_EXTERNAL);
         SpectrumSqlException error = assertThrows(SpectrumSqlException.class, () ->
                 preparation.prepare("SELECT * FROM lake.sales", SESSION, backend));

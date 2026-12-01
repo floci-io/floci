@@ -33,6 +33,7 @@ import java.net.InetAddress;
 import java.time.Instant;
 import java.util.*;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -48,6 +49,12 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
 
     private static final Logger LOG = Logger.getLogger(ElbV2Service.class);
     private static final String DEFAULT_SSL_POLICY = "ELBSecurityPolicy-2016-08";
+    /**
+     * "Certificates per Application Load Balancer (excluding default certificates)", the one
+     * certificate quota the reference publishes a number for, and the number
+     * {@code DescribeAccountLimits} reports.
+     */
+    public static final int CERTIFICATES_PER_LOAD_BALANCER = 25;
     /** {@code LoadBalancerTypeEnum}, in the model's order. */
     private static final List<String> LOAD_BALANCER_TYPES = List.of("application", "network", "gateway");
 
@@ -88,6 +95,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
     private AccountAwareStorageBackend<Map<String, TargetGroup>> targetGroupStore;
     private AccountAwareStorageBackend<Map<String, Listener>> listenerStore;
     private AccountAwareStorageBackend<Map<String, Rule>> ruleStore;
+    private AccountAwareStorageBackend<Map<String, String>> tagStore;
 
     // indexes
     private final Map<String, List<String>> lbToListeners   = new ConcurrentHashMap<>(); // LB-ARN → listener ARNs
@@ -96,6 +104,22 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
 
     // tags: resource-ARN → {key → value}
     private Map<String, Map<String, String>> tags = new ConcurrentHashMap<>();
+
+    /** DNS selects the resource owner independently of a management request's account. */
+    List<LoadBalancer> findByDnsName(String name) {
+        if (name == null || name.isBlank()) {
+            return List.of();
+        }
+        String normalized = name.endsWith(".") ? name.substring(0, name.length() - 1) : name;
+        if (normalized.regionMatches(true, 0, "dualstack.", 0, "dualstack.".length())) {
+            normalized = normalized.substring("dualstack.".length());
+        }
+        String target = normalized;
+        Collection<Map<String, LoadBalancer>> regions = allAccounts(loadBalancers, loadBalancerStore);
+        return regions.stream().flatMap(region -> region.values().stream())
+                .filter(lb -> target.equalsIgnoreCase(lb.getDnsName()))
+                .toList();
+    }
 
     @PostConstruct
     void initializeStorage()
@@ -115,19 +139,15 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         this.targetGroups = new StorageBackedMap<>(targetGroupStore);
         this.listeners = new StorageBackedMap<>(listenerStore);
         this.rules = new StorageBackedMap<>(ruleStore);
-        this.tags = storageBacked("elbv2-tags.json",
+        this.tagStore = storageFactory.create("elbv2", "elbv2-tags.json",
                 new TypeReference<Map<String, Map<String, String>>>() {});
+        this.tags = new StorageBackedMap<>(tagStore);
         normalizeRegionMaps(loadBalancers);
         normalizeRegionMaps(targetGroups);
         normalizeRegionMaps(listeners);
         normalizeRegionMaps(rules);
         normalizeRegionMaps(tags);
         rebuildIndexes();
-    }
-
-    private <V> Map<String, V> storageBacked(String fileName, TypeReference<Map<String, V>> typeReference)
-    {
-        return new StorageBackedMap<>(storageFactory.create("elbv2", fileName, typeReference));
     }
 
     private <V> void normalizeRegionMaps(Map<String, Map<String, V>> resources) {
@@ -297,7 +317,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         String id = randomHex16();
         String arn = AwsArnUtils.Arn.of("elasticloadbalancing", region, regionResolver.getAccountId(), "loadbalancer/" + typePrefix + "/" + name + "/" + id).toString();
         String dnsName = name + "-" + id + ".elb." + loadBalancerDnsSuffix();
-        requireSubnets(lbType, subnets);
+        requireSubnets(region, lbType, subnets);
         String vpcId = resolveSubnetVpcId(region, lbType, subnets);
 
         LoadBalancer lb = new LoadBalancer();
@@ -326,7 +346,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
 
     /**
      * Every load balancer type takes {@code Subnets} or {@code SubnetMappings}, and an Application Load
-     * Balancer takes at least two, so a CreateLoadBalancer with fewer is refused before anything is
+     * Balancer takes at least two by default, so a CreateLoadBalancer with fewer is refused before anything is
      * created, with the message AWS gives an Application or a Network Load Balancer. A Gateway Load
      * Balancer, which takes subnets the way a Network Load Balancer does, gets the Network one. AWS
      * counts before it looks a subnet up, so one subnet that does not exist gets this error too, not
@@ -336,17 +356,35 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
      * a SetSubnets that names none, and {@link #setSubnets} on a list that names some, once it has the
      * balancer's type; whether the subnets span two Availability Zones is checked after they are looked
      * up. No public report shows what AWS answers a SetSubnets with one subnet, so it gets the create
-     * message and order.
+     * message and order. Explicit global or regional single-zone overrides reduce the minimum to one.
      */
-    private static void requireSubnets(String lbType, List<String> subnets) {
+    private void requireSubnets(String region, String lbType, List<String> subnets) {
         int count = subnets == null ? 0 : subnets.size();
-        if ("application".equals(lbType) && count < 2) {
+        if ("application".equals(lbType) && requiresTwoAlbZones(region) && count < 2) {
             throw new AwsException("ValidationError",
                     "At least two subnets in two different Availability Zones must be specified", 400);
         }
         if (count == 0) {
             throw new AwsException("ValidationError", "At least one subnet must be specified", 400);
         }
+    }
+
+    private boolean requiresTwoAlbZones(String region) {
+        EmulatorConfig.AlbZoneRule rule = EmulatorConfig.AlbZoneRule.AWS;
+        if (config != null) {
+            EmulatorConfig.ElbV2ServiceConfig settings = config.services().elbv2();
+            if (settings.albZoneRule() != null) {
+                rule = settings.albZoneRule();
+            }
+            Map<String, EmulatorConfig.AlbZoneRule> regions = settings.albZoneRuleByRegion();
+            if (regions != null) {
+                rule = regions.getOrDefault(region, rule);
+            }
+        }
+        return switch (rule) {
+            case AWS -> true;
+            case ALLOW_SINGLE_ZONE -> false;
+        };
     }
 
     /**
@@ -483,7 +521,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
     void setSubnetsFromRequest(String region, String arn, List<String> subnets) {
         LoadBalancer lb = requireLoadBalancer(region, arn);
         if (subnets.isEmpty()) {
-            requireSubnets(lb.getType(), subnets);
+            requireSubnets(region, lb.getType(), subnets);
         }
         setSubnets(region, arn, subnets);
     }
@@ -494,13 +532,22 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
      * moves a balancer an earlier Floci version saved without subnets back onto none.
      */
     public void setSubnets(String region, String arn, List<String> subnets) {
+        setSubnets(region, arn, subnets, false);
+    }
+
+    /** Restores CloudFormation's saved subnet snapshot, including legacy duplicate-zone assignments. */
+    public void restoreSubnetSnapshot(String region, String arn, List<String> subnets) {
+        setSubnets(region, arn, subnets, true);
+    }
+
+    private void setSubnets(String region, String arn, List<String> subnets, boolean restoreSnapshot) {
         ec2Service.runWithSubnetReferencesHeld(region, () -> {
             LoadBalancer lb = requireLoadBalancer(region, arn);
             // Counted as on create, before any subnet is looked up; an empty list is taken, as above.
             if (subnets != null && !subnets.isEmpty()) {
-                requireSubnets(lb.getType(), subnets);
+                requireSubnets(region, lb.getType(), subnets);
             }
-            String vpcId = resolveSubnetVpcId(region, lb.getType(), subnets);
+            String vpcId = resolveSubnetVpcId(region, lb.getType(), subnets, restoreSnapshot);
             if (vpcId != null && lb.getVpcId() != null && !lb.getVpcId().equals(vpcId)) {
                 throw new AwsException("InvalidConfigurationRequest",
                         "All subnets must belong to the load balancer VPC.", 400);
@@ -536,6 +583,14 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
             throw new AwsException("ValidationError", "A port must be specified", 400);
         }
         validateHealthCheckPort(healthCheckPort);
+        String groupProtocol = protocol != null ? protocol : "HTTP";
+        String groupTargetType = targetType != null ? targetType : "instance";
+        validateHealthCheckProtocol(healthCheckProtocol, groupProtocol, groupTargetType);
+        String checkProtocol = healthCheckProtocol != null ? healthCheckProtocol
+                : defaultHealthCheckProtocol(groupProtocol, groupTargetType);
+        validateLayer7Members(checkProtocol, healthCheckPath, matcher);
+        boolean layer7Check = isHttpProtocol(checkProtocol);
+        validateHealthCheckEnabled(groupTargetType, healthCheckEnabled);
         Map<String, TargetGroup> regionTgs = targetGroups.computeIfAbsent(region, k -> new ConcurrentHashMap<>());
         boolean duplicate = regionTgs.values().stream()
                 .anyMatch(tg -> tg.getTargetGroupName().equals(name));
@@ -550,24 +605,24 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         TargetGroup tg = new TargetGroup();
         tg.setTargetGroupArn(arn);
         tg.setTargetGroupName(name);
-        tg.setProtocol(protocol != null ? protocol : "HTTP");
+        tg.setProtocol(groupProtocol);
         tg.setProtocolVersion(protocolVersion != null ? protocolVersion : "HTTP1");
         tg.setPort(port);
         tg.setVpcId(vpcId);
-        tg.setTargetType(targetType != null ? targetType : "instance");
+        tg.setTargetType(groupTargetType);
         tg.setIpAddressType(ipAddressType != null ? ipAddressType : "ipv4");
         tg.setRegion(region);
 
         // health check defaults
-        tg.setHealthCheckEnabled(healthCheckEnabled != null ? healthCheckEnabled : true);
-        tg.setHealthCheckProtocol(healthCheckProtocol != null ? healthCheckProtocol : "HTTP");
+        tg.setHealthCheckEnabled(healthCheckEnabled != null ? healthCheckEnabled : !"lambda".equals(groupTargetType));
+        tg.setHealthCheckProtocol(checkProtocol);
         tg.setHealthCheckPort(healthCheckPort != null ? healthCheckPort : "traffic-port");
-        tg.setHealthCheckPath(healthCheckPath != null ? healthCheckPath : "/");
+        tg.setHealthCheckPath(layer7Check ? (healthCheckPath != null ? healthCheckPath : "/") : null);
         tg.setHealthCheckIntervalSeconds(healthCheckInterval != null ? healthCheckInterval : 30);
         tg.setHealthCheckTimeoutSeconds(healthCheckTimeout != null ? healthCheckTimeout : 5);
         tg.setHealthyThresholdCount(healthyThreshold != null ? healthyThreshold : 5);
         tg.setUnhealthyThresholdCount(unhealthyThreshold != null ? unhealthyThreshold : 2);
-        tg.setMatcher(matcher != null ? matcher : "200");
+        tg.setMatcher(layer7Check ? (matcher != null ? matcher : "200") : null);
 
         regionTgs.put(arn, tg);
         targetGroups.put(region, regionTgs);
@@ -585,6 +640,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         List<TargetGroup> result = new ArrayList<>(regionTgs.values());
 
         if (lbArn != null && !lbArn.isEmpty()) {
+            requireLoadBalancer(region, lbArn);
             result = result.stream()
                     .filter(tg -> tgToLbs.getOrDefault(tg.getTargetGroupArn(), Set.of()).contains(lbArn))
                     .collect(Collectors.toList());
@@ -631,7 +687,21 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         validateHealthCheckTimeout(healthCheckTimeout);
         TargetGroup tg = requireTargetGroup(region, arn);
         validateHealthCheckPort(healthCheckPort);
+        validateHealthCheckEnabled(tg.getTargetType(), healthCheckEnabled);
+        validateHealthCheckProtocol(healthCheckProtocol, tg.getProtocol(), tg.getTargetType());
+        String checkProtocol = healthCheckProtocol != null ? healthCheckProtocol : tg.getHealthCheckProtocol();
+        validateLayer7Members(checkProtocol, healthCheckPath, matcher);
+        if (isHttpProtocol(healthCheckProtocol) && !isHttpProtocol(tg.getHealthCheckProtocol())
+                && (healthCheckPath == null || matcher == null)) {
+            throw new AwsException("ValidationError", "Path and return code are required for layer 7 health checks.",
+                    400);
+        }
+        Integer previousInterval = tg.getHealthCheckIntervalSeconds();
         if (healthCheckProtocol != null) tg.setHealthCheckProtocol(healthCheckProtocol);
+        if (!isHttpProtocol(checkProtocol)) {
+            tg.setHealthCheckPath(null);
+            tg.setMatcher(null);
+        }
         if (healthCheckPort != null)     tg.setHealthCheckPort(healthCheckPort);
         if (healthCheckEnabled != null)  tg.setHealthCheckEnabled(healthCheckEnabled);
         if (healthCheckPath != null)     tg.setHealthCheckPath(healthCheckPath);
@@ -641,6 +711,81 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         if (unhealthyThreshold != null)  tg.setUnhealthyThresholdCount(unhealthyThreshold);
         if (matcher != null)             tg.setMatcher(matcher);
         persistRegion(targetGroups, region);
+        if (!Objects.equals(previousInterval, tg.getHealthCheckIntervalSeconds())) {
+            healthChecker.startMonitoring(tg);
+        }
+    }
+
+    /**
+     * Puts back the health check {@code prior} holds, as a CloudFormation rollback does. A TCP check has no path or
+     * matcher, so the ones a target group saved before TCP checks dropped them still holds are not put back.
+     */
+    public void restoreHealthCheck(String region, String arn, TargetGroup prior) {
+        boolean layer7Check = isHttpProtocol(prior.getHealthCheckProtocol());
+        modifyTargetGroup(region, arn, prior.getHealthCheckProtocol(), prior.getHealthCheckPort(),
+                prior.getHealthCheckEnabled(), layer7Check ? prior.getHealthCheckPath() : null,
+                prior.getHealthCheckIntervalSeconds(), prior.getHealthCheckTimeoutSeconds(),
+                prior.getHealthyThresholdCount(), prior.getUnhealthyThresholdCount(),
+                layer7Check ? prior.getMatcher() : null);
+    }
+
+    /**
+     * The health check protocol a target group gets when the request names none: "For Application Load Balancers,
+     * the default is HTTP. For Network Load Balancers and Gateway Load Balancers, the default is TCP." An HTTP or
+     * HTTPS target group is an Application Load Balancer's, and one whose target is an Application Load Balancer
+     * supports only HTTP and HTTPS checks.
+     */
+    static String defaultHealthCheckProtocol(String protocol, String targetType) {
+        return isHttpProtocol(protocol) || "alb".equals(targetType) ? "HTTP" : "TCP";
+    }
+
+    /**
+     * A health check uses HTTP, HTTPS or TCP: "The GENEVE, TLS, UDP, TCP_UDP, QUIC, and TCP_QUIC protocols are not
+     * supported for health checks", "the TCP protocol is not supported for health checks if the protocol of the
+     * target group is HTTP or HTTPS", and for a target type of {@code alb} "the supported health check protocols are
+     * HTTP and HTTPS". A protocol outside them is refused naming the ones the target group takes, as AWS refuses a
+     * TCP check of an HTTP target group: "Health check protocol 'TCP' must be one of 'HTTP, HTTPS'".
+     */
+    private static void validateHealthCheckProtocol(String healthCheckProtocol, String protocol, String targetType) {
+        if (healthCheckProtocol == null) {
+            return;
+        }
+        List<String> supported = isHttpProtocol(protocol) || "alb".equals(targetType)
+                ? List.of("HTTP", "HTTPS") : List.of("HTTP", "HTTPS", "TCP");
+        if (!supported.contains(healthCheckProtocol)) {
+            throw new AwsException("ValidationError", "Health check protocol '" + healthCheckProtocol
+                    + "' must be one of '" + String.join(", ", supported) + "'", 400);
+        }
+    }
+
+    /**
+     * {@code HealthCheckPath} and {@code Matcher} are "[HTTP/HTTPS health checks]" members, so a TCP check, which
+     * only opens a connection, carries neither. {@code protocol} is the protocol of the check the request leaves.
+     */
+    private static void validateLayer7Members(String protocol, String healthCheckPath, String matcher) {
+        if (isHttpProtocol(protocol)) {
+            return;
+        }
+        if (healthCheckPath != null) {
+            throw new AwsException("InvalidConfigurationRequest",
+                    "Health check paths are not supported for " + protocol + " health checks", 400);
+        }
+        if (matcher != null) {
+            throw new AwsException("InvalidConfigurationRequest",
+                    "Health check matchers are not supported for " + protocol + " health checks", 400);
+        }
+    }
+
+    /** Whether {@code protocol} is HTTP or HTTPS, the protocols whose health checks have a path and a matcher. */
+    static boolean isHttpProtocol(String protocol) {
+        return "HTTP".equals(protocol) || "HTTPS".equals(protocol);
+    }
+
+    private static void validateHealthCheckEnabled(String targetType, Boolean enabled) {
+        if (Boolean.FALSE.equals(enabled) && !"lambda".equals(targetType)) {
+            throw new AwsException("InvalidConfigurationRequest",
+                    "Health check enabled must be true for target groups with target type '" + targetType + "'", 400);
+        }
     }
 
     private static void validateHealthCheckTimeout(Integer timeout) {
@@ -670,6 +815,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                                     List<Action> defaultActions, List<String> alpnPolicy,
                                     Map<String, String> initialTags) {
         validatePort(port, "port");
+        requireOneDefaultCertificate(certificates);
         requireGatewayListenerSettings(requireLoadBalancer(region, lbArn), protocol, port);
 
         Map<String, Listener> regionListeners = listeners.computeIfAbsent(region, k -> new ConcurrentHashMap<>());
@@ -701,7 +847,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         listener.setProtocol(protocol != null ? protocol : ("gateway".equals(lbType) ? "GENEVE" : "HTTP"));
         listener.setSslPolicy(sslPolicy == null && servesCertificates(listener.getProtocol())
                 ? DEFAULT_SSL_POLICY : sslPolicy);
-        listener.setCertificates(certificates != null ? new ArrayList<>(certificates) : new ArrayList<>());
+        listener.setDefaultCertificate(defaultCertificateOf(certificates));
         listener.setDefaultActions(defaultActions != null ? new ArrayList<>(defaultActions) : new ArrayList<>());
         listener.setAlpnPolicy(alpnPolicy != null ? new ArrayList<>(alpnPolicy) : new ArrayList<>());
 
@@ -802,7 +948,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                 return;
             }
             ListenerState expected = listenerState(listener);
-            LoadBalancer lb = loadBalancers.getOrDefault(region, Map.of()).get(listener.getLoadBalancerArn());
+            LoadBalancer lb = loadBalancerOf(region, listener);
             BooleanSupplier removal = () -> {
                 if (!isCurrentListener(region, expected)) {
                     return false;
@@ -820,14 +966,8 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                 unlinkUnreferencedTargetGroups(region, listener.getLoadBalancerArn());
                 return true;
             };
-            boolean removed = dataPlane.removeListener(listenerArn, expected.port(), () -> {
-                if (lb == null) {
-                    return removal.getAsBoolean();
-                }
-                synchronized (lb) {
-                    return removal.getAsBoolean();
-                }
-            });
+            boolean removed = dataPlane.removeListener(listenerArn, expected.port(),
+                    () -> underLoadBalancerLock(lb, removal::getAsBoolean));
             if (removed) {
                 return;
             }
@@ -838,6 +978,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                                     String sslPolicy, List<String> certificates,
                                     List<Action> defaultActions, List<String> alpnPolicy) {
         validatePort(port, "port");
+        requireOneDefaultCertificate(certificates);
         while (true) {
             Listener initial = requireListener(region, listenerArn);
             LoadBalancer initialLb = requireLoadBalancer(region, initial.getLoadBalancerArn());
@@ -857,13 +998,14 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
             Listener listener = requireListener(region, listenerArn);
             LoadBalancer lb = requireLoadBalancer(region, listener.getLoadBalancerArn());
             ListenerState expected = listenerState(listener, lb);
-            Listener prospective = prospectiveListener(expected, protocol, port, certificates);
+            Listener prospective = prospectiveListener(expected, protocol, port,
+                    defaultCertificateOf(certificates), null);
             boolean clearSecuritySettings = clearsSecuritySettings(expected.protocol(), protocol);
             requireAvailableListenerPort(listeners.getOrDefault(region, Map.of()), listener.getLoadBalancerArn(),
                     listenerArn, prospective.getPort());
             if (!validateExistingListener(region, expected, lb, () -> {
                 requireListenerProtocolTransition(expected.protocol(), protocol, sslPolicy, certificates);
-                requireListenerCertificates(region, prospective.getProtocol(), prospective.getCertificates());
+                requireListenerCertificates(region, prospective.getProtocol(), prospective.servedCertificates());
                 requireCompatibleListenerProtocol(listenerArn, prospective.getPort(), prospective.getProtocol());
             })) {
                 continue;
@@ -888,7 +1030,13 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                         listener.setSslPolicy(sslPolicy);
                     }
                     if (certificates != null || clearSecuritySettings) {
-                        listener.setCertificates(new ArrayList<>(prospective.getCertificates()));
+                        // A default the certificate list holds as well is not counted while it is
+                        // the default, so replacing it starts counting it and the ceiling has to be
+                        // asked about, which is why this operation models TooManyCertificates too.
+                        requireCertificateQuota(region, expected, prospective.getDefaultCertificate(),
+                                prospective.getCertificateList());
+                        listener.setDefaultCertificate(prospective.getDefaultCertificate());
+                        listener.setCertificateList(new ArrayList<>(prospective.getCertificateList()));
                     }
                     if (alpnPolicy != null) {
                         listener.setAlpnPolicy(new ArrayList<>(alpnPolicy));
@@ -913,15 +1061,15 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
             boolean applied = restart
                     ? publishExistingListener(prospective, region, expected, lb,
                             () -> requireCertificates(region, prospective.getProtocol(),
-                                    certificates != null ? certificates : prospective.getCertificates()), publication)
-                    : supplyCertificatesHeld(prospective.getCertificates(), () -> {
+                                    certificates != null ? certificates : prospective.servedCertificates()), publication)
+                    : supplyCertificatesHeld(prospective.servedCertificates(), () -> {
                         synchronized (lb) {
                             if (!isCurrentListener(region, expected)) {
                                 return false;
                             }
                         }
-                        requireCertificates(region, prospective.getProtocol(), prospective.getCertificates());
-                        requirePublishedCertificates(region, prospective.getProtocol(), prospective.getCertificates());
+                        requireCertificates(region, prospective.getProtocol(), prospective.servedCertificates());
+                        requirePublishedCertificates(region, prospective.getProtocol(), prospective.servedCertificates());
                         return dataPlane.updateListener(expected.port(), publication);
                     });
             if (applied) {
@@ -972,13 +1120,15 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         rule.setActions(actions != null ? new ArrayList<>(actions) : new ArrayList<>());
         rule.setDefault(false);
 
-        regionRules.put(ruleArn, rule);
-        rules.put(region, regionRules);
-        listenerToRules.computeIfAbsent(listenerArn, k -> new CopyOnWriteArrayList<>()).add(ruleArn);
+        synchronized (lb) {
+            regionRules.put(ruleArn, rule);
+            rules.put(region, regionRules);
+            listenerToRules.computeIfAbsent(listenerArn, k -> new CopyOnWriteArrayList<>()).add(ruleArn);
 
-        // update TG → LB index for all target group actions
-        for (Action a : rule.getActions()) {
-            linkTgToLb(a, listener.getLoadBalancerArn());
+            // update TG → LB index for all target group actions
+            for (Action a : rule.getActions()) {
+                linkTgToLb(a, listener.getLoadBalancerArn());
+            }
         }
 
         if (!initialTags.isEmpty()) {
@@ -1017,25 +1167,63 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                     "The default rule for a listener cannot be deleted.", 400);
         }
         String listenerArn = rule.getListenerArn();
-        regionRules.remove(ruleArn);
-        rules.put(region, regionRules);
-        removeFromIndex(listenerToRules, listenerArn, ruleArn);
-        tags.remove(ruleArn);
         Listener listener = listeners.getOrDefault(region, Map.of()).get(listenerArn);
-        if (listener != null) {
-            unlinkUnreferencedTargetGroups(region, listener.getLoadBalancerArn());
-        }
+        underLoadBalancerLock(loadBalancerOf(region, listener), () -> {
+            regionRules.remove(ruleArn);
+            rules.put(region, regionRules);
+            removeFromIndex(listenerToRules, listenerArn, ruleArn);
+            tags.remove(ruleArn);
+            if (listener != null) {
+                unlinkUnreferencedTargetGroups(region, listener.getLoadBalancerArn());
+            }
+            return rule;
+        });
         dataPlane.recompileRules(listenerArn, () -> getListenerRules(region, listenerArn));
     }
 
     public Rule modifyRule(String region, String ruleArn, List<RuleCondition> conditions, List<Action> actions) {
         Rule rule = requireRule(region, ruleArn);
         String listenerArn = rule.getListenerArn();
-        if (conditions != null) rule.setConditions(new ArrayList<>(conditions));
-        if (actions != null)    rule.setActions(new ArrayList<>(actions));
-        persistRegion(rules, region);
+        Listener listener = listeners.getOrDefault(region, Map.of()).get(listenerArn);
+        underLoadBalancerLock(loadBalancerOf(region, listener), () -> {
+            if (conditions != null) {
+                rule.setConditions(new ArrayList<>(conditions));
+            }
+            if (actions != null) {
+                rule.setActions(new ArrayList<>(actions));
+                if (listener != null) {
+                    // As ModifyListener does for its default actions: a target group the rule now forwards to is in
+                    // use by the load balancer, and one nothing routes to any more is not, so it can be deleted.
+                    for (Action action : actions) {
+                        linkTgToLb(action, listener.getLoadBalancerArn());
+                    }
+                    unlinkUnreferencedTargetGroups(region, listener.getLoadBalancerArn());
+                }
+            }
+            persistRegion(rules, region);
+            return rule;
+        });
         dataPlane.recompileRules(listenerArn, () -> getListenerRules(region, listenerArn));
         return rule;
+    }
+
+    /** The load balancer {@code listener} belongs to; null when the listener or its load balancer is gone. */
+    private LoadBalancer loadBalancerOf(String region, Listener listener) {
+        return listener == null ? null : loadBalancers.getOrDefault(region, Map.of()).get(listener.getLoadBalancerArn());
+    }
+
+    /**
+     * Runs {@code change} holding {@code lb}'s monitor, as every change to the actions of the load balancer's
+     * listeners and rules does, so that unlinking the target groups nothing routes to any more sees each rule as
+     * the other changes left it; unlocked when there is no load balancer, as for a listener whose one is gone.
+     */
+    private <T> T underLoadBalancerLock(LoadBalancer lb, Supplier<T> change) {
+        if (lb == null) {
+            return change.get();
+        }
+        synchronized (lb) {
+            return change.get();
+        }
     }
 
     public void setRulePriorities(String region, Map<String, Integer> arnToPriority) {
@@ -1108,8 +1296,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                 t.setPort(tg.getPort());
             }
             // replace if same id+port already registered
-            existing.removeIf(e -> e.getId().equals(t.getId())
-                    && ElbV2HealthChecker.effectivePort(e, tg) == ElbV2HealthChecker.effectivePort(t, tg));
+            existing.removeIf(e -> ElbV2HealthChecker.sameTarget(e, t, tg));
             existing.add(t);
         }
         persistRegion(targetGroups, region);
@@ -1133,8 +1320,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         TargetGroup tg = requireTargetGroup(region, tgArn);
         validateLambdaTargetPorts(tg, targets);
         for (TargetDescription t : targets) {
-            tg.getTargets().removeIf(e -> e.getId().equals(t.getId())
-                    && ElbV2HealthChecker.effectivePort(e, tg) == ElbV2HealthChecker.effectivePort(t, tg));
+            tg.getTargets().removeIf(e -> ElbV2HealthChecker.sameTarget(e, t, tg));
         }
         persistRegion(targetGroups, region);
         healthChecker.removeTargets(tgArn, targets, tg);
@@ -1154,12 +1340,18 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
             th.setTarget(t);
             if (isLambdaTg) {
                 th.setHealthCheckPort("N/A");
-                th.setState("healthy");
+                if (Boolean.FALSE.equals(tg.getHealthCheckEnabled())) {
+                    th.setState("unavailable");
+                    th.setReason("Target.HealthCheckDisabled");
+                    th.setDescription("Health checks are disabled for the target group");
+                } else {
+                    th.setState("healthy");
+                }
                 return th;
             }
             int port = ElbV2HealthChecker.effectivePort(t, tg);
             th.setHealthCheckPort(String.valueOf(port));
-            if (hasFilterTargets && !isRegisteredTarget(tg, t, port)) {
+            if (hasFilterTargets && !isRegisteredTarget(tg, t)) {
                 th.setState("unused");
                 th.setReason("Target.NotRegistered");
                 th.setDescription("Target is not registered to the target group");
@@ -1173,29 +1365,47 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         }).collect(Collectors.toList());
     }
 
-    private static boolean isRegisteredTarget(TargetGroup targetGroup, TargetDescription candidate, int candidatePort) {
+    private static boolean isRegisteredTarget(TargetGroup targetGroup, TargetDescription candidate) {
         return targetGroup.getTargets().stream()
-                .anyMatch(registered -> Objects.equals(registered.getId(), candidate.getId())
-                        && ElbV2HealthChecker.effectivePort(registered, targetGroup) == candidatePort);
+                .anyMatch(registered -> ElbV2HealthChecker.sameTarget(registered, candidate, targetGroup));
     }
 
     // ── Tags ──────────────────────────────────────────────────────────────────
 
-    public void addTags(List<String> resourceArns, Map<String, String> newTags) {
+    /**
+     * Gives each resource a new map holding its tags and {@code newTags}. Tag calls run one at a time, so two of them
+     * never lose one's tags, and a lookup reads one whole set.
+     */
+    public synchronized void addTags(List<String> resourceArns, Map<String, String> newTags) {
         for (String arn : resourceArns) {
-            tags.computeIfAbsent(arn, k -> new LinkedHashMap<>()).putAll(newTags);
-            tags.put(arn, tags.get(arn));
+            Map<String, String> merged = new LinkedHashMap<>(tags.getOrDefault(arn, Map.of()));
+            merged.putAll(newTags);
+            tags.put(arn, merged);
         }
     }
 
-    public void removeTags(List<String> resourceArns, List<String> tagKeys) {
+    /** Gives each resource holding tags a new map without {@code tagKeys}, one tag call at a time. */
+    public synchronized void removeTags(List<String> resourceArns, List<String> tagKeys) {
         for (String arn : resourceArns) {
             Map<String, String> resourceTags = tags.get(arn);
             if (resourceTags != null) {
-                tagKeys.forEach(resourceTags::remove);
-                tags.put(arn, resourceTags);
+                Map<String, String> remaining = new LinkedHashMap<>(resourceTags);
+                tagKeys.forEach(remaining::remove);
+                tags.put(arn, remaining);
             }
         }
+    }
+
+    /**
+     * The tags of the load balancer, target group, listener or rule whose ARN is {@code arn}, in {@code account}, read
+     * in place under the ARN they are kept under, for IAM's lookup of stored tags. A resource's tags go with it when it
+     * is deleted, so a deleted resource's ARN reads none.
+     */
+    public Map<String, String> tagsInAccount(String account, String arn) {
+        if (tagStore == null) {
+            return tags.getOrDefault(arn, Map.of());
+        }
+        return AccountAwareStorageBackend.readInAccount(tagStore, account, arn).orElse(Map.of());
     }
 
     public Map<String, Map<String, String>> describeTags(List<String> resourceArns) {
@@ -1213,7 +1423,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         List<Reference> references = new ArrayList<>();
         for (Map<String, Listener> regionListeners : listeners.values()) {
             for (Listener listener : regionListeners.values()) {
-                for (String certificate : listener.getCertificates()) {
+                for (String certificate : listener.servedCertificates()) {
                     references.add(new Reference(certificate, "listener " + listener.getListenerArn()));
                 }
             }
@@ -1221,25 +1431,34 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         return references;
     }
 
-    public void addListenerCertificates(String region, String listenerArn, List<String> certArns) {
+    /**
+     * The certificate list as the add leaves it, which is what the operation answers with: "the
+     * certificates in the certificate list", rather than the certificates the call named.
+     *
+     * <p>The reference's member says one certificate per call, and the Application Load Balancers
+     * guide adds three in one call of its own, so a list is taken.
+     */
+    public List<String> addListenerCertificates(String region, String listenerArn, List<String> certArns) {
         Listener initial = requireListener(region, listenerArn);
         requireCertificates(region, initial.getProtocol(), certArns);
-        changeListenerCertificates(region, listenerArn, certArns, false);
+        return changeListenerCertificates(region, listenerArn, certArns, false);
     }
 
     public void removeListenerCertificates(String region, String listenerArn, List<String> certArns) {
         changeListenerCertificates(region, listenerArn, certArns, true);
     }
 
-    private void changeListenerCertificates(String region, String listenerArn, List<String> requested, boolean remove) {
+    private List<String> changeListenerCertificates(String region, String listenerArn,
+                                                    List<String> requested, boolean remove) {
         while (true) {
             Listener listener = requireListener(region, listenerArn);
             LoadBalancer lb = requireLoadBalancer(region, listener.getLoadBalancerArn());
             ListenerState expected = listenerState(listener, lb);
-            List<String> certificates = new ArrayList<>(expected.certificates());
+            List<String> certificates = new ArrayList<>(expected.certificateList());
+            boolean namesTheDefault = remove && expected.defaultCertificate() != null
+                    && requested.contains(expected.defaultCertificate());
             if (remove) {
-                if (servesCertificates(expected.protocol()) && !certificates.isEmpty()
-                        && requested.contains(certificates.getFirst())) {
+                if (servesCertificates(expected.protocol()) && namesTheDefault) {
                     throw new AwsException("OperationNotPermitted",
                             "The default listener certificate cannot be removed.", 400);
                 }
@@ -1254,11 +1473,16 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                         certificates.add(arn);
                     }
                 }
+                requireCertificateQuota(region, expected, certificates);
             }
-            Listener prospective = prospectiveListener(expected, null, null, certificates);
+            Listener prospective = prospectiveListener(expected, null, null, null, certificates);
+            if (namesTheDefault) {
+                prospective.setDefaultCertificate(null);
+            }
             if (publishExistingListener(prospective, region, expected, lb, () -> {
                 if (!remove) {
                     requireCertificates(region, expected.protocol(), requested);
+                    requireCertificateQuota(region, expected, certificates);
                 }
             }, () -> {
                 synchronized (lb) {
@@ -1266,28 +1490,109 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                     if (!isCurrentListener(region, expected)) {
                         return false;
                     }
-                    listener.setCertificates(certificates);
+                    if (!remove) {
+                        // The ceiling belongs to the load balancer rather than to the listener, so
+                        // it is counted here as well, under the lock every certificate write takes:
+                        // two adds on sibling listeners would otherwise each count the other's list
+                        // as it was before the other wrote and pass the ceiling together.
+                        requireCertificateQuota(region, expected, certificates);
+                    }
+                    listener.setCertificateList(certificates);
+                    if (namesTheDefault) {
+                        // Only a listener of a protocol the member does not describe reaches here,
+                        // the throw above refusing the removal otherwise, and it keeps the
+                        // behaviour this service had before the default was held apart.
+                        listener.setDefaultCertificate(null);
+                    }
                     persistRegion(listeners, region);
                     return true;
                 }
             })) {
-                return;
+                return certificates;
             }
         }
     }
 
-    public List<String> describeListenerCertificates(String region, String listenerArn) {
+    /**
+     * The quota the reference publishes is per load balancer and excludes the default certificates,
+     * so a listener's own default is not counted where its certificate list holds it as well, and
+     * the listeners of one load balancer share the ceiling. The default the count is taken against
+     * is the one the write leaves behind rather than the one the listener holds now, since
+     * replacing a default the certificate list also holds starts counting it. The number in hand is
+     * the Application Load Balancer one; a TLS listener on a Network Load Balancer is held to the
+     * same ceiling, which is Floci's reading rather than a sentence of its own.
+     */
+    private void requireCertificateQuota(String region, ListenerState expected, List<String> certificateList) {
+        requireCertificateQuota(region, expected, expected.defaultCertificate(), certificateList);
+    }
+
+    private void requireCertificateQuota(String region, ListenerState expected, String defaultCertificate,
+                                         List<String> certificateList) {
+        String loadBalancerArn = expected.listener().getLoadBalancerArn();
+        String listenerArn = expected.listener().getListenerArn();
+        int held = countedCertificates(defaultCertificate, certificateList);
+        for (Listener other : listeners.getOrDefault(region, Map.of()).values()) {
+            if (loadBalancerArn.equals(other.getLoadBalancerArn())
+                    && !listenerArn.equals(other.getListenerArn())) {
+                held += countedCertificates(other.getDefaultCertificate(), other.getCertificateList());
+            }
+        }
+        if (held > CERTIFICATES_PER_LOAD_BALANCER) {
+            throw new AwsException("TooManyCertificates",
+                    "You've reached the limit on the number of certificates per load balancer.", 400);
+        }
+    }
+
+    private static int countedCertificates(String defaultCertificate, List<String> certificateList) {
+        return (int) certificateList.stream().filter(arn -> !arn.equals(defaultCertificate)).count();
+    }
+
+    /**
+     * The default certificate and then the certificate list, a default the list holds as well
+     * named twice, "once with IsDefault set to true and once with IsDefault set to false".
+     */
+    public List<ListenerCertificate> describeListenerCertificates(String region, String listenerArn) {
         Listener listener = requireListener(region, listenerArn);
-        return new ArrayList<>(listener.getCertificates());
+        List<ListenerCertificate> certificates = new ArrayList<>();
+        if (listener.getDefaultCertificate() != null) {
+            certificates.add(new ListenerCertificate(listener.getDefaultCertificate(), true));
+        }
+        for (String certificate : listener.getCertificateList()) {
+            certificates.add(new ListenerCertificate(certificate, false));
+        }
+        return certificates;
+    }
+
+    /** A certificate {@code DescribeListenerCertificates} names, and the part it plays. */
+    public record ListenerCertificate(String certificateArn, boolean isDefault) {}
+
+    /**
+     * The member both create and modify read as the listener's default certificate, where the
+     * reference says "You must provide exactly one certificate." No source gives the code a longer
+     * list is answered with, so it is the {@code ValidationError} this service answers a request
+     * shape with, which is Floci's reading.
+     */
+    private static void requireOneDefaultCertificate(List<String> certificates) {
+        if (certificates != null && certificates.size() > 1) {
+            throw new AwsException("ValidationError",
+                    "You must provide exactly one certificate.", 400);
+        }
+    }
+
+    private static String defaultCertificateOf(List<String> certificates) {
+        return certificates == null || certificates.isEmpty() ? null : certificates.getFirst();
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────
 
-    private record ListenerState(Listener listener, Integer port, String protocol, List<String> certificates) {}
+    private record ListenerState(Listener listener, Integer port, String protocol,
+                                 String defaultCertificate, List<String> certificateList,
+                                 List<String> certificates) {}
 
     private static ListenerState listenerState(Listener listener) {
         return new ListenerState(listener, listener.getPort(), listener.getProtocol(),
-                new ArrayList<>(listener.getCertificates()));
+                listener.getDefaultCertificate(), new ArrayList<>(listener.getCertificateList()),
+                listener.servedCertificates());
     }
 
     private static ListenerState listenerState(Listener listener, LoadBalancer lb) {
@@ -1300,18 +1605,23 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         Listener current = listeners.getOrDefault(region, Map.of()).get(expected.listener().getListenerArn());
         return current == expected.listener() && Objects.equals(current.getPort(), expected.port())
                 && Objects.equals(current.getProtocol(), expected.protocol())
-                && current.getCertificates().equals(expected.certificates());
+                && Objects.equals(current.getDefaultCertificate(), expected.defaultCertificate())
+                && current.getCertificateList().equals(expected.certificateList());
     }
 
     private static Listener prospectiveListener(ListenerState expected, String protocol, Integer port,
-                                                List<String> certificates) {
+                                                String defaultCertificate, List<String> certificateList) {
         Listener prospective = new Listener();
         prospective.setListenerArn(expected.listener().getListenerArn());
         prospective.setLoadBalancerArn(expected.listener().getLoadBalancerArn());
         prospective.setPort(port != null ? port : expected.port());
         prospective.setProtocol(protocol != null ? protocol : expected.protocol());
-        prospective.setCertificates(clearsSecuritySettings(expected.protocol(), protocol) ? new ArrayList<>()
-                : new ArrayList<>(certificates != null ? certificates : expected.certificates()));
+        if (!clearsSecuritySettings(expected.protocol(), protocol)) {
+            prospective.setDefaultCertificate(defaultCertificate != null ? defaultCertificate
+                    : expected.defaultCertificate());
+            prospective.setCertificateList(new ArrayList<>(certificateList != null ? certificateList
+                    : expected.certificateList()));
+        }
         return prospective;
     }
 
@@ -1419,7 +1729,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                                             LoadBalancer lb, Runnable referenceValidation, BooleanSupplier publication) {
         try {
             return publishListener(prospective, region, expected.port(), publication,
-                    operation -> supplyCertificatesHeld(prospective.getCertificates(), () -> {
+                    operation -> supplyCertificatesHeld(prospective.servedCertificates(), () -> {
                         synchronized (lb) {
                             if (!isCurrentListener(region, expected)
                                     || loadBalancers.getOrDefault(region, Map.of()).get(lb.getLoadBalancerArn()) != lb) {
@@ -1427,7 +1737,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                             }
                         }
                         referenceValidation.run();
-                        requirePublishedCertificates(region, prospective.getProtocol(), prospective.getCertificates());
+                        requirePublishedCertificates(region, prospective.getProtocol(), prospective.servedCertificates());
                         return operation.get();
                     }));
         } catch (AwsException failure) {
@@ -1444,12 +1754,12 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
             if (listener == null) {
                 return;
             }
-            LoadBalancer lb = loadBalancers.getOrDefault(region, Map.of()).get(listener.getLoadBalancerArn());
+            LoadBalancer lb = loadBalancerOf(region, listener);
             if (lb == null) {
                 return;
             }
             ListenerState expected = listenerState(listener, lb);
-            if (publishExistingListener(prospectiveListener(expected, null, null, null), region, expected, lb,
+            if (publishExistingListener(prospectiveListener(expected, null, null, null, null), region, expected, lb,
                     () -> { }, () -> {
                 synchronized (lb) {
                     return loadBalancers.getOrDefault(region, Map.of()).get(lb.getLoadBalancerArn()) == lb
@@ -1530,7 +1840,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         List<CertificateReference> references = new ArrayList<>();
         for (Map<String, Listener> regionListeners : listeners.values()) {
             for (Listener listener : regionListeners.values()) {
-                for (String certificateArn : listener.getCertificates()) {
+                for (String certificateArn : listener.servedCertificates()) {
                     references.add(new CertificateReference(certificateArn, listener.getLoadBalancerArn()));
                 }
             }
@@ -1540,7 +1850,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
 
     public void certificateReimported(String certificateArn, String region) {
         for (Listener listener : listeners.getOrDefault(region, Map.of()).values()) {
-            if (listener.getCertificates().contains(certificateArn)) {
+            if (listener.servedCertificates().contains(certificateArn)) {
                 try {
                     restoreListener(region, listener.getListenerArn());
                 } catch (RuntimeException failure) {
@@ -1578,6 +1888,11 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
     }
 
     private String resolveSubnetVpcId(String region, String lbType, List<String> subnetIds) {
+        return resolveSubnetVpcId(region, lbType, subnetIds, false);
+    }
+
+    private String resolveSubnetVpcId(String region, String lbType, List<String> subnetIds,
+                                      boolean restoreSnapshot) {
         if (subnetIds == null || subnetIds.isEmpty()) {
             return null;
         }
@@ -1590,9 +1905,13 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                     .map(Subnet::getAvailabilityZone)
                     .distinct()
                     .count();
-            if (distinctAvailabilityZones < 2) {
+            if (requiresTwoAlbZones(region) && distinctAvailabilityZones < 2) {
                 throw new AwsException("InvalidConfigurationRequest",
                         "Application Load Balancers must be attached to subnets in at least two Availability Zones.", 400);
+            }
+            if (!restoreSnapshot && distinctAvailabilityZones < subnetIds.size()) {
+                throw new AwsException("InvalidConfigurationRequest",
+                        "A load balancer cannot be attached to multiple subnets in the same Availability Zone", 400);
             }
         }
 

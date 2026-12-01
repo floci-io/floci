@@ -9,6 +9,7 @@ import com.fasterxml.jackson.databind.node.TextNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.services.cloudformation.provisioners.CfnDynamicReferences;
 import org.jboss.logging.Logger;
 
 import java.util.ArrayList;
@@ -18,6 +19,7 @@ import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.function.UnaryOperator;
@@ -360,6 +362,23 @@ public class CloudFormationTemplateEngine {
         return node;
     }
 
+    /** Resolves selectors that supply an object, leaving the selected members unevaluated. */
+    public JsonNode resolvePropertyShape(JsonNode node) {
+        JsonNode shape = omitNoValue(node);
+        if (shape != null && shape.isObject()) {
+            if (shape.has("Fn::FindInMap")) {
+                return resolvePropertyShape(findMappedValue(shape.get("Fn::FindInMap")));
+            }
+            if (shape.has("Fn::Select")) {
+                return resolvePropertyShape(selectedElement(shape.get("Fn::Select")));
+            }
+            if (shape.has("Fn::GetAtt")) {
+                return omitNoValue(resolveGetAttNode(shape.get("Fn::GetAtt")));
+            }
+        }
+        return shape;
+    }
+
     /** Resolves optional structured properties, omitting only selected AWS::NoValue expressions. */
     public JsonNode resolveNodeOmittingNoValue(JsonNode node) {
         return resolveNode(omitNoValue(node));
@@ -440,7 +459,7 @@ public class CloudFormationTemplateEngine {
      */
     private TextNode resolveDynamicReferences(String value) {
         if (dynamicReferenceResolver == null || dynamicReferencesSuspended > 0 || value == null
-                || !value.contains("{{resolve:")) {
+                || !CfnDynamicReferences.holdsDynamicReference(value)) {
             return TextNode.valueOf(value);
         }
         return TextNode.valueOf(dynamicReferenceResolver.apply(value));
@@ -477,6 +496,10 @@ public class CloudFormationTemplateEngine {
                             + ". Storing them would silently void the statements that use them.", 400);
         }
         return resolved;
+    }
+
+    boolean hasUnresolvedIntrinsics() {
+        return !unresolvedIntrinsics.isEmpty();
     }
 
     private String resolveRef(String name) {
@@ -933,15 +956,48 @@ public class CloudFormationTemplateEngine {
         return parts == null ? TextNode.valueOf("") : resolveGetAttNodeParts(parts[0], parts[1]);
     }
 
-    private static String[] getAttParts(JsonNode getAtt) {
-        if (getAtt.isArray() && getAtt.size() == 2) {
-            return new String[] {getAtt.get(0).asText(), getAtt.get(1).asText()};
+    /** Matches a GetAtt dependency using the same operands as attribute value resolution. */
+    public boolean referencesGetAttAttribute(JsonNode getAtt, String logicalId, Set<String> attributeNames) {
+        String[] parts = getAttParts(getAtt);
+        return parts != null && logicalId.equals(parts[0]) && attributeNames.contains(parts[1]);
+    }
+
+    private String[] getAttParts(JsonNode getAtt) {
+        String[] parts = getAttOperands(getAtt);
+        if (parts == null) {
+            return null;
         }
-        if (getAtt.isTextual()) {
-            String[] parts = getAtt.textValue().split("\\.", 2);
-            return new String[] {parts[0], parts.length > 1 ? parts[1] : ""};
+        if (parts.length != 2 || parts[0].isEmpty() || parts[1].isEmpty()) {
+            throw new AwsException("ValidationError", getAtt.isTextual()
+                    ? "Template error: if specifying one argument to Fn::GetAtt, "
+                            + "that argument must be a non-empty string in format <LogicalId>.<Attribute>"
+                    : "Template error: every Fn::GetAtt object requires two non-empty parameters, "
+                            + "the resource name and the resource attribute", 400);
         }
-        return null;
+        return parts;
+    }
+
+    /**
+     * The resource and the attribute a GetAtt names, as written: a Ref-valued attribute is resolved. Null when
+     * the node is no GetAtt form; an array of the wrong size gives no operands, and a text without a dot gives one.
+     */
+    private String[] getAttOperands(JsonNode getAtt) {
+        if (getAtt.isArray()) {
+            if (getAtt.size() != 2) {
+                return new String[0];
+            }
+            JsonNode attribute = getAtt.get(1);
+            String attributeName = attribute.has("Ref")
+                    ? resolveRef(attribute.get("Ref").asText()) : attribute.asText();
+            return new String[] {getAtt.get(0).asText(), attributeName};
+        }
+        return getAtt.isTextual() ? getAtt.textValue().split("\\.", 2) : null;
+    }
+
+    /** The attribute a GetAtt reads by the rule of {@link #getAttParts}, empty when the node names none. */
+    public String getAttAttributeName(JsonNode getAtt) {
+        String[] parts = getAttOperands(getAtt);
+        return parts != null && parts.length == 2 ? parts[1] : "";
     }
 
     private Map<String, String> findAttributeSource(String logicalId, String attrName) {

@@ -7,6 +7,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.aws.services.eventbridge.EventBridgeService;
+import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
@@ -17,9 +18,11 @@ import io.floci.aws.services.redshiftdata.RedshiftTargetAuthorizer;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.stepfunctions.StepFunctionsService;
+import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -37,13 +40,18 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
+@ResourceLock(ParallelLocks.PORTS)
 class PipesTargetInvokerTest {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final String FIFO_ARN = "arn:aws:sqs:us-east-1:000000000000:target.fifo";
+    private static final String STREAM_ARN = "arn:aws:kinesis:eu-west-1:111111111111:stream/target-stream";
+    private static final String BUS_ARN = "arn:aws:events:us-east-1:000000000000:event-bus/orders-bus";
 
     @Mock private LambdaService lambdaService;
     @Mock private SqsService sqsService;
     @Mock private SnsService snsService;
+    @Mock private KinesisService kinesisService;
     @Mock private EventBridgeService eventBridgeService;
     @Mock private StepFunctionsService stepFunctionsService;
     @Mock private RedshiftDataTargetSubmitter redshiftSubmitter;
@@ -56,7 +64,7 @@ class PipesTargetInvokerTest {
     @BeforeEach
     void setUp() {
         when(config.effectiveBaseUrl()).thenReturn("http://localhost:4566");
-        invoker = new PipesTargetInvoker(lambdaService, sqsService, snsService,
+        invoker = new PipesTargetInvoker(lambdaService, sqsService, snsService, kinesisService,
                 eventBridgeService, stepFunctionsService, redshiftSubmitter, redshiftAuthorizer, serviceRegistry,
                 MAPPER, config);
     }
@@ -137,38 +145,38 @@ class PipesTargetInvokerTest {
     void redshiftTarget_readsPathsFromAKinesisDataDeliveredAsBase64() throws Exception {
         when(serviceRegistry.isServiceEnabled("redshift-data")).thenReturn(true);
         Pipe pipe = redshiftPipe("{\"RedshiftDataParameters\":{\"Database\":\"dev\","
-                + "\"Sqls\":[\"$[0].kinesis.data.statement\",\"$[0].kinesis.data\"]}}");
+                + "\"Sqls\":[\"$[0].data.statement\",\"$[0].data\"]}}");
         String data = Base64.getEncoder().encodeToString(
                 "{\"statement\":\"INSERT INTO t VALUES (1)\"}".getBytes(StandardCharsets.UTF_8));
-        String event = "[{\"eventSource\":\"aws:kinesis\",\"kinesis\":{\"partitionKey\":\"p\",\"data\":\""
-                + data + "\"}}]";
+        String event = "[{\"eventSource\":\"aws:kinesis\",\"partitionKey\":\"p\",\"data\":\""
+                + data + "\"}]";
 
         invoker.invoke(pipe, event, "us-east-1");
 
         ArgumentCaptor<UnaryOperator<String>> resolver = ArgumentCaptor.captor();
         verify(redshiftSubmitter).submit(any(), any(), any(), any(), any(), resolver.capture(), any());
-        assertEquals("INSERT INTO t VALUES (1)", resolver.getValue().apply("$[0].kinesis.data.statement"));
-        assertEquals("{\"statement\":\"INSERT INTO t VALUES (1)\"}", resolver.getValue().apply("$[0].kinesis.data"));
+        assertEquals("INSERT INTO t VALUES (1)", resolver.getValue().apply("$[0].data.statement"));
+        assertEquals("{\"statement\":\"INSERT INTO t VALUES (1)\"}", resolver.getValue().apply("$[0].data"));
     }
 
     @Test
     void extractJsonPath_decodesBase64OnlyInKafkaAndKinesisSourceRecords() {
         String encoded = Base64.getEncoder().encodeToString("hello".getBytes(StandardCharsets.UTF_8));
         String kafka = "{\"eventSource\":\"aws:kafka\",\"key\":\"" + encoded + "\",\"value\":\"" + encoded + "\"}";
-        String kinesis = "{\"eventSource\":\"aws:kinesis\",\"kinesis\":{\"data\":\"" + encoded + "\"}}";
+        String kinesis = "{\"eventSource\":\"aws:kinesis\",\"data\":\"" + encoded + "\"}";
 
         assertEquals("\"hello\"", invoker.extractJsonPath("$.key", kafka));
         assertEquals("\"hello\"", invoker.extractJsonPath("$.value", kafka));
-        assertEquals("\"hello\"", invoker.extractJsonPath("$.kinesis.data", kinesis));
+        assertEquals("\"hello\"", invoker.extractJsonPath("$.data", kinesis));
     }
 
     @Test
     void extractJsonPath_leavesFieldsOfAnEnrichmentResponseOrAnSqsBodyUnchanged() {
         String encoded = Base64.getEncoder().encodeToString("hello".getBytes(StandardCharsets.UTF_8));
         String enriched = "{\"data\":\"" + encoded + "\",\"key\":\"" + encoded + "\",\"value\":\"" + encoded
-                + "\",\"body\":\"" + encoded + "\",\"kinesis\":{\"data\":\"" + encoded + "\"}}";
+                + "\",\"body\":\"" + encoded + "\"}";
 
-        for (String path : List.of("$.data", "$.key", "$.value", "$.body", "$.kinesis.data")) {
+        for (String path : List.of("$.data", "$.key", "$.value", "$.body")) {
             assertEquals("\"" + encoded + "\"", invoker.extractJsonPath(path, enriched), path);
         }
         assertEquals("\"" + encoded + "\"", invoker.extractJsonPath("$.key", "{\"key\":\"" + encoded + "\"}"));
@@ -177,9 +185,9 @@ class PipesTargetInvokerTest {
     @Test
     void inputTemplate_readsAFieldOfBase64KinesisData() {
         String data = Base64.getEncoder().encodeToString("{\"id\":7}".getBytes(StandardCharsets.UTF_8));
-        String event = "{\"eventSource\":\"aws:kinesis\",\"kinesis\":{\"data\":\"" + data + "\"}}";
+        String event = "{\"eventSource\":\"aws:kinesis\",\"data\":\"" + data + "\"}";
 
-        assertEquals("{\"id\": 7}", invoker.applyInputTemplate("{\"id\": <$.kinesis.data.id>}", event));
+        assertEquals("{\"id\": 7}", invoker.applyInputTemplate("{\"id\": <$.data.id>}", event));
     }
 
     @Test
@@ -217,6 +225,14 @@ class PipesTargetInvokerTest {
         verifyNoInteractions(redshiftSubmitter);
     }
 
+    private ObjectNode eventBusParameters(String source, String detailType) {
+        ObjectNode tp = MAPPER.createObjectNode();
+        ObjectNode ebParams = tp.putObject("EventBridgeEventBusParameters");
+        ebParams.put("Source", source);
+        ebParams.put("DetailType", detailType);
+        return tp;
+    }
+
     private Pipe createPipe(String targetArn, ObjectNode targetParameters) {
         Pipe pipe = new Pipe();
         pipe.setName("test-pipe");
@@ -240,9 +256,158 @@ class PipesTargetInvokerTest {
         invoker.invoke(pipe, payload, region);
 
         ArgumentCaptor<String> captor = ArgumentCaptor.forClass(String.class);
-        verify(sqsService).sendMessage(anyString(), captor.capture(), eq(0), eq(region));
+        verify(sqsService).sendMessage(anyString(), captor.capture(), eq(0), isNull(), isNull(), eq(region));
         String sent = captor.getValue();
         assertEquals("{\"id\": \"msg-123\", \"content\": \"hello world\"}", sent);
+    }
+
+    private ObjectNode sqsParameters(String groupId, String dedupId) {
+        ObjectNode tp = MAPPER.createObjectNode();
+        ObjectNode sqs = tp.putObject("SqsQueueParameters");
+        if (groupId != null) {
+            sqs.put("MessageGroupId", groupId);
+        }
+        if (dedupId != null) {
+            sqs.put("MessageDeduplicationId", dedupId);
+        }
+        return tp;
+    }
+
+    @Test
+    void sqs_literalGroupAndDeduplicationIdsReachTheQueue() {
+        Pipe pipe = createPipe(FIFO_ARN, sqsParameters("grp", "dup"));
+
+        invoker.invoke(pipe, "{\"g\":\"other\"}", "us-east-1");
+
+        verify(sqsService).sendMessage(anyString(), eq("{\"g\":\"other\"}"), eq(0), eq("grp"), eq("dup"),
+                eq("us-east-1"));
+    }
+
+    @Test
+    void sqs_pathsReadTheEventBeforeTheTemplateRenders() {
+        ObjectNode tp = sqsParameters("$.body.g", "$.body.d");
+        tp.put("InputTemplate", "{\"t\": <$.body.g>}");
+        Pipe pipe = createPipe(FIFO_ARN, tp);
+
+        invoker.invoke(pipe, "{\"body\":{\"g\":\"grp\",\"d\":7}}", "us-east-1");
+
+        verify(sqsService).sendMessage(anyString(), eq("{\"t\": \"grp\"}"), eq(0), eq("grp"), eq("7"),
+                eq("us-east-1"));
+    }
+
+    @Test
+    void sqs_anObjectPathBecomesItsCompactJson() {
+        Pipe pipe = createPipe(FIFO_ARN, sqsParameters("$.body.o", null));
+
+        invoker.invoke(pipe, "{\"body\":{\"o\":{\"a\":1,\"b\":\"c\"}}}", "us-east-1");
+
+        verify(sqsService).sendMessage(anyString(), anyString(), eq(0), eq("{\"a\":1,\"b\":\"c\"}"), isNull(),
+                eq("us-east-1"));
+    }
+
+    @Test
+    void sqs_aPathNamingNothingThrowsAndSendsNothing() {
+        Pipe pipe = createPipe(FIFO_ARN, sqsParameters("$.body.missing", null));
+
+        RuntimeException ex = assertThrows(RuntimeException.class,
+                () -> invoker.invoke(pipe, "{\"body\":{\"g\":\"grp\"}}", "us-east-1"));
+
+        assertTrue(ex.getMessage().contains("$.body.missing"), ex.getMessage());
+        verifyNoInteractions(sqsService);
+    }
+
+    @Test
+    void sqs_aDeduplicationPathNamingNothingThrowsAndSendsNothing() {
+        Pipe pipe = createPipe(FIFO_ARN, sqsParameters("grp", "$.body.missing"));
+
+        assertThrows(RuntimeException.class,
+                () -> invoker.invoke(pipe, "{\"body\":{\"g\":\"grp\"}}", "us-east-1"));
+
+        verifyNoInteractions(sqsService);
+    }
+
+    private Pipe kinesisPipe(String partitionKey, String inputTemplate) {
+        ObjectNode tp = MAPPER.createObjectNode();
+        if (partitionKey != null) {
+            tp.putObject("KinesisStreamParameters").put("PartitionKey", partitionKey);
+        }
+        if (inputTemplate != null) {
+            tp.put("InputTemplate", inputTemplate);
+        }
+        return createPipe(STREAM_ARN, tp);
+    }
+
+    private void verifyKinesisPut(String data, String partitionKey) {
+        verify(kinesisService).putRecordForAccount(eq("111111111111"), eq("target-stream"),
+                eq(data.getBytes(StandardCharsets.UTF_8)), eq(partitionKey), eq("eu-west-1"));
+    }
+
+    @Test
+    void kinesis_literalPartitionKeyAndEventDataReachTheStreamTheArnNames() {
+        invoker.invoke(kinesisPipe("pk", null), "{\"a\":1}", "us-east-1");
+
+        verifyKinesisPut("{\"a\":1}", "pk");
+    }
+
+    @Test
+    void kinesis_pathPartitionKeyReadsTheEventBeforeTheTemplateRenders() {
+        invoker.invoke(kinesisPipe("$.body.k", "{\"t\": <$.body.k>}"), "{\"body\":{\"k\":\"key1\"}}",
+                "us-east-1");
+
+        verifyKinesisPut("{\"t\": \"key1\"}", "key1");
+    }
+
+    @Test
+    void kinesis_aNumberAtThePathBecomesItsText() {
+        invoker.invoke(kinesisPipe("$.body.k", null), "{\"body\":{\"k\":42}}", "us-east-1");
+
+        verifyKinesisPut("{\"body\":{\"k\":42}}", "42");
+    }
+
+    @Test
+    void kinesis_aPathNamingNothingThrowsAndPutsNothing() {
+        Pipe pipe = kinesisPipe("$.body.missing", null);
+
+        RuntimeException ex = assertThrows(RuntimeException.class,
+                () -> invoker.invoke(pipe, "{\"body\":{\"k\":1}}", "us-east-1"));
+
+        assertTrue(ex.getMessage().contains("$.body.missing"), ex.getMessage());
+        verifyNoInteractions(kinesisService);
+    }
+
+    @Test
+    void kinesis_anEmptyPartitionKeyThrowsAndPutsNothing() {
+        Pipe pipe = kinesisPipe("", null);
+
+        AwsException ex = assertThrows(AwsException.class, () -> invoker.invoke(pipe, "{\"a\":1}", "us-east-1"));
+
+        assertEquals("ValidationException", ex.getErrorCode());
+        assertEquals("1 validation error detected: Value '' at 'records.1.member.partitionKey' failed to satisfy"
+                + " constraint: Member must have length greater than or equal to 1", ex.getMessage());
+        verifyNoInteractions(kinesisService);
+    }
+
+    @Test
+    void kinesis_aPathResolvingToMoreThan256CharactersThrowsAndPutsNothing() {
+        String key = "a".repeat(257);
+        Pipe pipe = kinesisPipe("$.body.k", null);
+
+        AwsException ex = assertThrows(AwsException.class,
+                () -> invoker.invoke(pipe, "{\"body\":{\"k\":\"" + key + "\"}}", "us-east-1"));
+
+        assertEquals("1 validation error detected: Value '" + key + "' at 'records.1.member.partitionKey'"
+                + " failed to satisfy constraint: Member must have length less than or equal to 256",
+                ex.getMessage());
+        verifyNoInteractions(kinesisService);
+    }
+
+    @Test
+    void kinesis_a256CharacterPartitionKeyIsWritten() {
+        String key = "a".repeat(256);
+
+        invoker.invoke(kinesisPipe(key, null), "{\"a\":1}", "us-east-1");
+
+        verifyKinesisPut("{\"a\":1}", key);
     }
 
     @Test
@@ -257,7 +422,7 @@ class PipesTargetInvokerTest {
         invoker.invoke(pipe, payload, region);
 
         ArgumentCaptor<String> captor = ArgumentCaptor.forClass(String.class);
-        verify(sqsService).sendMessage(anyString(), captor.capture(), eq(0), eq(region));
+        verify(sqsService).sendMessage(anyString(), captor.capture(), eq(0), isNull(), isNull(), eq(region));
         assertEquals("{\"id\": \"\"}", captor.getValue());
     }
 
@@ -270,7 +435,7 @@ class PipesTargetInvokerTest {
 
         invoker.invoke(pipe, payload, region);
 
-        verify(sqsService).sendMessage(anyString(), eq(payload), eq(0), eq(region));
+        verify(sqsService).sendMessage(anyString(), eq(payload), eq(0), isNull(), isNull(), eq(region));
     }
 
     @Test
@@ -306,7 +471,7 @@ class PipesTargetInvokerTest {
         invoker.invoke(pipe, payload, region);
 
         ArgumentCaptor<String> captor = ArgumentCaptor.forClass(String.class);
-        verify(sqsService).sendMessage(anyString(), captor.capture(), eq(0), eq(region));
+        verify(sqsService).sendMessage(anyString(), captor.capture(), eq(0), isNull(), isNull(), eq(region));
         assertEquals("{\"data\": {\"key\":\"value\"}}", captor.getValue());
     }
 
@@ -377,6 +542,81 @@ class PipesTargetInvokerTest {
         assertEquals("default", entry.get("EventBusName"));
         assertEquals("aws.pipes", entry.get("Source"));
         assertEquals("PipeForwarded", entry.get("DetailType"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void eventBridge_readsSourceAndDetailTypeOffThePayload() {
+        Pipe pipe = createPipe(BUS_ARN, eventBusParameters("$.Source", "$.DetailType"));
+
+        invoker.invoke(pipe, "{\"Source\":\"orders\",\"DetailType\":\"Order Placed\",\"id\":1}", "us-east-1");
+
+        ArgumentCaptor<List<Map<String, Object>>> captor = ArgumentCaptor.forClass(List.class);
+        verify(eventBridgeService).putEvents(captor.capture(), eq("us-east-1"));
+        Map<String, Object> entry = captor.getValue().get(0);
+        assertEquals("orders", entry.get("Source"));
+        assertEquals("Order Placed", entry.get("DetailType"));
+        assertEquals("{\"Source\":\"orders\",\"DetailType\":\"Order Placed\",\"id\":1}", entry.get("Detail"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void eventBridge_readsTheParametersOffThePayloadBeforeTheTemplateRenders() {
+        ObjectNode tp = eventBusParameters("$.Source", "$.DetailType");
+        tp.put("InputTemplate", "<$.Detail>");
+        Pipe pipe = createPipe(BUS_ARN, tp);
+
+        invoker.invoke(pipe, """
+                {"Source":"orders","DetailType":"Order Placed","Detail":"{\\"id\\":\\"k1\\"}"}""", "us-east-1");
+
+        ArgumentCaptor<List<Map<String, Object>>> captor = ArgumentCaptor.forClass(List.class);
+        verify(eventBridgeService).putEvents(captor.capture(), eq("us-east-1"));
+        Map<String, Object> entry = captor.getValue().get(0);
+        assertEquals("orders", entry.get("Source"));
+        assertEquals("Order Placed", entry.get("DetailType"));
+        assertEquals("{\"id\":\"k1\"}", entry.get("Detail"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void eventBridge_aStaticValueStaysAsWritten() {
+        Pipe pipe = createPipe(BUS_ARN, eventBusParameters("orders", "$.DetailType"));
+
+        invoker.invoke(pipe, "{\"Source\":\"ignored\",\"DetailType\":\"Order Placed\"}", "us-east-1");
+
+        ArgumentCaptor<List<Map<String, Object>>> captor = ArgumentCaptor.forClass(List.class);
+        verify(eventBridgeService).putEvents(captor.capture(), eq("us-east-1"));
+        assertEquals("orders", captor.getValue().get(0).get("Source"));
+        assertEquals("Order Placed", captor.getValue().get(0).get("DetailType"));
+    }
+
+    @Test
+    void eventBridge_aPathNamingNothingThrowsAndPutsNoEvent() {
+        Pipe pipe = createPipe(BUS_ARN, eventBusParameters("$.Source", "$.DetailType"));
+
+        RuntimeException ex = assertThrows(RuntimeException.class,
+                () -> invoker.invoke(pipe, "{\"Source\":\"orders\"}", "us-east-1"));
+
+        assertTrue(ex.getMessage().contains("$.DetailType"), ex.getMessage());
+        verifyNoInteractions(eventBridgeService);
+    }
+
+    @Test
+    void inputTemplate_ofOnePlaceholderNamingAStringRendersItVerbatim() {
+        assertEquals("{\"id\":\"k1\"}", invoker.applyInputTemplate("<$.Detail>",
+                "{\"Detail\":\"{\\\"id\\\":\\\"k1\\\"}\"}"));
+        assertEquals("plain text", invoker.applyInputTemplate("<$.Detail>", "{\"Detail\":\"plain text\"}"));
+    }
+
+    @Test
+    void inputTemplate_ofOnePlaceholderNamingANonStringStaysAsItIs() {
+        assertEquals("42", invoker.applyInputTemplate("<$.count>", "{\"count\":42}"));
+        assertEquals("{\"id\":1}", invoker.applyInputTemplate("<$.nested>", "{\"nested\":{\"id\":1}}"));
+    }
+
+    @Test
+    void inputTemplate_aPlaceholderAsAValueStillTakesQuotes() {
+        assertEquals("{\"id\": \"m1\"}", invoker.applyInputTemplate("{\"id\": <$.messageId>}", "{\"messageId\":\"m1\"}"));
     }
 
     @Test
@@ -509,7 +749,7 @@ class PipesTargetInvokerTest {
         invoker.invoke(pipe, payload, region);
 
         ArgumentCaptor<String> captor = ArgumentCaptor.forClass(String.class);
-        verify(sqsService).sendMessage(anyString(), captor.capture(), eq(0), eq(region));
+        verify(sqsService).sendMessage(anyString(), captor.capture(), eq(0), isNull(), isNull(), eq(region));
         assertEquals(
                 "{\"message\": \"user registered\", \"messageType\": \"REGISTRATION\"}",
                 captor.getValue());
@@ -571,10 +811,10 @@ class PipesTargetInvokerTest {
 
     @Test
     void applyEnrichment_emptyObjectOrArrayResponseSkipsTarget() {
-        // AWS skips the target when the enrichment returns {} or [] (whitespace variants included).
+        // AWS skips the target when the enrichment returns "", {} or [] (whitespace variants included).
         String region = "us-east-1";
         Pipe pipe = enrichmentPipe(region, "arn:aws:lambda:" + region + ":000000000000:function:enrich-fn");
-        for (String body : new String[]{"{}", "[]", "  { }  ", "[ ]"}) {
+        for (String body : new String[]{"{}", "[]", "  { }  ", "[ ]", "\"\""}) {
             when(lambdaService.invoke(eq(region), eq("enrich-fn"), any(byte[].class), eq(InvocationType.RequestResponse)))
                     .thenReturn(new InvokeResult(
                             200, null, body.getBytes(StandardCharsets.UTF_8), null, "req"));

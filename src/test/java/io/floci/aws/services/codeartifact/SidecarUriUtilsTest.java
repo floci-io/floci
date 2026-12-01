@@ -1,8 +1,12 @@
 package io.floci.aws.services.codeartifact;
 
+import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.net.URI;
+import java.time.Duration;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.equalTo;
@@ -14,6 +18,7 @@ import static org.hamcrest.Matchers.equalTo;
  * asset name) live in each client's own test, exercised through a live request path; this class
  * covers the shared helper in isolation.
  */
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class SidecarUriUtilsTest {
 
     @Test
@@ -85,5 +90,35 @@ class SidecarUriUtilsTest {
         URI result = SidecarUriUtils.combine(URI.create("http://user%2Ftenant@example.com"), "/dom--repo/a-1.0.jar");
 
         assertThat(result.getRawAuthority(), equalTo("user%2Ftenant@example.com"));
+    }
+
+    @Test
+    void transferTimeoutIsJustTheFixedFloorForATinyUpload() {
+        assertThat(SidecarUriUtils.transferTimeout(0), equalTo(Duration.ofSeconds(30)));
+    }
+
+    @Test
+    void transferTimeoutScalesWithContentLengthPastTheFixedFloor() {
+        long twentyMebibytes = 20L * 1024 * 1024;
+
+        assertThat(SidecarUriUtils.transferTimeout(twentyMebibytes), equalTo(Duration.ofSeconds(32)));
+    }
+
+    /**
+     * {@link SidecarUriUtils#maxTransferTimeout()} is the worst-case sibling every real asset
+     * download (every sidecar client's own streamed read, every external-connection client's real
+     * registry fetch) uses instead of a flat, small timeout: confirms it is exactly {@link
+     * SidecarUriUtils#transferTimeout} evaluated at the real 5 GB asset quota, not some other,
+     * drifted value.
+     */
+    @Test
+    void maxTransferTimeoutMatchesTransferTimeoutAtTheRealAssetQuota() {
+        assertThat(SidecarUriUtils.maxTransferTimeout(),
+                equalTo(SidecarUriUtils.transferTimeout(CodeArtifactService.MAX_ASSET_FILE_SIZE_BYTES)));
+    }
+
+    @Test
+    void maxTransferTimeoutIsGenerousEnoughForARealMultiGigabyteDownload() {
+        assertThat(SidecarUriUtils.maxTransferTimeout().compareTo(Duration.ofMinutes(5)) > 0, equalTo(true));
     }
 }

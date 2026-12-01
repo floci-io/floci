@@ -88,13 +88,16 @@ class DynamoDbStreamViewTypeDurabilityTest {
     }
 
     @Test
-    void updateTableViewTypeRetargetSurvivesARestart(@TempDir Path tmp) throws Exception {
+    void updateTableDisableThenEnableWithAnotherViewTypeSurvivesARestart(@TempDir Path tmp) throws Exception {
         Path file = tmp.resolve("tables.json");
         StorageBackend<String, TableDefinition> store = diskStore(file);
         DynamoDbStreamService streams = new DynamoDbStreamService(mapper, store);
         NativeDynamoDbJsonHandler handler = handlerFor(store, streams);
 
         handler.handle("CreateTable", createTableRequest("NEW_AND_OLD_IMAGES"), REGION);
+        ObjectNode disable = mapper.createObjectNode().put("TableName", TABLE);
+        disable.putObject("StreamSpecification").put("StreamEnabled", false);
+        handler.handle("UpdateTable", disable, REGION);
         handler.handle("UpdateTable", updateViewTypeRequest("KEYS_ONLY"), REGION);
 
         assertEquals("KEYS_ONLY", reloadFromDisk(file).getStreamViewType(),

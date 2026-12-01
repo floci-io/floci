@@ -1,6 +1,6 @@
 package io.floci.aws.services.docdb.container;
 
-
+import com.github.dockerjava.api.exception.NotFoundException;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerBuilder;
@@ -32,6 +32,7 @@ public class DocDbContainerManager {
 
     private static final Logger LOG = Logger.getLogger(DocDbContainerManager.class);
     private static final int MONGO_PORT = 27017;
+    private static final String DATA_PATH = "/data/db";
     private static final int BACKEND_READY_DEADLINE_MS = 60_000;
     private static final int BACKEND_READY_RETRY_MS = 200;
     private static final int BACKEND_PROBE_CONNECT_MS = 2_000;
@@ -44,6 +45,7 @@ public class DocDbContainerManager {
     private final RegionResolver regionResolver;
     private final Map<String, DocDbContainerHandle> activeContainers = new ConcurrentHashMap<>();
     private volatile boolean dockerUnavailableLogged;
+    private volatile boolean shuttingDown;
 
     @Inject
     public DocDbContainerManager(ContainerBuilder containerBuilder,
@@ -70,9 +72,9 @@ public class DocDbContainerManager {
      * @return the container handle, or {@code null} when no Docker daemon is reachable
      */
     public DocDbContainerHandle tryStart(String clusterId, String image, String masterUsername, String masterPassword,
-                                         String region) {
+                                         String region, String volumeId) {
         try {
-            DocDbContainerHandle handle = start(clusterId, image, masterUsername, masterPassword, region);
+            DocDbContainerHandle handle = start(clusterId, image, masterUsername, masterPassword, region, volumeId);
             dockerUnavailableLogged = false;
             return handle;
         } catch (RuntimeException e) {
@@ -82,7 +84,7 @@ public class DocDbContainerManager {
             if (!dockerUnavailableLogged) {
                 dockerUnavailableLogged = true;
                 LOG.warnv("No Docker daemon is reachable from Floci ({0}). DocumentDB metadata "
-                        + "operations keep working and clusters still reach 'available', but they "
+                        + "operations keep working and clusters still reach ''available'', but they "
                         + "have no backing MongoDB container until a daemon becomes reachable.",
                         e.getMessage());
             }
@@ -95,20 +97,24 @@ public class DocDbContainerManager {
      * container that failed for its own reasons.
      */
     public boolean isDockerReachable() {
-        try {
-            lifecycleManager.getDockerClient().pingCmd().exec();
-            return true;
-        } catch (Exception e) {
-            LOG.debugv("Docker daemon is not reachable: {0}", e.getMessage());
-            return false;
-        }
+        return lifecycleManager.isDockerReachable();
     }
 
+    /**
+     * Starts the cluster's MongoDB container. With a {@code volumeId} its data directory is the
+     * cluster's own volume, or its directory under the host persistent path, which outlives the
+     * container; without one the data goes when the container does.
+     */
     public DocDbContainerHandle start(String clusterId, String image, String masterUsername, String masterPassword,
-                                      String region) {
+                                      String region, String volumeId) {
+        if (shuttingDown) {
+            throw new IllegalStateException("DocumentDB is shutting down");
+        }
         LOG.infov("Starting DocumentDB container for cluster: {0}", clusterId);
 
-        String containerName = ContainerStorageHelper.resourceName(config, "docdb", null, clusterId);
+        String accountId = regionResolver.getAccountId();
+        String containerName = ContainerStorageHelper.resourceName(config, "docdb", null, clusterId,
+                accountId, region);
         lifecycleManager.removeIfExists(containerName);
 
         List<String> envVars = List.of(
@@ -120,9 +126,21 @@ public class DocDbContainerManager {
                 .withName(containerName)
                 .withDockerNetwork(config.services().docdb().dockerNetwork())
                 .withLogRotation()
+                .withPushedLogs()
                 .withEnv(envVars)
                 .withLabels(ContainerStorageHelper.resourceIdentityLabels(
-                        "docdb", clusterId, regionResolver.getAccountId(), region));
+                        "docdb", clusterId, accountId, region));
+
+        if (volumeId != null) {
+            if (ContainerStorageHelper.isNamedVolumeMode(config)) {
+                ContainerStorageHelper.applyNamedVolume(specBuilder, lifecycleManager,
+                        volumeName(volumeId), DATA_PATH);
+            } else {
+                String path = ContainerStorageHelper.hostResourcePath(config, "docdb", volumeId).toString();
+                ContainerStorageHelper.ensureHostDir(containerDetector, path);
+                specBuilder.withBind(path, DATA_PATH);
+            }
+        }
 
         if (!containerDetector.isRunningInContainer()) {
             specBuilder.withDynamicPort(MONGO_PORT);
@@ -133,38 +151,87 @@ public class DocDbContainerManager {
 
         ContainerSpec spec = specBuilder.build();
         ContainerInfo info = lifecycleManager.createAndStart(spec);
-        EndpointInfo endpoint = info.getEndpoint(MONGO_PORT);
+        DocDbContainerHandle handle = null;
+        try {
+            EndpointInfo endpoint = info.getEndpoint(MONGO_PORT);
 
-        LOG.infov("DocumentDB container for cluster {0}: {1}", clusterId, endpoint);
+            LOG.infov("DocumentDB container for cluster {0}: {1}", clusterId, endpoint);
 
-        DocDbContainerHandle handle = new DocDbContainerHandle(
-                info.containerId(), clusterId, endpoint.host(), endpoint.port());
-        activeContainers.put(clusterId, handle);
+            handle = new DocDbContainerHandle(
+                    info.containerId(), clusterId, endpoint.host(), endpoint.port());
+            // Docker IDs remain unique across accounts, regions, and same-named cluster replacements.
+            activeContainers.put(info.containerId(), handle);
 
-        String shortId = info.containerId().length() >= 8
-                ? info.containerId().substring(0, 8)
-                : info.containerId();
-        String logGroup = "/aws/docdb/cluster/" + clusterId + "/audit";
-        String logStream = logStreamer.generateLogStreamName(shortId);
+            String shortId = info.containerId().length() >= 8
+                    ? info.containerId().substring(0, 8)
+                    : info.containerId();
+            String logGroup = "/aws/docdb/cluster/" + clusterId + "/audit";
+            String logStream = logStreamer.generateLogStreamName(shortId);
 
-        Closeable logHandle = logStreamer.attach(
-                info.containerId(), logGroup, logStream, region, "docdb:" + clusterId);
-        handle.setLogStream(logHandle);
+            Closeable logHandle = logStreamer.attachPolled(
+                    info.containerId(), logGroup, logStream, region, "docdb:" + clusterId);
+            handle.setLogStream(logHandle);
 
-        waitForBackendReady(clusterId, endpoint.host(), endpoint.port());
+            waitForBackendReady(clusterId, endpoint.host(), endpoint.port());
+            if (shuttingDown) {
+                throw new IllegalStateException("DocumentDB shut down while the container for cluster "
+                        + clusterId + " was starting");
+            }
 
-        return handle;
+            return handle;
+        } catch (RuntimeException e) {
+            // The caller gets no container, so the one started goes, and with it its hold on the volume.
+            activeContainers.remove(info.containerId());
+            try {
+                lifecycleManager.stopAndRemove(info.containerId(), handle != null ? handle.getLogStream() : null);
+            } catch (RuntimeException cleanup) {
+                e.addSuppressed(cleanup);
+            }
+            throw e;
+        }
     }
 
     public void stop(DocDbContainerHandle handle) {
         if (handle == null) {
             return;
         }
-        activeContainers.remove(handle.getClusterId());
-        lifecycleManager.stopAndRemove(handle.getContainerId(), handle.getLogStream());
+        DocDbContainerHandle active = activeContainers.remove(handle.getContainerId());
+        lifecycleManager.stopAndRemove(handle.getContainerId(),
+                active == null ? handle.getLogStream() : active.getLogStream());
     }
 
+    /**
+     * Removes a deleted cluster's data volume, unless the storage policy keeps volumes on delete.
+     * A directory under the host persistent path is left in place.
+     */
+    public void removeStorage(String volumeId) {
+        if (volumeId != null && ContainerStorageHelper.isNamedVolumeMode(config)) {
+            ContainerStorageHelper.removeNamedVolume(config, lifecycleManager, volumeName(volumeId));
+        }
+    }
+
+    /** Removes the data volume of a cluster that never reached its caller, whatever the storage policy. */
+    public void discardStorage(String volumeId) {
+        if (volumeId != null && ContainerStorageHelper.isNamedVolumeMode(config)) {
+            lifecycleManager.removeVolume(volumeName(volumeId));
+        }
+    }
+
+    private String volumeName(String volumeId) {
+        return ContainerStorageHelper.dockerName(config, "docdb-" + volumeId);
+    }
+
+    /** Whether shutdown has begun, after which no container starts. */
+    public boolean isShuttingDown() {
+        return shuttingDown;
+    }
+
+    /**
+     * Stops every container, at shutdown. No container starts after this begins, and one already starting removes
+     * itself when it finishes, so none outlives it.
+     */
     public void stopAll() {
+        shuttingDown = true;
         List<DocDbContainerHandle> handles = new ArrayList<>(activeContainers.values());
         if (!handles.isEmpty()) {
             LOG.infov("Stopping {0} DocumentDB container(s) on shutdown", handles.size());
@@ -189,6 +256,21 @@ public class DocDbContainerManager {
             }
         }
         return null;
+    }
+
+    /**
+     * The master password a container left behind was started with, or null when no container of that ID is left. A
+     * cluster recorded before Floci kept the password has nowhere else to read it from.
+     */
+    public String survivingMasterPassword(String containerId) {
+        if (containerId == null) {
+            return null;
+        }
+        try {
+            return masterPassword(containerId);
+        } catch (NotFoundException e) {
+            return null;
+        }
     }
 
     /**
@@ -238,8 +320,16 @@ public class DocDbContainerManager {
             throw new RuntimeException("MongoDB did not accept writes before the restore: "
                     + (probe != null ? probe.stderr() : ""));
         }
-        String[] cmd = {"bash", "-c", "mongorestore --quiet --host 127.0.0.1 --port " + MONGO_PORT + auth
-                + " --drop --nsExclude='config.*' --archive=/tmp/floci-docdb-restore.archive.gz --gzip"
+        String restore = "mongorestore --quiet --host 127.0.0.1 --port " + MONGO_PORT + auth
+                + " --drop --archive=/tmp/floci-docdb-restore.archive.gz --gzip";
+        // Replacing users invalidates the connection used to build indexes. Load authentication
+        // last, including its schema version, while preserving custom collections in admin.
+        String[] cmd = {"bash", "-c", restore
+                + " --nsExclude='config.*' --nsExclude='admin.system.users'"
+                + " --nsExclude='admin.system.roles' --nsExclude='admin.system.version'"
+                + " && " + restore
+                + " --nsInclude='admin.system.users' --nsInclude='admin.system.roles'"
+                + " --nsInclude='admin.system.version' --noIndexRestore"
                 + " && rm -f /tmp/floci-docdb-restore.archive.gz"};
         ContainerExec.Result result = ContainerExec.run(lifecycleManager.getDockerClient(), containerId, cmd, 600);
         if (result.exitCode() != 0) {

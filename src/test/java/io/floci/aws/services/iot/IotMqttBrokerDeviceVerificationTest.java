@@ -9,6 +9,7 @@ import io.floci.aws.services.acm.CertificateGenerator;
 import io.floci.aws.services.acm.model.KeyAlgorithm;
 import io.floci.aws.services.iot.IotService.RegisteredDevice;
 import io.floci.aws.services.iot.model.IotCertificate;
+import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testutil.FreePorts;
 import io.quarkus.tls.TlsConfiguration;
 import io.quarkus.tls.TlsConfigurationRegistry;
@@ -28,6 +29,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.ArgumentCaptor;
 
 import javax.net.ssl.KeyManager;
@@ -35,6 +37,8 @@ import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManagerFactory;
 import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.net.BindException;
 import java.nio.file.Path;
 import java.security.KeyStore;
 import java.security.cert.Certificate;
@@ -65,7 +69,10 @@ import static org.mockito.Mockito.when;
  * and a mocked {@link IotService}: which connections are refused, with which code, what the
  * evaluation is given, and that a refusal touches nothing else.
  */
+@ResourceLock(ParallelLocks.PORTS)
 class IotMqttBrokerDeviceVerificationTest {
+    private static final int BIND_ATTEMPTS = 3;
+
 
     private static Vertx vertx;
     private static FlociCertificateAuthority ca;
@@ -114,7 +121,7 @@ class IotMqttBrokerDeviceVerificationTest {
                 .addKeyValue(Buffer.buffer(serverLeaf.privateKeyPem())));
         when(iotService.get()).thenReturn(service);
         broker = new IotMqttBrokerService(config, vertx, iotService, mock(IotCustomAuthorizer.class), registry);
-        broker.startIfEnabled();
+        startBroker();
     }
 
     @AfterEach
@@ -401,5 +408,50 @@ class IotMqttBrokerDeviceVerificationTest {
         KeyManagerFactory kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
         kmf.init(keys, new char[0]);
         return kmf.getKeyManagers();
+    }
+
+    /**
+     * Starts the broker on the ports {@link FreePorts} picked. FreePorts releases them before the broker binds, so
+     * another process on the machine can take one in between; that start is retried on a fresh pair, which the
+     * tests read from {@code plainPort} and {@code tlsPort}. A test that blocks a port on purpose calls
+     * {@code broker.startIfEnabled()} itself.
+     */
+    private void startBroker() {
+        for (int attempt = 1; ; attempt++) {
+            try {
+                broker.startIfEnabled();
+                return;
+            } catch (IllegalStateException e) {
+                if (attempt == BIND_ATTEMPTS || !lostItsPort(e)) {
+                    throw e;
+                }
+                movePorts();
+            }
+        }
+    }
+
+    private void movePorts() {
+        int[] ports;
+        try {
+            ports = FreePorts.anyInterfacePorts(2);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        plainPort = ports[0];
+        when(config.services().iot().mqtt().port()).thenReturn(plainPort);
+        if (config.services().iot().mqtt().tlsPort() > 0) {
+            tlsPort = ports[1];
+            when(config.services().iot().mqtt().tlsPort()).thenReturn(tlsPort);
+        }
+    }
+
+    private static boolean lostItsPort(Throwable failure) {
+        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+            if (cause instanceof BindException
+                    || (cause.getMessage() != null && cause.getMessage().contains("Address already in use"))) {
+                return true;
+            }
+        }
+        return false;
     }
 }

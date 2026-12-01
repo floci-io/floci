@@ -11,6 +11,8 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -148,7 +150,7 @@ class StepFunctionsAwsSdkTaskIntegrationTest {
 
     @Test
     @Order(4)
-    void startExecutionReusingAnExecutionNameFailsWithTheSdkExceptionName() {
+    void startExecutionReusingAnExecutionNameFailsWithTheSdkExceptionName() throws Exception {
         String smArn = createStateMachine("aws-sdk-start-execution-named", """
                 {
                   "QueryLanguage": "JSONata",
@@ -164,8 +166,16 @@ class StepFunctionsAwsSdkTaskIntegrationTest {
                 }
                 """.replace("CHILD_ARN", quickChildArn));
 
-        assertEquals("SUCCEEDED", waitForTerminalState(startExecution(smArn, "{}"))
-                .jsonPath().getString("status"));
+        Response first = waitForTerminalState(startExecution(smArn, "{}"));
+        assertEquals("SUCCEEDED", first.jsonPath().getString("status"));
+
+        // The name is taken while the child's execution runs, and a start with that name and
+        // the same input then returns that execution again, so the second start would
+        // succeed. The name is a conflict once the child's execution is closed, so the test
+        // waits for that.
+        String childArn = mapper.readTree(first.jsonPath().getString("output"))
+                .path("ExecutionArn").asText();
+        waitForTerminalState(childArn);
 
         Response describe = waitForTerminalState(startExecution(smArn, "{}"));
         assertEquals("FAILED", describe.jsonPath().getString("status"));
@@ -844,6 +854,42 @@ class StepFunctionsAwsSdkTaskIntegrationTest {
 
         JsonNode result = mapper.readTree(succeedingOutputOf(stateMachineArn, "{}"));
         assertEquals("Scheduler.ValidationException", result.path("caughtError").asText());
+    }
+
+    /**
+     * AWS SDK integrations support Request Response and Wait for Callback only, never Run a Job, so a
+     * {@code .sync} form is refused before the service is called.
+     */
+    @ParameterizedTest
+    @Order(28)
+    @ValueSource(strings = {"sfn:startExecution.sync", "sfn:startExecution.sync:2", "scheduler:deleteSchedule.sync",
+            "cloudformation:listStacks.sync:2"})
+    void aSyncFormOfAnSdkIntegrationIsRefused(String integration) {
+        String resource = "arn:aws:states:::aws-sdk:" + integration;
+        String smArn = createStateMachine("aws-sdk-sync-" + integration.replaceAll("[^A-Za-z0-9]", "-"), """
+                {
+                  "StartAt": "Call",
+                  "States": {
+                    "Call": {
+                      "Type": "Task",
+                      "Resource": "RESOURCE",
+                      "Parameters": {"StateMachineArn": "CHILD", "Name": "aws-sdk-sync-missing"},
+                      "End": true
+                    }
+                  }
+                }
+                """.replace("RESOURCE", resource).replace("CHILD", quickChildArn));
+        try {
+            Response describe = waitForTerminalState(startExecution(smArn, "{}"));
+
+            assertEquals("FAILED", describe.jsonPath().getString("status"), describe.asString());
+            assertEquals("States.TaskFailed", describe.jsonPath().getString("error"));
+            assertEquals("Unsupported resource: " + resource, describe.jsonPath().getString("cause"));
+        } finally {
+            given().header("X-Amz-Target", "AWSStepFunctions.DeleteStateMachine").contentType(SFN_CONTENT_TYPE)
+                    .body("{\"stateMachineArn\": \"" + smArn + "\"}")
+                    .when().post("/").then().statusCode(200);
+        }
     }
 
     @Test

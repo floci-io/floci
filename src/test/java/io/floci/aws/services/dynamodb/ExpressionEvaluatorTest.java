@@ -81,10 +81,11 @@ class ExpressionEvaluatorTest {
         }
 
         @Test
-        void functionTokens() {
+        void functionNamesAreIdentifiers() {
             List<ExpressionEvaluator.Token> tokens = ExpressionEvaluator.tokenize("attribute_exists(a) AND begins_with(b, :v) AND contains(c, :w) AND size(d) > :x AND attribute_not_exists(e)");
             List<String> functions = tokens.stream()
-                    .filter(t -> t.type() == ExpressionEvaluator.TokenType.FUNCTION)
+                    .filter(t -> t.type() == ExpressionEvaluator.TokenType.IDENTIFIER)
+                    .filter(t -> ExpressionEvaluator.CONDITION_FUNCTIONS.contains(t.value()))
                     .map(ExpressionEvaluator.Token::value)
                     .toList();
             assertEquals(List.of("attribute_exists", "begins_with", "contains", "size", "attribute_not_exists"), functions);
@@ -121,6 +122,20 @@ class ExpressionEvaluatorTest {
         void simpleComparison() {
             ExpressionEvaluator.Expr expr = ExpressionEvaluator.parse("pk = :pk");
             assertInstanceOf(ExpressionEvaluator.CompareExpr.class, expr);
+        }
+
+        @Test
+        void unknownFunctionNameParsesAsACallNamedAsWritten() {
+            ExpressionEvaluator.FunctionCallExpr call = assertInstanceOf(
+                    ExpressionEvaluator.FunctionCallExpr.class, ExpressionEvaluator.parse("nope(a)"));
+            assertEquals("nope", call.functionName());
+        }
+
+        @Test
+        void functionNamesAreCaseSensitive() {
+            ExpressionEvaluator.FunctionCallExpr call = assertInstanceOf(
+                    ExpressionEvaluator.FunctionCallExpr.class, ExpressionEvaluator.parse("ATTRIBUTE_EXISTS(a)"));
+            assertEquals("ATTRIBUTE_EXISTS", call.functionName());
         }
 
         @Test
@@ -268,6 +283,20 @@ class ExpressionEvaluatorTest {
 
         private JsonNode names(String json) throws Exception {
             return mapper.readTree(json);
+        }
+
+        @Test
+        void sizeCanSitLeftOfBetween() throws Exception {
+            JsonNode i = item("{\"a\": {\"S\": \"abc\"}}");
+            JsonNode v = values("{\":lo\": {\"N\": \"2\"}, \":hi\": {\"N\": \"4\"}}");
+            assertTrue(ExpressionEvaluator.matches("size(a) BETWEEN :lo AND :hi", i, null, v));
+        }
+
+        @Test
+        void sizeCanSitLeftOfIn() throws Exception {
+            JsonNode i = item("{\"a\": {\"S\": \"abc\"}}");
+            JsonNode v = values("{\":n\": {\"N\": \"3\"}}");
+            assertTrue(ExpressionEvaluator.matches("size(a) IN (:n)", i, null, v));
         }
 
         // DynamoDB's size() of a Binary is its length in bytes; "AQID" encodes the three bytes 1, 2, 3.
@@ -677,9 +706,41 @@ class ExpressionEvaluatorTest {
                     ExpressionEvaluator.validateExpression("n BETWEEN :hi AND :lo",
                             "ConditionExpression", null, values));
             assertEquals("ValidationException", e.getErrorCode());
-            assertEquals("1 validation error detected: Invalid ConditionExpression: The BETWEEN operator "
+            assertEquals("Invalid ConditionExpression: The BETWEEN operator "
                     + "requires upper bound to be greater than or equal to lower bound; lower bound operand: "
                     + "AttributeValue: {N:10}, upper bound operand: AttributeValue: {N:1}", e.getMessage());
+        }
+
+        @ParameterizedTest
+        @CsvSource(delimiter = '|', textBlock = """
+                ConditionExpression    | {"N":"3"} | {"S":"3"}    | {N:3}  | {S:3}
+                FilterExpression       | {"S":"a"} | {"B":"AQI="} | {S:a}  | {B:AQI=}
+                KeyConditionExpression | {"B":"AQI="} | {"N":"1"} | {B:AQI=} | {N:1}
+                """)
+        void betweenBoundsOfDifferentTypesAreRejected(String exprType, String low, String high,
+                String lowShown, String highShown) throws Exception {
+            ObjectMapper mapper = new ObjectMapper();
+            ObjectNode values = mapper.createObjectNode();
+            values.set(":lo", mapper.readTree(low));
+            values.set(":hi", mapper.readTree(high));
+
+            AwsException e = assertThrows(AwsException.class, () ->
+                    ExpressionEvaluator.validateExpression("n BETWEEN :lo AND :hi", exprType, null, values));
+
+            assertEquals("ValidationException", e.getErrorCode());
+            assertEquals("Invalid " + exprType + ": The BETWEEN operator requires same data type for lower and "
+                    + "upper bounds; lower bound operand: AttributeValue: " + lowShown
+                    + ", upper bound operand: AttributeValue: " + highShown, e.getMessage());
+        }
+
+        @Test
+        void betweenWithAPathBoundIsNotCheckedForTypes() {
+            ObjectMapper mapper = new ObjectMapper();
+            ObjectNode values = mapper.createObjectNode();
+            values.set(":lo", mapper.createObjectNode().put("N", "3"));
+
+            assertDoesNotThrow(() -> ExpressionEvaluator.validateExpression("n BETWEEN :lo AND other",
+                    "ConditionExpression", null, values));
         }
 
         // Checked against real DynamoDB (us-east-1, 2026-09-07): U+E000 as the lower bound
@@ -772,6 +833,66 @@ class ExpressionEvaluatorTest {
                     "ConditionExpression", null, values));
         }
 
+        @ParameterizedTest
+        @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+                n < :v                | {":v":{"BOOL":true}}                  | <, operand type: BOOL
+                :v >= n               | {":v":{"NULL":true}}                  | >=, operand type: NULL
+                size(n) > :v          | {":v":{"SS":["a"]}}                   | >, operand type: SS
+                NOT n <= :v           | {":v":{"L":[]}}                       | <=, operand type: L
+                n BETWEEN :lo AND :hi | {":lo":{"N":"1"},":hi":{"BOOL":true}} | BETWEEN, operand type: BOOL
+                n BETWEEN :lo AND :hi | {":lo":{"M":{}},":hi":{"BOOL":true}}  | BETWEEN, operand type: M
+                n BETWEEN :lo AND :hi | {":lo":{"N":"5"},":hi":{"NS":["1"]}}  | BETWEEN, operand type: NS
+                """)
+        void anOrderingOperatorRefusesAnOperandTypeWithNoOrdering(String expression, String values, String error)
+                throws Exception {
+            JsonNode parsed = mapper.readTree(values);
+
+            AwsException e = assertThrows(AwsException.class, () ->
+                    ExpressionEvaluator.validateExpression(expression, "FilterExpression", null, parsed));
+            assertEquals("Invalid FilterExpression: Incorrect operand type for operator or function; "
+                    + "operator or function: " + error, e.getMessage());
+        }
+
+        @ParameterizedTest
+        @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+                n < :v  | {":v":{"B":"AQ=="}}
+                n = :v  | {":v":{"BOOL":true}}
+                n <> :v | {":v":{"NULL":true}}
+                """)
+        void orderedTypesAndOtherComparisonsAreAccepted(String expression, String values) throws Exception {
+            JsonNode parsed = mapper.readTree(values);
+
+            assertDoesNotThrow(() ->
+                    ExpressionEvaluator.validateExpression(expression, "FilterExpression", null, parsed));
+        }
+
+        @ParameterizedTest
+        @CsvSource(delimiter = '|', textBlock = """
+                x < :v AND y = :missing              | Incorrect operand type for operator or function; operator or function: <, operand type: BOOL
+                y = :missing AND x < :v              | An expression attribute value used in expression is not defined; attribute value: :missing
+                (x < :v OR y = :missing) AND z = :w  | Incorrect operand type for operator or function; operator or function: <, operand type: BOOL
+                NOT x < :v AND y = :missing          | Incorrect operand type for operator or function; operator or function: <, operand type: BOOL
+                begins_with(x, :n) OR y = :missing   | Incorrect operand type for operator or function; operator or function: begins_with, operand type: N
+                y < :v AND x IN (:a, :missing)       | Incorrect operand type for operator or function; operator or function: <, operand type: BOOL
+                x IN (:a, :missing) AND y < :v       | An expression attribute value used in expression is not defined; attribute value: :missing
+                contains(x, x) AND y = :missing      | The first operand must be distinct from the remaining operands for this operator or function; operator: contains, first operand: [x]
+                x BETWEEN :b AND :a AND y = :missing | The BETWEEN operator requires upper bound to be greater than or equal to lower bound; lower bound operand: AttributeValue: {N:2}, upper bound operand: AttributeValue: {N:1}
+                x BETWEEN :v AND :missing            | An expression attribute value used in expression is not defined; attribute value: :missing
+                :v < #missing                        | An expression attribute name used in the document path is not defined; attribute name: #missing
+                :missing = #missing                  | An expression attribute value used in expression is not defined; attribute value: :missing
+                a.#missing[0] < :v                   | An expression attribute name used in the document path is not defined; attribute name: #missing
+                """)
+        void checksEachConditionInWrittenOrderWithItsNamesAndValuesFirst(String expression, String error)
+                throws Exception {
+            JsonNode values = mapper.readTree("""
+                    {":v":{"BOOL":true},":w":{"S":"w"},":a":{"N":"1"},":b":{"N":"2"},":n":{"N":"1"}}
+                    """);
+
+            AwsException e = assertThrows(AwsException.class, () ->
+                    ExpressionEvaluator.validateSemantics(expression, "FilterExpression", null, values));
+            assertEquals("Invalid FilterExpression: " + error, e.getMessage());
+        }
+
         @Test
         void missingOperandThrowsSyntaxError() {
             AwsException e = assertThrows(AwsException.class, () ->
@@ -817,6 +938,8 @@ class ExpressionEvaluatorTest {
                 a = :v \uD83D\uDE00         | \uD83D\uDE00    | :v \uD83D\uDE00
                 `a\u3000= :v`               | `\u3000`        | `a\u3000=`
                 a = :v AND $ = = b          | $               | AND $ =
+                a[01] = :v                  | 1               | 01]
+                a[007] = :v                 | 0               | 007
                 """)
         void syntaxErrorsNameTheTokenAndTheTextAroundIt(String expression, String token, String near) {
             AwsException e = assertThrows(AwsException.class,
@@ -828,6 +951,12 @@ class ExpressionEvaluatorTest {
         @ParameterizedTest
         @ValueSource(strings = {"a[ 1 ] = :v", "a [1] = :v", "a_b = :v"})
         void spacesInAListIndexAndUnderscoresInsideANameAreAccepted(String expression) {
+            assertDoesNotThrow(() -> ExpressionEvaluator.validateSyntax(expression, "ConditionExpression"));
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"a[0] = :v", "a[10] = :v"})
+        void aListIndexWithoutALeadingZeroIsAccepted(String expression) {
             assertDoesNotThrow(() -> ExpressionEvaluator.validateSyntax(expression, "ConditionExpression"));
         }
 

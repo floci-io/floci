@@ -14,8 +14,8 @@ import org.junit.jupiter.api.Test;
 
 import java.util.Map;
 
-import static io.floci.aws.services.cloudformation.ApiGatewayV2StackTestSupport.FAILING_RESOURCE;
 import static io.floci.aws.services.cloudformation.ApiGatewayV2StackTestSupport.REGION;
+import static io.floci.aws.services.cloudformation.ApiGatewayV2StackTestSupport.failingResourceAfter;
 import static io.floci.aws.services.cloudformation.ApiGatewayV2StackTestSupport.integration;
 import static io.floci.aws.services.cloudformation.ApiGatewayV2StackTestSupport.stack;
 import static io.floci.aws.services.cloudformation.ApiGatewayV2StackTestSupport.stackAction;
@@ -41,6 +41,8 @@ class CloudFormationApiGatewayV2IntegrationSettingsIntegrationTest {
     private static final String PARAMETERS =
             ",\"RequestParameters\":{\"overwrite:header.x-example\":\"%s\"}";
     private static final String TIMEOUT = ",\"TimeoutInMillis\":15000";
+    private static final String SUBTYPE = ",\"IntegrationSubtype\":\"SQS-SendMessage\",\"RequestParameters\":{"
+            + "\"QueueUrl\":\"http://localhost/000000000000/q\",\"MessageBody\":\"$request.body\"}";
 
     @Inject
     ApiGatewayV2Service apiGatewayV2Service;
@@ -103,7 +105,8 @@ class CloudFormationApiGatewayV2IntegrationSettingsIntegrationTest {
         stackAction("CreateStack", stackName, template(PARAMETERS.formatted("original") + TIMEOUT, ""));
         CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
 
-        stackAction("UpdateStack", stackName, template(PARAMETERS.formatted("changed"), FAILING_RESOURCE));
+        stackAction("UpdateStack", stackName,
+                template(PARAMETERS.formatted("changed"), failingResourceAfter("Integration")));
         CfnStackWaits.awaitStatus(stackName, "UPDATE_ROLLBACK_COMPLETE");
 
         Stack rolledBack = stack(cloudFormationService, stackName);
@@ -112,6 +115,20 @@ class CloudFormationApiGatewayV2IntegrationSettingsIntegrationTest {
         assertEquals(15000, integration.getTimeoutInMillis());
         getIntegrationResponse(rolledBack)
                 .body("requestParameters.'overwrite:header.x-example'", equalTo("original"));
+    }
+
+    @Test
+    void failedUpdateRemovesTheSubtypeItAdded() {
+        String stackName = "integration-subtype-rollback-stack";
+        stackAction("CreateStack", stackName, awsProxy(template("", "")));
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
+
+        stackAction("UpdateStack", stackName, awsProxy(template(SUBTYPE, failingResourceAfter("Integration"))));
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_ROLLBACK_COMPLETE");
+
+        Integration integration = integration(apiGatewayV2Service, stack(cloudFormationService, stackName));
+        assertNull(integration.getIntegrationSubtype());
+        assertNull(integration.getRequestParameters());
     }
 
     @Test
@@ -209,6 +226,10 @@ class CloudFormationApiGatewayV2IntegrationSettingsIntegrationTest {
         String integrationId = stack.getResources().get("Integration").getPhysicalId();
         return given().when().get("/v2/apis/" + apiId + "/integrations/" + integrationId)
                 .then().statusCode(200);
+    }
+
+    private static String awsProxy(String template) {
+        return template.replace("\"IntegrationType\":\"HTTP_PROXY\"", "\"IntegrationType\":\"AWS_PROXY\"");
     }
 
     /**

@@ -3,6 +3,7 @@ package io.floci.aws.services.appconfig;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.services.appconfig.AppConfigDataService.LegacyConfiguration;
@@ -37,6 +38,8 @@ import java.util.Map;
 @Produces(MediaType.APPLICATION_JSON)
 @Consumes(MediaType.APPLICATION_JSON)
 public class AppConfigController {
+    private static final String STORED_TAGS_MEMBER = "tags";
+
     private final AppConfigService service;
     private final AppConfigDataService dataService;
     private final ObjectMapper objectMapper;
@@ -57,13 +60,13 @@ public class AppConfigController {
         @SuppressWarnings("unchecked")
         Map<String, Object> request = objectMapper.readValue(body, Map.class);
         Application app = service.createApplication(request);
-        return Response.status(201).entity(app).build();
+        return Response.status(201).entity(withoutTags(app)).build();
     }
 
     @GET
     @Path("/applications/{id}")
     public Response getApplication(@PathParam("id") String id) {
-        return Response.ok(service.getApplication(id)).build();
+        return Response.ok(withoutTags(service.getApplication(id))).build();
     }
 
     @PATCH
@@ -71,7 +74,7 @@ public class AppConfigController {
     public Response updateApplication(@PathParam("id") String id, String body) throws IOException {
         @SuppressWarnings("unchecked")
         Map<String, Object> request = objectMapper.readValue(body, Map.class);
-        return Response.ok(service.updateApplication(id, request)).build();
+        return Response.ok(withoutTags(service.updateApplication(id, request))).build();
     }
 
     @GET
@@ -79,17 +82,9 @@ public class AppConfigController {
     public Response listApplications(@QueryParam("max_results") String maxResults,
                                      @QueryParam("next_token") String nextToken,
                                      @Context UriInfo uriInfo) {
-        String token = nextToken == null && uriInfo.getQueryParameters().containsKey("next_token")
-                ? "" : nextToken;
         PaginatedResult<Application> page = service.listApplicationsPage(
-                Pagination.parseMaxResults(maxResults, "BadRequestException"), token);
-        ObjectNode root = objectMapper.createObjectNode();
-        ArrayNode items = root.putArray("Items");
-        page.items().forEach(items::addPOJO);
-        if (page.nextToken() != null) {
-            root.put("NextToken", page.nextToken());
-        }
-        return Response.ok(root).build();
+                Pagination.parseMaxResults(maxResults, "BadRequestException"), rawNextToken(nextToken, uriInfo));
+        return listResponse(page.items().stream().map(this::withoutTags).toList(), page.nextToken());
     }
 
     @DELETE
@@ -107,13 +102,13 @@ public class AppConfigController {
         @SuppressWarnings("unchecked")
         Map<String, Object> request = objectMapper.readValue(body, Map.class);
         Environment env = service.createEnvironment(appId, request);
-        return Response.status(201).entity(env).build();
+        return Response.status(201).entity(withoutTags(env)).build();
     }
 
     @GET
     @Path("/applications/{appId}/environments/{envId}")
     public Response getEnvironment(@PathParam("appId") String appId, @PathParam("envId") String envId) {
-        return Response.ok(service.getEnvironment(appId, envId)).build();
+        return Response.ok(withoutTags(service.getEnvironment(appId, envId))).build();
     }
 
     @DELETE
@@ -125,12 +120,13 @@ public class AppConfigController {
 
     @GET
     @Path("/applications/{appId}/environments")
-    public Response listEnvironments(@PathParam("appId") String appId) {
-        List<Environment> envs = service.listEnvironments(appId);
-        ObjectNode root = objectMapper.createObjectNode();
-        ArrayNode items = root.putArray("Items");
-        envs.forEach(items::addPOJO);
-        return Response.ok(root).build();
+    public Response listEnvironments(@PathParam("appId") String appId,
+                                     @QueryParam("max_results") String maxResults,
+                                     @QueryParam("next_token") String nextToken,
+                                     @Context UriInfo uriInfo) {
+        PaginatedResult<Environment> page = service.listEnvironmentsPage(appId,
+                parseListMaxResults(maxResults, uriInfo), rawNextToken(nextToken, uriInfo));
+        return listResponse(page.items().stream().map(this::withoutTags).toList(), page.nextToken());
     }
 
     // ──────────────────────────── Configuration Profile ────────────────────────────
@@ -141,23 +137,24 @@ public class AppConfigController {
         @SuppressWarnings("unchecked")
         Map<String, Object> request = objectMapper.readValue(body, Map.class);
         ConfigurationProfile profile = service.createConfigurationProfile(appId, request);
-        return Response.status(201).entity(profile).build();
+        return Response.status(201).entity(withoutTags(profile)).build();
     }
 
     @GET
     @Path("/applications/{appId}/configurationprofiles/{profileId}")
     public Response getConfigurationProfile(@PathParam("appId") String appId, @PathParam("profileId") String profileId) {
-        return Response.ok(service.getConfigurationProfile(appId, profileId)).build();
+        return Response.ok(withoutTags(service.getConfigurationProfile(appId, profileId))).build();
     }
 
     @GET
     @Path("/applications/{appId}/configurationprofiles")
-    public Response listConfigurationProfiles(@PathParam("appId") String appId) {
-        List<ConfigurationProfile> profiles = service.listConfigurationProfiles(appId);
-        ObjectNode root = objectMapper.createObjectNode();
-        ArrayNode items = root.putArray("Items");
-        profiles.forEach(items::addPOJO);
-        return Response.ok(root).build();
+    public Response listConfigurationProfiles(@PathParam("appId") String appId,
+                                              @QueryParam("max_results") String maxResults,
+                                              @QueryParam("next_token") String nextToken,
+                                              @Context UriInfo uriInfo) {
+        PaginatedResult<ConfigurationProfile> page = service.listConfigurationProfilesPage(appId,
+                parseListMaxResults(maxResults, uriInfo), rawNextToken(nextToken, uriInfo));
+        return listResponse(page.items().stream().map(this::withoutTags).toList(), page.nextToken());
     }
 
     @DELETE
@@ -172,12 +169,14 @@ public class AppConfigController {
     @GET
     @Path("/applications/{appId}/configurationprofiles/{profileId}/hostedconfigurationversions")
     public Response listHostedConfigurationVersions(@PathParam("appId") String appId,
-                                                    @PathParam("profileId") String profileId) {
-        List<HostedConfigurationVersionSummary> items = service.listHostedConfigurationVersions(appId, profileId);
-        ObjectNode root = objectMapper.createObjectNode();
-        ArrayNode arr = root.putArray("Items");
-        items.forEach(arr::addPOJO);
-        return Response.ok(root).build();
+                                                    @PathParam("profileId") String profileId,
+                                                    @QueryParam("max_results") String maxResults,
+                                                    @QueryParam("next_token") String nextToken,
+                                                    @Context UriInfo uriInfo) {
+        PaginatedResult<HostedConfigurationVersionSummary> page = service.listHostedConfigurationVersionsPage(
+                appId, profileId, parseListMaxResults(maxResults, uriInfo),
+                rawNextToken(nextToken, uriInfo));
+        return listResponse(page.items(), page.nextToken());
     }
 
     @POST
@@ -228,23 +227,23 @@ public class AppConfigController {
         @SuppressWarnings("unchecked")
         Map<String, Object> request = objectMapper.readValue(body, Map.class);
         DeploymentStrategy strategy = service.createDeploymentStrategy(request);
-        return Response.status(201).entity(strategy).build();
+        return Response.status(201).entity(withoutTags(strategy)).build();
     }
 
     @GET
     @Path("/deploymentstrategies/{id}")
     public Response getDeploymentStrategy(@PathParam("id") String id) {
-        return Response.ok(service.getDeploymentStrategy(id)).build();
+        return Response.ok(withoutTags(service.getDeploymentStrategy(id))).build();
     }
 
     @GET
     @Path("/deploymentstrategies")
-    public Response listDeploymentStrategies() {
-        List<DeploymentStrategy> items = service.listDeploymentStrategies();
-        ObjectNode root = objectMapper.createObjectNode();
-        ArrayNode arr = root.putArray("Items");
-        items.forEach(arr::addPOJO);
-        return Response.ok(root).build();
+    public Response listDeploymentStrategies(@QueryParam("max_results") String maxResults,
+                                             @QueryParam("next_token") String nextToken,
+                                             @Context UriInfo uriInfo) {
+        PaginatedResult<DeploymentStrategy> page = service.listDeploymentStrategiesPage(
+                parseListMaxResults(maxResults, uriInfo), rawNextToken(nextToken, uriInfo));
+        return listResponse(page.items().stream().map(this::withoutTags).toList(), page.nextToken());
     }
 
     // AWS's own API model spells this path "deployementstrategies" (extra "e") - every other
@@ -278,11 +277,25 @@ public class AppConfigController {
                                      @QueryParam("next_token") String nextToken) {
         AppConfigService.DeploymentPage page = service.listDeployments(appId, envId,
                 Pagination.parseMaxResults(maxResults, "BadRequestException"), nextToken);
+        return listResponse(page.items(), page.nextToken());
+    }
+
+    /**
+     * An application or environment as AWS answers it. Their models carry the tags storage keeps, which AWS returns
+     * only through ListTagsForResource, so the stored {@code tags} member is left out of the answer.
+     */
+    private ObjectNode withoutTags(Object model) {
+        ObjectNode node = objectMapper.valueToTree(model);
+        node.remove(STORED_TAGS_MEMBER);
+        return node;
+    }
+
+    private Response listResponse(List<?> items, String nextToken) {
         ObjectNode root = objectMapper.createObjectNode();
-        ArrayNode items = root.putArray("Items");
-        page.items().forEach(items::addPOJO);
-        if (page.nextToken() != null) {
-            root.put("NextToken", page.nextToken());
+        ArrayNode itemArray = root.putArray("Items");
+        items.forEach(itemArray::addPOJO);
+        if (nextToken != null) {
+            root.put("NextToken", nextToken);
         }
         return Response.ok(root).build();
     }
@@ -330,5 +343,18 @@ public class AppConfigController {
                 .header("Content-Type", contentType)
                 .header("Configuration-Version", data.configurationVersion())
                 .build();
+    }
+
+    private static String rawNextToken(String nextToken, UriInfo uriInfo) {
+        return nextToken == null && uriInfo.getQueryParameters().containsKey("next_token")
+                ? "" : nextToken;
+    }
+
+    private static Integer parseListMaxResults(String maxResults, UriInfo uriInfo) {
+        if (uriInfo.getQueryParameters().containsKey("max_results")
+                && (maxResults == null || maxResults.isBlank())) {
+            throw new AwsException("BadRequestException", "max_results must be an integer.", 400);
+        }
+        return Pagination.parseMaxResults(maxResults, "BadRequestException");
     }
 }

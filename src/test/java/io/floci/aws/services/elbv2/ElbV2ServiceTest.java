@@ -10,6 +10,9 @@ import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.PersistentStorage;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.cloudformation.provisioners.CfnRollback;
+import io.floci.aws.services.cloudformation.provisioners.ElbV2CfnProvisioner;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.elbv2.model.Action;
@@ -21,11 +24,13 @@ import io.floci.aws.services.elbv2.model.RuleCondition;
 import io.floci.aws.services.elbv2.model.TargetDescription;
 import io.floci.aws.services.elbv2.model.TargetGroup;
 import io.floci.aws.services.elbv2.model.TargetHealth;
+import io.floci.aws.testing.ThreadStates;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -35,6 +40,8 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.lang.management.ManagementFactory;
+import java.lang.management.ThreadInfo;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -48,6 +55,9 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 import static io.floci.aws.services.elbv2.ElbV2PublicationTestSupport.allowPublications;
@@ -61,6 +71,7 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -93,6 +104,22 @@ class ElbV2ServiceTest {
 
     private ElbV2Service service;
 
+    @Test
+    void intervalUpdateAndRollbackRescheduleMonitoring() {
+        String arn = createTargetGroup("interval-update");
+        TargetGroup group = service.describeTargetGroups(REGION, null, List.of(arn), null).getFirst();
+        Integer original = group.getHealthCheckIntervalSeconds();
+        clearInvocations(healthChecker);
+        service.modifyTargetGroup(REGION, arn, null, null, null, null, 7, null, null, null, null);
+        verify(healthChecker).startMonitoring(group);
+        clearInvocations(healthChecker);
+        service.modifyTargetGroup(REGION, arn, null, null, null, null, original, null, null, null, null);
+        verify(healthChecker).startMonitoring(group);
+        clearInvocations(healthChecker);
+        service.modifyTargetGroup(REGION, arn, null, null, null, "/changed", null, null, null, null, null);
+        verifyNoInteractions(healthChecker);
+    }
+
     @BeforeEach
     void setUp() {
         service = new ElbV2Service();
@@ -102,6 +129,133 @@ class ElbV2ServiceTest {
         service.regionResolver = new RegionResolver(REGION, "000000000000");
         service.ec2Service = ec2Service;
         stubAlbSubnets(ec2Service);
+    }
+
+    @Test
+    void rollbackRestoresLegacyDuplicateZoneSubnetsWhileNewRequestsRemainStrict() {
+        LoadBalancer lb = service.createLoadBalancer(REGION, "legacy-subnets", "internal", "application", "ipv4",
+                ALB_SUBNETS, List.of(), Map.of());
+        List<String> legacy = List.of("subnet-a", "subnet-b", "subnet-c");
+        when(ec2Service.describeSubnets(REGION, legacy, Map.of())).thenReturn(List.of(
+                subnet("subnet-a", REGION + "a"), subnet("subnet-b", REGION + "b"),
+                subnet("subnet-c", REGION + "a")));
+        assertThrows(AwsException.class, () -> service.setSubnetsFromRequest(REGION,
+                lb.getLoadBalancerArn(), legacy));
+        StackResource resource = subnetRollbackResource(lb, legacy);
+
+        assertTrue(new ElbV2CfnProvisioner(service).rollbackUpdate(resource));
+
+        assertEquals(legacy, lb.getAvailabilityZones().stream().map(AvailabilityZone::getSubnetId).toList());
+        assertFalse(resource.getAttributes().containsKey(CfnRollback.LOAD_BALANCER_SUBNETS_UPDATE_SNAPSHOT_ATTR));
+        assertThrows(AwsException.class, () -> service.setSubnetsFromRequest(REGION,
+                lb.getLoadBalancerArn(), legacy));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void rollbackRetainsSnapshotAndStateWhenPriorSubnetsAreMissingOrInAnotherVpc(boolean foreignVpc) {
+        LoadBalancer lb = service.createLoadBalancer(REGION, "rollback-invalid-subnets", "internal", "application",
+                "ipv4", ALB_SUBNETS, List.of(), Map.of());
+        List<String> prior = List.of("subnet-a", "subnet-b", "subnet-c");
+        Subnet other = subnet("subnet-c", REGION + "a");
+        other.setVpcId("vpc-other");
+        when(ec2Service.describeSubnets(REGION, prior, Map.of())).thenReturn(foreignVpc
+                ? List.of(subnet("subnet-a", REGION + "a"), subnet("subnet-b", REGION + "b"), other)
+                : List.of(subnet("subnet-a", REGION + "a"), subnet("subnet-b", REGION + "b")));
+        StackResource resource = subnetRollbackResource(lb, prior);
+
+        AwsException failure = assertThrows(AwsException.class,
+                () -> new ElbV2CfnProvisioner(service).rollbackUpdate(resource));
+
+        assertEquals(foreignVpc ? "InvalidConfigurationRequest" : "SubnetNotFound", failure.getErrorCode());
+        assertEquals(ALB_SUBNETS, lb.getAvailabilityZones().stream().map(AvailabilityZone::getSubnetId).toList());
+        assertEquals(String.join(",", prior), resource.getAttributes()
+                .get(CfnRollback.LOAD_BALANCER_SUBNETS_UPDATE_SNAPSHOT_ATTR));
+        assertEquals("vpc-a", lb.getVpcId());
+    }
+
+    private static StackResource subnetRollbackResource(LoadBalancer lb, List<String> subnets) {
+        StackResource resource = new StackResource();
+        resource.setResourceType("AWS::ElasticLoadBalancingV2::LoadBalancer");
+        resource.setPhysicalId(lb.getLoadBalancerArn());
+        resource.getAttributes().put(CfnRollback.LOAD_BALANCER_SUBNETS_UPDATE_SNAPSHOT_ATTR,
+                String.join(",", subnets));
+        return resource;
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "ap-northeast-3,AWS,none,false",
+        "us-east-1,AWS,none,false",
+        "us-east-1,ALLOW_SINGLE_ZONE,none,true",
+        "us-east-1,AWS,ALLOW_SINGLE_ZONE,true",
+        "ap-northeast-3,ALLOW_SINGLE_ZONE,AWS,false",
+        "us-east-1,ALLOW_SINGLE_ZONE,AWS,false"
+    })
+    void albZonePolicyAppliesToCreateAndSetSubnets(String region, EmulatorConfig.AlbZoneRule global,
+                                                  String regional, boolean allowed) {
+        Map<String, EmulatorConfig.AlbZoneRule> overrides = "none".equals(regional) ? Map.of()
+                : Map.of(region, EmulatorConfig.AlbZoneRule.valueOf(regional));
+        service.config = albZoneConfig(global, overrides);
+        service.regionResolver = new RegionResolver(region, "000000000000");
+        lenient().when(ec2Service.describeSubnets(eq(region), anyList(), eq(Map.of())))
+                .thenAnswer(invocation -> invocation.<List<String>>getArgument(1).stream()
+                        .map(id -> subnet(id, region + ("subnet-a".equals(id) ? "a" : "b"))).toList());
+        lenient().when(ec2Service.requireSubnet(eq(region), anyString()))
+                .thenAnswer(invocation -> subnet(invocation.getArgument(1), region + "a"));
+        LoadBalancer twoZones = service.createLoadBalancer(region, "two-zones", "internal", "application",
+                "ipv4", ALB_SUBNETS, List.of(), Map.of());
+        if (allowed) {
+            LoadBalancer single = service.createLoadBalancer(region, "one-zone", "internal", "application",
+                    "ipv4", List.of("subnet-a"), List.of(), Map.of());
+            assertEquals(1, single.getAvailabilityZones().size());
+            service.setSubnetsFromRequest(region, twoZones.getLoadBalancerArn(), List.of("subnet-a"));
+            assertEquals(1, twoZones.getAvailabilityZones().size());
+        } else {
+            assertThrows(AwsException.class, () -> service.createLoadBalancer(region, "one-zone", "internal",
+                    "application", "ipv4", List.of("subnet-a"), List.of(), Map.of()));
+            assertThrows(AwsException.class, () -> service.setSubnetsFromRequest(region,
+                    twoZones.getLoadBalancerArn(), List.of("subnet-a")));
+            assertEquals(2, twoZones.getAvailabilityZones().size());
+        }
+        assertThrows(AwsException.class, () -> service.createLoadBalancer(region, "no-zone", "internal",
+                "application", "ipv4", List.of(), List.of(), Map.of()));
+        assertThrows(AwsException.class, () -> service.setSubnetsFromRequest(region,
+                twoZones.getLoadBalancerArn(), List.of()));
+    }
+
+    @Test
+    void singleZonePolicyStillRejectsMultipleSubnetsInTheSameZone() {
+        String region = "ap-northeast-3";
+        service.config = albZoneConfig(EmulatorConfig.AlbZoneRule.ALLOW_SINGLE_ZONE, Map.of());
+        Subnet first = subnet("subnet-a", region + "a");
+        Subnet second = subnet("subnet-b", region + "a");
+        when(ec2Service.describeSubnets(region, ALB_SUBNETS, Map.of())).thenReturn(List.of(first, second));
+        when(ec2Service.describeSubnets(region, List.of("subnet-a"), Map.of())).thenReturn(List.of(first));
+        AwsException rejected = assertThrows(AwsException.class, () -> service.createLoadBalancer(region,
+                "same-zone", "internal", "application", "ipv4", ALB_SUBNETS, List.of(), Map.of()));
+        assertEquals("InvalidConfigurationRequest", rejected.getErrorCode());
+        assertEquals("A load balancer cannot be attached to multiple subnets in the same Availability Zone",
+                rejected.getMessage());
+        LoadBalancer single = service.createLoadBalancer(region, "single-zone", "internal", "application",
+                "ipv4", List.of("subnet-a"), List.of(), Map.of());
+        assertThrows(AwsException.class,
+                () -> service.setSubnetsFromRequest(region, single.getLoadBalancerArn(), ALB_SUBNETS));
+        assertEquals(List.of("subnet-a"), single.getAvailabilityZones().stream()
+                .map(AvailabilityZone::getSubnetId).toList());
+    }
+
+    private static EmulatorConfig albZoneConfig(EmulatorConfig.AlbZoneRule global,
+                                                Map<String, EmulatorConfig.AlbZoneRule> overrides) {
+        EmulatorConfig settings = mock(EmulatorConfig.class);
+        EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
+        EmulatorConfig.ElbV2ServiceConfig elbv2 = mock(EmulatorConfig.ElbV2ServiceConfig.class);
+        when(settings.services()).thenReturn(services);
+        when(services.elbv2()).thenReturn(elbv2);
+        when(elbv2.albZoneRule()).thenReturn(global);
+        when(elbv2.albZoneRuleByRegion()).thenReturn(overrides);
+        lenient().when(settings.hostname()).thenReturn(Optional.empty());
+        return settings;
     }
 
     @Test
@@ -349,7 +503,7 @@ class ElbV2ServiceTest {
         assertEquals(8080, listener.getPort());
         assertEquals("HTTP", listener.getProtocol());
         assertNull(listener.getSslPolicy());
-        assertTrue(listener.getCertificates().isEmpty());
+        assertTrue(listener.servedCertificates().isEmpty());
         verifyNoInteractions(dataPlane);
     }
 
@@ -380,7 +534,7 @@ class ElbV2ServiceTest {
         assertTrue(service.describeRules(REGION, null, List.of()).isEmpty());
         Listener retry = service.createListener(REGION, lb, "HTTPS", 9443, null,
                 List.of(HELD_CERTIFICATE), List.of(), List.of(), Map.of());
-        assertEquals(List.of(HELD_CERTIFICATE), retry.getCertificates());
+        assertEquals(List.of(HELD_CERTIFICATE), retry.servedCertificates());
     }
 
     @ParameterizedTest
@@ -394,11 +548,11 @@ class ElbV2ServiceTest {
         assertEquals("InvalidConfigurationRequest", refusal.getErrorCode());
         assertEquals("HTTP", listener.getProtocol());
         assertEquals(9080, listener.getPort());
-        assertEquals(List.of(), listener.getCertificates());
+        assertEquals(List.of(), listener.servedCertificates());
         service.modifyListener(REGION, listener.getListenerArn(), "HTTPS", 9443, "ELBSecurityPolicy-2016-08",
                 List.of(HELD_CERTIFICATE), null, null);
         assertEquals("HTTPS", listener.getProtocol());
-        assertEquals(List.of(HELD_CERTIFICATE), listener.getCertificates());
+        assertEquals(List.of(HELD_CERTIFICATE), listener.servedCertificates());
     }
 
     @ParameterizedTest
@@ -410,20 +564,21 @@ class ElbV2ServiceTest {
         String first = "arn:aws:iam::000000000000:server-certificate/first";
         String additional = "arn:aws:iam::000000000000:server-certificate/additional";
         String listenerArn = service.createListener(REGION, lbArn, protocol, 9443, null,
-                List.of(first, additional), List.of(), List.of(), Map.of()).getListenerArn();
+                List.of(first), List.of(), List.of(), Map.of()).getListenerArn();
+        service.addListenerCertificates(REGION, listenerArn, List.of(additional));
         clearInvocations(dataPlane);
 
         AwsException rejected = assertThrows(AwsException.class,
                 () -> service.removeListenerCertificates(REGION, listenerArn, List.of(additional, first)));
         assertEquals("OperationNotPermitted", rejected.getErrorCode());
-        assertEquals(List.of(first, additional), service.describeListenerCertificates(REGION, listenerArn));
+        assertEquals(List.of(first, additional), describedCertificates(listenerArn));
         verifyNoInteractions(dataPlane);
 
         service.removeListenerCertificates(REGION, listenerArn, List.of(additional));
-        assertEquals(List.of(first), service.describeListenerCertificates(REGION, listenerArn));
+        assertEquals(List.of(first), describedCertificates(listenerArn));
         assertThrows(AwsException.class,
                 () -> service.removeListenerCertificates(REGION, listenerArn, List.of(first)));
-        assertEquals(List.of(first), service.describeListenerCertificates(REGION, listenerArn));
+        assertEquals(List.of(first), describedCertificates(listenerArn));
     }
 
     @ParameterizedTest
@@ -453,7 +608,7 @@ class ElbV2ServiceTest {
         assertEquals("InvalidConfigurationRequest", rejected.getErrorCode());
         assertEquals("HTTP", listener.getProtocol());
         assertEquals(8080, listener.getPort());
-        assertTrue(listener.getCertificates().isEmpty());
+        assertTrue(listener.servedCertificates().isEmpty());
         verifyNoInteractions(dataPlane);
     }
 
@@ -464,7 +619,8 @@ class ElbV2ServiceTest {
         String first = "arn:aws:iam::000000000000:server-certificate/first";
         String additional = "arn:aws:iam::000000000000:server-certificate/additional";
         String listener = service.createListener(REGION, lbArn, "HTTPS", 9443, null,
-                List.of(first, additional), List.of(), List.of(), Map.of()).getListenerArn();
+                List.of(first), List.of(), List.of(), Map.of()).getListenerArn();
+        service.addListenerCertificates(REGION, listener, List.of(additional));
         CountDownLatch checkedOriginalDefault = new CountDownLatch(1);
         CountDownLatch releaseRemoval = new CountDownLatch(1);
         List<String> requested = new ArrayList<>(List.of(additional)) {
@@ -486,18 +642,56 @@ class ElbV2ServiceTest {
             Future<?> removal = worker.submit(() -> service.removeListenerCertificates(REGION, listener, requested));
             assertTrue(checkedOriginalDefault.await(5, TimeUnit.SECONDS), "removal did not check the original default");
             service.modifyListener(REGION, listener, null, null, null, List.of(additional), null, null);
-            assertEquals(List.of(additional), service.describeListenerCertificates(REGION, listener));
+            assertEquals(List.of(additional, additional), describedCertificates(listener));
             releaseRemoval.countDown();
             ExecutionException refused = assertThrows(ExecutionException.class,
                     () -> removal.get(5, TimeUnit.SECONDS));
             assertEquals("OperationNotPermitted", ((AwsException) refused.getCause()).getErrorCode());
-            assertEquals(List.of(additional), service.describeListenerCertificates(REGION, listener));
+            assertEquals(List.of(additional, additional), describedCertificates(listener));
             AwsException rejected = assertThrows(AwsException.class,
                     () -> service.removeListenerCertificates(REGION, listener, List.of(additional)));
             assertEquals("OperationNotPermitted", rejected.getErrorCode());
-            assertEquals(List.of(additional), service.describeListenerCertificates(REGION, listener));
+            assertEquals(List.of(additional, additional), describedCertificates(listener));
         } finally {
             releaseRemoval.countDown();
+            worker.shutdownNow();
+            assertTrue(worker.awaitTermination(5, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    void parallelAddsCannotPassTheCeilingTheListenersShare() throws Exception {
+        String lbArn = service.createLoadBalancer(REGION, "shared-ceiling-lb", "internal", "application", "ipv4",
+                ALB_SUBNETS, List.of("sg-a"), Map.of()).getLoadBalancerArn();
+        String first = service.createListener(REGION, lbArn, "HTTPS", 9443, null,
+                List.of(serverCertificate("first-default")), List.of(), List.of(), Map.of()).getListenerArn();
+        String second = service.createListener(REGION, lbArn, "HTTPS", 8443, null,
+                List.of(serverCertificate("second-default")), List.of(), List.of(), Map.of()).getListenerArn();
+        List<String> filling = new ArrayList<>();
+        for (int i = 0; i < ElbV2Service.CERTIFICATES_PER_LOAD_BALANCER - 1; i++) {
+            filling.add(serverCertificate("filling-" + i));
+        }
+        service.addListenerCertificates(REGION, first, filling);
+        CountDownLatch countedTheCeiling = new CountDownLatch(1);
+        CountDownLatch releaseTheWrite = new CountDownLatch(1);
+        pauseWriteAfterCountingTheCeiling(first, countedTheCeiling, releaseTheWrite);
+
+        ExecutorService worker = Executors.newSingleThreadExecutor();
+        try {
+            Future<?> paused = worker.submit(() ->
+                    service.addListenerCertificates(REGION, first, List.of(serverCertificate("first-last"))));
+            assertTrue(countedTheCeiling.await(5, TimeUnit.SECONDS), "the first add did not reach its write");
+            service.addListenerCertificates(REGION, second, List.of(serverCertificate("second-last")));
+            releaseTheWrite.countDown();
+
+            ExecutionException refused = assertThrows(ExecutionException.class,
+                    () -> paused.get(5, TimeUnit.SECONDS));
+            assertEquals("TooManyCertificates", ((AwsException) refused.getCause()).getErrorCode());
+            assertEquals(ElbV2Service.CERTIFICATES_PER_LOAD_BALANCER, countedCertificates(first, second));
+            assertFalse(describedCertificates(first).contains(serverCertificate("first-last")),
+                    "a refused add leaves the certificate list as it was");
+        } finally {
+            releaseTheWrite.countDown();
             worker.shutdownNow();
             assertTrue(worker.awaitTermination(5, TimeUnit.SECONDS));
         }
@@ -511,7 +705,7 @@ class ElbV2ServiceTest {
         String listenerArn = service.createListener(REGION, lbArn, "HTTP", 8080, null,
                 List.of(certificate), List.of(), List.of(), Map.of()).getListenerArn();
         service.removeListenerCertificates(REGION, listenerArn, List.of(certificate));
-        assertEquals(List.of(), service.describeListenerCertificates(REGION, listenerArn));
+        assertEquals(List.of(), describedCertificates(listenerArn));
     }
 
     @Test
@@ -532,7 +726,7 @@ class ElbV2ServiceTest {
         verify(dataPlane).publishListener(listenerCaptor.capture(), eq(REGION), any(), any(), any(), any());
         assertEquals("HTTPS", listenerCaptor.getValue().getProtocol());
         assertEquals(List.of("arn:aws:acm:us-west-2:000000000000:certificate/first"),
-                listenerCaptor.getValue().getCertificates());
+                listenerCaptor.getValue().servedCertificates());
         verify(dataPlane, never()).recompileRules(anyString(), any());
     }
 
@@ -548,12 +742,12 @@ class ElbV2ServiceTest {
         clearInvocations(dataPlane);
 
         service.modifyListener(REGION, listenerArn, null, null, null, List.of(replacement), null, null);
-        assertEquals(List.of(replacement), service.describeListenerCertificates(REGION, listenerArn));
+        assertEquals(List.of(replacement), describedCertificates(listenerArn));
         verify(dataPlane).publishListener(any(Listener.class), eq(REGION), any(), any(), any(), any());
         service.modifyListener(REGION, listenerArn, null, null, null, List.of(replacement), null, null);
 
         verify(dataPlane, times(2)).publishListener(any(Listener.class), eq(REGION), any(), any(), any(), any());
-        assertEquals(List.of(replacement), service.describeListenerCertificates(REGION, listenerArn));
+        assertEquals(List.of(replacement), describedCertificates(listenerArn));
         verify(dataPlane, never()).recompileRules(anyString(), any());
     }
 
@@ -575,7 +769,7 @@ class ElbV2ServiceTest {
         verify(dataPlane, times(2))
                 .publishListener(any(Listener.class), eq(REGION), any(), any(), any(), any());
         assertEquals(List.of(firstCertificate),
-                service.describeListenerCertificates(REGION, listenerArn));
+                describedCertificates(listenerArn));
     }
 
     @Test
@@ -586,15 +780,16 @@ class ElbV2ServiceTest {
         String first = "arn:aws:acm:us-west-2:000000000000:certificate/default";
         String additional = "arn:aws:acm:us-west-2:000000000000:certificate/additional";
         String listener = service.createListener(REGION, lbArn, "HTTPS", 9443, null,
-                List.of(first, additional), List.of(), List.of(), Map.of()).getListenerArn();
+                List.of(first), List.of(), List.of(), Map.of()).getListenerArn();
+        service.addListenerCertificates(REGION, listener, List.of(additional));
         clearInvocations(dataPlane);
         AwsException rejected = assertThrows(AwsException.class,
                 () -> service.removeListenerCertificates(REGION, listener, List.of(first)));
         assertEquals("OperationNotPermitted", rejected.getErrorCode());
-        assertEquals(List.of(first, additional), service.describeListenerCertificates(REGION, listener));
+        assertEquals(List.of(first, additional), describedCertificates(listener));
         verifyNoInteractions(dataPlane);
         service.removeListenerCertificates(REGION, listener, List.of(additional));
-        assertEquals(List.of(first), service.describeListenerCertificates(REGION, listener));
+        assertEquals(List.of(first), describedCertificates(listener));
         verify(dataPlane).publishListener(any(Listener.class), eq(REGION), any(), any(), any(), any());
     }
 
@@ -621,7 +816,7 @@ class ElbV2ServiceTest {
         verify(reloadedDataPlane).publishListener(listenerCaptor.capture(), eq(REGION), any(), any(), any(), any());
         assertEquals(listenerArn, listenerCaptor.getValue().getListenerArn());
         assertEquals(protocol, listenerCaptor.getValue().getProtocol());
-        assertEquals(List.of(certificateArn), listenerCaptor.getValue().getCertificates());
+        assertEquals(List.of(certificateArn), listenerCaptor.getValue().servedCertificates());
         Listener described = reloaded.describeListeners(REGION, lbArn, List.of(listenerArn)).getFirst();
         assertEquals(sslPolicy == null ? "ELBSecurityPolicy-2016-08" : sslPolicy,
                 described.getSslPolicy());
@@ -645,7 +840,7 @@ class ElbV2ServiceTest {
         Listener plainListener = plainReload.describeListeners(REGION, lb, List.of(arn)).getFirst();
         assertEquals(plain, plainListener.getProtocol());
         assertNull(plainListener.getSslPolicy());
-        assertTrue(plainListener.getCertificates().isEmpty());
+        assertTrue(plainListener.servedCertificates().isEmpty());
         plainReload.modifyListener(REGION, arn, encrypted, null, "ELBSecurityPolicy-2016-08",
                 List.of(OTHER_CERTIFICATE), null, null);
 
@@ -654,7 +849,7 @@ class ElbV2ServiceTest {
         Listener encryptedListener = encryptedReload.describeListeners(REGION, lb, List.of(arn)).getFirst();
         assertEquals(encrypted, encryptedListener.getProtocol());
         assertEquals("ELBSecurityPolicy-2016-08", encryptedListener.getSslPolicy());
-        assertEquals(List.of(OTHER_CERTIFICATE), encryptedListener.getCertificates());
+        assertEquals(List.of(OTHER_CERTIFICATE), encryptedListener.servedCertificates());
     }
 
     @Test
@@ -688,6 +883,60 @@ class ElbV2ServiceTest {
         TargetGroup newTargetGroup = service.describeTargetGroups(REGION, null, List.of(newTgArn), null).getFirst();
         assertFalse(oldTargetGroup.getLoadBalancerArns().contains(lbArn));
         assertTrue(newTargetGroup.getLoadBalancerArns().contains(lbArn));
+    }
+
+    /**
+     * Creating, modifying and deleting a rule change which target groups the load balancer routes to while holding
+     * the load balancer, as listener changes do: unlinking the groups nothing routes to any more reads every rule of
+     * the load balancer, so a rule changed beside it unlocked could have the link of a group it forwards to dropped.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"create", "modify", "delete"})
+    void aRuleChangeWaitsForItsLoadBalancerAndLeavesExactlyTheGroupsItForwardsToLinked(String change)
+            throws Exception {
+        String fallback = createTargetGroup("rule-lock-default-" + change);
+        String first = createTargetGroup("rule-lock-first-" + change);
+        String second = createTargetGroup("rule-lock-second-" + change);
+        LoadBalancer lb = service.createLoadBalancer(REGION, "rule-lock-" + change, "internal", "application", "ipv4",
+                ALB_SUBNETS, List.of("sg-a"), Map.of());
+        String listener = service.createListener(REGION, lb.getLoadBalancerArn(), "HTTP", 80, null, List.of(),
+                List.of(forwardAction(fallback)), List.of(), Map.of()).getListenerArn();
+        Rule rule = "create".equals(change) ? null : service.createRule(REGION, listener,
+                List.of(pathPattern("/app/*")), 10, List.of(forwardAction(first)), Map.of());
+        AtomicReference<Thread> writer = new AtomicReference<>();
+        ExecutorService worker = Executors.newSingleThreadExecutor();
+        try {
+            Future<?> write;
+            synchronized (lb) {
+                write = worker.submit(() -> {
+                    writer.set(Thread.currentThread());
+                    switch (change) {
+                        case "create" -> service.createRule(REGION, listener, List.of(pathPattern("/app/*")), 10,
+                                List.of(forwardAction(first)), Map.of());
+                        case "modify" -> service.modifyRule(REGION, rule.getRuleArn(), null,
+                                List.of(forwardAction(second)));
+                        default -> service.deleteRule(REGION, rule.getRuleArn());
+                    }
+                });
+                ThreadStates.awaitBlockedOrDone(writer, write);
+                assertFalse(write.isDone(), "the rule changed without waiting for its load balancer");
+                ThreadInfo info = ManagementFactory.getThreadMXBean().getThreadInfo(writer.get().threadId());
+                assertEquals(Thread.State.BLOCKED, info.getThreadState());
+                assertEquals(Thread.currentThread().threadId(), info.getLockOwnerId());
+            }
+            write.get(5, TimeUnit.SECONDS);
+        } finally {
+            worker.shutdownNow();
+            assertTrue(worker.awaitTermination(5, TimeUnit.SECONDS));
+        }
+        assertEquals(List.of(lb.getLoadBalancerArn()), loadBalancersOf(fallback));
+        assertEquals("create".equals(change) ? List.of(lb.getLoadBalancerArn()) : List.of(), loadBalancersOf(first));
+        assertEquals("modify".equals(change) ? List.of(lb.getLoadBalancerArn()) : List.of(), loadBalancersOf(second));
+    }
+
+    private List<String> loadBalancersOf(String targetGroupArn) {
+        return service.describeTargetGroups(REGION, null, List.of(targetGroupArn), null).getFirst()
+                .getLoadBalancerArns();
     }
 
     @ParameterizedTest
@@ -893,6 +1142,9 @@ class ElbV2ServiceTest {
     void createLoadBalancerUsesConfiguredHostnameForDnsSuffix() {
         EmulatorConfig config = mock(EmulatorConfig.class);
         when(config.hostname()).thenReturn(Optional.of("floci"));
+        EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
+        when(config.services()).thenReturn(services);
+        when(services.elbv2()).thenReturn(mock(EmulatorConfig.ElbV2ServiceConfig.class));
         service.config = config;
 
         String dnsName = service.createLoadBalancer(
@@ -1076,6 +1328,21 @@ class ElbV2ServiceTest {
     }
 
     @Test
+    void describeTargetHealthMatchesAFilterTargetWithoutPortOnTheGroupPort() {
+        String tgArn = createTargetGroup("filter-default-port-tg");
+        service.registerTargets(REGION, tgArn, List.of(target("i-default", 9999)));
+        when(healthChecker.getHealth(tgArn, "i-default", 9999))
+                .thenReturn(new ElbV2HealthChecker.TargetHealthStatus("healthy", null, null));
+
+        TargetHealth health = service.describeTargetHealth(
+                REGION, tgArn, List.of(target("i-default", null))).getFirst();
+
+        assertEquals("healthy", health.getState());
+        assertNull(health.getReason());
+        assertEquals("9999", health.getHealthCheckPort());
+    }
+
+    @Test
     void registerTargetsRejectsLinkLocalAndMetadataAddresses() {
         String tgArn = createTargetGroup("metadata-tg");
 
@@ -1100,6 +1367,22 @@ class ElbV2ServiceTest {
             service.registerTargets(REGION, tgArn, List.of(target));
         }
         assertEquals(4, service.describeTargetGroups(REGION, null, List.of(tgArn), null).getFirst().getTargets().size());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"100.64.0.1", "100.100.100.200", "100.127.255.254"})
+    void registerTargetsAcceptsCarrierGradeIpAddresses(String address) {
+        TargetGroup group = service.createTargetGroup(
+                REGION, "carrier-grade-tg", "HTTP", "HTTP1", 9999, "vpc-a", "ip",
+                "HTTP", "traffic-port", true, "/v1/ready", 30, 5, 5, 2, "200", "ipv4", Map.of());
+        TargetDescription target = new TargetDescription();
+        target.setId(address);
+
+        service.registerTargets(REGION, group.getTargetGroupArn(), List.of(target));
+
+        assertEquals(List.of(address), service.describeTargetGroups(REGION, null,
+                List.of(group.getTargetGroupArn()), null).getFirst().getTargets().stream()
+                .map(TargetDescription::getId).toList());
     }
 
     @ParameterizedTest
@@ -1265,6 +1548,70 @@ class ElbV2ServiceTest {
         assertTrue(service.describeTargetHealth(REGION, arn, null).isEmpty());
     }
 
+    @Test
+    void lambdaHealthChecksDefaultDisabledAndDescribeUnavailable() {
+        TargetGroup group = service.createTargetGroup(REGION, "lambda-disabled", null, null, null,
+                null, "lambda", null, null, null, null, null, null, null, null, null, null, Map.of());
+        assertFalse(group.getHealthCheckEnabled());
+        service.registerTargets(REGION, group.getTargetGroupArn(), List.of(target("function", null)));
+        TargetHealth health = service.describeTargetHealth(REGION, group.getTargetGroupArn(), null).getFirst();
+        assertEquals("unavailable", health.getState());
+        assertEquals("Target.HealthCheckDisabled", health.getReason());
+        assertEquals("N/A", health.getHealthCheckPort());
+    }
+
+    @Test
+    void lambdaHealthChecksCanBeDisabledAfterExplicitEnablement() {
+        TargetGroup group = service.createTargetGroup(REGION, "lambda-toggle", null, null, null,
+                null, "lambda", null, null, true, null, null, null, null, null, null, null, Map.of());
+        assertTrue(group.getHealthCheckEnabled());
+        service.registerTargets(REGION, group.getTargetGroupArn(), List.of(target("function", null)));
+        service.modifyTargetGroup(REGION, group.getTargetGroupArn(), null, null, false,
+                null, null, null, null, null, null);
+        TargetHealth health = service.describeTargetHealth(REGION, group.getTargetGroupArn(), null).getFirst();
+        assertEquals("unavailable", health.getState());
+        assertEquals("Target.HealthCheckDisabled", health.getReason());
+    }
+
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = {"instance", "ip", "alb"})
+    void nonLambdaHealthChecksCannotBeDisabledAtCreate(String targetType) {
+        AwsException error = assertThrows(AwsException.class, () -> service.createTargetGroup(
+                REGION, "network-disabled", "HTTP", "HTTP1", 80, "vpc-a", targetType,
+                "HTTP", "traffic-port", false, "/", 30, 5, 5, 2, "200", "ipv4", Map.of()));
+        assertEquals("InvalidConfigurationRequest", error.getErrorCode());
+        assertEquals("Health check enabled must be true for target groups with target type '"
+                + (targetType == null ? "instance" : targetType) + "'", error.getMessage());
+        assertEquals(400, error.getHttpStatus());
+        assertTrue(service.describeTargetGroups(REGION, null, null, null).isEmpty());
+        verifyNoInteractions(healthChecker);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"instance", "ip", "alb"})
+    void nonLambdaDisableRejectsAllChangesBeforeMutation(String targetType) {
+        TargetGroup group = service.createTargetGroup(REGION, "network-enabled", "HTTP", "HTTP1", 80,
+                "vpc-a", targetType, "HTTP", "traffic-port", null, "/", 30, 5, 5, 2,
+                "200", "ipv4", Map.of());
+        assertTrue(group.getHealthCheckEnabled());
+        clearInvocations(healthChecker);
+        AwsException error = assertThrows(AwsException.class, () -> service.modifyTargetGroup(
+                REGION, group.getTargetGroupArn(), "HTTPS", "443", false, "/changed", 60, 10, 3, 4, "204"));
+        assertEquals("InvalidConfigurationRequest", error.getErrorCode());
+        assertEquals("Health check enabled must be true for target groups with target type '"
+                + (targetType == null ? "instance" : targetType) + "'", error.getMessage());
+        assertEquals(400, error.getHttpStatus());
+        assertTrue(group.getHealthCheckEnabled());
+        assertEquals("HTTP", group.getHealthCheckProtocol());
+        assertEquals("traffic-port", group.getHealthCheckPort());
+        assertEquals("/", group.getHealthCheckPath());
+        assertEquals(30, group.getHealthCheckIntervalSeconds());
+        assertEquals(5, group.getHealthCheckTimeoutSeconds());
+        assertEquals("200", group.getMatcher());
+        verifyNoInteractions(healthChecker);
+    }
+
     private void targetOperation(String operation, String arn, List<TargetDescription> targets) {
         Runnable request = switch (operation) {
             case "register" -> () -> service.registerTargets(REGION, arn, targets);
@@ -1328,6 +1675,165 @@ class ElbV2ServiceTest {
         assertEquals(timeout == 2 ? 120 : 2, group.getHealthCheckTimeoutSeconds());
     }
 
+    /**
+     * "For Application Load Balancers, the default is HTTP. For Network Load Balancers and Gateway Load Balancers,
+     * the default is TCP", and a target type of alb supports only HTTP and HTTPS checks. A TCP check has no path or
+     * matcher.
+     */
+    @ParameterizedTest
+    @CsvSource({"HTTP, instance, HTTP", "HTTPS, ip, HTTP", "TCP, instance, TCP", "TLS, ip, TCP", "UDP, instance, TCP",
+            "TCP_UDP, ip, TCP", "GENEVE, ip, TCP", "TCP, alb, HTTP"})
+    void theHealthCheckProtocolDefaultsByTheTargetGroupProtocol(String protocol, String targetType, String expected) {
+        TargetGroup group = healthCheckedGroup("defaults-" + protocol.toLowerCase().replace('_', '-') + "-" + targetType,
+                protocol, targetType, null, null, null);
+
+        assertEquals(expected, group.getHealthCheckProtocol());
+        assertEquals("HTTP".equals(expected) ? "/" : null, group.getHealthCheckPath());
+        assertEquals("HTTP".equals(expected) ? "200" : null, group.getMatcher());
+    }
+
+    /**
+     * A health check uses HTTP, HTTPS or TCP, and TCP is not supported for an HTTP or HTTPS target group or a target
+     * type of alb. The refusal names the protocols the target group takes, as AWS's does for a TCP check of an HTTP
+     * target group, on create and on modify alike: "Health check protocol 'TCP' must be one of 'HTTP, HTTPS'".
+     */
+    @ParameterizedTest
+    @CsvSource({"HTTP, instance, TCP, 'HTTP, HTTPS'", "HTTPS, ip, TCP, 'HTTP, HTTPS'", "TCP, alb, TCP, 'HTTP, HTTPS'",
+            "HTTP, ip, TLS, 'HTTP, HTTPS'", "TCP, ip, TLS, 'HTTP, HTTPS, TCP'", "TCP, ip, UDP, 'HTTP, HTTPS, TCP'",
+            "UDP, ip, TCP_UDP, 'HTTP, HTTPS, TCP'", "TCP, ip, GENEVE, 'HTTP, HTTPS, TCP'",
+            "TCP, ip, QUIC, 'HTTP, HTTPS, TCP'", "TCP_UDP, ip, TCP_QUIC, 'HTTP, HTTPS, TCP'"})
+    void aHealthCheckProtocolTheTargetGroupDoesNotTakeIsRefused(String protocol, String targetType,
+                                                               String healthCheckProtocol, String supported) {
+        String message = "Health check protocol '" + healthCheckProtocol + "' must be one of '" + supported + "'";
+        assertRefused("ValidationError", message,
+                () -> healthCheckedGroup("refused", protocol, targetType, healthCheckProtocol, null, null));
+        assertTrue(service.describeTargetGroups(REGION, null, null, null).isEmpty());
+
+        TargetGroup created = healthCheckedGroup("kept", protocol, targetType, null, null, null);
+        String arn = created.getTargetGroupArn();
+        String checkProtocol = created.getHealthCheckProtocol();
+        assertRefused("ValidationError", message, () -> service.modifyTargetGroup(REGION, arn, healthCheckProtocol,
+                "8080", null, null, null, null, null, null, null));
+        assertEquals(checkProtocol, storedGroup(arn).getHealthCheckProtocol());
+        assertEquals("traffic-port", storedGroup(arn).getHealthCheckPort());
+    }
+
+    /**
+     * {@code HealthCheckPath} and {@code Matcher} are "[HTTP/HTTPS health checks]" members, judged against the check
+     * the request leaves: the protocol it names, the default, or the one the target group has.
+     */
+    @Test
+    void aTcpCheckCarriesNoPathOrMatcher() {
+        String paths = "Health check paths are not supported for TCP health checks";
+        String matchers = "Health check matchers are not supported for TCP health checks";
+        assertRefused("InvalidConfigurationRequest", paths,
+                () -> healthCheckedGroup("named-tcp", "TCP", "ip", "TCP", "/health", null));
+        assertRefused("InvalidConfigurationRequest", paths,
+                () -> healthCheckedGroup("default-tcp", "TLS", "ip", null, "/health", null));
+        assertRefused("InvalidConfigurationRequest", matchers,
+                () -> healthCheckedGroup("default-tcp", "TCP", "ip", null, null, "200-399"));
+        assertTrue(service.describeTargetGroups(REGION, null, null, null).isEmpty());
+
+        String tcp = healthCheckedGroup("tcp", "TCP", "ip", null, null, null).getTargetGroupArn();
+        assertRefused("InvalidConfigurationRequest", paths, () -> service.modifyTargetGroup(REGION, tcp, null, "8080",
+                null, "/health", null, null, null, null, null));
+        assertEquals("traffic-port", storedGroup(tcp).getHealthCheckPort());
+        String http = healthCheckedGroup("http", "TCP", "ip", "HTTP", "/ready", "200-399").getTargetGroupArn();
+        assertRefused("InvalidConfigurationRequest", matchers, () -> service.modifyTargetGroup(REGION, http, "TCP",
+                null, null, null, null, null, null, null, "200"));
+        assertEquals("HTTP", storedGroup(http).getHealthCheckProtocol());
+        assertEquals("/ready", storedGroup(http).getHealthCheckPath());
+        assertEquals("200-399", storedGroup(http).getMatcher());
+    }
+
+    /**
+     * Moving a TCP check to HTTP or HTTPS takes both a path and a matcher: the modify fills in neither. A check that
+     * is HTTP or HTTPS already keeps its own, and one moved to TCP drops them.
+     */
+    @Test
+    void movingATcpCheckToHttpTakesAPathAndAMatcher() {
+        String arn = healthCheckedGroup("to-http", "TCP", "ip", null, null, null).getTargetGroupArn();
+        for (String[] members : new String[][]{{null, null}, {"/ready", null}, {null, "200-399"}}) {
+            assertRefused("ValidationError", "Path and return code are required for layer 7 health checks.",
+                    () -> service.modifyTargetGroup(REGION, arn, "HTTP", "8080", null, members[0], null, null, null,
+                            null, members[1]));
+            assertEquals("TCP", storedGroup(arn).getHealthCheckProtocol());
+            assertEquals("traffic-port", storedGroup(arn).getHealthCheckPort());
+            assertNull(storedGroup(arn).getHealthCheckPath());
+        }
+
+        service.modifyTargetGroup(REGION, arn, "HTTPS", "8443", null, "/ready", null, null, null, null, "200-399");
+        assertEquals("HTTPS", storedGroup(arn).getHealthCheckProtocol());
+        assertEquals("/ready", storedGroup(arn).getHealthCheckPath());
+        assertEquals("200-399", storedGroup(arn).getMatcher());
+
+        service.modifyTargetGroup(REGION, arn, "HTTP", null, null, null, null, null, null, null, null);
+        assertEquals("HTTP", storedGroup(arn).getHealthCheckProtocol());
+        assertEquals("/ready", storedGroup(arn).getHealthCheckPath());
+        assertEquals("200-399", storedGroup(arn).getMatcher());
+
+        service.modifyTargetGroup(REGION, arn, "TCP", null, null, null, null, null, null, null, null);
+        assertEquals("TCP", storedGroup(arn).getHealthCheckProtocol());
+        assertNull(storedGroup(arn).getHealthCheckPath());
+        assertNull(storedGroup(arn).getMatcher());
+    }
+
+    /**
+     * A rollback puts back the health check it saved. A TCP check saved before TCP checks dropped their path and
+     * matcher still holds them, and they are not put back.
+     */
+    @Test
+    void aRestoredTcpCheckGetsNoPathOrMatcher() {
+        String arn = healthCheckedGroup("restored", "TCP", "ip", "HTTP", "/ready", "200-399").getTargetGroupArn();
+        TargetGroup saved = new TargetGroup();
+        saved.setHealthCheckProtocol("TCP");
+        saved.setHealthCheckPort("traffic-port");
+        saved.setHealthCheckEnabled(true);
+        saved.setHealthCheckPath("/");
+        saved.setHealthCheckIntervalSeconds(10);
+        saved.setHealthCheckTimeoutSeconds(6);
+        saved.setHealthyThresholdCount(3);
+        saved.setUnhealthyThresholdCount(4);
+        saved.setMatcher("200");
+
+        service.restoreHealthCheck(REGION, arn, saved);
+
+        TargetGroup restored = storedGroup(arn);
+        assertEquals("TCP", restored.getHealthCheckProtocol());
+        assertNull(restored.getHealthCheckPath());
+        assertNull(restored.getMatcher());
+        assertEquals(10, restored.getHealthCheckIntervalSeconds());
+        assertEquals(6, restored.getHealthCheckTimeoutSeconds());
+        assertEquals(3, restored.getHealthyThresholdCount());
+        assertEquals(4, restored.getUnhealthyThresholdCount());
+
+        saved.setHealthCheckProtocol("HTTPS");
+        saved.setHealthCheckPath("/live");
+        saved.setMatcher("204");
+        service.restoreHealthCheck(REGION, arn, saved);
+
+        assertEquals("HTTPS", storedGroup(arn).getHealthCheckProtocol());
+        assertEquals("/live", storedGroup(arn).getHealthCheckPath());
+        assertEquals("204", storedGroup(arn).getMatcher());
+    }
+
+    private TargetGroup healthCheckedGroup(String name, String protocol, String targetType,
+                                           String healthCheckProtocol, String healthCheckPath, String matcher) {
+        return service.createTargetGroup(REGION, name, protocol, null, 80, "vpc-a", targetType, healthCheckProtocol,
+                null, null, healthCheckPath, null, null, null, null, matcher, null, Map.of());
+    }
+
+    private TargetGroup storedGroup(String arn) {
+        return service.describeTargetGroups(REGION, null, List.of(arn), null).getFirst();
+    }
+
+    private static void assertRefused(String code, String message, Executable call) {
+        AwsException refusal = assertThrows(AwsException.class, call);
+        assertEquals(code, refusal.getErrorCode());
+        assertEquals(message, refusal.getMessage());
+        assertEquals(400, refusal.getHttpStatus());
+    }
+
     private String createTargetGroup(String name) {
         return service.createTargetGroup(
                 REGION, name, "HTTP", "HTTP1", 9999, "vpc-a", "instance",
@@ -1342,6 +1848,56 @@ class ElbV2ServiceTest {
         return service.createListener(
                 REGION, lbArn, "HTTP", 80, null, List.of(),
                 List.of(forwardAction(targetGroupArn)), List.of(), Map.of()).getListenerArn();
+    }
+
+    /** The ARNs the describe names, in order; which of them is the default is pinned elsewhere. */
+    private static String serverCertificate(String name) {
+        return "arn:aws:iam::000000000000:server-certificate/" + name;
+    }
+
+    /** What the load balancer's ceiling counts: every certificate but each listener's default. */
+    private int countedCertificates(String... listenerArns) {
+        int counted = 0;
+        for (String listenerArn : listenerArns) {
+            for (ElbV2Service.ListenerCertificate certificate
+                    : service.describeListenerCertificates(REGION, listenerArn)) {
+                if (!certificate.isDefault()) {
+                    counted++;
+                }
+            }
+        }
+        return counted;
+    }
+
+    /**
+     * Holds one listener's certificate write between the ceiling it counts and the write itself,
+     * which is where a sibling listener's write lands in the window this closes.
+     */
+    private void pauseWriteAfterCountingTheCeiling(String listenerArn, CountDownLatch reached,
+                                                   CountDownLatch release) {
+        doAnswer(call -> {
+            Function<Supplier<Boolean>, Boolean> admission = call.getArgument(5);
+            BooleanSupplier publication = call.getArgument(3);
+            boolean pause = listenerArn.equals(call.getArgument(0, Listener.class).getListenerArn())
+                    && reached.getCount() > 0;
+            return admission.apply(() -> {
+                if (pause) {
+                    reached.countDown();
+                    try {
+                        assertTrue(release.await(5, TimeUnit.SECONDS), "the paused write was not released");
+                    } catch (InterruptedException interruption) {
+                        Thread.currentThread().interrupt();
+                        throw new AssertionError("the paused write was interrupted", interruption);
+                    }
+                }
+                return publication.getAsBoolean();
+            });
+        }).when(dataPlane).publishListener(any(Listener.class), anyString(), any(), any(), any(), any());
+    }
+
+    private List<String> describedCertificates(String listenerArn) {
+        return service.describeListenerCertificates(REGION, listenerArn).stream()
+                .map(ElbV2Service.ListenerCertificate::certificateArn).toList();
     }
 
     private static Action forwardAction(String targetGroupArn) {

@@ -1,6 +1,7 @@
 package io.floci.aws.services.s3;
 
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.ResteasyRequests;
 import io.floci.aws.core.common.auth.SigV4RequestValidator;
 import io.floci.aws.core.common.auth.SigV4aSignature;
 import io.floci.aws.services.iam.IamService;
@@ -60,9 +61,10 @@ import java.util.Optional;
  *
  * <h2>Deliberate deviations from real AWS</h2>
  * <ul>
- *   <li>The credential scope's region is not checked against the bucket's region. Floci resolves
- *       a request's region <em>from</em> that scope, so pinning it would be circular. Whether the
- *       label is a region at all is checked upstream, in {@code AccountContextFilter}.</li>
+ *   <li>The credential scope's region is not checked against the bucket's region here:
+ *       {@link S3RegionRedirectFilter} answers a mismatch with {@code PermanentRedirect} before this
+ *       filter runs, unless {@code floci.services.s3.region-redirect} is off. Whether the label is
+ *       a region at all is checked upstream, in {@code AccountContextFilter}.</li>
  *   <li>The per-chunk signatures of an {@code aws-chunked} upload are not verified; only the seed
  *       signature over the headers is. The controller strips the chunk framing itself.</li>
  *   <li>The well-known local-dev {@code test}/{@code test} credential pair is honoured, mirroring
@@ -252,7 +254,7 @@ public class S3HeaderSignatureFilter implements ContainerRequestFilter {
 
         String canonicalRequest = ctx.getMethod() + "\n"
                 + signedPath(currentVertxRequest, requestUri) + "\n"
-                + PreSignedUrlFilter.buildCanonicalQueryString(ctx.getUriInfo().getQueryParameters()) + "\n"
+                + PreSignedUrlFilter.buildCanonicalQueryString(ResteasyRequests.queryParameters(ctx)) + "\n"
                 + canonicalHeaders + "\n"
                 + signedHeaders + "\n"
                 + payloadHash;

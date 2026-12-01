@@ -18,9 +18,14 @@ import io.floci.aws.services.ecs.model.NetworkConfiguration;
 import io.floci.aws.services.ecs.model.NetworkMode;
 import io.floci.aws.services.ecs.model.RunTaskRequest;
 import io.floci.aws.testing.InMemoryStorageFactory;
+import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -51,6 +56,7 @@ import static org.mockito.Mockito.when;
  * RunTask answers before the task's images are pulled, as AWS does: the task comes back
  * PROVISIONING (awsvpc) or PENDING and moves on in the background.
  */
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class EcsRunTaskAsyncLaunchServiceTest {
 
     private static final String REGION = "us-east-1";
@@ -270,9 +276,13 @@ class EcsRunTaskAsyncLaunchServiceTest {
         assertEquals("UserInitiated", stopping.getStopCode());
         assertNotNull(stopping.getStoppingAt());
         releaseStart.countDown();
-        awaitLastStatus(() -> describe(service, response), EcsTask::getLastStatus, LAUNCH_BUDGET, "STOPPED");
-        verify(containerManager).stopTaskAndCollectExitCodes(any());
-        assertEquals(0, runningTasksCount(service));
+        EcsTask stopped = awaitLastStatus(() -> describe(service, response), EcsTask::getLastStatus,
+                LAUNCH_BUDGET, "STOPPED");
+        // STOPPED is set before the cluster count is updated under the same task monitor.
+        synchronized (stopped) {
+            verify(containerManager).stopTaskAndCollectExitCodes(any());
+            assertEquals(0, runningTasksCount(service));
+        }
     }
 
     @Test
@@ -315,8 +325,9 @@ class EcsRunTaskAsyncLaunchServiceTest {
         verify(containerManager, never()).startTask(any(), any(), any(), anyString());
     }
 
-    @Test
-    void teardownInterruptsAPullAndAfterResetLaunchesAgain() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void teardownInterruptsAPullAndAfterResetLaunchesAgain(boolean prepareOnly) throws Exception {
         doAnswer(invocation -> {
             startEntered.countDown();
             try {
@@ -333,7 +344,11 @@ class EcsRunTaskAsyncLaunchServiceTest {
         EcsTask response = run(service, "teardown");
         assertTrue(startEntered.await(5, TimeUnit.SECONDS));
 
-        assertTimeoutPreemptively(LAUNCH_BUDGET, service::stopManagedContainers);
+        assertTimeoutPreemptively(LAUNCH_BUDGET,
+                prepareOnly ? service::beginTeardown : service::stopManagedContainers);
+        if (prepareOnly) {
+            verify(containerManager, never()).stopTask(any());
+        }
 
         EcsTask stopped = describe(service, response);
         assertEquals("STOPPED", stopped.getLastStatus());

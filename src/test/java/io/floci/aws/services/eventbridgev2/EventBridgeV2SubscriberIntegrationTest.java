@@ -13,7 +13,10 @@ import software.amazon.awssdk.services.eventbridgev2.EventBridgeV2Client;
 import software.amazon.awssdk.services.eventbridgev2.model.DescribeSubscriberResponse;
 import software.amazon.awssdk.services.eventbridgev2.model.FilterScope;
 import software.amazon.awssdk.services.eventbridgev2.model.InvalidInputException;
+import software.amazon.awssdk.services.eventbridgev2.model.InvocationType;
+import software.amazon.awssdk.services.eventbridgev2.model.InvokeConfiguration;
 import software.amazon.awssdk.services.eventbridgev2.model.PutEventsResponse;
+import software.amazon.awssdk.services.eventbridgev2.model.ResourceAlreadyExistsException;
 import software.amazon.awssdk.services.eventbridgev2.model.ResourceInUseException;
 import software.amazon.awssdk.services.eventbridgev2.model.ResourceNotFoundException;
 import software.amazon.awssdk.services.eventbridgev2.model.SubscriberState;
@@ -26,9 +29,11 @@ import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
 
 import java.net.URI;
 import java.util.List;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -152,7 +157,7 @@ class EventBridgeV2SubscriberIntegrationTest {
             assertEquals("all orders", described.description());
             assertEquals("{\"source\":[\"com.shop\"]}", described.filterConfiguration().filters().getFirst().pattern());
             assertEquals(SubscriberState.RUNNING, described.state());
-            assertEquals(Boolean.FALSE, described.revoked());
+            assertNull(described.revoked());
             // The SDK decodes these only from CBOR timestamps.
             assertNotNull(described.creationTime());
             assertNotNull(described.lastModifiedTime());
@@ -192,6 +197,28 @@ class EventBridgeV2SubscriberIntegrationTest {
     }
 
     @Test
+    void aSubscriberNameThatExistsOnTheBusIsRefused() {
+        String suffix = suffix();
+        try (EventBridgeV2Client events = events(); SqsClient sqs = sqs()) {
+            String queueUrl = sqs.createQueue(request -> request.queueName("v2-dup-" + suffix)).queueUrl();
+            String queueArn = queueArn(sqs, queueUrl);
+            String bus = events.createEventBus(request -> request.name("v2-dup-" + suffix)).eventBusArn();
+            String subscriber = events.createSubscriber(request -> request.name("same").eventBusArn(bus)
+                    .invokeConfiguration(invoke -> invoke.targetArn(queueArn).roleArn(ROLE))).subscriberArn();
+
+            ResourceAlreadyExistsException e = assertThrows(ResourceAlreadyExistsException.class,
+                    () -> events.createSubscriber(request -> request.name("same").eventBusArn(bus)
+                            .invokeConfiguration(invoke -> invoke.targetArn(queueArn).roleArn(ROLE))));
+            assertEquals(409, e.statusCode());
+            assertEquals("Resource already exists", e.awsErrorDetails().errorMessage());
+
+            events.deleteSubscriber(request -> request.subscriberArn(subscriber));
+            events.deleteEventBus(request -> request.eventBusArn(bus));
+            sqs.deleteQueue(request -> request.queueUrl(queueUrl));
+        }
+    }
+
+    @Test
     void aFilterWithAWildcardIsRejected() {
         String suffix = suffix();
         try (EventBridgeV2Client events = events()) {
@@ -207,8 +234,76 @@ class EventBridgeV2SubscriberIntegrationTest {
         }
     }
 
+    @Test
+    void aLambdaSubscriberIsCreatedAndDescribedAsGiven() {
+        String suffix = suffix();
+        String function = "arn:aws:lambda:us-east-1:000000000000:function:v2-handler-" + suffix;
+        try (EventBridgeV2Client events = events()) {
+            String bus = events.createEventBus(request -> request.name("v2-lambda-" + suffix)).eventBusArn();
+            String subscriber = events.createSubscriber(request -> request.name("fn").eventBusArn(bus)
+                    .invokeConfiguration(invoke -> invoke.targetArn(function + ":live").roleArn(ROLE)
+                            .lambdaParameters(lambda -> lambda.invocationType(InvocationType.EVENT)
+                                    .qualifier("{% $events.Data.detail.q %}").invocationTimeoutSeconds("30")))
+            ).subscriberArn();
+
+            InvokeConfiguration described = events.describeSubscriber(request -> request.subscriberArn(subscriber))
+                    .invokeConfiguration();
+            assertEquals(function + ":live", described.targetArn());
+            assertEquals(InvocationType.EVENT, described.lambdaParameters().invocationType());
+            assertEquals("{% $events.Data.detail.q %}", described.lambdaParameters().qualifier());
+            assertEquals("30", described.lambdaParameters().invocationTimeoutSeconds());
+            assertNull(described.sqsParameters());
+
+            events.deleteSubscriber(request -> request.subscriberArn(subscriber));
+            events.deleteEventBus(request -> request.eventBusArn(bus));
+        }
+    }
+
+    @Test
+    void aLambdaSubscriberIsRefusedWithTheMeasuredMessages() {
+        String suffix = suffix();
+        String function = "arn:aws:lambda:us-east-1:000000000000:function:v2-handler-" + suffix;
+        try (EventBridgeV2Client events = events()) {
+            String bus = events.createEventBus(request -> request.name("v2-refused-" + suffix)).eventBusArn();
+
+            assertEquals("SqsParameters is not supported for target " + function + ". Expected LambdaParameters",
+                    refused(events, bus, function, invoke -> invoke.sqsParameters(sqs -> sqs.messageGroupId("g"))));
+            assertEquals("InvokeConfiguration.TargetArn: TargetArn must be in region us-east-1", refused(events, bus,
+                    "arn:aws:lambda:eu-west-1:000000000000:function:f", invoke -> { }));
+            assertEquals("Target resource account (123456789012) must match the subscriber account (000000000000)",
+                    refused(events, bus, "arn:aws:lambda:us-east-1:123456789012:function:f", invoke -> { }));
+            assertEquals("InvokeConfiguration.TargetArn: TargetArn resource must be of the form "
+                    + "function:{name}[:{qualifier}]", refused(events, bus,
+                    "arn:aws:lambda:us-east-1:000000000000:function", invoke -> { }));
+            assertEquals("InvocationTimeoutSeconds must be between 1 and 30", refused(events, bus, function,
+                    invoke -> invoke.lambdaParameters(lambda -> lambda.invocationTimeoutSeconds("31"))));
+            assertEquals("InvocationTimeoutSeconds must be a valid integer or a JSONata expression", refused(events, bus,
+                    function, invoke -> invoke.lambdaParameters(lambda -> lambda.invocationTimeoutSeconds("abc"))));
+            assertEquals("1 validation error detected: Value at 'invokeConfiguration.lambdaParameters.invocationType' "
+                    + "failed to satisfy constraint: Member must satisfy enum value set: [REQUEST_RESPONSE, EVENT]",
+                    refused(events, bus, function,
+                            invoke -> invoke.lambdaParameters(lambda -> lambda.invocationType("Event"))));
+
+            events.deleteEventBus(request -> request.eventBusArn(bus));
+        }
+    }
+
+    private static String refused(EventBridgeV2Client events, String bus, String target,
+                                  Consumer<InvokeConfiguration.Builder> parameters) {
+        InvalidInputException e = assertThrows(InvalidInputException.class, () -> events.createSubscriber(
+                request -> request.name("refused").eventBusArn(bus).invokeConfiguration(invoke -> {
+                    invoke.targetArn(target).roleArn(ROLE);
+                    parameters.accept(invoke);
+                })));
+        return e.awsErrorDetails().errorMessage();
+    }
+
+    /**
+     * What is in the queue now. PutEvents answers only once its own deliveries are sent, so a look after
+     * it sees everything the call delivered, and an empty look means it delivered nothing.
+     */
     private static List<Message> receive(SqsClient sqs, String queueUrl) {
-        return sqs.receiveMessage(request -> request.queueUrl(queueUrl).maxNumberOfMessages(10).waitTimeSeconds(1))
+        return sqs.receiveMessage(request -> request.queueUrl(queueUrl).maxNumberOfMessages(10).waitTimeSeconds(0))
                 .messages();
     }
 

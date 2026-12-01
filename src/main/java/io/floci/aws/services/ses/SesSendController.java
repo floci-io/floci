@@ -1,5 +1,6 @@
 package io.floci.aws.services.ses;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -39,7 +40,9 @@ import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.services.ses.SesV2Json.namesRawContent;
 import static io.floci.aws.services.ses.SesV2Json.readOptionBody;
+import static io.floci.aws.services.ses.SesV2Json.remapCvetException;
 import static io.floci.aws.services.ses.SesV2Json.remapV1Exception;
 
 /**
@@ -81,14 +84,16 @@ public class SesSendController {
     public Response sendEmail(@Context HttpHeaders headers, String body) {
         String region = regionResolver.resolveRegion(headers);
         try {
-            if (!accountService.isAccountSendingEnabled(region)) {
-                throw new AwsException("SendingPausedException",
-                        "Account sending is disabled.", 400);
+            if (!accountService.isAccountSendingEnabled(region) && !namesRawContent(objectMapper, body)) {
+                throw SesAccountService.sendingPaused();
             }
 
             JsonNode request = readOptionBody(objectMapper, body);
             SesV2RequestShapes.check("SendEmail", request);
             validateTrackingOverrides(request);
+            if (!request.path("Content").has("Raw") && !request.path("Content").has("Simple")) {
+                requireSupportedHeaderNames(request.path("Content").path("Template").path("Headers"));
+            }
 
             // FromEmailAddress is optional per the AWS v2 contract. Each content type below
             // enforces the sender requirement the way AWS does: Raw can take its From from the
@@ -107,6 +112,12 @@ public class SesSendController {
             String fromIdentityArn = request.path("FromEmailAddressIdentityArn").asText(null);
             String configurationSetName = request.path("ConfigurationSetName").asText(null);
             String tenantName = request.path("TenantName").asText(null);
+            JsonNode content = request.path("Content");
+            JsonNode template = content.path("Template");
+            TemplateSelector selector = TemplateSelector.of(template);
+            if (!content.has("Raw") && !content.has("Simple")) {
+                requireSendEmailTemplateContent(selector, template);
+            }
             List<MessageTag> emailTags = parseEmailTagsArray(request.path("EmailTags"), "EmailTags");
             ListManagementOptions listManagement =
                     parseListManagementOptions(request.path("ListManagementOptions"));
@@ -126,7 +137,6 @@ public class SesSendController {
                     .listManagement(listManagement)
                     .tenantName(tenantName)
                     .region(region);
-            JsonNode content = request.path("Content");
             String messageId;
 
             if (content.has("Raw")) {
@@ -151,6 +161,7 @@ public class SesSendController {
                         parseHeadersArray(simple.path("Headers"), "content.simple.headers");
                 List<MessageAttachment> attachments =
                         parseAttachmentsArray(simple.path("Attachments"), "content.simple.attachments");
+                requireSupportedHeaders(additionalHeaders);
                 requireNoNullAddress(toAddresses, ccAddresses, bccAddresses, replyToAddresses);
                 SendEmailRequest simpleRequest = sendRequest
                         .content(new EmailContent.Simple(subject, bodyText, bodyHtml, additionalHeaders,
@@ -158,35 +169,28 @@ public class SesSendController {
                         .build();
                 messageId = sesService.sendEmail(simpleRequest);
             } else if (content.has("Template")) {
-                if (fromEmailAddress == null || fromEmailAddress.isBlank()) {
+                if (fromEmailAddress == null || fromEmailAddress.isEmpty()) {
                     throw new AwsException("BadRequestException", "Source cannot be empty", 400);
                 }
-                JsonNode template = content.path("Template");
-                String templateName = template.path("TemplateName").asText(null);
-                String templateArn = template.path("TemplateArn").asText(null);
-                boolean hasName = templateName != null && !templateName.isBlank();
-                boolean hasArn = templateArn != null && !templateArn.isBlank();
-                boolean hasInline = template.has("TemplateContent");
-                int selectorCount = (hasName ? 1 : 0) + (hasArn ? 1 : 0) + (hasInline ? 1 : 0);
-                if (selectorCount > 1) {
+                if (fromEmailAddress.isBlank()) {
                     throw new AwsException("BadRequestException",
-                            "Content.Template must specify exactly one of TemplateName, TemplateArn, or TemplateContent.",
-                            400);
+                            "Invalid email address " + fromEmailAddress + ".", 400);
                 }
-                if (selectorCount == 0) {
+                if (selector.isEmpty()) {
                     throw new AwsException("BadRequestException",
-                            "Content.Template requires TemplateName, TemplateArn, or TemplateContent.", 400);
+                            "TemplateName and TemplateArn cannot be both empty", 400);
                 }
-                JsonNode templateData = parseTemplateData(template, "TemplateData");
+                selector.requireNameAlignsWithArn(region);
+                String storedTemplateName = selector.namesStoredTemplate() ? selector.storedName(region) : null;
+                JsonNode templateData =
+                        parseTemplateData(requireTemplateData(template, "Template data cannot be empty"));
                 List<MessageHeader> additionalHeaders =
                         parseHeadersArray(template.path("Headers"), "content.template.headers");
-                if (hasName || hasArn) {
-                    String resolvedName = hasName
-                            ? templateName
-                            : SesTemplateService.templateNameFromArn(templateArn);
+                if (storedTemplateName != null) {
                     requireNoNullAddress(toAddresses, ccAddresses, bccAddresses, replyToAddresses);
                     SendEmailRequest templateRequest = sendRequest
-                            .content(new EmailContent.Template(resolvedName, templateData, additionalHeaders))
+                            .content(new EmailContent.Template(storedTemplateName, templateData,
+                                    additionalHeaders))
                             .build();
                     messageId = sesService.sendEmail(templateRequest);
                 } else {
@@ -194,10 +198,6 @@ public class SesSendController {
                     String subject = inline.path("Subject").asText(null);
                     String text = inline.path("Text").asText(null);
                     String html = inline.path("Html").asText(null);
-                    // An empty inline template is reported before the tenant lookup on AWS; the
-                    // inline content is not a stored template resource, so only the identity and
-                    // configuration set pass through the gate.
-                    SesService.requireInlineTemplateContent(subject, text, html);
                     requireNoNullAddress(toAddresses, ccAddresses, bccAddresses, replyToAddresses);
                     SendEmailRequest inlineRequest = sendRequest
                             .content(new EmailContent.InlineTemplate(subject, text, html, templateData,
@@ -228,22 +228,26 @@ public class SesSendController {
     public Response sendBulkEmail(@Context HttpHeaders headers, String body) {
         String region = regionResolver.resolveRegion(headers);
         try {
-            if (!accountService.isAccountSendingEnabled(region)) {
-                throw new AwsException("SendingPausedException",
-                        "Account sending is disabled.", 400);
-            }
-
             JsonNode request = readOptionBody(objectMapper, body);
             SesV2RequestShapes.check("SendBulkEmail", request);
             validateTrackingOverrides(request);
+            JsonNode defaultTemplateName = request.path("DefaultContent").path("Template").path("TemplateName");
+            if (defaultTemplateName.isTextual() && defaultTemplateName.textValue().isEmpty()) {
+                throw SmithyValidationErrors.badRequest(SmithyValidationErrors.Violations.WITHOUT_VALUES
+                        .lengthTooShort("defaultContent.template.templateName", "", 1));
+            }
             JsonNode bulkEntries = request.path("BulkEmailEntries");
             if (bulkEntries.isMissingNode() || bulkEntries.isNull()) {
                 throw SmithyValidationErrors.badRequest(SmithyValidationErrors.notNullWithoutValue("bulkEmailEntries"));
             }
+            requireSupportedHeaderNames(request.path("DefaultContent").path("Template").path("Headers"));
+            for (JsonNode entry : bulkEntries) {
+                requireSupportedHeaderNames(entry.path("ReplacementHeaders"));
+            }
+            requireInlineTemplateFields(request.path("DefaultContent").path("Template"));
             String fromEmailAddress = request.path("FromEmailAddress").asText(null);
             if (fromEmailAddress == null || fromEmailAddress.isBlank()) {
-                throw new AwsException("BadRequestException",
-                        "FromEmailAddress is required.", 400);
+                throw new AwsException("BadRequestException", "Email address not specified.", 400);
             }
             SesAddressSyntax.requireBulkAddress(fromEmailAddress);
             List<String> replyToAddresses = addressList(request, "ReplyToAddresses");
@@ -258,45 +262,37 @@ public class SesSendController {
                 throw new AwsException("BadRequestException",
                         "DefaultContent.Template is required.", 400);
             }
-            String templateName = template.path("TemplateName").asText(null);
-            String templateArn = template.path("TemplateArn").asText(null);
-            boolean hasName = templateName != null && !templateName.isBlank();
-            boolean hasArn = templateArn != null && !templateArn.isBlank();
-            boolean hasInline = template.has("TemplateContent");
-            int selectorCount = (hasName ? 1 : 0) + (hasArn ? 1 : 0) + (hasInline ? 1 : 0);
-            if (selectorCount > 1) {
+            TemplateSelector selector = TemplateSelector.of(template);
+            if (selector.isEmpty()) {
                 throw new AwsException("BadRequestException",
-                        "DefaultContent.Template must specify exactly one of TemplateName, TemplateArn, or TemplateContent.",
-                        400);
+                        "TemplateName and TemplateArn both can not be empty", 400);
             }
-            if (selectorCount == 0) {
+            // AWS counts the entries after the inline content check and the sender checks, and
+            // before it rejects a stored template named beside the content or looks one up
+            // (probe-confirmed).
+            SesService.requireBulkDestinationCount(bulkEntries.size());
+            if (selector.inline() && selector.namesStoredTemplate()) {
                 throw new AwsException("BadRequestException",
-                        "DefaultContent.Template requires TemplateName, TemplateArn, or TemplateContent.", 400);
+                        "TemplateName or TemplateArn cannot be provided with EmailTemplateContent", 400);
             }
+            selector.requireNameAlignsWithArn(region);
 
             String subject = null;
             String text = null;
             String html = null;
             // The send looks the stored template up only after its sender checks (probe-confirmed).
             String storedTemplateName = null;
-            if (hasInline) {
+            if (selector.inline()) {
                 JsonNode inline = template.path("TemplateContent");
                 subject = inline.path("Subject").asText(null);
                 text = inline.path("Text").asText(null);
                 html = inline.path("Html").asText(null);
-                // Shape validation belongs before the send's tenant lookup, as on SendEmail.
-                SesService.requireInlineTemplateContent(subject, text, html);
-            }
-            // AWS counts the entries after the inline content check and before it looks the stored
-            // template up (probe-confirmed).
-            SesService.requireBulkDestinationCount(bulkEntries.size());
-            if (!hasInline) {
-                storedTemplateName = hasName
-                        ? templateName
-                        : SesTemplateService.templateNameFromArn(templateArn);
+            } else {
+                storedTemplateName = selector.storedName(region);
             }
 
-            JsonNode defaultTemplateData = parseTemplateData(template, "TemplateData");
+            JsonNode defaultTemplateData =
+                    templateDataObject(requireTemplateData(template, "The default template data does not exist"));
             List<MessageTag> defaultEmailTags = parseEmailTagsArray(request.path("DefaultEmailTags"), "DefaultEmailTags");
             List<MessageHeader> defaultHeaders =
                     parseHeadersArray(template.path("Headers"), "defaultContent.template.headers");
@@ -313,12 +309,23 @@ public class SesSendController {
                 List<String> cc = addressList(dest, "CcAddresses");
                 List<String> bcc = addressList(dest, "BccAddresses");
                 JsonNode replacementTemplate = node.path("ReplacementEmailContent").path("ReplacementTemplate");
-                JsonNode replacementData = parseTemplateData(replacementTemplate, "ReplacementTemplateData");
+                JsonNode replacementData =
+                        templateDataObject(replacementTemplate.path("ReplacementTemplateData").asText(null));
                 List<MessageTag> replacementTags = parseEmailTagsArray(node.path("ReplacementTags"), "ReplacementTags");
                 List<MessageHeader> entryReplacementHeaders = parseHeadersArray(node.path("ReplacementHeaders"),
                         "bulkEmailEntries." + entryIndex + ".replacementHeaders");
-                entries.add(new BulkEmailEntry(to, cc, bcc, replacementData, replacementTags, entryReplacementHeaders));
+                // Default or replacement data that is not a JSON object leaves the call to answer a
+                // request with no recipient, then an unverified sender (probe-confirmed). What a
+                // verified sender gets is unprobed: the entry fails as on SendBulkTemplatedEmail.
+                String rejection = defaultTemplateData == null || replacementData == null
+                        ? "The template data is invalid" : null;
+                entries.add(new BulkEmailEntry(to, cc, bcc,
+                        replacementData == null ? objectMapper.createObjectNode() : replacementData,
+                        replacementTags, entryReplacementHeaders, rejection));
                 entryIndex++;
+            }
+            if (defaultTemplateData == null) {
+                defaultTemplateData = objectMapper.createObjectNode();
             }
 
             // The send looks the tenant up, so only after every part of the request has been parsed
@@ -373,10 +380,7 @@ public class SesSendController {
         String region = regionResolver.resolveRegion(headers);
         String templateName = null;
         try {
-            if (!accountService.isAccountSendingEnabled(region)) {
-                throw new AwsException("SendingPausedException",
-                        "Account sending is disabled.", 400);
-            }
+            accountService.requireAccountSendingEnabled(region);
             JsonNode request = readOptionBody(objectMapper, body);
             SesV2RequestShapes.check("SendCustomVerificationEmail", request);
             templateName = request.path("TemplateName").asText(null);
@@ -387,13 +391,7 @@ public class SesSendController {
             result.put("MessageId", messageId);
             return Response.ok(result).build();
         } catch (AwsException e) {
-            // AWS returns a longer not-found message on v2 than the v1 send message ("Template <name>
-            // does not exist"); the service throws the v1-native form, so restate it in the v2 wording.
-            if ("CustomVerificationEmailTemplateDoesNotExist".equals(e.getErrorCode())) {
-                throw new AwsException("NotFoundException",
-                        "Custom verification email template <" + templateName + "> does not exist", 404);
-            }
-            throw remapV1Exception(e);
+            throw remapCvetException(e, templateName);
         }
     }
 
@@ -420,26 +418,117 @@ public class SesSendController {
         }
     }
 
-    private JsonNode parseTemplateData(JsonNode parent, String fieldName) {
-        return parseTemplateData(parent.path(fieldName).asText(null));
+    // AWS reports an incomplete inline template ahead of a missing or malformed sender, the
+    // destinations, the entry count, the template data, the message tags, the list management
+    // options, the feedback address and the configuration set and tenant lookups (probe-confirmed
+    // on SendEmail and SendBulkEmail). SendBulkEmail reports it even when the template also names
+    // a stored one.
+    private static void requireInlineTemplateFields(JsonNode template) {
+        if (template.hasNonNull("TemplateContent")) {
+            JsonNode inline = template.path("TemplateContent");
+            SesService.requireInlineTemplateContent(inline.path("Subject").asText(null),
+                    inline.path("Text").asText(null), inline.path("Html").asText(null));
+        }
     }
 
+    // SendEmail rejects a stored template named beside TemplateContent ahead of the sender, the
+    // destinations, the template data, the message tags, the list management options, the feedback
+    // address and the configuration set and tenant lookups, whatever the content holds
+    // (probe-confirmed).
+    private static void requireSendEmailTemplateContent(TemplateSelector selector, JsonNode template) {
+        if (selector.inline() && selector.namesStoredTemplate()) {
+            throw new AwsException("BadRequestException",
+                    "TemplateName and TemplateArn cannot be provided when TemplateContent is provided.", 400);
+        }
+        requireInlineTemplateFields(template);
+    }
+
+    /**
+     * Which of TemplateName, TemplateArn and TemplateContent a send's template carries. A member
+     * sent as an explicit null counts as absent (probe-confirmed).
+     */
+    private record TemplateSelector(String name, String arn, boolean inline) {
+
+        static TemplateSelector of(JsonNode template) {
+            return new TemplateSelector(template.path("TemplateName").asText(null),
+                    template.path("TemplateArn").asText(null), template.hasNonNull("TemplateContent"));
+        }
+
+        boolean hasName() {
+            return name != null && !name.isBlank();
+        }
+
+        boolean hasArn() {
+            return arn != null && !arn.isBlank();
+        }
+
+        boolean namesStoredTemplate() {
+            return hasName() || hasArn();
+        }
+
+        boolean isEmpty() {
+            return !inline && !namesStoredTemplate();
+        }
+
+        String storedName(String region) {
+            return hasName() ? name : SesTemplateService.templateNameFromArn(arn, region);
+        }
+
+        void requireNameAlignsWithArn(String region) {
+            if (hasName() && hasArn()) {
+                SesTemplateService.requireNameAlignsWithArn(name, arn, region);
+            }
+        }
+    }
+
+    // A template send without its data is refused ahead of the configuration set lookup and the
+    // sender verification, whether the template is inline, stored or missing, and SendBulkEmail
+    // also ahead of the answer it gives when no entry names a recipient. SendBulkEmail refuses an
+    // empty string the same way and accepts "{}" (probe-confirmed). SendEmail was probed for an
+    // absent value and against the sender verification only: an empty string and the order
+    // against the configuration set follow SendBulkEmail. Both
+    // run the TemplateArn checks first, which is a choice.
+    private String requireTemplateData(JsonNode template, String missingMessage) {
+        String raw = template.path("TemplateData").asText(null);
+        if (raw == null || raw.isEmpty()) {
+            throw new AwsException("BadRequestException", missingMessage, 400);
+        }
+        return raw;
+    }
+
+    // SendEmail refuses template data that does not parse ahead of the sender verification
+    // (probe-confirmed). AWS lets a JSON value that is not an object through to that verification
+    // (probe-confirmed) and what a verified sender gets is unprobed, so Floci still refuses it here.
     private JsonNode parseTemplateData(String raw) {
-        if (raw == null || raw.isBlank()) {
+        if (raw.isBlank()) {
             return objectMapper.createObjectNode();
         }
         JsonNode node;
         try {
             node = objectMapper.readTree(raw);
-        } catch (Exception e) {
-            throw new AwsException("BadRequestException",
-                    "Invalid TemplateData JSON: " + e.getMessage(), 400);
+        } catch (JsonProcessingException expected) {
+            // AWS names no detail of the parse failure either.
+            throw new AwsException("BadRequestException", "Unable to parse template data (invalid JSON).", 400);
         }
         if (!node.isObject()) {
             throw new AwsException("BadRequestException",
                     "TemplateData must be a JSON object.", 400);
         }
         return node;
+    }
+
+    // null for data that is not a JSON object, which a bulk send answers per entry.
+    private JsonNode templateDataObject(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return objectMapper.createObjectNode();
+        }
+        try {
+            JsonNode node = objectMapper.readTree(raw);
+            return node.isObject() ? node : null;
+        } catch (JsonProcessingException expected) {
+            // Malformed JSON is the same per-entry failure as a non-object value.
+            return null;
+        }
     }
 
     /**
@@ -475,6 +564,31 @@ public class SesSendController {
             index++;
         }
         return out;
+    }
+
+    private static void requireSupportedHeaders(List<MessageHeader> headers) {
+        for (MessageHeader header : headers) {
+            if (!MessageHeader.isSupportedName(header.name())) {
+                throw unsupportedHeader(header.name());
+            }
+        }
+    }
+
+    // A templated or bulk send that names a header SES sets itself is refused ahead of every check
+    // after the request shape: a missing sender, incomplete inline content, missing template data,
+    // the destination count and an all-empty bulk (probe-confirmed). The shape of each header is
+    // still checked where the headers are parsed.
+    private static void requireSupportedHeaderNames(JsonNode headersNode) {
+        for (JsonNode header : headersNode) {
+            JsonNode name = header.path("Name");
+            if (name.isTextual() && !MessageHeader.isSupportedName(name.textValue())) {
+                throw unsupportedHeader(name.textValue());
+            }
+        }
+    }
+
+    private static AwsException unsupportedHeader(String name) {
+        return new AwsException("BadRequestException", "Header <" + name + "> is not supported", 400);
     }
 
     /**

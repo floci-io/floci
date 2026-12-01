@@ -25,6 +25,8 @@ import static org.hamcrest.Matchers.nullValue;
 class NetworkFirewallIntegrationTest {
 
     private static final String CONTENT_TYPE = "application/x-amz-json-1.0";
+    private static final String AWS_NOT_FOUND =
+        "No object with the provided name or resource identifier was found";
     private static final String TARGET_PREFIX = "NetworkFirewall_20201112.";
     private static final String AUTH_HEADER =
             "AWS4-HMAC-SHA256 Credential=723679240095/20260101/us-east-1/network-firewall/aws4_request";
@@ -578,7 +580,7 @@ class NetworkFirewallIntegrationTest {
         call("DescribeRuleGroup", "{\"RuleGroupName\":\"no-such-rule-group\"}")
             .statusCode(400)
             .body("__type", equalTo("ResourceNotFoundException"))
-            .body("message", equalTo("RuleGroup not found: no-such-rule-group"));
+            .body("message", equalTo(AWS_NOT_FOUND));
     }
 
     @Test
@@ -1113,8 +1115,201 @@ class NetworkFirewallIntegrationTest {
             .extract().path("UpdateToken");
     }
 
+    private static String createRuleGroupArn(String name) {
+        call("CreateRuleGroup", "{\"RuleGroupName\":\"" + name + "\",\"Type\":\"STATEFUL\","
+                + "\"Capacity\":100,\"RuleGroup\":{\"RulesSource\":{\"RulesString\":\"pass ip any any\"}}}")
+            .statusCode(200);
+        return "arn:aws:network-firewall:us-east-1:723679240095:stateful-rulegroup/" + name;
+    }
+
     private static String firewallArn(String name) {
         return "arn:aws:network-firewall:us-east-1:723679240095:firewall/" + name;
+    }
+
+    @Test
+    void tagResource_onRuleGroup_isVisibleToListAndDescribe_andUntagRemovesIt() {
+        String name = "tagged-rule-group";
+        String arn = "arn:aws:network-firewall:us-east-1:723679240095:stateful-rulegroup/" + name;
+        call("CreateRuleGroup", "{\"RuleGroupName\":\"" + name + "\",\"Type\":\"STATEFUL\","
+                + "\"Capacity\":100,\"Tags\":[{\"Key\":\"a\",\"Value\":\"1\"}],"
+                + "\"RuleGroup\":{\"RulesSource\":{\"RulesString\":\"pass ip any any\"}}}")
+            .statusCode(200);
+
+        call("TagResource", "{\"ResourceArn\":\"" + arn + "\",\"Tags\":["
+                + "{\"Key\":\"a\",\"Value\":\"2\"},{\"Key\":\"b\",\"Value\":\"3\"}]}")
+            .statusCode(200);
+        call("ListTagsForResource", "{\"ResourceArn\":\"" + arn + "\"}")
+            .statusCode(200)
+            .body("Tags.size()", equalTo(2))
+            .body("Tags.find { it.Key == 'a' }.Value", equalTo("2"))
+            .body("Tags.find { it.Key == 'b' }.Value", equalTo("3"));
+        call("DescribeRuleGroup", "{\"RuleGroupArn\":\"" + arn + "\"}")
+            .body("RuleGroupResponse.Tags.size()", equalTo(2));
+
+        call("UntagResource", "{\"ResourceArn\":\"" + arn + "\",\"TagKeys\":[\"a\"]}")
+            .statusCode(200);
+        call("ListTagsForResource", "{\"ResourceArn\":\"" + arn + "\"}")
+            .statusCode(200)
+            .body("Tags.size()", equalTo(1))
+            .body("Tags[0].Key", equalTo("b"));
+    }
+
+    @Test
+    void tagResource_onPolicyAndFirewall_updatesWhatDescribeReturns() {
+        String policyArn = "arn:aws:network-firewall:us-east-1:723679240095:firewall-policy/tag-policy";
+        call("CreateFirewallPolicy", "{\"FirewallPolicyName\":\"tag-policy\","
+                + "\"FirewallPolicy\":{\"StatelessDefaultActions\":[\"aws:pass\"],"
+                + "\"StatelessFragmentDefaultActions\":[\"aws:pass\"]}}").statusCode(200);
+        call("TagResource", "{\"ResourceArn\":\"" + policyArn + "\",\"Tags\":[{\"Key\":\"k\",\"Value\":\"v\"}]}")
+            .statusCode(200);
+        call("DescribeFirewallPolicy", "{\"FirewallPolicyArn\":\"" + policyArn + "\"}")
+            .body("FirewallPolicyResponse.Tags[0].Key", equalTo("k"));
+
+        String fwArn = "arn:aws:network-firewall:us-east-1:723679240095:firewall/tag-fw";
+        call("CreateFirewall", "{\"FirewallName\":\"tag-fw\",\"FirewallPolicyArn\":\"" + policyArn + "\","
+                + "\"VpcId\":\"vpc-0123456789abcdef0\","
+                + "\"SubnetMappings\":[{\"SubnetId\":\"subnet-def00000000000002\"}]}").statusCode(200);
+        call("TagResource", "{\"ResourceArn\":\"" + fwArn + "\",\"Tags\":[{\"Key\":\"k\",\"Value\":\"v\"}]}")
+            .statusCode(200);
+        call("DescribeFirewall", "{\"FirewallArn\":\"" + fwArn + "\"}")
+            .body("Firewall.Tags[0].Value", equalTo("v"));
+        call("UntagResource", "{\"ResourceArn\":\"" + fwArn + "\",\"TagKeys\":[\"k\"]}").statusCode(200);
+        call("ListTagsForResource", "{\"ResourceArn\":\"" + fwArn + "\"}")
+            .body("Tags.size()", equalTo(0));
+    }
+
+    @Test
+    void tagOperations_onUnknownArn_returnResourceNotFound() {
+        String arn = "arn:aws:network-firewall:us-east-1:723679240095:firewall/nope";
+        call("TagResource", "{\"ResourceArn\":\"" + arn + "\",\"Tags\":[{\"Key\":\"k\",\"Value\":\"v\"}]}")
+            .statusCode(400).body("__type", equalTo("ResourceNotFoundException"))
+            .body("message", equalTo(AWS_NOT_FOUND));
+        call("UntagResource", "{\"ResourceArn\":\"" + arn + "\",\"TagKeys\":[\"k\"]}")
+            .statusCode(400).body("__type", equalTo("ResourceNotFoundException"))
+            .body("message", equalTo(AWS_NOT_FOUND));
+        call("ListTagsForResource", "{\"ResourceArn\":\"" + arn + "\"}")
+            .statusCode(400).body("__type", equalTo("ResourceNotFoundException"))
+            .body("message", equalTo(AWS_NOT_FOUND));
+    }
+
+    @Test
+    void createWithMalformedTags_isRefusedAndCreatesNothing() {
+        String bad = "\"Tags\":[{\"Key\":\"\",\"Value\":\"v\"}]";
+        String lineBreak = "\"Tags\":[{\"Key\":\"k\",\"Value\":\"a\\nb\"}]";
+        for (String tags : new String[] {bad, lineBreak}) {
+            call("CreateRuleGroup", "{\"RuleGroupName\":\"badtag-rg\",\"Type\":\"STATEFUL\",\"Capacity\":100," + tags
+                    + ",\"RuleGroup\":{\"RulesSource\":{\"RulesString\":\"pass ip any any\"}}}")
+                .statusCode(400).body("__type", equalTo("InvalidRequestException"));
+            call("CreateFirewallPolicy", "{\"FirewallPolicyName\":\"badtag-fp\"," + tags + ",\"FirewallPolicy\":{}}")
+                .statusCode(400).body("__type", equalTo("InvalidRequestException"));
+            call("CreateFirewall", "{\"FirewallName\":\"badtag-fw\"," + tags + "}")
+                .statusCode(400).body("__type", equalTo("InvalidRequestException"));
+        }
+        call("DescribeRuleGroup", "{\"RuleGroupName\":\"badtag-rg\",\"Type\":\"STATEFUL\"}")
+            .statusCode(400).body("__type", equalTo("ResourceNotFoundException"));
+        call("DescribeFirewallPolicy", "{\"FirewallPolicyName\":\"badtag-fp\"}")
+            .statusCode(400).body("__type", equalTo("ResourceNotFoundException"));
+        call("DescribeFirewall", "{\"FirewallName\":\"badtag-fw\"}")
+            .statusCode(400).body("__type", equalTo("ResourceNotFoundException"));
+    }
+
+    @Test
+    void createWithNullTags_isTreatedAsNoTags_andTagResourceRefusesALineBreak() {
+        String arn = call("CreateFirewallPolicy", "{\"FirewallPolicyName\":\"nulltags-fp\",\"Tags\":null,\"FirewallPolicy\":{}}")
+            .statusCode(200).extract().path("FirewallPolicyResponse.FirewallPolicyArn");
+        call("TagResource", "{\"ResourceArn\":\"" + arn + "\",\"Tags\":[{\"Key\":\"k\",\"Value\":\"a\\nb\"}]}")
+            .statusCode(400).body("__type", equalTo("InvalidRequestException"));
+        call("TagResource", "{\"ResourceArn\":\"" + arn + "\",\"Tags\":[{\"Key\":\"k\",\"Value\":\"v\"}]}")
+            .statusCode(200);
+        call("ListTagsForResource", "{\"ResourceArn\":\"" + arn + "\"}")
+            .statusCode(200).body("Tags.Key", hasItem("k"));
+        call("DeleteFirewallPolicy", "{\"FirewallPolicyName\":\"nulltags-fp\"}").statusCode(200);
+    }
+
+    @Test
+    void tagOperations_onArnOfUntaggableKind_areInvalidRequests() {
+        String arn = "arn:aws:network-firewall:us-east-1:723679240095:widget/nope";
+        call("TagResource", "{\"ResourceArn\":\"" + arn + "\",\"Tags\":[{\"Key\":\"k\",\"Value\":\"v\"}]}")
+            .statusCode(400).body("__type", equalTo("InvalidRequestException"));
+        call("UntagResource", "{\"ResourceArn\":\"" + arn + "\",\"TagKeys\":[\"k\"]}")
+            .statusCode(400).body("__type", equalTo("InvalidRequestException"));
+        call("ListTagsForResource", "{\"ResourceArn\":\"" + arn + "\"}")
+            .statusCode(400).body("__type", equalTo("InvalidRequestException"));
+    }
+
+    @Test
+    void describeAndDeleteFirewallPolicy_whenMissing_useTheAwsMessage() {
+        call("DescribeFirewallPolicy", "{\"FirewallPolicyName\":\"no-such-policy\"}")
+            .statusCode(400).body("message", equalTo(AWS_NOT_FOUND));
+        call("DeleteFirewall", "{\"FirewallName\":\"no-such-firewall\"}")
+            .statusCode(400).body("message", equalTo(AWS_NOT_FOUND));
+    }
+
+    @Test
+    void tagResource_pastFiftyTags_isRefusedAndLeavesTagsUnchanged() {
+        String arn = createRuleGroupArn("tag-limit-rg");
+        StringBuilder tags = new StringBuilder();
+        for (int i = 0; i < 51; i++) {
+            tags.append(i == 0 ? "" : ",").append("{\"Key\":\"k").append(i).append("\",\"Value\":\"v\"}");
+        }
+        call("TagResource", "{\"ResourceArn\":\"" + arn + "\",\"Tags\":[" + tags + "]}")
+            .statusCode(400).body("__type", equalTo("InvalidRequestException"));
+        call("ListTagsForResource", "{\"ResourceArn\":\"" + arn + "\"}")
+            .statusCode(200).body("Tags.size()", equalTo(0));
+    }
+
+    @Test
+    void create_withMoreThanFiftyTags_isRefusedAndFiftyIsAccepted() {
+        String[][] creates = {
+            {"CreateRuleGroup", "\"RuleGroupName\":\"create-limit-rg\",\"Type\":\"STATEFUL\",\"Capacity\":100,"
+                + "\"RuleGroup\":{\"RulesSource\":{\"RulesString\":\"pass ip any any\"}}"},
+            {"CreateFirewallPolicy", "\"FirewallPolicyName\":\"create-limit-policy\","
+                + "\"FirewallPolicy\":{\"StatelessDefaultActions\":[\"aws:pass\"],"
+                + "\"StatelessFragmentDefaultActions\":[\"aws:pass\"]}"}};
+        for (String[] create : creates) {
+            call(create[0], "{" + create[1] + ",\"Tags\":" + manyTags(51) + "}")
+                .statusCode(400).body("__type", equalTo("InvalidRequestException"));
+            call(create[0], "{" + create[1] + ",\"Tags\":" + manyTags(50) + "}").statusCode(200);
+        }
+    }
+
+    @Test
+    void tagOperations_withMalformedTagsOrKeys_areRefusedAndLeaveTagsUnchanged() {
+        String arn = createRuleGroupArn("tag-shape-rg");
+        String[] badTags = {
+            "[{\"Key\":\"k\",\"Value\":{}}]", "[{\"Key\":{},\"Value\":\"v\"}]",
+            "[{\"Key\":\"k\"}]", "[]", manyTags(201)};
+        for (String tags : badTags) {
+            call("TagResource", "{\"ResourceArn\":\"" + arn + "\",\"Tags\":" + tags + "}")
+                .statusCode(400).body("__type", equalTo("InvalidRequestException"));
+        }
+        call("TagResource", "{\"ResourceArn\":\"" + arn + "\",\"Tags\":[{\"Key\":\"k\",\"Value\":\"\"}]}")
+            .statusCode(200);
+        String[] badKeys = {"[]", "[{}]", "[\"\"]", "[\"" + "x".repeat(129) + "\"]"};
+        for (String keys : badKeys) {
+            call("UntagResource", "{\"ResourceArn\":\"" + arn + "\",\"TagKeys\":" + keys + "}")
+                .statusCode(400).body("__type", equalTo("InvalidRequestException"));
+        }
+        call("ListTagsForResource", "{\"ResourceArn\":\"" + arn + "\"}")
+            .statusCode(200).body("Tags.size()", equalTo(1)).body("Tags[0].Value", equalTo(""));
+    }
+
+    private static String manyTags(int n) {
+        StringBuilder sb = new StringBuilder("[");
+        for (int i = 0; i < n; i++) {
+            sb.append(i == 0 ? "" : ",").append("{\"Key\":\"k").append(i).append("\",\"Value\":\"v\"}");
+        }
+        return sb.append(']').toString();
+    }
+
+    @Test
+    void tagOperations_withoutResourceArn_areInvalidRequests() {
+        call("TagResource", "{\"Tags\":[{\"Key\":\"k\",\"Value\":\"v\"}]}")
+            .statusCode(400).body("__type", equalTo("InvalidRequestException"));
+        call("UntagResource", "{\"TagKeys\":[\"k\"]}")
+            .statusCode(400).body("__type", equalTo("InvalidRequestException"));
+        call("ListTagsForResource", "{}")
+            .statusCode(400).body("__type", equalTo("InvalidRequestException"));
     }
 
     private static ValidatableResponse call(String action, String body) {

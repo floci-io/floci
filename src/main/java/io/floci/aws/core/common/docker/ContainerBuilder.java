@@ -4,12 +4,14 @@ import com.github.dockerjava.api.model.AccessMode;
 import com.github.dockerjava.api.model.Bind;
 import com.github.dockerjava.api.model.Device;
 import com.github.dockerjava.api.model.DeviceRequest;
+import com.github.dockerjava.api.model.HealthCheck;
 import com.github.dockerjava.api.model.LogConfig;
 import com.github.dockerjava.api.model.Mount;
 import com.github.dockerjava.api.model.MountType;
 import com.github.dockerjava.api.model.Volume;
 import com.github.dockerjava.api.model.VolumesFrom;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.NetworkExposureGuard;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.services.lambda.launcher.ImageCacheService;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -18,8 +20,11 @@ import jakarta.inject.Inject;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Fluent builder for constructing {@link ContainerSpec} instances.
@@ -41,22 +46,36 @@ public class ContainerBuilder {
 
     private static final String HOST_DOCKER_INTERNAL = "host.docker.internal";
 
+    /** The registry host an image names before its first {@code /}, a name or a bracketed IPv6 address, and a port. */
+    private static final Pattern REGISTRY_HOST = Pattern.compile("(\\[[^\\]/]+\\]|[^/:\\[]+)(?::[0-9]+)?/");
+
     private final EmulatorConfig config;
     private final DockerHostResolver dockerHostResolver;
     private final EmbeddedDnsServer embeddedDnsServer;
     private final CurrentContainerNetworkResolver currentContainerNetworkResolver;
     private final ContainerEngineDetector containerEngineDetector;
+    private final GelfLogListener gelfLogListener;
 
     @Inject
     public ContainerBuilder(EmulatorConfig config, DockerHostResolver dockerHostResolver,
                             EmbeddedDnsServer embeddedDnsServer,
                             CurrentContainerNetworkResolver currentContainerNetworkResolver,
-                            ContainerEngineDetector containerEngineDetector) {
+                            ContainerEngineDetector containerEngineDetector,
+                            GelfLogListener gelfLogListener) {
         this.config = config;
         this.dockerHostResolver = dockerHostResolver;
         this.embeddedDnsServer = embeddedDnsServer;
         this.currentContainerNetworkResolver = currentContainerNetworkResolver;
         this.containerEngineDetector = containerEngineDetector;
+        this.gelfLogListener = gelfLogListener;
+    }
+
+    public ContainerBuilder(EmulatorConfig config, DockerHostResolver dockerHostResolver,
+                            EmbeddedDnsServer embeddedDnsServer,
+                            CurrentContainerNetworkResolver currentContainerNetworkResolver,
+                            ContainerEngineDetector containerEngineDetector) {
+        this(config, dockerHostResolver, embeddedDnsServer, currentContainerNetworkResolver,
+                containerEngineDetector, GelfLogListener.disabled());
     }
 
     public ContainerBuilder(EmulatorConfig config, DockerHostResolver dockerHostResolver,
@@ -77,8 +96,12 @@ public class ContainerBuilder {
      * @return a new Builder instance
      */
     public Builder newContainer(String image) {
-        return new Builder(resolveImage(image), config, dockerHostResolver, embeddedDnsServer,
+        Builder builder = new Builder(resolveImage(image), config, dockerHostResolver, embeddedDnsServer,
                 currentContainerNetworkResolver, containerEngineDetector);
+        if (gelfLogListener.enabled()) {
+            builder.logDriver = gelfLogListener;
+        }
+        return builder;
     }
 
     /**
@@ -91,6 +114,26 @@ public class ContainerBuilder {
         return resolveDockerNetwork(serviceNetwork, config, currentContainerNetworkResolver);
     }
 
+    /**
+     * The address {@link Builder#withEmbeddedDns} hands a container as its first resolver, when a
+     * container on the network {@link Builder#withDockerNetwork} picks for {@code serviceNetwork} can
+     * reach it; empty when it cannot or the embedded DNS server is not running. Exposed for a container
+     * that must name that resolver alone in a file of its own, as a k3s node does for its pods, where an
+     * unreachable one leaves no resolver at all. Floci in a container listens on its own address on its
+     * own network, which Docker isolates from every other user-defined network. Floci running natively
+     * listens on the Docker bridge address, which every container already gets as its resolver.
+     */
+    public Optional<String> embeddedDnsServerIpReachableOn(Optional<String> serviceNetwork) {
+        Optional<String> dnsServerIp = embeddedDnsServer != null ? embeddedDnsServer.getServerIp() : Optional.empty();
+        Optional<String> flociNetwork = currentContainerNetworkResolver != null
+                ? currentContainerNetworkResolver.resolveNetworkName()
+                : Optional.empty();
+        if (dnsServerIp.isEmpty() || flociNetwork.isEmpty()) {
+            return dnsServerIp;
+        }
+        return resolveDockerNetwork(serviceNetwork).equals(flociNetwork) ? dnsServerIp : Optional.empty();
+    }
+
     private static Optional<String> resolveDockerNetwork(Optional<String> serviceNetwork, EmulatorConfig config,
                                                          CurrentContainerNetworkResolver currentContainerNetworkResolver) {
         return serviceNetwork
@@ -101,18 +144,39 @@ public class ContainerBuilder {
                         : Optional.empty());
     }
 
+    /**
+     * The reference an image is launched under: {@code floci.docker.image-registry-base} in front of it, unless it is
+     * already under that base, is an image id, or is in a registry on the Docker host's loopback (Floci's own ECR
+     * among them), which no mirror holds.
+     */
     public String resolveImage(String image) {
         return resolveImage(image, configuredImageRegistryBase(config));
     }
 
     static String resolveImage(String image, Optional<String> imageRegistryBase) {
-        if (image == null || image.isBlank() || ImageCacheService.isImageId(image)) {
+        if (image == null || image.isBlank() || ImageCacheService.isImageId(image) || inLoopbackRegistry(image)) {
             return image;
         }
         return normalizeImageRegistryBase(imageRegistryBase)
                 .filter(base -> !image.startsWith(base + "/"))
                 .map(base -> base + "/" + image)
                 .orElse(image);
+    }
+
+    /**
+     * Whether an image is in a registry on the Docker host's loopback: {@code localhost}, a {@code .localhost} name,
+     * Floci's {@code localhost.floci.io} alias or a loopback address in any spelling, with or without a port. Floci's
+     * ECR hands its images out, and rewrites AWS-shaped ECR URIs to, {@code localhost:<port>/<account>/<region>/<repo>}
+     * or {@code <account>.dkr.ecr.<region>.localhost[.floci.io]:<port>/<repo>}.
+     */
+    private static boolean inLoopbackRegistry(String image) {
+        Matcher registry = REGISTRY_HOST.matcher(image);
+        if (!registry.lookingAt()) {
+            return false;
+        }
+        String host = registry.group(1).toLowerCase(Locale.ROOT);
+        return host.endsWith(".localhost") || host.equals("localhost.floci.io") || host.endsWith(".localhost.floci.io")
+                || NetworkExposureGuard.isLoopback(host);
     }
 
     private static Optional<String> configuredImageRegistryBase(EmulatorConfig config) {
@@ -201,6 +265,11 @@ public class ContainerBuilder {
         private Long memorySwapBytes;
         private Long memorySwappiness;
         private boolean javaTrustStore;
+        private String dnsName;
+        private final List<String> joinedNetworks = new ArrayList<>();
+        private HealthCheck healthCheck;
+        private GelfLogListener logDriver;
+        private boolean pushedLogs;
 
         Builder(String image, EmulatorConfig config, DockerHostResolver dockerHostResolver,
                 EmbeddedDnsServer embeddedDnsServer,
@@ -235,6 +304,15 @@ public class ContainerBuilder {
          */
         public Builder withEnv(List<String> env) {
             this.env.addAll(env);
+            return this;
+        }
+
+        /**
+         * Removes the environment variable {@code key}, however many times it was added.
+         */
+        public Builder withoutEnv(String key) {
+            String entry = key + "=";
+            this.env.removeIf(variable -> variable.startsWith(entry));
             return this;
         }
 
@@ -407,6 +485,35 @@ public class ContainerBuilder {
         }
 
         /**
+         * Gives the container {@code name} as its host name and as its alias on the user-defined network it joins at
+         * creation, so the other containers there reach it by that name.
+         */
+        public Builder withDnsName(String name) {
+            this.dnsName = name;
+            return this;
+        }
+
+        /**
+         * Joins the container to {@code network} too, a user-defined network, before it starts, with no alias of its
+         * own there, so it reaches the containers on that network from its first moment.
+         */
+        public Builder withJoinedNetwork(String network) {
+            if (network != null && !network.isBlank() && !joinedNetworks.contains(network)) {
+                joinedNetworks.add(network);
+            }
+            return this;
+        }
+
+        /**
+         * Replaces the image's HEALTHCHECK. Docker takes a member left unset from the image's, and a test of
+         * {@code NONE} turns the image's check off.
+         */
+        public Builder withHealthCheck(HealthCheck healthCheck) {
+            this.healthCheck = healthCheck;
+            return this;
+        }
+
+        /**
          * Sets the Docker network from a service-specific Optional, falling back to
          * the global services.dockerNetwork() if not present.
          * This is the standard pattern for Floci container services.
@@ -530,6 +637,16 @@ public class ContainerBuilder {
             this.logConfig = new LogConfig(
                     LogConfig.LoggingType.JSON_FILE,
                     Map.of("max-size", maxSize, "max-file", maxFile));
+            return this;
+        }
+
+        /**
+         * Marks a container whose owner attaches its log with one of the {@code attachPolled} methods of
+         * {@link ContainerLogStreamer}. In the opt-in log-driver mode the daemon then pushes that log to Floci
+         * instead of Floci reading it on a timer; a container nobody attaches keeps its json-file log.
+         */
+        public Builder withPushedLogs() {
+            this.pushedLogs = true;
             return this;
         }
 
@@ -790,6 +907,16 @@ public class ContainerBuilder {
          * Builds the immutable ContainerSpec.
          */
         public ContainerSpec build() {
+            LogConfig effectiveLogConfig = logConfig;
+            Map<String, String> effectiveLabels = labels;
+            if (pushedLogs && logDriver != null && logConfig != null
+                    && logConfig.getType() == LogConfig.LoggingType.JSON_FILE) {
+                // The opt-in log-driver mode: the daemon pushes this container's log to Floci.
+                String token = GelfLogListener.newToken();
+                effectiveLabels = new HashMap<>(labels);
+                effectiveLabels.put(GelfLogListener.LOG_TOKEN_LABEL, token);
+                effectiveLogConfig = logDriver.logConfigFor(token, logConfig.getConfig());
+            }
             return new ContainerSpec(
                     image,
                     name,
@@ -805,8 +932,8 @@ public class ContainerBuilder {
                     List.copyOf(binds),
                     List.copyOf(volumesFrom),
                     List.copyOf(extraHosts),
-                    Map.copyOf(labels),
-                    logConfig,
+                    Map.copyOf(effectiveLabels),
+                    effectiveLogConfig,
                     privileged,
                     cgroupnsMode,
                     List.copyOf(dnsServers),
@@ -822,7 +949,10 @@ public class ContainerBuilder {
                     init,
                     new LinuxOptions(List.copyOf(capAdd), List.copyOf(capDrop), List.copyOf(devices),
                             shmSizeBytes, Map.copyOf(tmpfs), memorySwapBytes, memorySwappiness),
-                    javaTrustStore
+                    javaTrustStore,
+                    dnsName,
+                    List.copyOf(joinedNetworks),
+                    healthCheck
             );
         }
     }

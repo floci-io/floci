@@ -1,0 +1,154 @@
+package io.floci.aws.services.eventbridgev2;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.DockerAvailability;
+import io.floci.aws.testing.LambdaCodeFixtures;
+import io.quarkus.test.junit.QuarkusTest;
+import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+import software.amazon.awssdk.core.SdkBytes;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.cloudwatchlogs.CloudWatchLogsClient;
+import software.amazon.awssdk.services.cloudwatchlogs.model.FilteredLogEvent;
+import software.amazon.awssdk.services.cloudwatchlogs.model.ResourceNotFoundException;
+import software.amazon.awssdk.services.eventbridgev2.EventBridgeV2Client;
+import software.amazon.awssdk.services.eventbridgev2.model.FilterConfiguration;
+import software.amazon.awssdk.services.eventbridgev2.model.PutEventsRequestEntry;
+import software.amazon.awssdk.services.lambda.LambdaClient;
+import software.amazon.awssdk.services.lambda.model.Runtime;
+
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+
+import static org.awaitility.Awaitility.await;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Subscribers invoking a real function: it logs what it was invoked as and the array of events it received, and
+ * the test reads that back from the function's log group.
+ */
+@QuarkusTest
+@EnabledIfSystemProperty(named = "nightly.checks.enabled", matches = "true")
+class EventBridgeV2LambdaDeliveryDockerNightlyIntegrationTest {
+
+    private static final String ACCOUNT = "000000000000";
+    private static final String ROLE = "arn:aws:iam::" + ACCOUNT + ":role/EventBusDelivery";
+    private static final Duration DEADLINE = Duration.ofSeconds(90);
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final String HANDLER = """
+            exports.handler = async (events, context) => {
+              console.log('EVENTS ' + JSON.stringify({arn: context.invokedFunctionArn, events}));
+              return {ok: true};
+            };
+            """;
+
+    @BeforeEach
+    void requireDocker() throws Exception {
+        Assumptions.assumeTrue(DockerAvailability.isAvailable(), "Docker daemon must be available for the function");
+    }
+
+    @Test
+    void subscribersInvokeARealFunctionWithTheEventsTheyMatched() throws Exception {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String function = "v2-target-" + suffix;
+        try (LambdaClient lambda = AwsTestClients.create(LambdaClient.builder(), ACCOUNT, Region.US_EAST_1);
+             EventBridgeV2Client events = AwsTestClients.create(EventBridgeV2Client.builder(), ACCOUNT,
+                     Region.US_EAST_1);
+             CloudWatchLogsClient logs = AwsTestClients.create(CloudWatchLogsClient.builder(), ACCOUNT,
+                     Region.US_EAST_1)) {
+            String functionArn = lambda.createFunction(request -> request.functionName(function)
+                    .runtime(Runtime.NODEJS20_X).handler("index.handler").role(ROLE).timeout(10)
+                    .code(code -> code.zipFile(SdkBytes.fromByteArray(LambdaCodeFixtures.nodeJsZip(HANDLER)))))
+                    .functionArn();
+            String version = lambda.publishVersion(request -> request.functionName(function)).version();
+            lambda.createAlias(request -> request.functionName(function).name("live").functionVersion(version));
+            String bus = events.createEventBus(request -> request.name("v2-lambda-" + suffix)).eventBusArn();
+            try {
+                events.createSubscriber(request -> request.name("raw").eventBusArn(bus)
+                        .invokeConfiguration(invoke -> invoke.targetArn(functionArn).roleArn(ROLE))
+                        .filterConfiguration(filter("raw")));
+                events.createSubscriber(request -> request.name("meta").eventBusArn(bus)
+                        .invokeConfiguration(invoke -> invoke.targetArn(functionArn).roleArn(ROLE)
+                                .lambdaParameters(parameters -> parameters.qualifier("live").invocationType("EVENT")))
+                        .transformer(transformer -> transformer.type("WITH_METADATA"))
+                        .batchConfiguration(batch -> batch.maxBatchSize(1))
+                        .filterConfiguration(filter("meta")));
+
+                List<PutEventsRequestEntry> entries = new ArrayList<>();
+                for (int i = 0; i < 3; i++) {
+                    entries.add(entry("raw", "{\"n\":" + i + "}"));
+                }
+                entries.add(entry("meta", "{\"n\":9}"));
+                events.putEvents(request -> request.eventBusArn(bus).entries(entries));
+
+                List<JsonNode> invocations = await().atMost(DEADLINE).pollInterval(Duration.ofMillis(500))
+                        .until(() -> invocations(logs, function), found -> found.size() >= 2);
+
+                JsonNode raw = invocationAs(invocations, functionArn);
+                assertEquals(3, raw.path("events").size(), raw.toString());
+                for (int i = 0; i < 3; i++) {
+                    JsonNode event = raw.path("events").get(i);
+                    assertEquals("raw", event.path("detail-type").asText(), event.toString());
+                    assertEquals("floci.test", event.path("source").asText(), event.toString());
+                    assertEquals(i, event.at("/detail/n").asInt(), event.toString());
+                }
+                JsonNode meta = invocations.stream().filter(invocation -> invocation.path("arn").asText()
+                        .startsWith(functionArn + ":")).findFirst()
+                        .orElseThrow(() -> new AssertionError("no qualified invocation: " + invocations));
+                assertTrue(meta.path("events").isObject(), meta.toString());
+                JsonNode withMetadata = meta.path("events");
+                assertEquals("meta", withMetadata.at("/Data/detail-type").asText(), withMetadata.toString());
+                assertEquals(9, withMetadata.at("/Data/detail/n").asInt(), withMetadata.toString());
+                assertTrue(withMetadata.path("Metadata").isObject(), withMetadata.toString());
+                assertEquals("meta", withMetadata.at("/SystemMetadata/aws:DetailType").asText(),
+                        withMetadata.toString());
+                assertEquals(2, invocations.size(), "one invocation for each subscriber");
+            } finally {
+                events.listSubscribers(request -> request.eventBusArn(bus)).subscribers()
+                        .forEach(subscriber -> events.deleteSubscriber(request -> request
+                                .subscriberArn(subscriber.subscriberArn())));
+                events.deleteEventBus(request -> request.eventBusArn(bus));
+                lambda.deleteFunction(request -> request.functionName(function));
+            }
+        }
+    }
+
+    private static FilterConfiguration filter(String detailType) {
+        return FilterConfiguration.builder()
+                .filters(pattern -> pattern.scope("DATA").pattern("{\"detail-type\":[\"" + detailType + "\"]}"))
+                .build();
+    }
+
+    private static PutEventsRequestEntry entry(String detailType, String detail) {
+        return PutEventsRequestEntry.builder().source("floci.test").detailType(detailType).detail(detail).build();
+    }
+
+    private static List<JsonNode> invocations(CloudWatchLogsClient logs, String function) throws Exception {
+        List<FilteredLogEvent> found;
+        try {
+            found = logs.filterLogEvents(request -> request.logGroupName("/aws/lambda/" + function)).events();
+        } catch (ResourceNotFoundException notYet) {
+            return List.of();
+        }
+        List<JsonNode> invocations = new ArrayList<>();
+        for (FilteredLogEvent event : found) {
+            int start = event.message().indexOf("EVENTS ");
+            if (start >= 0) {
+                invocations.add(MAPPER.readTree(event.message().substring(start + "EVENTS ".length())));
+            }
+        }
+        return invocations;
+    }
+
+    private static JsonNode invocationAs(List<JsonNode> invocations, String invokedArn) {
+        return invocations.stream().filter(invocation -> invokedArn.equals(invocation.path("arn").asText()))
+                .findFirst().orElseThrow(() -> new AssertionError("no invocation as " + invokedArn + ": " + invocations));
+    }
+}
