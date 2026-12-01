@@ -29,8 +29,8 @@ public class NetworkFirewallService {
     private static final String NOT_FOUND_MESSAGE =
             "No object with the provided name or resource identifier was found";
     private static final int MAX_TAGS_PER_RESOURCE = 50;
-    private static final Pattern TAGGABLE_ARN = Pattern.compile(
-            "arn:[^:]+:network-firewall:[^:]*:[^:]*:(firewall|firewall-policy|stateless-rulegroup|stateful-rulegroup)/.+");
+    private static final Pattern TAGGABLE_RESOURCE =
+            Pattern.compile("(firewall|firewall-policy|stateless-rulegroup|stateful-rulegroup)/.+");
     private static final int AVAILABILITY_ZONES_PER_REGION = 6;
     private static final Set<String> RULE_GROUP_TYPES =
             Set.of("STATELESS", "STATEFUL", "STATEFUL_DOMAIN");
@@ -530,8 +530,16 @@ public class NetworkFirewallService {
     private static void checkCreateTags(JsonNode request) {
         if (request.hasNonNull("Tags")) {
             checkTags(request.get("Tags"));
+            checkTagLimit(request.get("Tags").size());
         } else if (request instanceof ObjectNode object) {
             object.remove("Tags"); // a JSON null means no tags, so it must not be stored as a null member
+        }
+    }
+
+    private static void checkTagLimit(int count) {
+        if (count > MAX_TAGS_PER_RESOURCE) {
+            throw new AwsException("InvalidRequestException", "A resource can have at most "
+                    + MAX_TAGS_PER_RESOURCE + " tags; this request would leave it with " + count + ".", 400);
         }
     }
 
@@ -604,10 +612,7 @@ public class NetworkFirewallService {
                 // edit a copy: in-memory storage returns the live node, and a refused write must leave it untouched
                 ArrayNode tags = holder.withArray("Tags").deepCopy();
                 change.accept(tags);
-                if (tags.size() > MAX_TAGS_PER_RESOURCE) {
-                    throw new AwsException("InvalidRequestException", "A resource can have at most "
-                            + MAX_TAGS_PER_RESOURCE + " tags; this request would leave it with " + tags.size() + ".", 400);
-                }
+                checkTagLimit(tags.size());
                 holder.set("Tags", tags);
                 store.put(arn, stored);
                 return objectMapper.createObjectNode();
@@ -620,7 +625,8 @@ public class NetworkFirewallService {
         if (arn == null || arn.isBlank()) {
             throw new AwsException("InvalidRequestException", "ResourceArn is required.", 400);
         }
-        if (!TAGGABLE_ARN.matcher(arn).matches()) {
+        if (!AwsArnUtils.resourceIfArnFor(arn, "network-firewall")
+                .filter(resource -> TAGGABLE_RESOURCE.matcher(resource).matches()).isPresent()) {
             throw new AwsException("InvalidRequestException",
                     "ResourceArn does not name a firewall, firewall policy or rule group: " + arn, 400);
         }

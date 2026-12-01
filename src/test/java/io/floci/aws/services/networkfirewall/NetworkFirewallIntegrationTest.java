@@ -1259,6 +1259,21 @@ class NetworkFirewallIntegrationTest {
     }
 
     @Test
+    void create_withMoreThanFiftyTags_isRefusedAndFiftyIsAccepted() {
+        String[][] creates = {
+            {"CreateRuleGroup", "\"RuleGroupName\":\"create-limit-rg\",\"Type\":\"STATEFUL\",\"Capacity\":100,"
+                + "\"RuleGroup\":{\"RulesSource\":{\"RulesString\":\"pass ip any any\"}}"},
+            {"CreateFirewallPolicy", "\"FirewallPolicyName\":\"create-limit-policy\","
+                + "\"FirewallPolicy\":{\"StatelessDefaultActions\":[\"aws:pass\"],"
+                + "\"StatelessFragmentDefaultActions\":[\"aws:pass\"]}"}};
+        for (String[] create : creates) {
+            call(create[0], "{" + create[1] + ",\"Tags\":" + manyTags(51) + "}")
+                .statusCode(400).body("__type", equalTo("InvalidRequestException"));
+            call(create[0], "{" + create[1] + ",\"Tags\":" + manyTags(50) + "}").statusCode(200);
+        }
+    }
+
+    @Test
     void tagOperations_withMalformedTagsOrKeys_areRefusedAndLeaveTagsUnchanged() {
         String arn = createRuleGroupArn("tag-shape-rg");
         String[] badTags = {
