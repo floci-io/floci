@@ -4,31 +4,27 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.exception.NotFoundException;
+import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
+import io.floci.aws.testing.QueryRequests;
 import io.floci.aws.testing.SidecarContainersProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
-import io.restassured.RestAssured;
+import io.restassured.response.Response;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
-import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
-import software.amazon.awssdk.regions.Region;
-import software.amazon.awssdk.services.docdb.DocDbClient;
-import software.amazon.awssdk.services.docdb.model.DBClusterSnapshot;
-import software.amazon.awssdk.services.docdb.model.DocDbException;
 
-import java.net.URI;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
+import static io.floci.aws.services.docdb.DocDbTestShell.mongosh;
 import static io.floci.aws.testing.RdsRequests.assumeDocker;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertAll;
@@ -39,7 +35,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** SDK control requests with real authenticated MongoDB documents and mongodump/mongorestore. */
+/** AWS Query control requests with real authenticated MongoDB documents and mongodump/mongorestore. */
 @QuarkusTest
 @Tag("docker")
 @TestProfile(SidecarContainersProfile.class)
@@ -72,25 +68,24 @@ class DocDbClusterSnapshotDockerNightlyIntegrationTest {
     private final String readerPassword = UUID.randomUUID().toString();
     private final List<String> ownedContainers = new ArrayList<>();
     private final List<String> ownedVolumes = new ArrayList<>();
-    private DocDbClient client;
+    private boolean createAttempted;
 
     @Test
     void storedArchiveRestoresOriginalDocumentsAfterSourceMutationAndDeletion() throws Exception {
         assumeDocker();
-        client = newClient();
-        client.createDBCluster(request -> request.dbClusterIdentifier(source).engine("docdb")
-                .masterUsername("archiveadmin").masterUserPassword(UUID.randomUUID().toString()));
+        createAttempted = true;
+        call("CreateDBCluster", Map.of("DBClusterIdentifier", source, "Engine", "docdb",
+                "MasterUsername", "archiveadmin", "MasterUserPassword", UUID.randomUUID().toString()))
+                .then().statusCode(200);
         String sourceContainer = trackBackend(source);
         await().atMost(Duration.ofSeconds(90)).pollInterval(Duration.ofSeconds(1))
-                .untilAsserted(() -> assertEquals(0L, mongo(sourceContainer,
+                .untilAsserted(() -> assertEquals(0L, mongosh(containers.getDockerClient(), sourceContainer,
                         "quit(db.hello().isWritablePrimary ? 0 : 3)").exitCode()));
         seedCollections(sourceContainer);
         assertEquals(JSON.readTree(ORIGINAL), documents(sourceContainer));
         assertEquals(JSON.readTree(ORIGINAL), readerDocuments(sourceContainer));
 
-        DBClusterSnapshot created = client.createDBClusterSnapshot(request -> request
-                .dbClusterIdentifier(source).dbClusterSnapshotIdentifier(snapshot)).dbClusterSnapshot();
-        assertEquals("available", created.status());
+        String snapshotArn = createSnapshot(source, snapshot);
         assertFalse(service.getDbClusterSnapshot(snapshot).isMetadataOnly());
         assertTrue(service.getDbClusterSnapshot(snapshot).getSizeBytes() > 0);
 
@@ -101,11 +96,11 @@ class DocDbClusterSnapshotDockerNightlyIntegrationTest {
                 c.insertOne({_id: 'gamma', counter: 3});
                 """);
         assertEquals(JSON.readTree(CHANGED), documents(sourceContainer));
-        client.deleteDBCluster(request -> request.dbClusterIdentifier(source).skipFinalSnapshot(true));
+        deleteCluster(source).then().statusCode(200);
         assertGone(sourceContainer);
 
-        client.restoreDBClusterFromSnapshot(request -> request.dbClusterIdentifier(target)
-                .snapshotIdentifier(created.dbClusterSnapshotArn()).engine("docdb"));
+        call("RestoreDBClusterFromSnapshot", Map.of("DBClusterIdentifier", target,
+                "SnapshotIdentifier", snapshotArn, "Engine", "docdb")).then().statusCode(200);
         String targetContainer = trackBackend(target);
         assertNotEquals(sourceContainer, targetContainer);
         assertEquals(JSON.readTree(ORIGINAL), documents(targetContainer));
@@ -116,26 +111,22 @@ class DocDbClusterSnapshotDockerNightlyIntegrationTest {
         assertEquals(JSON.readTree(ORIGINAL), readerDocuments(targetContainer));
 
         // A fresh authenticated dump also proves the restored master credentials remain usable.
-        assertEquals("available", client.createDBClusterSnapshot(request -> request
-                .dbClusterIdentifier(target).dbClusterSnapshotIdentifier(secondSnapshot))
-                .dbClusterSnapshot().status());
-        client.deleteDBClusterSnapshot(request -> request.dbClusterSnapshotIdentifier(snapshot));
+        createSnapshot(target, secondSnapshot);
+        deleteSnapshot(snapshot).then().statusCode(200);
         assertEquals(JSON.readTree(ORIGINAL), documents(targetContainer));
     }
 
     @AfterEach
     void removeSnapshotsAndClusters() {
-        if (client == null) {
+        if (!createAttempted) {
             return;
         }
-        try (DocDbClient cleanup = client) {
-            assertAll(() -> deleteSnapshot(cleanup, secondSnapshot),
-                    () -> deleteSnapshot(cleanup, snapshot),
-                    () -> deleteCluster(cleanup, target),
-                    () -> deleteCluster(cleanup, source),
-                    () -> assertAll(ownedContainers.stream().map(id -> () -> assertGone(id))),
-                    () -> assertAll(ownedVolumes.stream().map(volume -> () -> containers.removeVolumeStrict(volume))));
-        }
+        assertAll(() -> assertDeletedOrMissing(deleteSnapshot(secondSnapshot), "DBClusterSnapshotNotFoundFault"),
+                () -> assertDeletedOrMissing(deleteSnapshot(snapshot), "DBClusterSnapshotNotFoundFault"),
+                () -> assertDeletedOrMissing(deleteCluster(target), "DBClusterNotFoundFault"),
+                () -> assertDeletedOrMissing(deleteCluster(source), "DBClusterNotFoundFault"),
+                () -> assertAll(ownedContainers.stream().map(id -> () -> assertGone(id))),
+                () -> assertAll(ownedVolumes.stream().map(volume -> () -> containers.removeVolumeStrict(volume))));
     }
 
     private String trackBackend(String clusterId) {
@@ -188,15 +179,8 @@ class DocDbClusterSnapshotDockerNightlyIntegrationTest {
         return JSON.readTree(result.stdout());
     }
 
-    private ContainerExec.Result mongo(String containerId, String script) {
-        return ContainerExec.run(containers.getDockerClient(), containerId, new String[]{
-                "bash", "-c", "exec mongosh --quiet --host 127.0.0.1 --port 27017 "
-                + "--username \"$MONGO_INITDB_ROOT_USERNAME\" --password \"$MONGO_INITDB_ROOT_PASSWORD\" "
-                + "--authenticationDatabase admin --eval \"$1\"", "snapshot-test", script}, 30);
-    }
-
     private String execute(String containerId, String script) {
-        ContainerExec.Result result = mongo(containerId, script);
+        ContainerExec.Result result = mongosh(containers.getDockerClient(), containerId, script);
         assertEquals(0L, result.exitCode(), result::summary);
         assertFalse(result.timedOut());
         return result.stdout().trim();
@@ -206,27 +190,32 @@ class DocDbClusterSnapshotDockerNightlyIntegrationTest {
         assertThrows(NotFoundException.class, () -> containers.getDockerClient().inspectContainerCmd(containerId).exec());
     }
 
-    private static DocDbClient newClient() {
-        return DocDbClient.builder().endpointOverride(URI.create("http://localhost:" + RestAssured.port))
-                .httpClientBuilder(UrlConnectionHttpClient.builder().socketTimeout(Duration.ofMinutes(5)))
-                .region(Region.US_EAST_1)
-                .credentialsProvider(StaticCredentialsProvider.create(
-                        AwsBasicCredentials.create("000000000000", "test"))).build();
+    private static Response call(String action, Map<String, String> params) {
+        return QueryRequests.request("000000000000", "rds", action).formParams(params).post("/");
     }
 
-    private static void deleteCluster(DocDbClient client, String id) {
-        try {
-            client.deleteDBCluster(request -> request.dbClusterIdentifier(id).skipFinalSnapshot(true));
-        } catch (DocDbException exception) {
-            assertEquals("DBClusterNotFoundFault", exception.awsErrorDetails().errorCode());
-        }
+    private static String createSnapshot(String clusterId, String snapshotId) {
+        String body = call("CreateDBClusterSnapshot", Map.of("DBClusterIdentifier", clusterId,
+                "DBClusterSnapshotIdentifier", snapshotId)).then().statusCode(200).extract().asString();
+        assertEquals("available", XmlParser.extractFirst(body, "Status", null));
+        String arn = XmlParser.extractFirst(body, "DBClusterSnapshotArn", null);
+        assertNotNull(arn, body);
+        return arn;
     }
 
-    private static void deleteSnapshot(DocDbClient client, String id) {
-        try {
-            client.deleteDBClusterSnapshot(request -> request.dbClusterSnapshotIdentifier(id));
-        } catch (DocDbException exception) {
-            assertEquals("DBClusterSnapshotNotFoundFault", exception.awsErrorDetails().errorCode());
+    private static Response deleteCluster(String id) {
+        return call("DeleteDBCluster", Map.of("DBClusterIdentifier", id, "SkipFinalSnapshot", "true"));
+    }
+
+    private static Response deleteSnapshot(String id) {
+        return call("DeleteDBClusterSnapshot", Map.of("DBClusterSnapshotIdentifier", id));
+    }
+
+    private static void assertDeletedOrMissing(Response response, String notFoundCode) {
+        if (response.statusCode() == 404) {
+            assertEquals(notFoundCode, XmlParser.extractFirst(response.asString(), "Code", null));
+        } else {
+            response.then().statusCode(200);
         }
     }
 }
