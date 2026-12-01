@@ -6,6 +6,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.StorageBackend;
+import io.floci.aws.services.apigateway.model.MethodSetting;
 import io.floci.aws.services.apigateway.model.Stage;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -113,6 +114,24 @@ class ApiGatewayStackAccessLogTest {
                 """.formatted(apiId));
         assertTrue(provisioner.rollbackUpdate(record));
         assertEquals("old", stage().getDeploymentId());
+        assertEquals(new Stage.AccessLogSettings("destination", "external"), stage().getAccessLogSettings());
+    }
+
+    @Test
+    void rollbackRestoresStackMethodFieldsAndPreservesADirectEdit() throws Exception {
+        api.updateStage(REGION, apiId, "prod", List.of(Map.of(
+                "op", "replace", "path", "/*/*/metrics/enabled", "value", "false")));
+        update("{}", """
+                {"MethodSettings":[{"ResourcePath":"/*","HttpMethod":"*","MetricsEnabled":true}],
+                 "AccessLogSetting":{"Format":"$context.requestId"}}
+                """);
+        assertTrue(stage().getMethodSettings().get("*/*").isMetricsEnabled());
+        api.updateStage(REGION, apiId, "prod", List.of(Map.of(
+                "op", "replace", "path", "/*/*/logging/dataTrace", "value", "true")));
+        assertTrue(provisioner.rollbackUpdate(record));
+        MethodSetting restored = stage().getMethodSettings().get("*/*");
+        assertFalse(restored.isMetricsEnabled());
+        assertTrue(restored.isDataTraceEnabled());
         assertEquals(new Stage.AccessLogSettings("destination", "external"), stage().getAccessLogSettings());
     }
 

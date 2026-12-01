@@ -1085,6 +1085,8 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
 
     // ──────────────────────────── Stages ────────────────────────────
 
+    private static final String STAGE_METHOD_PATH = "/methodSettings/";
+
     public synchronized Stage createStage(String region, String apiId, Map<String, Object> request) {
         getRestApi(region, apiId);
         String stageName = (String) request.get("stageName");
@@ -1123,6 +1125,13 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
             stage.setAccessLogSettings(new Stage.AccessLogSettings(
                     logs.get("destinationArn") instanceof String arn ? arn : null,
                     logs.get("format") instanceof String format ? format : null));
+        }
+        if (request.get("methodSettings") instanceof Map<?, ?> methods) {
+            methods.forEach((key, value) -> {
+                if (key instanceof String name && value instanceof MethodSetting setting) {
+                    stage.getMethodSettings().put(name, setting);
+                }
+            });
         }
 
         stageStore.put(stageKey(region, apiId, stageName), stage);
@@ -1181,8 +1190,11 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
 
     /** Stack patch: capture only changed fields under the same monitor as direct stage edits. */
     public synchronized Map<String, String> updateStageForStack(String region, String apiId, String stageName,
-                                                               Map<String, String> changes) {
-        return applyStackStagePatch(region, apiId, stageName, changes);
+                                                               Map<String, String> changes,
+                                                               Map<String, ObjectNode> methodChanges) {
+        Map<String, String> patch = new HashMap<>(changes);
+        methodChanges.forEach((key, fields) -> patch.put(STAGE_METHOD_PATH + key, fields == null ? null : fields.toString()));
+        return applyStackStagePatch(region, apiId, stageName, patch);
     }
 
     /** Restores the changed fields at the same API and stage name. Missing keys keep their live values. */
@@ -1195,6 +1207,10 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         Stage stage = getStage(region, apiId, stageName);
         Map<String, String> prior = new HashMap<>();
         changes.forEach((path, value) -> {
+            if (path.startsWith(STAGE_METHOD_PATH)) {
+                collectMethodSettingUndo(stage, path, value, prior);
+                return;
+            }
             Stage.AccessLogSettings logs = stage.getAccessLogSettings();
             String old = switch (path) {
                 case "/deploymentId" -> stage.getDeploymentId();
@@ -1231,6 +1247,31 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         return prior;
     }
 
+    private static void collectMethodSettingUndo(Stage stage, String path, String value, Map<String, String> prior) {
+        MethodSetting before = stage.getMethodSettings().get(path.substring(STAGE_METHOD_PATH.length()));
+        if (before == null) {
+            if (value != null) {
+                prior.put(path, null);
+            }
+        } else if (value == null) {
+            prior.put(path, JSON.valueToTree(before).toString());
+        } else {
+            ObjectNode fields = readMethodFields(value);
+            ObjectNode old = JSON.valueToTree(before);
+            ObjectNode updated = JSON.valueToTree(mergeMethodFields(before, fields));
+            ObjectNode undo = JSON.createObjectNode();
+            fields.properties().forEach(field -> {
+                String name = field.getKey();
+                if (!Objects.equals(old.get(name), updated.get(name))) {
+                    undo.set(name, old.get(name));
+                }
+            });
+            if (!undo.isEmpty()) {
+                prior.put(path, undo.toString());
+            }
+        }
+    }
+
     private static boolean emptyStageLogs(Stage.AccessLogSettings logs) {
         return logs != null && logs.destinationArn() == null && logs.format() == null;
     }
@@ -1240,9 +1281,36 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
             stage.setDescription(value);
         } else if ("/deploymentId".equals(path)) {
             stage.setDeploymentId(value);
+        } else if (path.startsWith(STAGE_METHOD_PATH)) {
+            String key = path.substring(STAGE_METHOD_PATH.length());
+            if (value == null) {
+                stage.getMethodSettings().remove(key);
+            } else {
+                stage.getMethodSettings().put(key, mergeMethodFields(stage.getMethodSettings().get(key), readMethodFields(value)));
+            }
         } else {
             setStageLogField(stage, path, value);
         }
+    }
+
+    private static ObjectNode readMethodFields(String value) {
+        try {
+            return JSON.readValue(value, ObjectNode.class);
+        } catch (JsonProcessingException failure) {
+            throw new IllegalArgumentException("Invalid stack method setting", failure);
+        }
+    }
+
+    private static MethodSetting mergeMethodFields(MethodSetting before, ObjectNode fields) {
+        ObjectNode result = before == null ? JSON.createObjectNode() : JSON.valueToTree(before);
+        fields.properties().forEach(field -> {
+            if (field.getValue().isNull()) {
+                result.remove(field.getKey());
+            } else {
+                result.set(field.getKey(), field.getValue());
+            }
+        });
+        return JSON.convertValue(result, MethodSetting.class);
     }
 
     private static void setStageLogField(Stage stage, String path, String value) {

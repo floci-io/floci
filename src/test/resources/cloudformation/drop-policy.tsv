@@ -8,6 +8,7 @@ AWS::ApiGateway::Authorizer	Type	keep:required by AWS
 AWS::ApiGateway::Stage	AccessLogSetting	clear	clear members declared by the prior template, keeping never-declared members
 AWS::ApiGateway::Stage	DeploymentId	keep:the patch cannot remove it
 AWS::ApiGateway::Stage	Description	clear	the field reads back absent
+AWS::ApiGateway::Stage	MethodSettings	clear	remove methods declared by the prior template, keeping other methods
 AWS::ApiGateway::Stage	RestApiId	create-only	a drop fails: the rest api is not found
 AWS::ApiGateway::Stage	StageName	create-only	a drop fails: the stage name is required
 AWS::ApiGatewayV2::Authorizer	ApiId	create-only	a drop fails: the authorizer is not found
