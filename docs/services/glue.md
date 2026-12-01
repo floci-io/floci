@@ -322,7 +322,11 @@ Blueprints are not emulated.
 | ListCustomEntityTypes | Lists definitions that match all supplied tags. Use `MaxResults` and `NextToken` to page through them. |
 | DeleteCustomEntityType | Deletes a definition and makes its name available again. |
 
-Definitions belong to the calling account and Region and use the configured Glue storage mode.
+Definitions belong to the calling account and Region. `floci.storage.mode` controls whether they
+survive a restart. Their tags use the shared tagging store, which inherits that setting unless you
+override `floci.storage.services.tagging.mode`. With persistent definitions and in-memory tagging,
+a restart keeps the definitions and clears their tags.
+
 Floci stores the pattern for these configuration calls. With IAM enforcement enabled, each call needs its
 corresponding Glue action on `*`. Creating a definition with tags also needs `glue:TagResource`.
 Use `GetTags`, `TagResource` and `UntagResource` with the definition's `customEntityType/<name>` ARN.

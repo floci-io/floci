@@ -4,10 +4,16 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.ResolvedServiceCatalog;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService;
+import io.floci.aws.testing.ParallelLocks;
+import io.smallrye.config.PropertiesConfigSource;
+import io.smallrye.config.SmallRyeConfigBuilder;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -16,6 +22,7 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -24,9 +31,8 @@ import static io.floci.aws.services.glue.GlueCustomEntityFixtures.named;
 import static io.floci.aws.services.glue.GlueCustomEntityFixtures.pattern;
 import static io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingFixtures.usingStorage;
 import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.Mockito.*;
 
+@ResourceLock(ParallelLocks.CONFIG_MAPPING)
 class GlueCustomEntityPersistenceTest {
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT = "111111111111";
@@ -60,6 +66,44 @@ class GlueCustomEntityPersistenceTest {
         try (Stores stores = open(mode)) {
             assertEquals(Map.of("Name", "target", "RegexString", "replacement"), stores.entities.get(named("target"), REGION));
             assertTrue(stores.entities.getTags(TARGET, REGION).isEmpty());
+        }
+    }
+
+    @Test
+    void memoryTaggingOverrideClearsTagsButKeepsPersistentDefinition() {
+        Map<String, String> modes = Map.of(
+                "floci.storage.mode", "persistent",
+                "floci.storage.services.tagging.mode", "memory");
+        try (Stores stores = open(modes)) {
+            stores.entities.create(json("""
+                    {"Name":"target","RegexString":"invoice","Tags":{"group":"billing"}}
+                    """), REGION);
+            assertEquals(Map.of("group", "billing"), stores.entities.getTags(TARGET, REGION));
+        }
+        try (Stores stores = open(modes)) {
+            assertEquals("invoice", stores.entities.get(named("target"), REGION).get("RegexString"));
+            assertEquals(Map.of(), stores.entities.getTags(TARGET, REGION));
+            assertEquals(List.of(), stores.entities.list(json("""
+                    {"Tags":{"group":"billing"}}
+                    """), REGION).get("CustomEntityTypes"));
+        }
+    }
+
+    @Test
+    void recreatingMemoryDefinitionReplacesTagsFromPersistentTagStore() {
+        Map<String, String> modes = Map.of(
+                "floci.storage.mode", "memory",
+                "floci.storage.services.tagging.mode", "persistent");
+        try (Stores stores = open(modes)) {
+            stores.entities.create(json("""
+                    {"Name":"target","RegexString":"invoice","Tags":{"group":"billing"}}
+                    """), REGION);
+        }
+        try (Stores stores = open(modes)) {
+            assertMissing(stores.entities);
+            assertEquals(Map.of("group", "billing"), stores.tagging.storedTags(ACCOUNT, REGION, TARGET));
+            stores.entities.create(pattern("target", "replacement"), REGION);
+            assertEquals(Map.of(), stores.entities.getTags(TARGET, REGION));
         }
     }
 
@@ -113,13 +157,18 @@ class GlueCustomEntityPersistenceTest {
     }
 
     private Stores open(String mode) {
-        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
-        when(config.defaultAccountId()).thenReturn(ACCOUNT);
-        when(config.storage().persistentPath()).thenReturn(directory.toString());
-        when(config.storage().wal().compactionIntervalMs()).thenReturn(60_000L);
-        ServiceConfigAccess services = mock(ServiceConfigAccess.class);
-        when(services.storageMode(anyString())).thenReturn(mode);
-        when(services.storageFlushInterval(anyString())).thenReturn(60_000L);
+        return open(Map.of("floci.storage.mode", mode));
+    }
+
+    private Stores open(Map<String, String> storageModes) {
+        Map<String, String> settings = new HashMap<>(storageModes);
+        settings.put("floci.default-account-id", ACCOUNT);
+        settings.put("floci.storage.persistent-path", directory.toString());
+        EmulatorConfig config = new SmallRyeConfigBuilder()
+                .withSources(new PropertiesConfigSource(settings, "storage test", 300))
+                .withMapping(EmulatorConfig.class)
+                .build().getConfigMapping(EmulatorConfig.class);
+        ServiceConfigAccess services = new ServiceConfigAccess(new ResolvedServiceCatalog(config), config);
         StorageFactory storage = new StorageFactory(config, services);
         ResourceGroupsTaggingService tagging = usingStorage(storage);
         GlueCustomEntityService entities = new GlueCustomEntityService(storage, new RegionResolver(REGION, ACCOUNT),
