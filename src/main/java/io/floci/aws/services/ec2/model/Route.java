@@ -29,6 +29,23 @@ public class Route {
         this.origin = origin;
     }
 
+    public Route withState(String newState) {
+        Route copy = new Route();
+        copy.destinationCidrBlock = destinationCidrBlock;
+        copy.destinationIpv6CidrBlock = destinationIpv6CidrBlock;
+        copy.destinationPrefixListId = destinationPrefixListId;
+        copy.gatewayId = gatewayId;
+        copy.instanceId = instanceId;
+        copy.instanceOwnerId = instanceOwnerId;
+        copy.natGatewayId = natGatewayId;
+        copy.networkInterfaceId = networkInterfaceId;
+        copy.egressOnlyInternetGatewayId = egressOnlyInternetGatewayId;
+        copy.vpcPeeringConnectionId = vpcPeeringConnectionId;
+        copy.origin = origin;
+        copy.state = newState;
+        return copy;
+    }
+
     public String getDestinationCidrBlock() { return destinationCidrBlock; }
 
     /**

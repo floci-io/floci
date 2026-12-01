@@ -16,8 +16,10 @@ import io.floci.aws.services.sns.model.Topic;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.Message;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
+import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
@@ -39,6 +41,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+@ResourceLock(ParallelLocks.PORTS)
 class SnsServiceTest {
 
     private static final String REGION = "us-east-1";
@@ -551,6 +554,24 @@ class SnsServiceTest {
     void publish_withPhoneNumber_returnsMessageId() {
         String messageId = snsService.publish(null, null, "+819012345678", "Hello phone!", null, null, REGION);
         assertNotNull(messageId);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"+1a234", "NAA+15551234567", "+44 7700900123", "+447777785494394394", "not-a-number",
+            "+0447700900123", "+", ""})
+    void publish_toPhoneNumberNotInE164Format_throwsInvalidParameter(String phoneNumber) {
+        AwsException e = assertThrows(AwsException.class, () ->
+                snsService.publish(null, null, phoneNumber, "Hello phone!", null, null, REGION));
+        assertEquals("InvalidParameter", e.getErrorCode());
+        assertEquals("Invalid parameter: PhoneNumber Reason: " + phoneNumber + " is not valid to publish to",
+                e.getMessage());
+        assertEquals(400, e.getHttpStatus());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"+447700900123", "+123456789012345"})
+    void publish_toE164PhoneNumber_returnsMessageId(String phoneNumber) {
+        assertNotNull(snsService.publish(null, null, phoneNumber, "Hello phone!", null, null, REGION));
     }
 
     @Test

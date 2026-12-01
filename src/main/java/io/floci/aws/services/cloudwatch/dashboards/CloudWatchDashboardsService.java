@@ -12,6 +12,8 @@ import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cloudwatch.dashboards.model.Dashboard;
@@ -26,10 +28,20 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.TreeMap;
+import java.util.function.BiConsumer;
+import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.regex.Pattern;
 
 /**
  * CloudWatch dashboards. Dashboards are pure metadata: the DashboardBody is an opaque JSON
  * document that AWS stores and hands back verbatim, so there is no backing behaviour here.
+ *
+ * <p>Dashboards are global per account, as PutDashboard documents ("All dashboards in your account
+ * are global, not region-specific"), so they are keyed by name alone in the account's store and
+ * every Region of the account sees the same set. The Region a call arrives through only picks
+ * the partition of a new dashboard's ARN.
  */
 @ApplicationScoped
 public class CloudWatchDashboardsService {
@@ -40,6 +52,22 @@ public class CloudWatchDashboardsService {
     // leading object and the rest is silently dropped, so a document AWS rejects would be stored.
     /** AWS's documented ceiling for PutDashboard's Tags. */
     private static final int MAX_TAGS = 50;
+
+    private static final int MAX_NAME_LENGTH = 255;
+    private static final int MAX_DELETE_NAMES = 100;
+    /** PutDashboard's DashboardName documentation: valid characters are A-Z, a-z, 0-9, "-", and "_". Metric stream names share it. */
+    public static final Pattern VALID_NAME = Pattern.compile("[A-Za-z0-9_-]+");
+
+    /** Separates the Region from the name in the keys dashboards were stored under before. */
+    private static final String LEGACY_SEPARATOR = "::";
+
+    /**
+     * Orders the legacy copies of one name so the last is the one kept: the most recently
+     * modified, and on a tie the one whose key, so whose Region, sorts first.
+     */
+    private static final Comparator<Map.Entry<String, Dashboard>> LEGACY_WINNER_ORDER =
+            Comparator.<Map.Entry<String, Dashboard>>comparingLong(entry -> entry.getValue().getLastModified())
+                    .thenComparing(Map.Entry::getKey, Comparator.reverseOrder());
 
     private static final ObjectReader JSON = new ObjectMapper()
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
@@ -53,6 +81,7 @@ public class CloudWatchDashboardsService {
         this.dashboardStore = storageFactory.create("cloudwatchmetrics", "cwdashboards.json",
                 new TypeReference<Map<String, Dashboard>>() {});
         this.regionResolver = regionResolver;
+        foldLegacyRegionKeys();
     }
 
     // Public rather than package-private so handler tests in the metrics package can build
@@ -61,6 +90,83 @@ public class CloudWatchDashboardsService {
                                        RegionResolver regionResolver) {
         this.dashboardStore = dashboardStore;
         this.regionResolver = regionResolver;
+        foldLegacyRegionKeys();
+    }
+
+    /**
+     * Moves dashboards stored under the old {@code region::name} keys onto their name, in every
+     * account that holds one: a key that ends in the dashboard's own name after the separator, which
+     * no dashboard name can hold since names allow only letters, digits, dashes and underscores. A
+     * folded source is deleted where it was stored. When one account stored the same
+     * name in several Regions, only one dashboard can survive: the most recently modified copy is
+     * kept, a tie going to the Region that sorts first, and the other copies are dropped.
+     */
+    private void foldLegacyRegionKeys() {
+        if (dashboardStore instanceof AccountAwareStorageBackend<Dashboard> accounts) {
+            Map<String, Map<String, Dashboard>> legacyByAccount = new TreeMap<>();
+            for (AccountEntry<Dashboard> entry : accounts.scanAllAccountEntries(key -> key.contains(LEGACY_SEPARATOR))) {
+                if (isLegacyEntry(entry.key(), entry.value())) {
+                    legacyByAccount.computeIfAbsent(entry.accountId(), ignored -> new LinkedHashMap<>())
+                            .put(entry.key(), entry.value());
+                }
+            }
+            legacyByAccount.forEach((accountId, legacy) -> foldLegacyEntries(legacy,
+                    key -> accounts.getForAccount(accountId, key),
+                    (key, dashboard) -> accounts.putForAccount(accountId, key, dashboard),
+                    key -> deleteLegacySource(accounts, accountId, key)));
+            return;
+        }
+        Map<String, Dashboard> legacy = new LinkedHashMap<>();
+        for (String key : dashboardStore.keys()) {
+            dashboardStore.get(key).filter(dashboard -> isLegacyEntry(key, dashboard))
+                    .ifPresent(dashboard -> legacy.put(key, dashboard));
+        }
+        foldLegacyEntries(legacy, dashboardStore::get, dashboardStore::put, dashboardStore::delete);
+    }
+
+    private static void foldLegacyEntries(Map<String, Dashboard> legacy,
+                                          Function<String, Optional<Dashboard>> get,
+                                          BiConsumer<String, Dashboard> put,
+                                          Consumer<String> delete) {
+        if (legacy.isEmpty()) {
+            return;
+        }
+        Map<String, Map.Entry<String, Dashboard>> winners = new TreeMap<>();
+        for (Map.Entry<String, Dashboard> entry : legacy.entrySet()) {
+            String name = entry.getKey().substring(entry.getKey().indexOf(LEGACY_SEPARATOR) + LEGACY_SEPARATOR.length());
+            winners.merge(name, entry, (kept, other) -> LEGACY_WINNER_ORDER.compare(kept, other) >= 0 ? kept : other);
+        }
+        winners.forEach((name, winner) -> {
+            if (get.apply(name).isEmpty()) {
+                put.accept(name, withRegionlessArn(winner.getValue()));
+            }
+        });
+        legacy.keySet().forEach(delete);
+        LOG.infov("Moved {0} dashboard(s) stored per Region onto account-wide keys ({1} name(s))",
+                legacy.size(), winners.size());
+    }
+
+    /**
+     * Deletes a folded legacy key where it was stored: under the account's prefix, or, for the default account, also
+     * under the bare key a dashboard saved before stores kept accounts apart sits under.
+     */
+    private static void deleteLegacySource(AccountAwareStorageBackend<Dashboard> accounts, String accountId,
+                                           String key) {
+        accounts.deleteForAccount(accountId, key);
+        if (accountId.equals(accounts.defaultAccountId())) {
+            accounts.deleteRaw(key);
+        }
+    }
+
+    /**
+     * An entry stored under the old {@code region::name} form: a Region before the separator and the dashboard's own
+     * name after it. The Region is not checked against a catalog, since Floci serves Regions none publishes. A name
+     * an older Floci accepted with the separator in it, once folded, is its whole key, so it is not folded again.
+     */
+    private static boolean isLegacyEntry(String key, Dashboard dashboard) {
+        int separator = key.indexOf(LEGACY_SEPARATOR);
+        return separator > 0
+                && key.substring(separator + LEGACY_SEPARATOR.length()).equals(dashboard.getDashboardName());
     }
 
     /** Creates the dashboard, or replaces it wholesale when the name is already taken. */
@@ -80,12 +186,13 @@ public class CloudWatchDashboardsService {
         if (dashboardName == null || dashboardName.isBlank()) {
             throw new AwsException("InvalidParameterValue", "DashboardName is required.", 400);
         }
+        validateName(dashboardName);
         if (dashboardBody == null) {
             throw new AwsException("InvalidParameterValue", "DashboardBody is required.", 400);
         }
         validateDashboardBody(dashboardBody);
 
-        Dashboard existing = dashboardStore.get(key(region, dashboardName)).orElse(null);
+        Dashboard existing = dashboardStore.get(dashboardName).orElse(null);
         Dashboard dashboard = new Dashboard(dashboardName, dashboardArn(region, dashboardName), dashboardBody);
         dashboard.setLastModified(Instant.now().getEpochSecond());
         if (existing != null) {
@@ -100,7 +207,7 @@ public class CloudWatchDashboardsService {
 
         // put() overwrites, which is exactly PutDashboard's semantics: an existing name is
         // replaced in full rather than merged.
-        dashboardStore.put(key(region, dashboardName), dashboard);
+        dashboardStore.put(dashboardName, dashboard);
         LOG.debugv("PutDashboard: {0} in {1}", dashboardName, region);
         return dashboard;
     }
@@ -115,24 +222,49 @@ public class CloudWatchDashboardsService {
         try {
             parsed = JSON.readValue(dashboardBody);
         } catch (JsonProcessingException e) {
-            throw new AwsException("InvalidParameterInput",
-                    "The dashboard body is invalid: " + e.getOriginalMessage(), 400);
+            throw invalidBody();
         }
         if (parsed == null || !parsed.isObject()) {
-            throw new AwsException("InvalidParameterInput",
-                    "The dashboard body is invalid: it must be a JSON object.", 400);
+            throw invalidBody();
+        }
+    }
+
+    private static AwsException invalidBody() {
+        return new AwsException("InvalidParameterInput", "The field DashboardBody must be a valid JSON object", 400);
+    }
+
+    /**
+     * PutDashboardInput$DashboardName: "The maximum length is 255, and valid characters are A-Z, a-z, 0-9, "-", and "_"".
+     * GetDashboard answers the same way. AWS reports each violated rule on its own line, each closed with a newline,
+     * and checks the name before it reads the body.
+     */
+    private static void validateName(String dashboardName) {
+        StringBuilder message = new StringBuilder();
+        if (!VALID_NAME.matcher(dashboardName).matches()) {
+            message.append("The value for field DashboardName contains invalid characters. "
+                    + "It can only contain alphanumerics, dash (-) and underscore (_).\n");
+        }
+        if (dashboardName.length() > MAX_NAME_LENGTH) {
+            message.append("The value for field DashboardName is too long. It must have length less than or equal to "
+                    + MAX_NAME_LENGTH + ".\n");
+        }
+        if (message.length() > 0) {
+            throw new AwsException("InvalidParameterValue", message.toString(), 400);
         }
     }
 
     public Dashboard getDashboard(String dashboardName, String region) {
-        return dashboardStore.get(key(region, dashboardName))
+        if (dashboardName != null) {
+            validateName(dashboardName);
+        }
+        return dashboardStore.get(dashboardName)
                 .map(CloudWatchDashboardsService::withRegionlessArn)
-                .orElseThrow(() -> notFound(dashboardName));
+                .orElseThrow(() -> new AwsException("ResourceNotFound",
+                        "Dashboard " + dashboardName + " does not exist", 404));
     }
 
     public List<Dashboard> listDashboards(String dashboardNamePrefix, String region) {
-        String keyPrefix = region + "::";
-        List<Dashboard> all = new ArrayList<>(dashboardStore.scan(k -> k.startsWith(keyPrefix)).stream()
+        List<Dashboard> all = new ArrayList<>(dashboardStore.scan(k -> true).stream()
                 .map(CloudWatchDashboardsService::withRegionlessArn)
                 .toList());
         if (dashboardNamePrefix != null && !dashboardNamePrefix.isBlank()) {
@@ -151,42 +283,26 @@ public class CloudWatchDashboardsService {
         }
         String prefix = dashboardNamePrefix == null || dashboardNamePrefix.isBlank()
                 ? "" : dashboardNamePrefix;
-        String scope = "cloudwatch-dashboards:" + regionResolver.getAccountId() + ":" + region + ":" + prefix;
+        String scope = "cloudwatch-dashboards:" + regionResolver.getAccountId() + ":" + prefix;
         return Pagination.paginate(listDashboards(prefix, region), Dashboard::getDashboardName,
                 1000, nextToken, scope,
                 token -> new AwsException("InvalidParameterValue", "Invalid NextToken.", 400));
     }
 
     /**
-     * Deletes as many of the named dashboards as it can, then reports the first name that was not
-     * there. AWS documents this as best effort, verbatim: "If there is an error during this call,
-     * the operation attempts to delete as many dashboards as possible." So a batch naming one
-     * missing dashboard still deletes the others, rather than leaving every one of them in place.
-     *
-     * <p>Whether a missing name errors at all is the part that is not settled: DeleteDashboards'
-     * own Errors list does not name ResourceNotFound the way GetDashboard's does, which hints at a
-     * silent skip but does not establish one. Reporting it is the conservative reading, since a
-     * caller that names a dashboard which is not there has a problem worth hearing about, and it
-     * is the smaller departure from what this already did.
+     * Deletes the named dashboards. A name with no dashboard behind it is skipped without an error
+     * and the others in the batch are still deleted, which is what the evaluation suite records
+     * from real CloudWatch (DeleteDashboards on a missing name succeeds as a no-op).
      */
     public void deleteDashboards(List<String> dashboardNames, String region) {
         if (dashboardNames == null || dashboardNames.isEmpty()) {
-            throw new AwsException("InvalidParameterValue", "DashboardNames is required.", 400);
+            throw new AwsException("InvalidParameterValue", "Field DashboardNames is required and has to contain at least 1 element.\n", 400);
         }
-        String firstMissing = null;
-        for (String name : dashboardNames) {
-            if (dashboardStore.get(key(region, name)).isEmpty()) {
-                if (firstMissing == null) {
-                    firstMissing = name;
-                }
-                continue;
-            }
-            dashboardStore.delete(key(region, name));
+        if (dashboardNames.size() > MAX_DELETE_NAMES) {
+            throw new AwsException("InvalidParameterValue", "Field DashboardNames can contain up to 100 elements.\n", 400);
         }
+        dashboardNames.forEach(dashboardStore::delete);
         LOG.debugv("DeleteDashboards: {0} in {1}", dashboardNames, region);
-        if (firstMissing != null) {
-            throw notFound(firstMissing);
-        }
     }
 
     /**
@@ -194,41 +310,46 @@ public class CloudWatchDashboardsService {
      * taggable resource it owns, so the handler needs to know which service should answer.
      */
     public static boolean isDashboardArn(String resourceArn) {
-        return resourceArn != null && resourceArn.contains(":dashboard/");
+        // The resource part the ARN starts with, not a match anywhere in it: another kind's name may hold this word
+        // (an alarm named x:dashboard/y).
+        return AwsArnUtils.resourceIfArnFor(resourceArn, "cloudwatch")
+                .filter(resource -> resource.startsWith("dashboard/")).isPresent();
     }
 
-    public Map<String, String> listTagsForResource(String resourceArn, String region) {
-        return requireDashboard(resourceArn, region).getTags();
+    /**
+     * The resource's tags, as a copy taken under the monitor its tag changes hold, so a concurrent change, IAM's read
+     * of them for an {@code aws:ResourceTag} condition included, sees them whole or not at all.
+     */
+    public synchronized Map<String, String> listTagsForResource(String resourceArn, String region) {
+        return new LinkedHashMap<>(requireDashboard(resourceArn).getTags());
     }
 
-    public void tagResource(String resourceArn, Map<String, String> tags, String region) {
-        Dashboard dashboard = requireDashboard(resourceArn, region);
+    public synchronized void tagResource(String resourceArn, Map<String, String> tags, String region) {
+        Dashboard dashboard = requireDashboard(resourceArn);
         dashboard.getTags().putAll(tags);
-        dashboardStore.put(key(region, dashboard.getDashboardName()), dashboard);
+        dashboardStore.put(dashboard.getDashboardName(), dashboard);
     }
 
-    public void untagResource(String resourceArn, List<String> tagKeys, String region) {
-        Dashboard dashboard = requireDashboard(resourceArn, region);
+    public synchronized void untagResource(String resourceArn, List<String> tagKeys, String region) {
+        Dashboard dashboard = requireDashboard(resourceArn);
         tagKeys.forEach(dashboard.getTags()::remove);
-        dashboardStore.put(key(region, dashboard.getDashboardName()), dashboard);
+        dashboardStore.put(dashboard.getDashboardName(), dashboard);
     }
 
     /**
      * Resolves the dashboard an ARN names, or reports that nothing does. The tag operations
      * declare {@code ResourceNotFoundException}, which is a different shape from the
-     * {@code ResourceNotFound} that {@code GetDashboard} declares,
-     * so this is not the {@link #notFound(String)} used by the rest of this service.
+     * {@code ResourceNotFound} that {@code GetDashboard} declares.
      */
-    private Dashboard requireDashboard(String resourceArn, String region) {
-        return findByArn(resourceArn, region).orElseThrow(() ->
-                new AwsException("ResourceNotFoundException",
-                        "Dashboard does not exist: " + resourceArn, 404));
+    private Dashboard requireDashboard(String resourceArn) {
+        return findByArn(resourceArn).orElseThrow(() ->
+                new AwsException("ResourceNotFoundException", null, 404));
     }
 
-    private Optional<Dashboard> findByArn(String resourceArn, String region) {
-        return dashboardStore.scan(k -> k.startsWith(region + "::")).stream()
+    private Optional<Dashboard> findByArn(String resourceArn) {
+        return dashboardStore.scan(k -> true).stream()
                 .map(CloudWatchDashboardsService::withRegionlessArn)
-                .filter(d -> namesDashboard(resourceArn, d.getDashboardArn(), region))
+                .filter(d -> namesDashboard(resourceArn, d.getDashboardArn()))
                 .findFirst();
     }
 
@@ -237,18 +358,14 @@ public class CloudWatchDashboardsService {
      *
      * <p>AWS's dashboard ARN has no Region ({@code arn:<partition>:cloudwatch::<account>:dashboard/<name>}),
      * which is what Floci mints. Floci used to mint one with the Region of the request, and callers
-     * may still hold those, so that form resolves too, but only for the Region the dashboard is
-     * stored in: an ARN naming another Region is a miss rather than a same-named dashboard here.
+     * may still hold those, so that form resolves too. A dashboard is global per account, so the
+     * Region such an ARN names does not matter.
      */
-    private static boolean namesDashboard(String candidate, String arn, String region) {
+    private static boolean namesDashboard(String candidate, String arn) {
         if (candidate == null || arn == null) {
             return false;
         }
-        if (candidate.equals(arn)) {
-            return true;
-        }
-        String[] fields = candidate.split(":", 6);
-        return fields.length == 6 && region.equals(fields[3]) && withoutRegion(candidate).equals(arn);
+        return candidate.equals(arn) || withoutRegion(candidate).equals(arn);
     }
 
     /** The dashboard's ARN: regionless, in the partition of the Region it was put through. */
@@ -278,14 +395,5 @@ public class CloudWatchDashboardsService {
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
         return new AwsArnUtils.Arn(parsed.partition(), parsed.service(), "", parsed.accountId(), parsed.resource())
                 .toString();
-    }
-
-    private static String key(String region, String dashboardName) {
-        return region + "::" + dashboardName;
-    }
-
-    private static AwsException notFound(String dashboardName) {
-        return new AwsException("ResourceNotFound",
-                "Dashboard does not exist: " + dashboardName, 404);
     }
 }

@@ -1,0 +1,201 @@
+package io.floci.aws.services.emr;
+
+import java.net.URI;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+
+/**
+ * A SQL query engine of the Presto line that Floci runs on a {@code docker} cluster whose {@code Applications} name it,
+ * with its setting on: Trino ({@link EmrTrino}), and PrestoDB, its predecessor ({@link EmrPresto}). No AWS image carries one, so its coordinator runs on the primary node
+ * from its project's image of the version the release's page in the Release Guide gives, in a container of its own that
+ * shares the primary node's network, beside the cluster's Hive metastore, and a worker the same way on each of the core
+ * and task nodes Floci runs, up to its setting. Its steps run its CLI, and clients outside the cluster reach it through
+ * Floci on a host of the cluster's own. What one engine does otherwise than another is here; a container's entrypoint
+ * writes the engine's files from the variables below, which every engine shares.
+ */
+interface EmrQueryEngine {
+
+    /**
+     * The port the coordinator listens on, on the primary node, unless the cluster's {@code <engine>-config} names
+     * another: "By default, Amazon EMR configures the Presto web interface on the Presto coordinator to use port 8889
+     * (for PrestoDB and Trino)".
+     */
+    int PORT = 8889;
+    /**
+     * A catalog's name as Floci takes it: the engine's own, letters, digits and underscores, which the entrypoint
+     * passes as the name of a shell variable.
+     */
+    Pattern CATALOG_NAME = Pattern.compile("[a-z][a-z0-9_]*");
+    /** The variables an engine's container's entrypoint writes its configuration, node and log properties from. */
+    String CONFIG_VARIABLE = "FLOCI_ENGINE_CONFIG";
+    String NODE_VARIABLE = "FLOCI_ENGINE_NODE";
+    String LOG_VARIABLE = "FLOCI_ENGINE_LOG";
+    /** The variables it writes its exchange manager and that manager's Hadoop configuration from, where it has one. */
+    String EXCHANGE_VARIABLE = "FLOCI_ENGINE_EXCHANGE";
+    String EXCHANGE_SITE_VARIABLE = "FLOCI_ENGINE_EXCHANGE_SITE";
+    /** The variable it writes its password authenticator from. */
+    String PASSWORD_AUTHENTICATOR_VARIABLE = "FLOCI_ENGINE_PASSWORD_AUTHENTICATOR";
+    /** The prefix of the variables it writes its catalogs from, one each, the rest of whose name names it. */
+    String CATALOG_PREFIX = "FLOCI_ENGINE_CATALOG_";
+    /** The folder of the cluster's image that holds EMR's command for the engine's CLI ({@link #commandName}). */
+    String COMMAND_FOLDER = "/usr/bin";
+
+    /** The application's name, as the Release Guide's list of applications spells it, such as {@code Trino}. */
+    String application();
+
+    /**
+     * What the names of the engine's classifications start with, such as {@code trino}: {@code <prefix>-config} changes
+     * its {@code config.properties} and {@code <prefix>-connector-<catalog>} a catalog's properties.
+     */
+    String prefix();
+
+    /**
+     * The component label of the engine's containers on a cluster, which go with its nodes, and the last part of their
+     * names, such as {@code emr-trino}.
+     */
+    String component();
+
+    /**
+     * The label under Floci's host name of the hosts clients outside the cluster reach the engine at, one per cluster
+     * ({@link #address}).
+     */
+    String hostLabel();
+
+    /**
+     * Whether the engine has an exchange manager, which the cluster's {@code <prefix>-exchange-manager} makes, for its
+     * fault-tolerant execution: Trino's ({@link EmrTrino#exchangeManager}).
+     */
+    boolean exchanges();
+
+    /** The variable a step's CLI command reads the coordinator's address from. */
+    String serverVariable();
+
+    /**
+     * An engine's container's entrypoint, the coordinator's or a worker's, which writes the engine's files from the
+     * variables this interface names, then starts the engine as its image does.
+     */
+    String entrypoint();
+
+    /**
+     * What tells the engine's container is ready, a command run in it that takes no credentials, as a query would need
+     * those of an engine that takes passwords, which Floci does not have.
+     */
+    List<String> readyCheck();
+
+    /** The engine's CLI in its image, an executable jar, which the cluster's image takes. */
+    String imageCli();
+
+    /** Where the cluster's image keeps that jar. */
+    String cli();
+
+    /** The name of EMR's command for the CLI, in {@link #COMMAND_FOLDER} of the cluster's image. */
+    String commandName();
+
+    /** That command: the CLI to the cluster's coordinator, unless the step names a server of its own. */
+    String command();
+
+    /**
+     * The coordinator's {@code config.properties}: a coordinator that runs the queries too only where the cluster has
+     * no workers, on the cluster's {@link #port}, the cluster's {@code secret} for its nodes, and the cluster's
+     * {@code <engine>-config} after Floci's.
+     */
+    Map<String, String> config(Map<String, String> classification, boolean withWorkers, String secret);
+
+    /**
+     * A worker's {@code config.properties}: no coordinator, finding it on the primary node named {@code primaryHost} at
+     * the cluster's {@link #port}, the cluster's {@code secret}, and the cluster's {@code <engine>-config} after these.
+     */
+    Map<String, String> workerConfig(Map<String, String> classification, String primaryHost, String secret);
+
+    /**
+     * A worker's {@code node.properties} additions: the address the other nodes reach it at, its node's {@code host},
+     * then the cluster's {@code <engine>-node}, but the node's id, which must be every node's own.
+     */
+    Map<String, String> workerNode(Map<String, String> classification, String host);
+
+    /**
+     * The engine's catalogs, by name, for {@code connectors}, the cluster's {@code <engine>-connector-<catalog>}
+     * classifications' properties by catalog: their metastore on the primary node, at {@code metastoreHost}, and
+     * Floci's S3 and Glue at {@code endpoint} in {@code region}.
+     */
+    Map<String, Map<String, String>> catalogs(Map<String, Map<String, String>> connectors, String metastoreHost,
+                                              String endpoint, String region);
+
+    /**
+     * Why the engine does not run with {@code config}, the cluster's {@code <engine>-config} properties, as it would
+     * not keep what they ask for; null where it runs, as Trino always does.
+     */
+    default String refusal(Map<String, String> config) {
+        return null;
+    }
+
+    /**
+     * The files a cluster's {@code <engine>-password-authenticator} properties name, each once, in their order: those
+     * whose path is absolute, as the engine's container has no folder of the cluster's own a relative one would be in.
+     */
+    List<String> authenticatorFiles(Map<String, String> passwordAuthenticator);
+
+    /**
+     * The image the engine runs from for a release: {@code template} with the release's version of the engine for
+     * {@code %s}, as its page in the Release Guide gives it without AWS's build suffix, or {@code template} itself when
+     * it has no {@code %s}. Null for a release whose version Floci does not know, which then runs no engine.
+     */
+    default String image(String template, String releaseLabel) {
+        if (template == null || template.isBlank()) {
+            return null;
+        }
+        if (!template.contains("%s")) {
+            return template;
+        }
+        return EmrReleaseCatalog.release(releaseLabel)
+                .flatMap(release -> release.applications().stream()
+                        .filter(application -> application().equals(application.name())).findFirst())
+                .map(application -> template.formatted(application.version()))
+                .orElse(null);
+    }
+
+    /**
+     * The address clients outside the cluster reach its engine at, through Floci at {@code baseUrl}: a host of the
+     * cluster's own under {@link #hostLabel}, as EMR's clients reach the primary node's.
+     */
+    default String address(String baseUrl, String clusterId) {
+        URI base = URI.create(baseUrl);
+        return base.getScheme() + "://" + clusterId.toLowerCase(Locale.ROOT) + "." + hostLabel() + "."
+                + base.getRawAuthority();
+    }
+
+    /** Every engine Floci runs. */
+    static List<EmrQueryEngine> all() {
+        return List.of(EmrTrino.ENGINE, EmrPresto.ENGINE);
+    }
+
+    /**
+     * The port the engine listens on: the {@code http-server.http.port} of the cluster's {@code <engine>-config}, or
+     * EMR's.
+     */
+    static int port(Map<String, String> config) {
+        String port = config.get("http-server.http.port");
+        if (port != null) {
+            try {
+                return Integer.parseInt(port.trim());
+            } catch (NumberFormatException ignored) {
+                // The engine refuses it as it starts, and says so in its log.
+            }
+        }
+        return PORT;
+    }
+
+    /** The address a step's CLI reaches the coordinator at, on the primary node named {@code host}. */
+    static String server(String host, int port) {
+        return "http://" + host + ":" + port;
+    }
+
+    /** {@code properties} as the lines of a Java properties file, in their order. */
+    static String properties(Map<String, String> properties) {
+        return properties.entrySet().stream().map(entry -> entry.getKey() + "=" + entry.getValue())
+                .collect(Collectors.joining("\n"));
+    }
+}

@@ -8,6 +8,8 @@ import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 
+import java.util.List;
+
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
 
@@ -80,6 +82,32 @@ class ConfigurationRecorderIntegrationTest {
 
     @Test
     @Order(3)
+    void startWithoutDeliveryChannelFailsWithoutChangingStatus() {
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "StartConfigurationRecorder")
+            .contentType(CONTENT_TYPE)
+            .body("{\"ConfigurationRecorderName\": \"default\"}")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("NoAvailableDeliveryChannelException"))
+            .body("message", equalTo("Delivery channel is not available to start configuration recorder."));
+
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "DescribeConfigurationRecorderStatus")
+            .contentType(CONTENT_TYPE)
+            .body("{\"ConfigurationRecorderNames\": [\"default\"]}")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("ConfigurationRecordersStatus[0].recording", equalTo(false))
+            .body("ConfigurationRecordersStatus[0].lastStartTime", nullValue());
+    }
+
+    @Test
+    @Order(5)
     void startConfigurationRecorder() {
         given()
             .header("X-Amz-Target", TARGET_PREFIX + "StartConfigurationRecorder")
@@ -94,7 +122,7 @@ class ConfigurationRecorderIntegrationTest {
     }
 
     @Test
-    @Order(4)
+    @Order(6)
     void describeConfigurationRecorderStatusAfterStart() {
         given()
             .header("X-Amz-Target", TARGET_PREFIX + "DescribeConfigurationRecorderStatus")
@@ -114,7 +142,7 @@ class ConfigurationRecorderIntegrationTest {
     }
 
     @Test
-    @Order(5)
+    @Order(7)
     void stopConfigurationRecorder() {
         given()
             .header("X-Amz-Target", TARGET_PREFIX + "StopConfigurationRecorder")
@@ -129,7 +157,7 @@ class ConfigurationRecorderIntegrationTest {
     }
 
     @Test
-    @Order(6)
+    @Order(8)
     void describeConfigurationRecorderStatusAfterStop() {
         given()
             .header("X-Amz-Target", TARGET_PREFIX + "DescribeConfigurationRecorderStatus")
@@ -146,7 +174,7 @@ class ConfigurationRecorderIntegrationTest {
     }
 
     @Test
-    @Order(7)
+    @Order(9)
     void startNonexistentConfigurationRecorder() {
         given()
             .header("X-Amz-Target", TARGET_PREFIX + "StartConfigurationRecorder")
@@ -164,7 +192,7 @@ class ConfigurationRecorderIntegrationTest {
     // --- Delivery Channel ---
 
     @Test
-    @Order(8)
+    @Order(4)
     void putDeliveryChannel() {
         given()
             .header("X-Amz-Target", TARGET_PREFIX + "PutDeliveryChannel")
@@ -188,7 +216,7 @@ class ConfigurationRecorderIntegrationTest {
     }
 
     @Test
-    @Order(9)
+    @Order(10)
     void describeDeliveryChannels() {
         given()
             .header("X-Amz-Target", TARGET_PREFIX + "DescribeDeliveryChannels")
@@ -220,7 +248,7 @@ class ConfigurationRecorderIntegrationTest {
     // --- Deletes ---
 
     @Test
-    @Order(10)
+    @Order(11)
     void deleteDeliveryChannelWhileRecorderRunning() {
         given()
             .header("X-Amz-Target", TARGET_PREFIX + "StartConfigurationRecorder")
@@ -243,11 +271,13 @@ class ConfigurationRecorderIntegrationTest {
             .post("/")
         .then()
             .statusCode(400)
-            .body("__type", equalTo("LastDeliveryChannelDeleteFailedException"));
+            .body("__type", equalTo("LastDeliveryChannelDeleteFailedException"))
+            .body("message", equalTo("Failed to delete last specified delivery channel with name 'default', "
+                    + "because there is a running configuration recorder."));
     }
 
     @Test
-    @Order(11)
+    @Order(12)
     void deleteDeliveryChannelAfterRecorderStopped() {
         given()
             .header("X-Amz-Target", TARGET_PREFIX + "StopConfigurationRecorder")
@@ -273,7 +303,7 @@ class ConfigurationRecorderIntegrationTest {
     }
 
     @Test
-    @Order(12)
+    @Order(13)
     void deleteDeliveryChannelAgain() {
         given()
             .header("X-Amz-Target", TARGET_PREFIX + "DeleteDeliveryChannel")
@@ -285,11 +315,12 @@ class ConfigurationRecorderIntegrationTest {
             .post("/")
         .then()
             .statusCode(400)
-            .body("__type", equalTo("NoSuchDeliveryChannelException"));
+            .body("__type", equalTo("NoSuchDeliveryChannelException"))
+            .body("message", equalTo("Cannot find delivery channel with specified name 'default'."));
     }
 
     @Test
-    @Order(13)
+    @Order(14)
     void deleteConfigurationRecorder() {
         given()
             .header("X-Amz-Target", TARGET_PREFIX + "DeleteConfigurationRecorder")
@@ -304,7 +335,7 @@ class ConfigurationRecorderIntegrationTest {
     }
 
     @Test
-    @Order(14)
+    @Order(15)
     void describeConfigurationRecordersAfterDelete() {
         given()
             .header("X-Amz-Target", TARGET_PREFIX + "DescribeConfigurationRecorders")
@@ -318,7 +349,7 @@ class ConfigurationRecorderIntegrationTest {
     }
 
     @Test
-    @Order(15)
+    @Order(16)
     void deleteConfigurationRecorderAgain() {
         given()
             .header("X-Amz-Target", TARGET_PREFIX + "DeleteConfigurationRecorder")
@@ -334,7 +365,7 @@ class ConfigurationRecorderIntegrationTest {
     }
 
     @Test
-    @Order(16)
+    @Order(17)
     void recordingStrategyRoundTrips() {
         given()
             .header("X-Amz-Target", TARGET_PREFIX + "PutConfigurationRecorder")
@@ -363,7 +394,7 @@ class ConfigurationRecorderIntegrationTest {
     }
 
     @Test
-    @Order(17)
+    @Order(18)
     void exclusionsAndRecordingModeRoundTrip() {
         given()
             .header("X-Amz-Target", TARGET_PREFIX + "PutConfigurationRecorder")
@@ -405,7 +436,7 @@ class ConfigurationRecorderIntegrationTest {
     }
 
     @Test
-    @Order(18)
+    @Order(19)
     void absentFieldsAreNotSynthesized() {
         given()
             .header("X-Amz-Target", TARGET_PREFIX + "PutConfigurationRecorder")
@@ -430,5 +461,183 @@ class ConfigurationRecorderIntegrationTest {
             .body("ConfigurationRecorders[0].recordingGroup", not(hasKey("recordingStrategy")))
             .body("ConfigurationRecorders[0].recordingGroup", not(hasKey("exclusionByResourceTypes")))
             .body("ConfigurationRecorders[0]", not(hasKey("recordingMode")));
+    }
+
+    /** PutConfigurationRecorder's Tags is a TagsList, and the operation models ValidationException. */
+    @Test
+    @Order(20)
+    void putConfigurationRecorderRejectsAnInvalidTagWithoutStoringIt() {
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "DeleteConfigurationRecorder")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {"ConfigurationRecorderName": "default"}
+                """)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200);
+
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "PutConfigurationRecorder")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {"ConfigurationRecorder": {"name": "default", "roleARN": "arn:aws:iam::123456789012:role/r"},
+                 "Tags": [{"Key": "", "Value": "red"}]}
+                """)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"));
+
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "DescribeConfigurationRecorders")
+            .contentType(CONTENT_TYPE)
+            .body("{}")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("ConfigurationRecorders", hasSize(0));
+    }
+
+    @Test
+    @Order(21)
+    void recorderTagsAreListedUnderItsArnUntilItIsDeleted() {
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "PutConfigurationRecorder")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {"ConfigurationRecorder": {"name": "default", "roleARN": "arn:aws:iam::123456789012:role/r"},
+                 "Tags": [{"Key": "team", "Value": "red"}]}
+                """)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200);
+
+        String arn = given()
+            .header("X-Amz-Target", TARGET_PREFIX + "DescribeConfigurationRecorders")
+            .contentType(CONTENT_TYPE)
+            .body("{}")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("ConfigurationRecorders[0].arn",
+                matchesPattern("arn:aws:config:us-east-1:\\d{12}:configuration-recorder/default/\\w+"))
+            .extract().path("ConfigurationRecorders[0].arn");
+
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "ListTagsForResource")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {"ResourceArn": "%s"}
+                """.formatted(arn))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("Tags", hasSize(1))
+            .body("Tags[0].Key", equalTo("team"))
+            .body("Tags[0].Value", equalTo("red"));
+
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "DeleteConfigurationRecorder")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {"ConfigurationRecorderName": "default"}
+                """)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200);
+
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "ListTagsForResource")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {"ResourceArn": "%s"}
+                """.formatted(arn))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("ResourceNotFoundException"));
+    }
+
+    @Test
+    @Order(22)
+    void bothDescribeCallsReturnAndFilterByTheRecorderArn() {
+        RestAssuredJsonUtils.awsAction("StarlingDoveService", "PutConfigurationRecorder", """
+            {"ConfigurationRecorder": {"name": "default", "roleARN": "arn:aws:iam::123456789012:role/r"}}
+            """)
+            .then().statusCode(200);
+        String arn = RestAssuredJsonUtils.awsAction("StarlingDoveService", "DescribeConfigurationRecorders", "{}")
+            .then().statusCode(200)
+            .extract().path("ConfigurationRecorders[0].arn");
+
+        RestAssuredJsonUtils.awsAction("StarlingDoveService", "DescribeConfigurationRecorderStatus", "{}")
+            .then().statusCode(200)
+            .body("ConfigurationRecordersStatus[0].arn", equalTo(arn));
+        RestAssuredJsonUtils.awsAction("StarlingDoveService", "DescribeConfigurationRecorders", """
+            {"Arn": "%s"}
+            """.formatted(arn))
+            .then().statusCode(200)
+            .body("ConfigurationRecorders.arn", contains(arn));
+        RestAssuredJsonUtils.awsAction("StarlingDoveService", "DescribeConfigurationRecorderStatus", """
+            {"Arn": "%s", "ConfigurationRecorderNames": ["default"]}
+            """.formatted(arn))
+            .then().statusCode(200)
+            .body("ConfigurationRecordersStatus.arn", contains(arn));
+    }
+
+    @Test
+    @Order(23)
+    void anArnOrNameThatMissesTheRecorderIsNoSuchConfigurationRecorder() {
+        String arn = RestAssuredJsonUtils.awsAction("StarlingDoveService", "DescribeConfigurationRecorders", "{}")
+            .then().statusCode(200)
+            .extract().path("ConfigurationRecorders[0].arn");
+        String ghost = "arn:aws:config:us-east-1:000000000000:configuration-recorder/default/ghost";
+
+        RestAssuredJsonUtils.awsAction("StarlingDoveService", "DescribeConfigurationRecorders", """
+            {"Arn": "%s"}
+            """.formatted(ghost))
+            .then().statusCode(400)
+            .body("__type", equalTo("NoSuchConfigurationRecorderException"));
+        RestAssuredJsonUtils.awsAction("StarlingDoveService", "DescribeConfigurationRecorderStatus", """
+            {"Arn": "%s"}
+            """.formatted(ghost))
+            .then().statusCode(400)
+            .body("__type", equalTo("NoSuchConfigurationRecorderException"));
+        RestAssuredJsonUtils.awsAction("StarlingDoveService", "DescribeConfigurationRecorders", """
+            {"Arn": "%s", "ConfigurationRecorderNames": ["other"]}
+            """.formatted(arn))
+            .then().statusCode(400)
+            .body("__type", equalTo("NoSuchConfigurationRecorderException"));
+        RestAssuredJsonUtils.awsAction("StarlingDoveService", "DescribeConfigurationRecorderStatus", """
+            {"Arn": "%s", "ConfigurationRecorderNames": ["other"]}
+            """.formatted(arn))
+            .then().statusCode(400)
+            .body("__type", equalTo("NoSuchConfigurationRecorderException"));
+    }
+
+    /** Arn is an AmazonResourceName, 1-1000 characters, on both Describe calls. */
+    @Test
+    @Order(24)
+    void anArnOutsideItsModeledLengthIsAValidationException() {
+        for (String action : List.of("DescribeConfigurationRecorders", "DescribeConfigurationRecorderStatus")) {
+            RestAssuredJsonUtils.awsAction("StarlingDoveService", action, "{\"Arn\": \"\"}")
+                .then().statusCode(400)
+                .body("__type", equalTo("ValidationException"))
+                .body("message", equalTo("Invalid parameter at 'Arn' failed to satisfy constraint: "
+                        + "'Member must have length greater than or equal to 1'"));
+            RestAssuredJsonUtils.awsAction("StarlingDoveService", action, "{\"Arn\": \"" + "a".repeat(1001) + "\"}")
+                .then().statusCode(400)
+                .body("__type", equalTo("ValidationException"))
+                .body("message", equalTo("Invalid parameter at 'Arn' failed to satisfy constraint: "
+                        + "'Member must have length less than or equal to 1000'"));
+        }
     }
 }

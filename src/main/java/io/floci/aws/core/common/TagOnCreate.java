@@ -5,6 +5,7 @@ import jakarta.ws.rs.container.ContainerRequestContext;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -40,12 +41,6 @@ final class TagOnCreate {
 
     /** CloudWatch's handler reads an alarm's tags from {@code tags} when the body has no {@code Tags}. */
     private static final Set<String> LOWER_CASE_TAGS = Set.of("cloudwatch:PutMetricAlarm", "cloudwatch:PutCompositeAlarm");
-
-    /**
-     * CodeDeploy's handler reads a tag as {@code Key} and {@code Value}, or as {@code key} and {@code value} when it
-     * has no {@code Key}.
-     */
-    private static final Set<String> EITHER_CASE_TAGS = Set.of("codedeploy");
 
     /**
      * The tags one resource gets, and the type of that resource where a tag specification names it, else null.
@@ -94,7 +89,29 @@ final class TagOnCreate {
             return Optional.empty();
         }
         Map<String, String> form = IamConditionContextResolver.formParameters(ctx);
-        JsonNode body = form.isEmpty() ? PassedRoles.jsonBody(ctx) : null;
+        return of(operation, entry, form, form.isEmpty() ? PassedRoles.jsonBody(ctx) : null);
+    }
+
+    /**
+     * As {@link #of(String, ContainerRequestContext)}, for a JSON request that is not an HTTP request of its own (a
+     * state machine's task to its integrated service).
+     */
+    static Optional<Tagging> ofBody(String operation, JsonNode body) {
+        TagOnCreateMembers.Entry entry = TagOnCreateMembers.of(operation);
+        return entry == null ? Optional.empty() : of(operation, entry, Map.of(), body);
+    }
+
+    /**
+     * As {@link #of(String, ContainerRequestContext)}, for a Query request an operation reads itself from its form (an
+     * AssumeRole whose role's trust policy STS evaluates).
+     */
+    static Optional<Tagging> ofForm(String operation, Map<String, String> form) {
+        TagOnCreateMembers.Entry entry = TagOnCreateMembers.of(operation);
+        return entry == null ? Optional.empty() : of(operation, entry, form, null);
+    }
+
+    private static Optional<Tagging> of(String operation, TagOnCreateMembers.Entry entry, Map<String, String> form,
+                                        JsonNode body) {
         Set<TagSet> sets = new LinkedHashSet<>();
         Set<TagSet> otherSpellings = new LinkedHashSet<>();
         for (TagOnCreateMembers.Member member : entry.members()) {
@@ -105,8 +122,7 @@ final class TagOnCreate {
                 otherSpellings.addAll(anySpellingInForm(form, member));
             } else if (body != null && body.isObject()) {
                 Map<String, Map<String, String>> byType = new LinkedHashMap<>();
-                collect(topLevel(body, operation, member.steps().getFirst().name()), member,
-                        EITHER_CASE_TAGS.contains(operation.substring(0, operation.indexOf(':'))), 0, null, byType);
+                collect(topLevel(body, operation, member.steps().getFirst().name()), member, 0, null, byType);
                 byType.forEach((type, tags) -> add(sets, type, tags));
                 otherSpellings.addAll(anySpellingInBody(body, member));
             }
@@ -311,9 +327,10 @@ final class TagOnCreate {
      */
     private static List<Reading> readings(String operation, TagOnCreateMembers.Member member, boolean ec2) {
         PassedRoleMembers.Step first = member.querySteps().getFirst();
-        // IamQueryHandler reads every list it serves through AwsQueryLists, so this reads the member the table
-        // names by that same rule rather than restating it: nothing here to keep in step with that handler.
-        if (operation.startsWith("iam:")) {
+        // IamQueryHandler reads every list it serves through AwsQueryLists, and StsQueryHandler its tags, so this
+        // reads the member the table names by that same rule rather than restating it: nothing here to keep in step
+        // with either handler.
+        if (operation.startsWith("iam:") || operation.startsWith("sts:")) {
             return List.of(sharedReader(member, first.name()));
         }
         return switch (operation.substring(0, operation.indexOf(':') + 1) + first.name()) {
@@ -390,20 +407,19 @@ final class TagOnCreate {
                 }
             }
             // The members AwsQueryLists reads, so a handler that reads a list through it needs nothing modelled
-            // here: the spellings it accepts and the indices it takes are read from the one rule both follow.
+            // here: the spellings it accepts and the indices it takes are read from the one rule both follow, in the
+            // order of their indices as it gives them, so a key sent twice keeps the value the handler keeps.
             case AS_THE_SHARED_READER -> {
                 for (String prefix : reading.prefixes()) {
                     Pattern members = AwsQueryLists.memberKeys(prefix, null);
                     String suffix = "." + reading.key();
-                    form.forEach((parameter, key) -> {
-                        if (key == null || !parameter.endsWith(suffix)) {
-                            return;
-                        }
-                        String numbered = parameter.substring(0, parameter.length() - suffix.length());
-                        if (members.matcher(numbered).matches()) {
-                            tags.put(key, form.getOrDefault(numbered + "." + reading.value(), ""));
-                        }
-                    });
+                    form.keySet().stream()
+                            .filter(parameter -> parameter.endsWith(suffix) && form.get(parameter) != null)
+                            .map(parameter -> parameter.substring(0, parameter.length() - suffix.length()))
+                            .filter(numbered -> members.matcher(numbered).matches())
+                            .sorted(Comparator.comparingInt(AwsQueryLists::memberIndex))
+                            .forEach(numbered -> tags.put(form.get(numbered + suffix),
+                                    form.getOrDefault(numbered + "." + reading.value(), "")));
                 }
             }
             case EITHER_AT_EACH -> {
@@ -430,23 +446,14 @@ final class TagOnCreate {
      * The tags a body carries at the member, by the resource type of the tag specification they are in, null
      * outside one.
      */
-    private static void collect(JsonNode value, TagOnCreateMembers.Member member, boolean eitherCase, int index,
+    private static void collect(JsonNode value, TagOnCreateMembers.Member member, int index,
                                 String type, Map<String, Map<String, String>> byType) {
         List<PassedRoleMembers.Step> steps = member.steps();
         PassedRoleMembers.Step step = steps.get(index);
         if (index == steps.size() - 1) {
             Map<String, String> tags = byType.computeIfAbsent(type, ignored -> new LinkedHashMap<>());
-            // CodeDeployJsonHandler iterates the member whatever it holds, which for an object is its values.
-            if (step.into() == PassedRoleMembers.Into.LIST && value != null
-                    && (value.isArray() || eitherCase && value.isObject())) {
+            if (step.into() == PassedRoleMembers.Into.LIST && value != null && value.isArray()) {
                 for (JsonNode tag : value) {
-                    if (eitherCase) {
-                        // As CodeDeployJsonHandler reads it: as text whatever it holds, a missing key an empty one.
-                        boolean lower = !tag.has(member.key());
-                        tags.put(tag.path(lower ? member.key().toLowerCase(Locale.ROOT) : member.key()).asText(),
-                                tag.path(lower ? member.value().toLowerCase(Locale.ROOT) : member.value()).asText());
-                        continue;
-                    }
                     JsonNode key = tag.get(member.key());
                     if (key != null && key.isValueNode() && !key.isNull()) {
                         tags.put(key.asText(), text(tag.get(member.value())));
@@ -463,13 +470,13 @@ final class TagOnCreate {
         }
         String next = steps.get(index + 1).name();
         switch (step.into()) {
-            case NONE -> collect(value.get(next), member, eitherCase, index + 1, type, byType);
-            case KEY -> collect(value.path(step.key()).get(next), member, eitherCase, index + 1, type, byType);
+            case NONE -> collect(value.get(next), member, index + 1, type, byType);
+            case KEY -> collect(value.path(step.key()).get(next), member, index + 1, type, byType);
             case LIST, MAP -> {
                 if (step.into() == PassedRoleMembers.Into.LIST ? value.isArray() : value.isObject()) {
                     for (JsonNode element : value) {
                         JsonNode kind = member.resourceType() == null ? null : element.get(member.resourceType());
-                        collect(element.get(next), member, eitherCase, index + 1,
+                        collect(element.get(next), member, index + 1,
                                 kind != null && kind.isTextual() ? kind.asText() : type, byType);
                     }
                 }
@@ -516,6 +523,13 @@ final class TagOnCreate {
             contexts.add(requestTagContext(set));
         }
         return contexts;
+    }
+
+    /**
+     * {@code tags} as the keys a request passing them carries, {@code aws:RequestTag/<key>} and {@code aws:TagKeys}.
+     */
+    static Map<String, List<String>> requestTagContext(Map<String, String> tags) {
+        return requestTagContext(new TagSet(null, tags));
     }
 
     private static Map<String, List<String>> requestTagContext(TagSet set) {

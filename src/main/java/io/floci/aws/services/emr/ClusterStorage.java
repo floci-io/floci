@@ -1,10 +1,17 @@
 package io.floci.aws.services.emr;
 
+import io.floci.aws.core.common.docker.ContainerLifecycleManager;
+import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.emrserverless.SparkJobRunner;
 
+import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  * A cluster's storage in the EMR {@code docker} runner mode: the disks of its primary node, which every one of
@@ -14,6 +21,9 @@ import java.util.function.BooleanSupplier;
  */
 public interface ClusterStorage {
 
+    /** The name {@link #identify} knows a cluster's primary node by: the first instance of its group numbered 0. */
+    String PRIMARY_NODE = "0-1";
+
     /** The volumes holding {@code clusterId}'s storage, whether or not they are there yet. */
     SparkJobRunner.Storage volumes(String clusterId);
 
@@ -21,28 +31,272 @@ public interface ClusterStorage {
     void create(String clusterId, String accountId, String region);
 
     /**
+     * Whether a cluster's primary node runs on a Docker network of the cluster's own with its steps on
+     * {@code dockerNetwork}: not on one with no network, nor in a namespace the steps share, where a service on it
+     * would serve every interface of the namespace.
+     */
+    boolean ownNetwork(String dockerNetwork);
+
+    /**
+     * Whether a cluster whose steps run on {@code dockerNetwork} has an instance metadata relay on a network of its
+     * own, which {@link #metadataNetwork} makes.
+     */
+    default boolean metadataServed(String dockerNetwork) {
+        return false;
+    }
+
+    /**
+     * Cluster {@code clusterId}'s network, its own, made when missing, with its instance metadata relay running there
+     * in {@code relayImage}, which the cluster's containers join to read their nodes' metadata at 169.254.169.254; null
+     * where its steps share a namespace or have no network, or no relay serves the metadata.
+     */
+    default String metadataNetwork(String clusterId, String accountId, String region, String relayImage,
+                                   String dockerNetwork) {
+        return null;
+    }
+
+    /**
+     * A link-local address on cluster {@code clusterId}'s network, which {@link #metadataNetwork} made, for a container
+     * that is {@code instance}, whose metadata its relay answers until the address is released; null where none is.
+     */
+    default String metadataAddress(String clusterId, Instance instance) {
+        return null;
+    }
+
+    /** The container given {@code address} has gone, and its metadata with it. */
+    default void releaseMetadataAddress(String address) {
+    }
+
+    /**
+     * How cluster {@code clusterId}'s nodes are known as EC2 instances, by node name: {@link #PRIMARY_NODE} its primary
+     * node, {@code <group>-<n>} each core or task node, as {@link Node#id} has it; each node's container started
+     * from then on is given its metadata.
+     */
+    default void identify(String clusterId, Function<String, Instance> nodes) {
+    }
+
+    /**
      * Starts {@code clusterId}'s HDFS, a NameNode and a DataNode keeping their data in a volume of their own, and,
-     * unless {@code hiveMetastore} is null, Hive's metastore service, in a container of {@code image} on a Docker
-     * network of the cluster's own, or on the host's when its steps run there, unless it is running, and returns the
-     * cluster's storage with them: its primary node's {@code host} name, which a step's container resolves to the
-     * address given, on the network given, and the metastore's URI, null in a namespace the steps share, where it
-     * does not run. A failure to start them is thrown, and {@link Stopped} once {@code stopped} says the step is past
-     * starting, or a teardown has stopped the HDFS.
+     * unless {@code hiveMetastore} is null, Hive's metastore service, and unless {@code yarn} is null, YARN, in a
+     * container of {@code image} on a Docker network of the cluster's own, or on the host's when its steps run there,
+     * unless it is running, and returns the cluster's storage with them: its primary node's {@code host} name, which a
+     * step's container resolves to the address given, on the network given, the metastore's URI, and YARN's
+     * ResourceManager with the address Floci has on that network, the metastore and YARN only on a network of the
+     * cluster's own, where its query engine's coordinator runs too, in a container of its own on the primary node's
+     * network, when {@code hiveMetastore} asks for it, and its workers ({@link QueryEngine}). Its core and task nodes,
+     * {@code yarn}'s, run in containers of their own on that network, and {@code yarn} is read as they start, so a
+     * resize since the step was queued counts, as the engine's own nodes are. A failure to start them is thrown, and
+     * {@link Stopped} once {@code stopped} says the step is past starting, or a teardown has stopped the HDFS.
      */
     SparkJobRunner.Storage hdfs(String clusterId, String accountId, String region, String host, String image,
-                                String dockerNetwork, HiveMetastore hiveMetastore, BooleanSupplier stopped);
+                                String dockerNetwork, HiveMetastore hiveMetastore, Supplier<Yarn> yarn,
+                                BooleanSupplier stopped);
+
+    /**
+     * Brings {@code clusterId}'s core and task nodes to what {@code yarn} says at that moment, when a step has started
+     * them: a node that is new starts, and one that is no longer wanted is decommissioned and then goes, while the rest
+     * carry on. Clusters no step has started yet get theirs when one does.
+     */
+    void resize(String clusterId, Supplier<Yarn> yarn);
+
+    /**
+     * Brings the query engine's workers of {@code clusterId}, a cluster whose engine has nodes of its own
+     * ({@link QueryEngine#ownNodes}), to its core and task nodes as they are at that moment, when a step has started
+     * its engine: a worker on a node that is new starts, and one on a node that is no longer wanted goes, while the
+     * rest carry on. Clusters no step has started yet get theirs when one does.
+     */
+    default void resizeQueryEngine(String clusterId) {
+    }
+
+    /**
+     * Puts the logs of the YARN applications on {@code clusterId}'s nodes in {@code logFolder}, an S3 folder
+     * ending in a slash, each container's files gzipped in {@code <application>/<container>/}, those already there
+     * and unchanged left as they are. Logs that cannot be read or written leave the step as it ended, and are only
+     * logged.
+     */
+    void archiveContainerLogs(String clusterId, String accountId, String region, String logFolder);
 
     /**
      * Hive's metastore service on a cluster's primary node, which reaches S3 as the cluster's EC2 instance profile's
-     * {@code role} does, or as its account when that is null, with the cluster's {@code settings}, its
-     * {@code core-site} and {@code hive-site} properties, after its own.
+     * {@code role} does, or as its account when that is null, with the cluster's {@code settings}, its {@code
+     * core-site} and {@code hive-site} properties, after its own, and {@code queryEngine} beside it unless that is
+     * null, as EMR installs {@code hcatalog-server} with Trino; with the cluster's HDFS unless {@code hdfs} is false,
+     * as on a cluster with Trino alone from emr-7.14.0 ({@link EmrSparkSteps#trinoAlone}), whose primary node runs the
+     * metastore without it.
      */
-    record HiveMetastore(String role, Map<String, String> settings) {
+    record HiveMetastore(String role, Map<String, String> settings, QueryEngine queryEngine, boolean hdfs) {
+
+        /** The metastore alone, beside the cluster's HDFS. */
+        HiveMetastore(String role, Map<String, String> settings) {
+            this(role, settings, null, true);
+        }
+
+        /** The metastore and {@code queryEngine}, beside the cluster's HDFS. */
+        HiveMetastore(String role, Map<String, String> settings, QueryEngine queryEngine) {
+            this(role, settings, queryEngine, true);
+        }
+    }
+
+    /**
+     * A query engine on a cluster, {@code engine}, Trino: its coordinator on the primary node, and its workers on the
+     * core and task nodes, no more than {@code maxWorkers} of them, each container getting {@code workerMemoryMb}. The
+     * {@code image} they run from, the memory the coordinator's container gets, the cluster's {@code
+     * <engine>-connector-<catalog>} properties by catalog, which its catalogs get after Floci's (see {@link
+     * EmrQueryEngine#catalogs}), its {@code <engine>-config} properties, which its {@code config.properties} gets after
+     * Floci's (see {@link EmrQueryEngine#config}), its {@code <engine>-node} and {@code <engine>-log} properties, which
+     * its {@code node.properties} and {@code log.properties} get after its image's own (see {@link
+     * EmrQueryEngine#entrypoint}), the variables its {@code <engine>-env} exports, which its environment gets after
+     * Floci's own, its {@code trino-exchange-manager} properties, null where it has none, which make its exchange
+     * manager (see {@link EmrTrino#exchangeManager}), its {@code <engine>-password-authenticator} properties, which
+     * make its password authenticator, and the image its bootstrap actions left, null where it has none, from which the
+     * files those properties name are copied into the coordinator's container ({@link
+     * EmrQueryEngine#authenticatorFiles}), as EMR's engine finds what they wrote on the primary node it runs on, and
+     * into a worker's from its node's own, else that one. Every node reaches S3 and Glue as the metastore does. Its
+     * workers run on {@code yarn}'s nodes, sharing each node's network, on a cluster that runs YARN, and on {@code
+     * ownNodes}, its core and task nodes as they are when read, on one with Trino alone from emr-7.14.0, whose nodes
+     * run no YARN or HDFS ({@link EmrSparkSteps#trinoAlone}): there a worker is all its node runs, in a container of
+     * its own on the cluster's network at its node's host name. {@code ownNodes} is null on any other cluster.
+     */
+    record QueryEngine(EmrQueryEngine engine, String image, int memoryMb, Map<String, Map<String, String>> connectors,
+                       Map<String, String> config, Map<String, String> node, Map<String, String> log,
+                       Map<String, String> environment, Map<String, String> exchangeManager,
+                       Map<String, String> passwordAuthenticator, String bootstrapImage, int maxWorkers,
+                       int workerMemoryMb, Supplier<List<Node>> ownNodes) {
+
+        /**
+         * The nodes that run its workers: {@code yarn}'s, else its own, read now, else none
+         * ({@link #workers(List, int)}).
+         */
+        List<Node> workers(Yarn yarn) {
+            return workers(yarn != null ? yarn.nodes() : ownNodes != null ? ownNodes.get() : List.of(), maxWorkers);
+        }
+
+        /** The first {@code maxWorkers} of {@code nodes}, the core nodes first, as they come, each running a worker. */
+        static List<Node> workers(List<Node> nodes, int maxWorkers) {
+            return List.copyOf(nodes.subList(0, Math.max(0, Math.min(maxWorkers, nodes.size()))));
+        }
+    }
+
+    /**
+     * YARN on a cluster: a ResourceManager on its primary node, and a NodeManager on each of its {@code nodes}, and on
+     * the primary node too when it {@code primaryWorks}, each offering its containers {@code memoryMb} of memory and
+     * {@code vcores} virtual cores, which run its steps' Spark executors; the folder of the nodes' image holding the
+     * Hadoop their daemons run from, or null for the image's own; the copies of a block its HDFS keeps; the S3
+     * folder its applications' logs go in, or null; whether its primary node runs a Spark History Server, as on a
+     * cluster with Spark; and whether it runs the YARN timeline server, as on a cluster with Hadoop, and the Tez UI, as
+     * on one with Tez. A primary node that works runs a DataNode as well.
+     */
+    record Yarn(int memoryMb, int vcores, String hadoopFolder, List<Node> nodes, int replication, String logFolder,
+                boolean primaryWorks, boolean sparkHistory, boolean timelineServer, boolean tezUi) {
+
+        Yarn(int memoryMb, int vcores) {
+            this(memoryMb, vcores, null, List.of(), 1, null, true, false, false, false);
+        }
+
+        /** This YARN with its daemons run from the Hadoop in {@code folder}. */
+        Yarn withHadoopFolder(String folder) {
+            return new Yarn(memoryMb, vcores, folder, nodes, replication, logFolder, primaryWorks, sparkHistory,
+                    timelineServer, tezUi);
+        }
+
+        /**
+         * This YARN on these nodes, its HDFS keeping {@code copies} of a block, its logs going to {@code folder}, its
+         * primary node working when none of them is a core node.
+         */
+        Yarn onNodes(List<Node> workers, int copies, String folder) {
+            return new Yarn(memoryMb, vcores, hadoopFolder, List.copyOf(workers), copies, folder,
+                    workers.stream().noneMatch(Node::core), sparkHistory, timelineServer, tezUi);
+        }
+
+        /** This YARN with its primary node running a DataNode and a NodeManager, or not. */
+        Yarn withPrimaryWorking(boolean works) {
+            return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, works, sparkHistory,
+                    timelineServer, tezUi);
+        }
+
+        /** This YARN with its primary node running the YARN timeline server, and the Tez UI, or not. */
+        Yarn withHistories(boolean timeline, boolean tez) {
+            return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, primaryWorks, sparkHistory,
+                    timeline, tez);
+        }
+
+        /** This YARN with its primary node running a Spark History Server, or not. */
+        Yarn withSparkHistory(boolean runs) {
+            return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, primaryWorks, runs,
+                    timelineServer, tezUi);
+        }
+    }
+
+    /**
+     * A core or task node of a cluster: {@code id} tells its container from its cluster's others, {@code host} is its
+     * private DNS name, a {@code core} node holds a DataNode beside its NodeManager, and {@code image} is the image its
+     * own bootstrap left, which it runs from, null where it has none and runs from the steps' image.
+     */
+    record Node(String id, String host, boolean core, String image) {
+
+        Node(String id, String host, boolean core) {
+            this(id, host, core, null);
+        }
+    }
+
+    /**
+     * Where Floci reaches {@code port}, a web interface's, on {@code clusterId}'s primary node: empty while the node is
+     * not running and ready, or where Floci cannot reach it.
+     */
+    default Optional<ContainerLifecycleManager.EndpointInfo> webInterface(String clusterId, int port) {
+        return Optional.empty();
+    }
+
+    /**
+     * Where Floci reaches {@code port}, its query engine's, on {@code clusterId}'s primary node: empty until that
+     * engine has answered queries ({@link #hdfs}), and while it is not running, or where Floci cannot reach it.
+     */
+    default Optional<ContainerLifecycleManager.EndpointInfo> queryEngineInterface(String clusterId, int port) {
+        return Optional.empty();
+    }
+
+    /**
+     * Keeps what a cluster's history interfaces show once it has ended, before its storage goes: the Spark
+     * applications' event logs, copied out of its HDFS into the volume of its primary node that already holds the
+     * YARN timeline server's store, which outlives the cluster's other storage until {@link #removeHistoriesBut} lets
+     * it go: true once they are kept, or where there is nothing it can keep, the node not running or keeping no
+     * history; false where the copy failed, so the caller keeps the storage, which holds them, and tries again.
+     */
+    default boolean keepHistory(String clusterId) {
+        return true;
+    }
+
+    /** Whether a cluster's history is kept. */
+    default boolean historyKept(String clusterId) {
+        return false;
+    }
+
+    /**
+     * Where Floci reaches {@code port} of the container that serves a cluster's kept history: its Spark History
+     * Server, YARN timeline server and Tez UI, as {@code yarn} had its primary node run them, their links naming
+     * {@code primaryHost}, as the node's did. Started, as {@code accountId} in {@code region}, in the image
+     * {@code image} gives, {@code released} told once the container is made, where it is not running; empty until it
+     * answers.
+     */
+    default Optional<ContainerLifecycleManager.EndpointInfo> historyInterface(String clusterId, String accountId,
+                                                                              String region, Supplier<String> image,
+                                                                              Consumer<String> released,
+                                                                              String primaryHost, Yarn yarn,
+                                                                              int port) {
+        return Optional.empty();
+    }
+
+    /** Stops the container serving a cluster's kept history, which a later link starts again. */
+    default void stopHistory(String clusterId) {
+    }
+
+    /** Removes the kept history of every cluster but those in {@code kept}, and the container serving it. */
+    default void removeHistoriesBut(Set<String> kept) {
     }
 
     /**
      * Removes {@code clusterId}'s HDFS and the volumes of its storage once it no longer needs them: true when the
-     * volumes are gone, false when Docker refused, so the caller can try again.
+     * volumes are gone, false when Docker refused, so the caller can try again. Its kept history stays.
      */
     boolean remove(String clusterId);
 

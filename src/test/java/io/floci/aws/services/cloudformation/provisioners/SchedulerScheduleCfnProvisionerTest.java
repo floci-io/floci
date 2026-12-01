@@ -26,6 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -100,6 +101,36 @@ class SchedulerScheduleCfnProvisionerTest {
     }
 
     @Test
+    void theCleanupContextKeepsTheEnginesChanges() throws Exception {
+        StackResource resource = resource();
+        provisioner.provision(resource, properties("same", "a"), context(null));
+        trackScheduleUpdates("same", "a");
+        ProvisionContext engineContext = CarriedChanges.withEngineStatement(context("same"));
+        ObjectNode desired = properties("same", "a").put("ScheduleExpression", "rate(10 minutes)");
+
+        ProvisionContext recorded = CarriedChanges.contextRecorded(
+                () -> provisioner.provision(resource, desired, engineContext));
+
+        assertSame(CarriedChanges.ENGINE_STATEMENT, recorded.changes("AWS::Scheduler::Schedule", null));
+    }
+
+    @Test
+    void aRecoveredRollbackKeepsTheEnginesChangesOnTheCleanupContext() throws Exception {
+        StackResource resource = resource();
+        provisioner.provision(resource, properties("same", "a"), context(null));
+        trackScheduleUpdates("same", "a");
+        provisioner.provision(resource, properties("same", "a").put("ScheduleExpression", "rate(10 minutes)"),
+                context("same"));
+        ProvisionContext engineContext = CarriedChanges.withEngineStatement(context("same"));
+        ObjectNode desired = properties("same", "a").put("ScheduleExpression", "rate(15 minutes)");
+
+        ProvisionContext recorded = CarriedChanges.contextRecorded(
+                () -> provisioner.provision(resource, desired, engineContext));
+
+        assertSame(CarriedChanges.ENGINE_STATEMENT, recorded.changes("AWS::Scheduler::Schedule", null));
+    }
+
+    @Test
     void unnamedScheduleKeepsItsGeneratedNameOnUpdate() throws Exception {
         ObjectNode props = properties(null, null);
         StackResource resource = resource();
@@ -123,9 +154,10 @@ class SchedulerScheduleCfnProvisionerTest {
     @Test
     void removingExplicitNameGeneratesReplacementAndDefersOldDeletion() throws Exception {
         StackResource resource = resource();
-        provisioner.provision(resource, properties("old", "default"), context(null));
+        ObjectNode priorProperties = properties("old", "default");
+        provisioner.provision(resource, priorProperties, context(null));
 
-        provisioner.provision(resource, properties(null, "default"), context("old"));
+        provisioner.provision(resource, properties(null, "default"), context("old", priorProperties));
 
         String generated = resource.getPhysicalId();
         assertNotEquals("old", generated);
@@ -1185,6 +1217,10 @@ class SchedulerScheduleCfnProvisionerTest {
     }
 
     private ProvisionContext context(String prior) {
+        return context(prior, null);
+    }
+
+    private ProvisionContext context(String prior, JsonNode priorProperties) {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));
         when(engine.resolveNodeOmittingNoValue(any())).thenAnswer(inv -> inv.getArgument(0));
@@ -1192,7 +1228,7 @@ class SchedulerScheduleCfnProvisionerTest {
             JsonNode node = inv.getArgument(0);
             return node == null ? null : node.asText();
         });
-        return new ProvisionContext(engine, REGION, "000000000000", "stack", prior);
+        return new ProvisionContext(engine, REGION, "000000000000", "stack", prior, event -> {}, priorProperties);
     }
 
     private static StackResource resource() {

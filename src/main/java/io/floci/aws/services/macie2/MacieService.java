@@ -15,11 +15,15 @@ import jakarta.inject.Inject;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 @ApplicationScoped
 public class MacieService implements Resettable {
+    private static final String MEMBER_PREFIX = "member/";
+
     private final AccountAwareStorageBackend<MacieState> states;
     private final AccountAwareStorageBackend<MacieMember> members;
 
@@ -130,6 +134,32 @@ public class MacieService implements Resettable {
                 now);
         members.putForAccount(callerAccountId, key, member);
         return member;
+    }
+
+    /**
+     * The tags the member the ARN names was created with, held by the caller's administrator account in the ARN's
+     * Region; none for an ARN of another account, partition or kind, or naming no member this account holds, the
+     * member's own ARN being the one asked about. Read in place, no legacy entry moved.
+     */
+    public synchronized Map<String, String> storedTags(String arn, String callerAccountId) {
+        AwsArnUtils.Arn parsed;
+        try {
+            parsed = AwsArnUtils.parse(arn);
+        } catch (IllegalArgumentException expected) {
+            // Not an ARN: it names no Macie member.
+            return Map.of();
+        }
+        String resource = parsed.resource();
+        if (!"macie2".equals(parsed.service()) || !callerAccountId.equals(parsed.accountId())
+                || parsed.region().isBlank() || !resource.startsWith(MEMBER_PREFIX)
+                || resource.length() == MEMBER_PREFIX.length()) {
+            return Map.of();
+        }
+        return AccountAwareStorageBackend.readInAccount(members, callerAccountId,
+                        memberKey(parsed.region(), resource.substring(MEMBER_PREFIX.length())))
+                .filter(member -> arn.equals(member.arn()))
+                .map(MacieMember::tags).filter(Objects::nonNull).<Map<String, String>>map(LinkedHashMap::new)
+                .orElse(Map.of());
     }
 
     public Page<MacieMember> listMembers(

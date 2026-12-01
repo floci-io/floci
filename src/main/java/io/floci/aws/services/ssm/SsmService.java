@@ -15,13 +15,16 @@ import io.floci.aws.core.common.DeadlineCharSequence;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.Ec2ImageCatalog;
+import io.floci.aws.services.eks.EksAmiReleaseVersions;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.Secret;
@@ -34,6 +37,8 @@ import io.floci.aws.services.ssm.model.PatchBaselineIdentity;
 import io.floci.aws.services.ssm.model.ServiceSetting;
 import io.floci.aws.services.ssm.model.SsmAssociation;
 import io.floci.aws.services.ssm.model.SsmDocument;
+import io.floci.aws.services.ssm.session.SessionDocumentResolver;
+import io.floci.aws.services.ssm.session.SsmSessionService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -46,19 +51,24 @@ import java.util.*;
 import java.util.ArrayList;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
 
 @ApplicationScoped
-public class SsmService implements ResourceProvider {
+public class SsmService implements ResourceProvider, StoredResourceArns {
 
     private static final Logger LOG = Logger.getLogger(SsmService.class);
 
     private static final String PUBLIC_PARAMETER_PREFIX = "/aws/service/";
+    private static final String DOCUMENT_PREFIX = "document/";
+    private static final String PARAMETER_PREFIX = "parameter/";
+    private static final String ASSOCIATION_PREFIX = "association/";
     private static final String ECS_AL2023_RECOMMENDED =
             "/aws/service/ecs/optimized-ami/amazon-linux-2023/recommended";
     private static final String ECS_AL2023_ARM64_RECOMMENDED =
             "/aws/service/ecs/optimized-ami/amazon-linux-2023/arm64/recommended";
+    private static final String EKS_RECOMMENDED_RELEASE_VERSION = "/recommended/release_version";
     private static final DateTimeFormatter SOURCE_RESULT_DATE =
             DateTimeFormatter.ofPattern("MMM d, yyyy, h:mm:ss a", Locale.US).withZone(ZoneOffset.UTC);
     static final String SECRET_REFERENCE_PREFIX = "/aws/reference/secretsmanager/";
@@ -81,6 +91,8 @@ public class SsmService implements ResourceProvider {
     private static final String PARAMETER_NAME_FORMAT_RULE = "If formed as a path, it can consist of sub-paths "
             + "divided by slash symbol; each sub-path can be formed as a mix of letters, numbers and the following "
             + "3 symbols .-_";
+    /** The characters a parameter name may hold: letters, numbers, {@code .-_} and the {@code /} separator. */
+    private static final Pattern PARAMETER_NAME_PATTERN = Pattern.compile("[A-Za-z0-9_./-]+");
     /** A bare name, or a path of non-empty segments; AWS also lets a colon through here. */
     private static final Pattern UNLABEL_NAME_PATTERN = Pattern.compile("[A-Za-z0-9_.:-]+|(/[A-Za-z0-9_.:-]+)+");
 
@@ -252,6 +264,10 @@ public class SsmService implements ResourceProvider {
         return putParameter(name, value, type, description, overwrite, tags, null, null, null, null, region);
     }
 
+    /**
+     * Create or update a parameter, returning its version. As AWS does, surrounding spaces are removed from the
+     * name before it is validated and stored.
+     */
     public long putParameter(String name, String value, String type, String description,
                              boolean overwrite, Map<String, String> tags, String keyId, String allowedPattern,
                              String tier, List<JsonNode> policies, String region) {
@@ -263,8 +279,26 @@ public class SsmService implements ResourceProvider {
                             + "Member must satisfy enum value set: [Standard, Advanced, Intelligent-Tiering]");
         }
         validateTagKeys(tags);
-        rejectReservedName(name);
+        name = withoutSurroundingSpaces(name);
+        rejectInvalidName(name);
+        return writeParameter(name, value, type, description, overwrite, tags, keyId, allowedPattern, tier, policies,
+                region);
+    }
 
+    /**
+     * Overwrites a parameter under the name it is stored with, without the name trimming and validation
+     * {@code PutParameter} applies, so a CloudFormation rollback can restore a parameter stored before those checks.
+     * Returns the new version.
+     */
+    public long restoreParameter(String name, String value, String type, String description, String keyId,
+                                 String allowedPattern, String tier, List<JsonNode> policies, String region) {
+        return writeParameter(name, value, type, description, true, null, keyId, allowedPattern, tier, policies,
+                region);
+    }
+
+    private long writeParameter(String name, String value, String type, String description,
+                                boolean overwrite, Map<String, String> tags, String keyId, String allowedPattern,
+                                String tier, List<JsonNode> policies, String region) {
         if (overwrite && tags != null && !tags.isEmpty()) {
             throw new AwsException("ValidationException",
                     "Invalid request: tags and overwrite can't be used together. To create a "
@@ -536,13 +570,16 @@ public class SsmService implements ResourceProvider {
      * and regardless of case, so an account can never write over a public parameter. The rule
      * keys on the first path segment rather than a bare prefix, so a name such as
      * {@code ssm-auto-stack-Param-ABC}, which CloudFormation generates for a stack whose name
-     * starts with ssm, is still accepted.
+     * starts with ssm, is still accepted. A name holding anything but letters, numbers, {@code .-_} and the
+     * {@code /} separator, such as an interior space or the colon that starts a read's version or label selector,
+     * is rejected with the same message.
      */
-    private static void rejectReservedName(String name) {
+    private static void rejectInvalidName(String name) {
         String bare = name == null ? "" : name.startsWith("/") ? name.substring(1) : name;
         String lower = bare.toLowerCase(Locale.ROOT);
         if (lower.equals("aws") || lower.equals("ssm") // partition-literal: reserved name prefix
-                || lower.startsWith("aws/") || lower.startsWith("ssm/")) {
+                || lower.startsWith("aws/") || lower.startsWith("ssm/")
+                || name == null || !PARAMETER_NAME_PATTERN.matcher(name).matches()) {
             throw new AwsException("ValidationException",
                     "Parameter name: can't be prefixed with \"aws\" or \"ssm\" (case-insensitive). "
                             + PARAMETER_NAME_FORMAT_RULE, 400);
@@ -618,6 +655,12 @@ public class SsmService implements ResourceProvider {
         if (imageCatalog == null || name == null || !name.startsWith(PUBLIC_PARAMETER_PREFIX)) {
             return Optional.empty();
         }
+        boolean eksReleaseVersion = name.startsWith(EksAmiReleaseVersions.OPTIMIZED_AMI_PARAMETER_PREFIX)
+                && name.endsWith(EKS_RECOMMENDED_RELEASE_VERSION);
+        // A custom catalog may name a Kubernetes version Floci has no node image for, and so no patch version.
+        if (eksReleaseVersion && !EksAmiReleaseVersions.supports(eksKubernetesVersion(name))) {
+            return Optional.empty();
+        }
         return imageCatalog.findByPublicParameterName(name).map(image -> {
             String value = image.imageId;
             if (name.startsWith(ECS_AL2023_RECOMMENDED)
@@ -635,11 +678,18 @@ public class SsmService implements ResourceProvider {
                 value = name.equals(recommendedName) ? metadata.toString()
                         : metadata.required(name.substring(recommendedName.length() + 1)).asText();
             }
+            if (eksReleaseVersion) {
+                value = EksAmiReleaseVersions.of(eksKubernetesVersion(name), image.creationDate);
+            }
             Parameter parameter = new Parameter(name, value, "String");
             parameter.setArn(AwsArnUtils.Arn.of("ssm", region, "", parameterResource(name)).toString());
             parameter.setLastModifiedDate(Instant.parse(image.creationDate));
             return parameter;
         });
+    }
+
+    private static String eksKubernetesVersion(String name) {
+        return name.substring(EksAmiReleaseVersions.OPTIMIZED_AMI_PARAMETER_PREFIX.length()).split("/")[0];
     }
 
     public List<Parameter> getParametersByPath(String path, boolean recursive,
@@ -1093,19 +1143,107 @@ public class SsmService implements ResourceProvider {
         return true;
     }
 
-    public void addTagsToResource(String resourceId, Map<String, String> tags, String region) {
+    /**
+     * {@code AddTagsToResource} on the resource of {@code resourceType}: a document by its name, an
+     * association by its ID, and a parameter by its name or ARN.
+     */
+    public synchronized void addTagsToResource(String resourceType, String resourceId, Map<String, String> tags,
+                                               String region) {
         validateTagKeys(tags);
-        String storageKey = regionKey(region, parameterName(resourceId, region));
+        if (!updateTags(resourceType, resourceId, region, current -> current.putAll(tags))) {
+            addTagsToResource(resourceId, tags, region);
+        }
+    }
+
+    /** {@code ListTagsForResource} on the resource of {@code resourceType}. */
+    public Map<String, String> listTagsForResource(String resourceType, String resourceId, String region) {
+        return switch (resourceType) {
+            case "Document" -> taggableDocument(resourceId, region).getTags();
+            case "Association" -> taggableAssociation(resourceId, region).getTags();
+            default -> listTagsForResource(resourceId, region);
+        };
+    }
+
+    /** {@code RemoveTagsFromResource} on the resource of {@code resourceType}; a key it lacks is ignored. */
+    public synchronized void removeTagsFromResource(String resourceType, String resourceId, List<String> tagKeys,
+                                                    String region) {
+        if (!updateTags(resourceType, resourceId, region, current -> tagKeys.forEach(current::remove))) {
+            removeTagsFromResource(resourceId, tagKeys, region);
+        }
+    }
+
+    /**
+     * Applies {@code change} to a copy of the tags of the document or association {@code resourceId} names, puts the
+     * copy in place of the held map and stores it; {@code false}, changing nothing, for any other
+     * {@code resourceType}.
+     */
+    private boolean updateTags(String resourceType, String resourceId, String region,
+                               Consumer<Map<String, String>> change) {
+        String storageKey = regionKey(region, resourceId);
+        switch (resourceType) {
+            case "Document" -> {
+                SsmDocument document = taggableDocument(resourceId, region);
+                Map<String, String> updated = new LinkedHashMap<>(document.getTags());
+                change.accept(updated);
+                document.setTags(updated);
+                documentStore.put(storageKey, document);
+            }
+            case "Association" -> {
+                SsmAssociation association = taggableAssociation(resourceId, region);
+                Map<String, String> updated = new LinkedHashMap<>(association.getTags());
+                change.accept(updated);
+                association.setTags(updated);
+                associationStore.put(storageKey, association);
+            }
+            default -> {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private SsmDocument taggableDocument(String name, String region) {
+        return documentStore.get(regionKey(region, name)).orElseThrow(() -> resourceNotFound(name));
+    }
+
+    private SsmAssociation taggableAssociation(String associationId, String region) {
+        return associationStore.get(regionKey(region, associationId)).orElseThrow(() -> resourceNotFound(associationId));
+    }
+
+    private static AwsException resourceNotFound(String resourceId) {
+        return new AwsException("InvalidResourceId", "Resource " + resourceId + " not found.", 400);
+    }
+
+    public synchronized void addTagsToResource(String resourceId, Map<String, String> tags, String region) {
+        validateTagKeys(tags);
+        String storageKey = regionKey(region, parameterTagName(resourceId, region));
         Parameter param = parameterStore.get(storageKey)
                 .orElseThrow(() -> new AwsException("InvalidResourceId",
                         "Resource " + resourceId + " not found.", 400));
 
-        if (param.getTags() == null) {
-            param.setTags(new HashMap<>());
-        }
-        param.getTags().putAll(tags);
+        Map<String, String> updated = copyOfTags(param);
+        updated.putAll(tags);
+        param.setTags(updated);
         parameterStore.put(storageKey, param);
         LOG.debugv("Added tags to parameter: {0}", resourceId);
+    }
+
+    /**
+     * Removes leading and trailing ASCII spaces. Other whitespace is preserved for the operation's validation.
+     */
+    public static String withoutSurroundingSpaces(String name) {
+        if (name == null) {
+            return null;
+        }
+        int start = 0;
+        int end = name.length();
+        while (start < end && name.charAt(start) == ' ') {
+            start++;
+        }
+        while (end > start && name.charAt(end - 1) == ' ') {
+            end--;
+        }
+        return name.substring(start, end);
     }
 
     /**
@@ -1135,26 +1273,83 @@ public class SsmService implements ResourceProvider {
     }
 
     public Map<String, String> listTagsForResource(String resourceId, String region) {
-        String storageKey = regionKey(region, parameterName(resourceId, region));
+        String storageKey = regionKey(region, parameterTagName(resourceId, region));
         Parameter param = parameterStore.get(storageKey)
                 .orElseThrow(() -> new AwsException("InvalidResourceId",
                         "Resource " + resourceId + " not found.", 400));
         return param.getTags() != null ? param.getTags() : Map.of();
     }
 
-    public void removeTagsFromResource(String resourceId, List<String> tagKeys, String region) {
-        String storageKey = regionKey(region, parameterName(resourceId, region));
+    public synchronized void removeTagsFromResource(String resourceId, List<String> tagKeys, String region) {
+        String storageKey = regionKey(region, parameterTagName(resourceId, region));
         Parameter param = parameterStore.get(storageKey)
                 .orElseThrow(() -> new AwsException("InvalidResourceId",
                         "Resource " + resourceId + " not found.", 400));
 
         if (param.getTags() != null) {
-            for (String key : tagKeys) {
-                param.getTags().remove(key);
-            }
+            Map<String, String> updated = copyOfTags(param);
+            tagKeys.forEach(updated::remove);
+            param.setTags(updated);
             parameterStore.put(storageKey, param);
         }
         LOG.debugv("Removed tags from parameter: {0}", resourceId);
+    }
+
+    /**
+     * A new map of the parameter's tags, to put in place of the held one: filled one entry at a time, as the held map
+     * was, so ListTagsForResource lists them in the same order.
+     */
+    private static Map<String, String> copyOfTags(Parameter parameter) {
+        Map<String, String> copy = new HashMap<>();
+        if (parameter.getTags() != null) {
+            parameter.getTags().forEach(copy::put);
+        }
+        return copy;
+    }
+
+    /**
+     * The tags held on the parameter, document or association stored under {@code arn}, in the account and Region it
+     * names, read in place and matched on the whole ARN; empty for an ARN naming nothing stored. A parameter ARN names
+     * {@code /<name>} before {@code <name>}, as the tagging operations read it.
+     */
+    @Override
+    public Map<String, String> storedTags(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, "ssm")) {
+            return Map.of();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        String account = parsed.accountId();
+        String region = parsed.region();
+        String resource = parsed.resource();
+        if (account.isEmpty() || !arn.equals(AwsArnUtils.Arn.of("ssm", region, account, resource).toString())) {
+            return Map.of();
+        }
+        Map<String, String> tags = null;
+        if (resource.startsWith(PARAMETER_PREFIX)) {
+            String name = resource.substring(PARAMETER_PREFIX.length());
+            tags = AccountAwareStorageBackend.readInAccount(parameterStore, account, regionKey(region, "/" + name))
+                    .or(() -> AccountAwareStorageBackend.readInAccount(parameterStore, account,
+                            regionKey(region, name)))
+                    .filter(parameter -> arn.equals(parameter.getArn()))
+                    .map(Parameter::getTags).orElse(null);
+        } else if (resource.startsWith(DOCUMENT_PREFIX)) {
+            tags = AccountAwareStorageBackend.readInAccount(documentStore, account,
+                    regionKey(region, resource.substring(DOCUMENT_PREFIX.length()))).map(SsmDocument::getTags)
+                    .orElse(null);
+        } else if (resource.startsWith(ASSOCIATION_PREFIX)) {
+            tags = AccountAwareStorageBackend.readInAccount(associationStore, account,
+                    regionKey(region, resource.substring(ASSOCIATION_PREFIX.length()))).map(SsmAssociation::getTags)
+                    .orElse(null);
+        }
+        Map<String, String> held = new LinkedHashMap<>();
+        if (tags != null) {
+            tags.forEach((key, value) -> {
+                if (key != null && value != null) {
+                    held.put(key, value);
+                }
+            });
+        }
+        return held;
     }
 
     /**
@@ -1282,8 +1477,9 @@ public class SsmService implements ResourceProvider {
 
     /**
      * The stored name a parameter name or ARN addresses. The ARN carries a leading slash the stored name may
-     * lack, so {@code parameter/foo} falls back to {@code foo} when only {@code foo} is stored. A version or
-     * label selector after the last colon is kept, but the fallback checks the name without it.
+     * lack, so {@code parameter/foo} falls back to {@code foo} when only {@code foo} is stored, but
+     * {@code parameter//foo} names {@code //foo} and never falls back to {@code /foo}. A version or label selector
+     * after the last colon is kept, but the fallback checks the name without it.
      */
     private String parameterName(String nameOrArn, String region) {
         return parameterName(nameOrArn, region, false);
@@ -1291,6 +1487,70 @@ public class SsmService implements ResourceProvider {
 
     String parameterReadName(String nameOrArn, String region) {
         return parameterName(nameOrArn, region, true);
+    }
+
+    /** Whether a read names a stored parameter in the caller's scope, including a version or label selector. */
+    boolean hasStoredParameter(String nameOrArn, String region) {
+        if (nameOrArn.startsWith(SECRET_REFERENCE_PREFIX)) {
+            return false;
+        }
+        String name = parameterReadName(nameOrArn, region);
+        if (AwsArnUtils.looksLikeArn(name)) {
+            return false;
+        }
+        if (parameterStore.get(regionKey(region, name)).isPresent()) {
+            return true;
+        }
+        int separator = name.lastIndexOf(':');
+        if (separator <= 0 || separator == name.length() - 1
+                || name.substring(separator + 1).indexOf(' ') >= 0) {
+            return false;
+        }
+        return parameterStore.get(regionKey(region, name.substring(0, separator))).isPresent();
+    }
+
+    /** A legacy hierarchy is readable only while the caller's account and region contain a parameter below it. */
+    boolean hasStoredParametersUnderPath(String path, String region) {
+        String normalizedPath = path.endsWith("/") ? path : path + "/";
+        String prefix = regionKey(region, normalizedPath);
+        return parameterStore.keys().stream().anyMatch(key -> key.startsWith(prefix));
+    }
+
+    /**
+     * The stored name a tagging {@code ResourceId} addresses. A legacy {@code parameter<name>} ARN of the request's
+     * partition, region and account is read as {@code parameter/<name>}; see {@link #withLegacyParameterSlash}.
+     */
+    private String parameterTagName(String resourceId, String region) {
+        return parameterReadName(withLegacyParameterSlash(resourceId,
+                regionResolver.partitionForRegion(region), region, regionResolver.getAccountId()), region);
+    }
+
+    /**
+     * The {@code parameter/<name>} ARN for a legacy {@code parameter<name>} ARN of the given partition, region and
+     * account. Floci gave a top-level parameter that form before its ARNs matched AWS, and tagging still resolves
+     * it. Any other value, including a legacy ARN of another partition, region or account, is returned as is.
+     */
+    private static String withLegacyParameterSlash(String resourceId, String partition, String region,
+                                                   String accountId) {
+        if (resourceId == null || !AwsArnUtils.looksLikeArn(resourceId)) {
+            return resourceId;
+        }
+        AwsArnUtils.Arn arn;
+        try {
+            arn = AwsArnUtils.parse(resourceId);
+        } catch (IllegalArgumentException e) {
+            return resourceId;
+        }
+        if (!"ssm".equals(arn.service()) || !arn.resource().startsWith("parameter")) {
+            return resourceId;
+        }
+        String name = arn.resource().substring("parameter".length());
+        if (name.isEmpty() || name.startsWith("/") || !arn.partition().equals(partition)
+                || !arn.region().equals(region) || !arn.accountId().equals(accountId)) {
+            return resourceId;
+        }
+        return new AwsArnUtils.Arn(arn.partition(), arn.service(), arn.region(), arn.accountId(),
+                "parameter/" + name).toString();
     }
 
     private String parameterName(String nameOrArn, String region, boolean parameterRead) {
@@ -1308,7 +1568,8 @@ public class SsmService implements ResourceProvider {
                     String name = arn.resource().substring("parameter".length());
                     int separator = name.lastIndexOf(':');
                     String baseName = separator > 0 ? name.substring(0, separator) : name;
-                    if (baseName.startsWith("/") && parameterStore.get(regionKey(region, baseName)).isEmpty()
+                    if (baseName.startsWith("/") && !baseName.startsWith("//")
+                            && parameterStore.get(regionKey(region, baseName)).isEmpty()
                             && parameterStore.get(regionKey(region, baseName.substring(1))).isPresent()) {
                         return name.substring(1);
                     }
@@ -1330,17 +1591,91 @@ public class SsmService implements ResourceProvider {
     // raises InvalidDocument instead of silently minting or reporting share state for
     // a document that does not exist.
 
-    public SsmDocument getDocument(String name, String region) {
-        SsmDocument document = documentStore.get(regionKey(region, name))
-                .orElseThrow(() -> new AwsException("InvalidDocument",
-                        "Document " + name + " does not exist.", 400));
-        if (document.getOwner() == null) {
-            document.setOwner(regionResolver.getAccountId());
+    /**
+     * The accounts the document of that name in the owner's account and Region is shared with; empty when there is no
+     * such document.
+     */
+    List<String> documentSharedWith(String ownerAccountId, String name, String region) {
+        String key = regionKey(region, name);
+        if (AccountAwareStorageBackend.readInAccount(documentStore, ownerAccountId, key).isEmpty()) {
+            return List.of();
         }
-        return document;
+        return AccountAwareStorageBackend.readInAccount(documentPermissionStore, ownerAccountId, key)
+                .map(List::copyOf).orElse(List.of());
+    }
+
+    /**
+     * The document an association runs: the caller's by its name or ARN, or, by its ARN, one another account shared
+     * with the caller. A document of another account not shared with the caller does not exist for it.
+     */
+    private SsmDocument associatedDocument(String nameOrArn, String region) {
+        if (!AwsArnUtils.looksLikeArn(nameOrArn)) {
+            return requireOwnedDocument(nameOrArn, region);
+        }
+        AwsArnUtils.Arn arn;
+        try {
+            arn = AwsArnUtils.parse(nameOrArn);
+        } catch (IllegalArgumentException e) {
+            LOG.debugv("Failed to parse document name as ARN: {0}", nameOrArn);
+            return requireOwnedDocument(nameOrArn, region);
+        }
+        if (!"ssm".equals(arn.service()) || !arn.resource().startsWith(DOCUMENT_PREFIX)
+                || !arn.region().equals(region) || !arn.partition().equals(regionResolver.partitionForRegion(region))) {
+            return requireOwnedDocument(nameOrArn, region);
+        }
+        String name = arn.resource().substring(DOCUMENT_PREFIX.length());
+        String caller = regionResolver.getAccountId();
+        if (arn.accountId().equals(caller)) {
+            return requireOwnedDocument(name, region);
+        }
+        if (!documentSharedWith(arn.accountId(), name, region).contains(caller)) {
+            throw new AwsException("InvalidDocument", "Document " + nameOrArn + " does not exist.", 400);
+        }
+        return AccountAwareStorageBackend.readInAccount(documentStore, arn.accountId(), regionKey(region, name))
+                .orElseThrow(() -> new AwsException("InvalidDocument", "Document " + nameOrArn + " does not exist.",
+                        400));
+    }
+
+    public SsmDocument getDocument(String name, String region) {
+        return findDocument(name, region).orElseThrow(() -> missingDocument(name));
+    }
+
+    public Optional<SsmDocument> findDocument(String name, String region) {
+        return BuiltinSessionDocuments.find(name).or(() -> findOwnedDocument(name, region));
+    }
+
+    public static String documentArn(String region, String accountId, String name) {
+        String owner = BuiltinSessionDocuments.contains(name) ? "" : accountId;
+        return AwsArnUtils.Arn.of("ssm", region, owner, DOCUMENT_PREFIX + name).toString();
+    }
+
+    private SsmDocument requireOwnedDocument(String name, String region) {
+        return findOwnedDocument(name, region).orElseThrow(() -> missingDocument(name));
+    }
+
+    private Optional<SsmDocument> findOwnedDocument(String name, String region) {
+        return documentStore.get(regionKey(region, name)).map(document -> {
+            if (document.getOwner() == null) {
+                document.setOwner(regionResolver.getAccountId());
+            }
+            return document;
+        });
+    }
+
+    private static AwsException missingDocument(String name) {
+        return new AwsException("InvalidDocument", "Document " + name + " does not exist.", 400);
     }
 
     public synchronized SsmDocument createDocument(String name, String content, String documentType, String region) {
+        return createDocument(name, content, documentType, Map.of(), region);
+    }
+
+    public synchronized SsmDocument createDocument(String name, String content, String documentType,
+                                                   Map<String, String> tags, String region) {
+        validateTagKeys(tags);
+        if (BuiltinSessionDocuments.contains(name)) {
+            throw new AwsException("InvalidDocumentName", "Document name " + name + " is reserved.", 400);
+        }
         String storageKey = regionKey(region, name);
         if (documentStore.get(storageKey).isPresent()) {
             throw new AwsException("DocumentAlreadyExists",
@@ -1348,6 +1683,7 @@ public class SsmService implements ResourceProvider {
         }
         SsmDocument document = new SsmDocument(name, content, documentType);
         document.setOwner(regionResolver.getAccountId());
+        document.setTags(tags);
         documentStore.put(storageKey, document);
         return document;
     }
@@ -1376,7 +1712,7 @@ public class SsmService implements ResourceProvider {
      * is resolved first.
      */
     public List<String> describeDocumentPermission(String name, String region) {
-        getDocument(name, region);
+        requireOwnedDocument(name, region);
         return documentPermissionStore.get(regionKey(region, name))
                 .map(List::copyOf)
                 .orElse(List.of());
@@ -1388,7 +1724,7 @@ public class SsmService implements ResourceProvider {
      * <p>Only the document's owner may share it. Ownership here <em>is</em> the storage
      * partition: {@code documentStore} is an {@code AccountAwareStorageBackend}, whose key
      * prefix is the caller's account from {@code RequestContext} — the same resolution
-     * {@code RegionResolver.getAccountId()} performs — so {@link #getDocument} can only
+     * {@code RegionResolver.getAccountId()} performs — so {@link #requireOwnedDocument} can only
      * resolve a document in the caller's own partition. A caller that does not own the
      * document therefore gets InvalidDocument, which is AWS's answer for a document the
      * caller cannot see. Deriving the check from the partition rather than a second stored
@@ -1396,7 +1732,7 @@ public class SsmService implements ResourceProvider {
      */
     public synchronized void modifyDocumentPermission(String name, List<String> accountIdsToAdd,
                                          List<String> accountIdsToRemove, String region) {
-        getDocument(name, region);
+        requireOwnedDocument(name, region);
         String storageKey = regionKey(region, name);
         List<String> accountIds = new ArrayList<>(
                 documentPermissionStore.get(storageKey).orElse(List.of()));
@@ -1412,13 +1748,14 @@ public class SsmService implements ResourceProvider {
 
     public List<SsmDocument> listDocuments(String region, Map<String, List<String>> filters) {
         String prefix = regionKey(region, "");
-        List<SsmDocument> docs = documentStore.scan(k -> k.startsWith(prefix));
+        List<SsmDocument> docs = new ArrayList<>(documentStore.scan(k -> k.startsWith(prefix)));
         String accountId = regionResolver.getAccountId();
         for (SsmDocument d : docs) {
             if (d.getOwner() == null) {
                 d.setOwner(accountId);
             }
         }
+        docs.addAll(BuiltinSessionDocuments.list());
         if (filters == null || filters.isEmpty()) {
             return docs;
         }
@@ -1442,26 +1779,14 @@ public class SsmService implements ResourceProvider {
                 .toList();
     }
 
-    /**
-     * Every document visible through {@code documentStore} already belongs to the caller's
-     * account (it is an account-partitioned store), so "Self"/"Private"/"All" and the caller's own
-     * account id all match every visible document; "Amazon"/"Public"/"ThirdParty" match none, since
-     * no AWS-owned or other-account documents are ever visible here. Documents created before the
-     * {@code Owner} field existed persist with a null owner; since the store already guarantees the
-     * caller's own partition, such a document is normalized to the current caller's account ID so
-     * that it both matches owner filters and serializes its effective owner in list responses.
-     */
     private boolean matchesOwner(String filterValue, String documentOwner, String accountId) {
-        if ("Self".equalsIgnoreCase(filterValue) || "Private".equalsIgnoreCase(filterValue)
-                || "All".equalsIgnoreCase(filterValue)) {
-            return true;
-        }
-        if ("Amazon".equalsIgnoreCase(filterValue) || "Public".equalsIgnoreCase(filterValue)
-                || "ThirdParty".equalsIgnoreCase(filterValue)) {
-            return false;
-        }
-        String effectiveOwner = documentOwner != null ? documentOwner : accountId;
-        return filterValue.equals(effectiveOwner);
+        return switch (filterValue.toLowerCase(Locale.ROOT)) {
+            case "all" -> true;
+            case "self", "private" -> accountId.equals(documentOwner);
+            case "amazon" -> BuiltinSessionDocuments.OWNER.equals(documentOwner);
+            case "public", "thirdparty" -> false;
+            default -> filterValue.equals(documentOwner);
+        };
     }
 
     private List<String> findFilterValues(Map<String, List<String>> filters, String targetKey) {
@@ -1524,7 +1849,25 @@ public class SsmService implements ResourceProvider {
             String maxConcurrency,
             String complianceSeverity,
             String region) {
-        SsmDocument document = getDocument(name, region);
+        return createAssociation(name, associationName, documentVersion, instanceId, targets, parameters,
+                scheduleExpression, maxErrors, maxConcurrency, complianceSeverity, Map.of(), region);
+    }
+
+    public synchronized SsmAssociation createAssociation(
+            String name,
+            String associationName,
+            String documentVersion,
+            String instanceId,
+            List<SsmAssociation.Target> targets,
+            Map<String, List<String>> parameters,
+            String scheduleExpression,
+            String maxErrors,
+            String maxConcurrency,
+            String complianceSeverity,
+            Map<String, String> tags,
+            String region) {
+        validateTagKeys(tags);
+        SsmDocument document = associatedDocument(name, region);
         validateDocumentVersion(document, documentVersion);
 
         if (instanceId != null && !instanceId.isBlank()) {
@@ -1559,6 +1902,7 @@ public class SsmService implements ResourceProvider {
         association.setMaxConcurrency(maxConcurrency);
         association.setComplianceSeverity(complianceSeverity);
         association.setAssociationVersion("1");
+        association.setTags(tags);
         // Real SSM starts an association at "Pending" and transitions it to "Success"/"Failed" once
         // its execution engine runs it. This emulator has no execution engine, so it reports
         // "Success" immediately rather than modeling a state that would never change on its own.
@@ -1590,7 +1934,7 @@ public class SsmService implements ResourceProvider {
                         "The specified association does not exist.", 400));
 
         if (documentVersion != null) {
-            validateDocumentVersion(getDocument(association.getName(), region), documentVersion);
+            validateDocumentVersion(associatedDocument(association.getName(), region), documentVersion);
         }
 
         if (associationName != null) association.setAssociationName(associationName);
@@ -1844,5 +2188,68 @@ public class SsmService implements ResourceProvider {
     @Override
     public Set<SupportedResourceType> getSupportedResourceTypes() {
         return Set.of(new SupportedResourceType("ssm:parameter", "ssm", true));
+    }
+
+    @Override
+    public String namespace() {
+        return "ssm";
+    }
+
+    /** A document another account owns, which {@code CreateAssociation} runs from that account when it is shared. */
+    @Override
+    public boolean reachedInItsAccount(String arn, String accountId) {
+        if (!AwsArnUtils.isArnFor(arn, "ssm")) {
+            return false;
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        return !parsed.accountId().isEmpty() && !parsed.accountId().equals(accountId)
+                && parsed.resource().startsWith(DOCUMENT_PREFIX)
+                && parsed.partition().equals(regionResolver.partitionForRegion(parsed.region()))
+                && AccountAwareStorageBackend.readInAccount(documentStore, parsed.accountId(),
+                        regionKey(parsed.region(), parsed.resource().substring(DOCUMENT_PREFIX.length()))).isPresent();
+    }
+
+    /**
+     * The {@code parameter/<name>} ARN a legacy {@code parameter<name>} ARN of the caller's partition, Region and
+     * account names, which the tagging operations act on as {@link #parameterTagName} reads it, or the ARN of an
+     * AWS-owned Session document. Other resource identifiers use their regular ARN template.
+     */
+    @Override
+    public Optional<String> find(String type, List<String> names, String region) {
+        if (names.size() != 1) {
+            return Optional.empty();
+        }
+        String name = names.getFirst();
+        if ("document".equals(type) && BuiltinSessionDocuments.contains(name)) {
+            return Optional.of(documentArn(region, regionResolver.getAccountId(), name));
+        }
+        if (!"parameter".equals(type)) {
+            return Optional.empty();
+        }
+        String arn = withLegacyParameterSlash(name, regionResolver.partitionForRegion(region), region,
+                regionResolver.getAccountId());
+        return arn == null || arn.equals(name) ? Optional.empty() : Optional.of(arn);
+    }
+
+    @Override
+    public Optional<String> findDefault(String type, String region) {
+        return "document".equals(type)
+                ? Optional.of(regionResolver.buildArn("ssm", region,
+                        DOCUMENT_PREFIX + SessionDocumentResolver.DEFAULT_DOCUMENT_NAME))
+                : Optional.empty();
+    }
+
+    @Override
+    public Optional<String> findImplicitDefault(String type, String region) {
+        // Only a request with a declared default can select the shell document by omitting its name.
+        return Optional.empty();
+    }
+
+    @Override
+    public List<String> through(String member, String value, String region) {
+        if (!"Target".equals(member) || !SsmSessionService.isEc2Target(value)) {
+            return List.of();
+        }
+        return List.of(regionResolver.buildArn("ec2", region, "instance/" + value));
     }
 }

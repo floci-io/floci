@@ -102,7 +102,7 @@ public class MemoryDbContainerManager {
             if (!dockerUnavailableLogged) {
                 dockerUnavailableLogged = true;
                 LOG.warnv("No Docker daemon is reachable from Floci ({0}). MemoryDB metadata "
-                        + "operations keep working and clusters still reach 'available', but they "
+                        + "operations keep working and clusters still reach ''available'', but they "
                         + "have no backing Redis/Valkey container until a daemon becomes reachable.",
                         e.getMessage());
             }
@@ -115,13 +115,7 @@ public class MemoryDbContainerManager {
      * container that failed for its own reasons.
      */
     public boolean isDockerReachable() {
-        try {
-            lifecycleManager.getDockerClient().pingCmd().exec();
-            return true;
-        } catch (Exception e) {
-            LOG.debugv("Docker daemon is not reachable: {0}", e.getMessage());
-            return false;
-        }
+        return lifecycleManager.isDockerReachable();
     }
 
     public MemoryDbContainerHandle start(String clusterName, String image) {
@@ -158,6 +152,7 @@ public class MemoryDbContainerManager {
                 .withName(containerName)
                 .withDockerNetwork(config.services().memorydb().dockerNetwork())
                 .withLogRotation()
+                .withPushedLogs()
                 .withLabels(ContainerStorageHelper.resourceIdentityLabels(
                         "memorydb", clusterName, accountId, region));
 
@@ -167,7 +162,7 @@ public class MemoryDbContainerManager {
                 ContainerStorageHelper.applyNamedVolume(specBuilder, lifecycleManager, volumeName, "/data");
             } else {
                 String path = ContainerStorageHelper.hostResourcePath(config, "memorydb", volumeId).toString();
-                ContainerStorageHelper.ensureHostDir(path);
+                ContainerStorageHelper.ensureHostDir(containerDetector, path);
                 specBuilder.withBind(path, "/data");
             }
             specBuilder.withCmd(List.of("--appendonly", "yes", "--appendfsync", "always"));
@@ -196,7 +191,7 @@ public class MemoryDbContainerManager {
         String logName = isDefaultScope(accountId, region) ? logicalName : clusterName;
         String logGroup = "/aws/memorydb/cluster/" + logName + "/engine-log";
         String logStream = logStreamer.generateLogStreamName(shortId);
-        Closeable logHandle = logStreamer.attach(
+        Closeable logHandle = logStreamer.attachPolled(
                 info.containerId(), logGroup, logStream, region, "memorydb:" + clusterName);
         handle.setLogStream(logHandle);
 

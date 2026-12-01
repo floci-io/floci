@@ -10,6 +10,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -112,7 +113,7 @@ public class BackupService {
             if (!List.of("CREATED", "RUNNING", "ABORTING").contains(job.getState())) {
                 continue;
             }
-            String region = AwsArnUtils.regionOrDefault(job.getBackupVaultArn(), regionResolver.getDefaultRegion());
+            String region = regionResolver.regionOf(job.getBackupVaultArn());
             if ("ABORTING".equals(job.getState())) {
                 scheduler.execute(() -> RequestScopes.runAs(entry.accountId(), region, () -> abortJob(entry.key())));
             } else {
@@ -662,6 +663,7 @@ public class BackupService {
     public BackupPlan getBackupPlan(String planId) {
         return planStore.get(planId)
                 .filter(plan -> plan.getDeletionDate() == null)
+                .filter(plan -> regionResolver.inRequestRegion(plan.getBackupPlanArn()))
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Backup plan not found: " + planId, 400));
     }
 
@@ -699,14 +701,14 @@ public class BackupService {
     public List<BackupPlan> listBackupPlans() {
         return planStore.scan(k -> true).stream()
                 .filter(plan -> plan.getDeletionDate() == null)
+                .filter(plan -> regionResolver.inRequestRegion(plan.getBackupPlanArn()))
                 .toList();
     }
 
     public PaginatedResult<BackupPlan> listBackupPlans(String region, boolean includeDeleted,
                                                        Integer maxResults, String nextToken) {
         List<BackupPlan> plans = planStore.scan(k -> true).stream()
-                .filter(plan -> region.equals(AwsArnUtils.regionOrDefault(plan.getBackupPlanArn(),
-                        regionResolver.getDefaultRegion())))
+                .filter(plan -> region.equals(regionResolver.regionOf(plan.getBackupPlanArn())))
                 .filter(plan -> includeDeleted || plan.getDeletionDate() == null)
                 .toList();
         String namespace = "backup:ListBackupPlans:" + regionResolver.getAccountId() + ":" + region + ":" + includeDeleted;
@@ -737,6 +739,7 @@ public class BackupService {
 
     public BackupSelection getBackupSelection(String planId, String selectionId) {
         BackupSelection sel = selectionStore.get(selectionId)
+                .filter(selection -> planInRequestRegion(selection.getBackupPlanId()))
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Backup selection not found: " + selectionId, 400));
         if (!planId.equals(sel.getBackupPlanId())) {
             throw new AwsException("ResourceNotFoundException", "Backup selection not found in plan: " + planId, 400);
@@ -750,9 +753,22 @@ public class BackupService {
     }
 
     public List<BackupSelection> listBackupSelections(String planId) {
+        if (!planInRequestRegion(planId)) {
+            return List.of();
+        }
         return selectionStore.scan(k -> true).stream()
                 .filter(s -> planId.equals(s.getBackupPlanId()))
                 .toList();
+    }
+
+    /**
+     * Whether plan {@code planId}, deleted or not, belongs to the request's Region. A selection carries only its plan's
+     * id, so it is in the Region its plan's ARN names.
+     */
+    private boolean planInRequestRegion(String planId) {
+        return planStore.get(planId)
+                .filter(plan -> regionResolver.inRequestRegion(plan.getBackupPlanArn()))
+                .isPresent();
     }
 
     // ── Job ────────────────────────────────────────────────────────────────────
@@ -788,6 +804,7 @@ public class BackupService {
 
     public BackupJob describeBackupJob(String jobId) {
         return jobStore.get(jobId)
+                .filter(job -> regionResolver.inRequestRegion(job.getBackupVaultArn()))
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Backup job not found: " + jobId, 400));
     }
 
@@ -803,7 +820,7 @@ public class BackupService {
             job.setStatusMessage("Job stop requested");
             jobStore.put(jobId, job);
             String accountId = regionResolver.getAccountId();
-            String region = AwsArnUtils.regionOrDefault(job.getBackupVaultArn(), regionResolver.getDefaultRegion());
+            String region = regionResolver.regionOf(job.getBackupVaultArn());
             scheduler.schedule(() -> RequestScopes.runAs(accountId, region, () -> abortJob(jobId)), 1, TimeUnit.SECONDS);
         }
     }
@@ -811,11 +828,23 @@ public class BackupService {
     public List<BackupJob> listBackupJobs(String byVaultName, String byState,
                                            String byResourceArn, String byResourceType) {
         return jobStore.scan(k -> true).stream()
+                .filter(j -> regionResolver.inRequestRegion(j.getBackupVaultArn()))
                 .filter(j -> byVaultName == null || byVaultName.equals(j.getBackupVaultName()))
                 .filter(j -> byState == null || byState.equals(j.getState()))
                 .filter(j -> byResourceArn == null || byResourceArn.equals(j.getResourceArn()))
                 .filter(j -> byResourceType == null || byResourceType.equals(j.getResourceType()))
                 .toList();
+    }
+
+    public PaginatedResult<BackupJob> listBackupJobs(String byVaultName, String byState,
+                                                     String byResourceArn, String byResourceType,
+                                                     Integer maxResults, String nextToken) {
+        List<BackupJob> jobs = listBackupJobs(byVaultName, byState, byResourceArn, byResourceType);
+        String namespace = "backup:ListBackupJobs:" + regionResolver.getAccountId() + ":"
+                + regionResolver.getRegion() + ":"
+                + (byVaultName == null ? "all" : byVaultName) + ":" + (byState == null ? "all" : byState)
+                + ":" + (byResourceArn == null ? "all" : byResourceArn) + ":" + (byResourceType == null ? "all" : byResourceType);
+        return paginate(jobs, BackupJob::getBackupJobId, maxResults, nextToken, namespace);
     }
 
     // ── Recovery Point ─────────────────────────────────────────────────────────
@@ -824,6 +853,7 @@ public class BackupService {
         describeBackupVault(vaultName, region);
         return recoveryStore.get(recoveryPointArn)
                 .filter(rp -> vaultName.equals(rp.getBackupVaultName()))
+                .filter(rp -> region.equals(regionResolver.regionOf(rp.getRecoveryPointArn())))
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException",
                         "Recovery point not found: " + recoveryPointArn, 400));
     }
@@ -832,7 +862,15 @@ public class BackupService {
         describeBackupVault(vaultName, region);
         return recoveryStore.scan(k -> true).stream()
                 .filter(rp -> vaultName.equals(rp.getBackupVaultName()))
+                .filter(rp -> region.equals(regionResolver.regionOf(rp.getRecoveryPointArn())))
                 .toList();
+    }
+
+    public PaginatedResult<RecoveryPoint> listRecoveryPointsByBackupVault(String vaultName, String region,
+                                                                          Integer maxResults, String nextToken) {
+        List<RecoveryPoint> points = listRecoveryPointsByBackupVault(vaultName, region);
+        String namespace = "backup:ListRecoveryPointsByBackupVault:" + regionResolver.getAccountId() + ":" + region + ":" + vaultName;
+        return paginate(points, RecoveryPoint::getRecoveryPointArn, maxResults, nextToken, namespace);
     }
 
     /**
@@ -880,6 +918,19 @@ public class BackupService {
 
     public void tagResource(String resourceArn, Map<String, String> tags) {
         applyTags(resourceArn, tags);
+    }
+
+    /**
+     * The tags Backup holds on the backup vault or the backup plan {@code resourceArn} names, which an
+     * {@code aws:ResourceTag} condition reads; none for a resource it does not hold. Reads only.
+     */
+    Map<String, String> storedTags(String resourceArn) {
+        try {
+            return StoredResourceArns.withEmptyValues(findTagsByArn(resourceArn));
+        } catch (AwsException expected) {
+            // findTagsByArn refuses an ARN naming no vault or plan Backup holds, which has no stored tags.
+            return Map.of();
+        }
     }
 
     public void untagResource(String resourceArn, List<String> tagKeys) {
@@ -1027,9 +1078,7 @@ public class BackupService {
     }
 
     private Map<String, String> findTagsByArn(String arn) {
-        Optional<BackupVault> vault = vaultStore.scan(k -> true).stream()
-                .filter(v -> arn.equals(v.getBackupVaultArn()))
-                .findFirst();
+        Optional<BackupVault> vault = vaultByArn(arn);
         if (vault.isPresent()) {
             return vault.get().getTags();
         }
@@ -1039,19 +1088,28 @@ public class BackupService {
         }
     }
 
+    /** The vault {@code arn} names, when it is of the request's Region. */
+    private Optional<BackupVault> vaultByArn(String arn) {
+        if (!regionResolver.inRequestRegion(arn)) {
+            return Optional.empty();
+        }
+        return vaultStore.scan(k -> true).stream()
+                .filter(v -> arn.equals(v.getBackupVaultArn()))
+                .findFirst();
+    }
+
     private BackupPlan findPlanByArn(String arn) {
         return AwsArnUtils.resourceIfArnFor(arn, "backup")
                 .filter(resource -> resource.startsWith("backup-plan:"))
                 .map(resource -> resource.substring("backup-plan:".length()))
                 .flatMap(planStore::get)
-                .filter(plan -> arn.equals(plan.getBackupPlanArn()) && plan.getDeletionDate() == null)
+                .filter(plan -> arn.equals(plan.getBackupPlanArn()) && plan.getDeletionDate() == null
+                        && regionResolver.inRequestRegion(arn))
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Resource not found: " + arn, 400));
     }
 
     private void applyTags(String arn, Map<String, String> newTags) {
-        Optional<BackupVault> vaultOpt = vaultStore.scan(k -> true).stream()
-                .filter(v -> arn.equals(v.getBackupVaultArn()))
-                .findFirst();
+        Optional<BackupVault> vaultOpt = vaultByArn(arn);
         if (vaultOpt.isPresent()) {
             BackupVault vault = vaultOpt.get();
             vault.getTags().putAll(newTags);
@@ -1067,9 +1125,7 @@ public class BackupService {
     }
 
     private void removeTags(String arn, List<String> tagKeys) {
-        Optional<BackupVault> vaultOpt = vaultStore.scan(k -> true).stream()
-                .filter(v -> arn.equals(v.getBackupVaultArn()))
-                .findFirst();
+        Optional<BackupVault> vaultOpt = vaultByArn(arn);
         if (vaultOpt.isPresent()) {
             BackupVault vault = vaultOpt.get();
             tagKeys.forEach(vault.getTags()::remove);

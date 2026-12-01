@@ -12,6 +12,8 @@ import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.function.Consumer;
 
@@ -151,6 +153,47 @@ class SecretsManagerJsonHandlerTest {
         assertThat(response.getStatus(), is(200));
         ObjectNode body = (ObjectNode) response.getEntity();
         assertThat(body.get("KmsKeyId").asText(), is("my-kms-key"));
+    }
+
+    @Test
+    void describeSecretOmitsRotationEnabledAndLastAccessedDateForAFreshSecret() {
+        createSecret("fresh-secret");
+
+        ObjectNode described = describe("fresh-secret");
+
+        assertThat(described.has("RotationEnabled"), is(false));
+        assertThat(described.has("LastAccessedDate"), is(false));
+    }
+
+    @Test
+    void describeSecretReturnsLastAccessedDateAfterGetSecretValue() {
+        createSecret("read-secret");
+        ObjectNode getReq = MAPPER.createObjectNode();
+        getReq.put("SecretId", "read-secret");
+        long before = Instant.now().truncatedTo(ChronoUnit.DAYS).getEpochSecond();
+        handler.handle("GetSecretValue", getReq, REGION);
+        long after = Instant.now().truncatedTo(ChronoUnit.DAYS).getEpochSecond();
+
+        // AWS stamps the UTC day, truncated to midnight, not the read time.
+        double accessed = describe("read-secret").get("LastAccessedDate").asDouble();
+        assertThat(accessed == before || accessed == after, is(true));
+    }
+
+    @Test
+    void listSecretsOmitsRotationEnabledForASecretNeverConfiguredForRotation() {
+        createSecret("list-fresh");
+        createSecret("list-rotating");
+        enableRotation("list-rotating");
+
+        ObjectNode body = (ObjectNode) handler.handle("ListSecrets", MAPPER.createObjectNode(), REGION).getEntity();
+
+        for (JsonNode entry : body.get("SecretList")) {
+            if ("list-fresh".equals(entry.get("Name").asText())) {
+                assertThat(entry.has("RotationEnabled"), is(false));
+            } else {
+                assertThat(entry.get("RotationEnabled").asBoolean(), is(true));
+            }
+        }
     }
 
     @Test
@@ -297,6 +340,7 @@ class SecretsManagerJsonHandlerTest {
     private void createSecret(String name) {
         ObjectNode req = MAPPER.createObjectNode();
         req.put("Name", name);
+        req.put("SecretString", "value");
         handler.handle("CreateSecret", req, REGION);
     }
 
@@ -642,6 +686,12 @@ class SecretsManagerJsonHandlerTest {
     private static final String RESOURCE_POLICY =
             "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
             + "\"Principal\":{\"AWS\":\"*\"},\"Action\":\"secretsmanager:GetSecretValue\",\"Resource\":\"*\"}]}";
+
+    /** The same grant, with the wildcard written as one of a list of principals. */
+    private static final String LIST_RESOURCE_POLICY =
+            "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+            + "\"Principal\":{\"AWS\":[\"arn:aws:iam::123456789012:root\",\"*\"]},"
+            + "\"Action\":\"secretsmanager:GetSecretValue\",\"Resource\":\"*\"}]}";
 
     private String createSecretReturningArn(String name) {
         ObjectNode request = MAPPER.createObjectNode();
@@ -1401,6 +1451,17 @@ class SecretsManagerJsonHandlerTest {
     }
 
     @Test
+    void putResourcePolicyBlocksAWildcardPrincipalWrittenAsAList() {
+        // The principal may be written as a list of principals, and a wildcard among them
+        // is everyone.
+        createSecret("blocked-list-policy");
+        Response response = putResourcePolicy("blocked-list-policy", LIST_RESOURCE_POLICY, true);
+
+        assertThat(response.getStatus(), is(400));
+        assertThat(((AwsErrorResponse) response.getEntity()).type(), is("PublicPolicyException"));
+    }
+
+    @Test
     void putResourcePolicyAllowsAWildcardPrincipalByDefault() {
         // AWS: "By default, public policies aren't blocked."
         createSecret("open-policy");
@@ -1767,6 +1828,23 @@ class SecretsManagerJsonHandlerTest {
     }
 
     @Test
+    void listSecretVersionIdsOmitsValuelessPendingVersionButDescribeSecretKeepsIt() {
+        // AWS: "ListSecretVersionIds only returns versions that contain a secret value."
+        createSecret("rotating");
+        String pendingToken = "a1b2c3d4-e5f6-7890-abcd-ef1234567890";
+        service.putSecretValue("rotating", null, null, pendingToken, REGION, List.of("AWSPENDING"));
+
+        ObjectNode req = MAPPER.createObjectNode();
+        req.put("SecretId", "rotating");
+        req.put("IncludeDeprecated", true);
+        ObjectNode body = (ObjectNode) handler.handle("ListSecretVersionIds", req, REGION).getEntity();
+
+        assertThat(body.get("Versions").size(), is(1));
+        assertThat(body.get("Versions").get(0).get("VersionId").asText(), is(not(pendingToken)));
+        assertThat(describe("rotating").get("VersionIdsToStages").has(pendingToken), is(true));
+    }
+
+    @Test
     void listSecretVersionIdsPaginates() {
         createSecret("versioned");
         for (int i = 1; i <= 3; i++) {
@@ -1885,5 +1963,23 @@ class SecretsManagerJsonHandlerTest {
         AwsException ex = assertThrows(AwsException.class,
                 () -> handler.handle("CreateSecret", req, REGION));
         assertThat(ex.getErrorCode(), is("InvalidParameterException"));
+    }
+
+    @Test
+    void listSecretsAllFilterSplitsValueIntoWords() {
+        ObjectNode createReq = MAPPER.createObjectNode();
+        createReq.put("Name", "database");
+        createReq.put("Description", "production credentials");
+        handler.handle("CreateSecret", createReq, REGION);
+        ObjectNode otherReq = MAPPER.createObjectNode();
+        otherReq.put("Name", "unrelated");
+        handler.handle("CreateSecret", otherReq, REGION);
+
+        ObjectNode listReq = MAPPER.createObjectNode();
+        listReq.putArray("Filters").addObject().put("Key", "all").putArray("Values").add("database production");
+        ObjectNode listed = (ObjectNode) handler.handle("ListSecrets", listReq, REGION).getEntity();
+
+        assertThat(listed.get("SecretList").size(), is(1));
+        assertThat(listed.get("SecretList").get(0).get("Name").asText(), is("database"));
     }
 }

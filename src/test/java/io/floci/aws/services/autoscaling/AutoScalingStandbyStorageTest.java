@@ -3,6 +3,7 @@ package io.floci.aws.services.autoscaling;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.autoscaling.model.AsgInstance;
@@ -139,8 +140,8 @@ class AutoScalingStandbyStorageTest {
     /** One reconcile pass in which EC2 reports every instance running, except {@code stopped}. */
     private Ec2Service reconcile(AutoScalingService service, Set<String> stopped) {
         Ec2Service ec2 = mock(Ec2Service.class);
-        when(ec2.isInstanceContainerRunning(anyString())).thenAnswer(invocation ->
-                !stopped.contains(invocation.<String>getArgument(0)));
+        when(ec2.instanceContainerLiveness(anyString())).thenAnswer(invocation ->
+                stopped.contains(invocation.<String>getArgument(0)) ? ContainerLiveness.NOT_RUNNING : ContainerLiveness.RUNNING);
         when(ec2.describeInstances(eq(REGION), anyList(), isNull())).thenAnswer(invocation -> {
             List<Instance> found = new ArrayList<>();
             for (String id : invocation.<List<String>>getArgument(1)) {

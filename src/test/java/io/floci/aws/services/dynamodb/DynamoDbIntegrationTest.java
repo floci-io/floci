@@ -23,6 +23,7 @@ import java.util.zip.CRC32;
 
 import static io.floci.aws.testing.DynamoDbRequests.assertEpochMillisBetween;
 import static io.floci.aws.testing.DynamoDbRequests.decimalAt;
+import static io.floci.aws.testing.DynamoDbRequests.nestedMap;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -649,6 +650,56 @@ class DynamoDbIntegrationTest {
     }
 
     @Test
+    void createTableListsTheGsiErrorsBeforeTheBillingModeAndLsiErrors() {
+        assertIndexNameRejected("CreateTable", """
+                {
+                    "TableName": "IndexNameListTable",
+                    "KeySchema": [
+                        {"AttributeName": "pk", "KeyType": "HASH"},
+                        {"AttributeName": "sk", "KeyType": "RANGE"}
+                    ],
+                    "AttributeDefinitions": [
+                        {"AttributeName": "pk", "AttributeType": "S"},
+                        {"AttributeName": "sk", "AttributeType": "S"},
+                        {"AttributeName": "l", "AttributeType": "S"},
+                        {"AttributeName": "g", "AttributeType": "S"}
+                    ],
+                    "LocalSecondaryIndexes": [{
+                        "IndexName": "aa",
+                        "KeySchema": [
+                            {"AttributeName": "pk", "KeyType": "HASH"},
+                            {"AttributeName": "l", "KeyType": "RANGE"}
+                        ],
+                        "Projection": {"ProjectionType": "ALL"}
+                    }],
+                    "BillingMode": "BOGUS",
+                    "GlobalSecondaryIndexes": [
+                        {
+                            "IndexName": "zz",
+                            "KeySchema": [{"AttributeName": "g", "KeyType": "HASH"}],
+                            "Projection": {"ProjectionType": "ALL"}
+                        },
+                        {
+                            "IndexName": "g2",
+                            "KeySchema": [{"AttributeName": "g", "KeyType": "HASH"}],
+                            "Projection": {"ProjectionType": "BOGUS"}
+                        }
+                    ]
+                }
+                """, "5 validation errors detected: "
+                + "Value 'zz' at 'globalSecondaryIndexes.1.member.indexName' failed to satisfy constraint: "
+                + "Member must have length greater than or equal to 3; "
+                + "Value 'g2' at 'globalSecondaryIndexes.2.member.indexName' failed to satisfy constraint: "
+                + "Member must have length greater than or equal to 3; "
+                + "Value 'BOGUS' at 'globalSecondaryIndexes.2.member.projection.projectionType' failed to satisfy "
+                + "constraint: Member must satisfy enum value set: [ALL, INCLUDE, KEYS_ONLY]; "
+                + "Value 'BOGUS' at 'billingMode' failed to satisfy constraint: "
+                + "Member must satisfy enum value set: [PROVISIONED, PAY_PER_REQUEST]; "
+                + "Value 'aa' at 'localSecondaryIndexes.1.member.indexName' failed to satisfy constraint: "
+                + "Member must have length greater than or equal to 3");
+    }
+
+    @Test
     void updateTableRejectsAnInvalidIndexNameBeforeTheTableLookup() {
         assertIndexNameRejected("UpdateTable", """
                 {
@@ -825,6 +876,85 @@ class DynamoDbIntegrationTest {
         .then()
             .statusCode(200)
             .body("TableNames", hasItem("TestTable"));
+    }
+
+    @Test
+    void describeLimitsReportsTheDefaultQuotas() {
+        given()
+            .header("X-Amz-Target", "DynamoDB_20120810.DescribeLimits")
+            .contentType(DYNAMODB_CONTENT_TYPE)
+            .body("{}")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("AccountMaxReadCapacityUnits", equalTo(80000))
+            .body("AccountMaxWriteCapacityUnits", equalTo(80000))
+            .body("TableMaxReadCapacityUnits", equalTo(40000))
+            .body("TableMaxWriteCapacityUnits", equalTo(40000));
+    }
+
+    @Test
+    void updateTableRefusesIndexCapacityAboveThePerIndexMaximum() {
+        given()
+            .header("X-Amz-Target", "DynamoDB_20120810.CreateTable")
+            .contentType(DYNAMODB_CONTENT_TYPE)
+            .body("""
+                {
+                    "TableName": "QuotaTable",
+                    "KeySchema": [{"AttributeName": "pk", "KeyType": "HASH"}],
+                    "AttributeDefinitions": [
+                        {"AttributeName": "pk", "AttributeType": "S"},
+                        {"AttributeName": "g", "AttributeType": "S"}
+                    ],
+                    "ProvisionedThroughput": {"ReadCapacityUnits": 1, "WriteCapacityUnits": 1},
+                    "GlobalSecondaryIndexes": [{
+                        "IndexName": "gsi1",
+                        "KeySchema": [{"AttributeName": "g", "KeyType": "HASH"}],
+                        "Projection": {"ProjectionType": "KEYS_ONLY"},
+                        "ProvisionedThroughput": {"ReadCapacityUnits": 1, "WriteCapacityUnits": 1}
+                    }]
+                }
+                """)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200);
+
+        given()
+            .header("X-Amz-Target", "DynamoDB_20120810.UpdateTable")
+            .contentType(DYNAMODB_CONTENT_TYPE)
+            .body("""
+                {
+                    "TableName": "QuotaTable",
+                    "GlobalSecondaryIndexUpdates": [{"Update": {
+                        "IndexName": "gsi1",
+                        "ProvisionedThroughput": {"ReadCapacityUnits": 40001, "WriteCapacityUnits": 1}
+                    }}]
+                }
+                """)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("LimitExceededException"))
+            .body("message", equalTo("The requested ReadCapacityUnits for index gsi1, 40001, is above the per index "
+                    + "maximum for the account in us-east-1. Per table maximum: 40000. Refer to the Amazon DynamoDB "
+                    + "Developer Guide for current limits and how to request higher limits."));
+    }
+
+    @Test
+    void describeEndpointsNamesFloci() {
+        given()
+            .header("X-Amz-Target", "DynamoDB_20120810.DescribeEndpoints")
+            .contentType(DYNAMODB_CONTENT_TYPE)
+            .body("{}")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("Endpoints.Address", contains("localhost:4566"))
+            .body("Endpoints.CachePeriodInMinutes", contains(1440));
     }
 
     @Test
@@ -1360,7 +1490,8 @@ class DynamoDbIntegrationTest {
                 {
                     "TableName": "TestTable",
                     "KeyConditionExpression": "pk = :pk",
-                    "FilterExpression": "total >= :min",
+                    "FilterExpression": "#total >= :min",
+                    "ExpressionAttributeNames": {"#total": "total"},
                     "ExpressionAttributeValues": {
                         ":pk": {"S": "user-1"},
                         ":min": {"N": "50"}
@@ -1386,7 +1517,8 @@ class DynamoDbIntegrationTest {
                 {
                     "TableName": "TestTable",
                     "KeyConditionExpression": "pk = :pk",
-                    "FilterExpression": "total >= :min",
+                    "FilterExpression": "#total >= :min",
+                    "ExpressionAttributeNames": {"#total": "total"},
                     "Limit": 2,
                     "ExpressionAttributeValues": {
                         ":pk": {"S": "user-1"},
@@ -2320,7 +2452,7 @@ class DynamoDbIntegrationTest {
 
     @Test
     @Order(30)
-    void deleteFromSetWithAddInSameExpression() {
+    void deleteFromSetWithAddInSameExpressionIsRefused() {
         // Create table
         given()
             .header("X-Amz-Target", "DynamoDB_20120810.CreateTable")
@@ -2353,7 +2485,7 @@ class DynamoDbIntegrationTest {
         .then()
             .statusCode(200);
 
-        // Combined: ADD "c" then DELETE "a" in the same expression
+        // ADD and DELETE on the same set overlap, so DynamoDB refuses the whole update
         given()
             .header("X-Amz-Target", "DynamoDB_20120810.UpdateItem")
             .contentType(DYNAMODB_CONTENT_TYPE)
@@ -2371,9 +2503,13 @@ class DynamoDbIntegrationTest {
         .when()
             .post("/")
         .then()
-            .statusCode(200);
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo("1 validation error detected: Invalid UpdateExpression: "
+                    + "Two document paths overlap with each other; "
+                    + "must remove or rewrite one of these paths; path one: [tags], path two: [tags]"));
 
-        // Verify: should have "b" and "c", not "a"
+        // The set is unchanged
         given()
             .header("X-Amz-Target", "DynamoDB_20120810.GetItem")
             .contentType(DYNAMODB_CONTENT_TYPE)
@@ -2388,8 +2524,7 @@ class DynamoDbIntegrationTest {
         .then()
             .statusCode(200)
             .body("Item.tags.SS.size()", equalTo(2))
-            .body("Item.tags.SS", hasItems("b", "c"))
-            .body("Item.tags.SS", not(hasItem("a")));
+            .body("Item.tags.SS", hasItems("a", "b"));
 
         // Cleanup
         given()
@@ -5179,7 +5314,7 @@ given()
         .then()
             .statusCode(400)
             .body("__type", containsString("ValidationException"))
-            .body("message", equalTo("Invalid ConditionExpression: An expression attribute value "
+            .body("message", equalTo("1 validation error detected: Invalid ConditionExpression: An expression attribute value "
                     + "used in expression is not defined; attribute value: :v"));
 
         // UpdateItem: ConditionExpression references an undefined #name.
@@ -5199,7 +5334,7 @@ given()
         .then()
             .statusCode(400)
             .body("__type", containsString("ValidationException"))
-            .body("message", equalTo("Invalid ConditionExpression: An expression attribute name "
+            .body("message", equalTo("1 validation error detected: Invalid ConditionExpression: An expression attribute name "
                     + "used in the document path is not defined; attribute name: #n"));
 
         // Undefined :v must win over the unused-EAV check for the stray :z.
@@ -5219,7 +5354,7 @@ given()
         .then()
             .statusCode(400)
             .body("__type", containsString("ValidationException"))
-            .body("message", equalTo("Invalid ConditionExpression: An expression attribute value "
+            .body("message", equalTo("1 validation error detected: Invalid ConditionExpression: An expression attribute value "
                     + "used in expression is not defined; attribute value: :v"));
 
         // contains()'s distinct-operand error must win over the unused-EAN check for the stray #z.
@@ -5240,7 +5375,7 @@ given()
         .then()
             .statusCode(400)
             .body("__type", containsString("ValidationException"))
-            .body("message", equalTo("Invalid ConditionExpression: The first operand must be distinct "
+            .body("message", equalTo("1 validation error detected: Invalid ConditionExpression: The first operand must be distinct "
                     + "from the remaining operands for this operator or function; operator: contains, "
                     + "first operand: [sk]"));
 
@@ -5490,7 +5625,7 @@ given()
         .then()
             .statusCode(400)
             .body("__type", containsString("ValidationException"))
-            .body("message", equalTo("Invalid UpdateExpression: An expression attribute value "
+            .body("message", equalTo("1 validation error detected: Invalid UpdateExpression: An expression attribute value "
                     + "used in expression is not defined; attribute value: :d"));
 
         // Previously this silently stored an attribute literally named "#n".
@@ -5509,7 +5644,7 @@ given()
         .then()
             .statusCode(400)
             .body("__type", containsString("ValidationException"))
-            .body("message", equalTo("Invalid UpdateExpression: An expression attribute name "
+            .body("message", equalTo("1 validation error detected: Invalid UpdateExpression: An expression attribute name "
                     + "used in the document path is not defined; attribute name: #n"));
 
         // Both undefined; #n comes first in the text and is reported.
@@ -5527,7 +5662,7 @@ given()
         .then()
             .statusCode(400)
             .body("__type", containsString("ValidationException"))
-            .body("message", equalTo("Invalid UpdateExpression: An expression attribute name "
+            .body("message", equalTo("1 validation error detected: Invalid UpdateExpression: An expression attribute name "
                     + "used in the document path is not defined; attribute name: #n"));
 
         // :d is inside list_append's args but still comes before #n in the text.
@@ -5545,7 +5680,7 @@ given()
         .then()
             .statusCode(400)
             .body("__type", containsString("ValidationException"))
-            .body("message", equalTo("Invalid UpdateExpression: An expression attribute value "
+            .body("message", equalTo("1 validation error detected: Invalid UpdateExpression: An expression attribute value "
                     + "used in expression is not defined; attribute value: :d"));
 
         // Control: a fully-defined UpdateExpression #name is still accepted (no regression).
@@ -5842,6 +5977,47 @@ given()
         deleteTable("SyntaxTable");
     }
 
+    @Test
+    void functionNamesWithoutParenthesesAreAttributeNames() {
+        createOnDemandTableForGsiUpdates("FunctionNameAttributesTable");
+        given()
+            .header("X-Amz-Target", "DynamoDB_20120810.PutItem")
+            .contentType(DYNAMODB_CONTENT_TYPE)
+            .body("""
+                {"TableName": "FunctionNameAttributesTable",
+                 "Item": {"pk": {"S": "a"}, "size": {"N": "2"}, "attribute_exists": {"S": "a"}}}
+                """)
+        .when().post("/")
+        .then().statusCode(200);
+
+        List<String> filters = List.of(
+            "\"FilterExpression\": \"size = :v\", \"ExpressionAttributeValues\": {\":v\": {\"N\": \"2\"}}",
+            "\"FilterExpression\": \"attribute_exists = :s\", \"ExpressionAttributeValues\": {\":s\": {\"S\": \"a\"}}",
+            "\"FilterExpression\": \"attribute_exists(size)\"");
+        for (String filter : filters) {
+            given()
+                .header("X-Amz-Target", "DynamoDB_20120810.Scan")
+                .contentType(DYNAMODB_CONTENT_TYPE)
+                .body("{\"TableName\": \"FunctionNameAttributesTable\", " + filter + "}")
+            .when().post("/")
+            .then()
+                .statusCode(200)
+                .body("Count", equalTo(1));
+        }
+
+        given()
+            .header("X-Amz-Target", "DynamoDB_20120810.PutItem")
+            .contentType(DYNAMODB_CONTENT_TYPE)
+            .body("""
+                {"TableName": "FunctionNameAttributesTable", "Item": {"pk": {"S": "a"}},
+                 "ConditionExpression": "size = :v", "ExpressionAttributeValues": {":v": {"N": "2"}}}
+                """)
+        .when().post("/")
+        .then().statusCode(200);
+
+        deleteTable("FunctionNameAttributesTable");
+    }
+
     @ParameterizedTest
     @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
             Query              | {"TableName": "ConditionOrderTable", "KeyConditionExpression": "begins_with(sk, :n) AND pk = :missing", "ExpressionAttributeValues": {":n": {"N": "1"}}} | Invalid KeyConditionExpression: Incorrect operand type for operator or function; operator or function: begins_with, operand type: N
@@ -5849,6 +6025,30 @@ given()
             PutItem            | {"TableName": "ConditionOrderTable", "Item": {"pk": {"S": "a"}}, "ConditionExpression": "contains(x, x) AND y = :missing"} | 1 validation error detected: Invalid ConditionExpression: The first operand must be distinct from the remaining operands for this operator or function; operator: contains, first operand: [x]
             DeleteItem         | {"TableName": "ConditionOrderTable", "Key": {"pk": {"S": "a"}}, "ConditionExpression": "x BETWEEN :b AND :a AND y = :missing", "ExpressionAttributeValues": {":a": {"N": "1"}, ":b": {"N": "2"}}} | 1 validation error detected: Invalid ConditionExpression: The BETWEEN operator requires upper bound to be greater than or equal to lower bound; lower bound operand: AttributeValue: {N:2}, upper bound operand: AttributeValue: {N:1}
             TransactWriteItems | {"TransactItems": [{"ConditionCheck": {"TableName": "ConditionOrderTable", "Key": {"pk": {"S": "a"}}, "ConditionExpression": "contains(x, x) AND y = :missing"}}]} | Invalid ConditionExpression: The first operand must be distinct from the remaining operands for this operator or function; operator: contains, first operand: [x]
+            Scan               | {"TableName": "ConditionOrderTable", "FilterExpression": "attribute_exists(x, :v)", "ExpressionAttributeValues": {":v": {"N": "3"}}} | Invalid FilterExpression: Incorrect number of operands for operator or function; operator or function: attribute_exists, number of operands: 2
+            Scan               | {"TableName": "ConditionOrderTable", "FilterExpression": "attribute_exists(:v)", "ExpressionAttributeValues": {":v": {"N": "3"}}} | Invalid FilterExpression: Operator or function requires a document path; operator or function: attribute_exists
+            PutItem            | {"TableName": "ConditionOrderTable", "Item": {"pk": {"S": "a"}}, "ConditionExpression": "attribute_exists(x, :v)", "ExpressionAttributeValues": {":v": {"N": "3"}}} | 1 validation error detected: Invalid ConditionExpression: Incorrect number of operands for operator or function; operator or function: attribute_exists, number of operands: 2
+            PutItem            | {"TableName": "ConditionOrderTable", "Item": {"pk": {"S": "a"}}, "ConditionExpression": "attribute_exists(:v)", "ExpressionAttributeValues": {":v": {"N": "3"}}} | 1 validation error detected: Invalid ConditionExpression: Operator or function requires a document path; operator or function: attribute_exists
+            Scan               | {"TableName": "ConditionOrderTable", "FilterExpression": "nope(x)"} | Invalid FilterExpression: Invalid function name; function: nope
+            Scan               | {"TableName": "ConditionOrderTable", "FilterExpression": "ATTRIBUTE_EXISTS(x)"} | Invalid FilterExpression: Invalid function name; function: ATTRIBUTE_EXISTS
+            Scan               | {"TableName": "ConditionOrderTable", "FilterExpression": "Begins_With(x, :v)", "ExpressionAttributeValues": {":v": {"S": "a"}}} | Invalid FilterExpression: Invalid function name; function: Begins_With
+            Scan               | {"TableName": "ConditionOrderTable", "FilterExpression": "nope()"} | Invalid FilterExpression: Syntax error; token: ")", near: "()"
+            Scan               | {"TableName": "ConditionOrderTable", "FilterExpression": "nope(x) AND y < :missing"} | Invalid FilterExpression: Invalid function name; function: nope
+            Scan               | {"TableName": "ConditionOrderTable", "FilterExpression": "y < :missing AND nope(x)"} | Invalid FilterExpression: An expression attribute value used in expression is not defined; attribute value: :missing
+            Scan               | {"TableName": "ConditionOrderTable", "FilterExpression": "x = nope(y)"} | Invalid FilterExpression: Invalid function name; function: nope
+            PutItem            | {"TableName": "ConditionOrderTable", "Item": {"pk": {"S": "a"}}, "ConditionExpression": "nope(x)"} | 1 validation error detected: Invalid ConditionExpression: Invalid function name; function: nope
+            PutItem            | {"TableName": "ConditionOrderTable", "Item": {"pk": {"S": "a"}}, "ConditionExpression": "ATTRIBUTE_EXISTS(x)"} | 1 validation error detected: Invalid ConditionExpression: Invalid function name; function: ATTRIBUTE_EXISTS
+            Query              | {"TableName": "ConditionOrderTable", "KeyConditionExpression": "pk = :k AND BEGINS_WITH(sk, :c)", "ExpressionAttributeValues": {":k": {"S": "a"}, ":c": {"S": "b"}}} | Invalid KeyConditionExpression: Invalid function name; function: BEGINS_WITH
+            Scan               | {"TableName": "ConditionOrderTable", "FilterExpression": "x BETWEEN :a AND :b", "ExpressionAttributeValues": {":a": {"N": "3"}, ":b": {"S": "3"}}} | Invalid FilterExpression: The BETWEEN operator requires same data type for lower and upper bounds; lower bound operand: AttributeValue: {N:3}, upper bound operand: AttributeValue: {S:3}
+            Scan               | {"TableName": "NoSuchTable", "FilterExpression": "x BETWEEN :a AND :b", "ExpressionAttributeValues": {":a": {"N": "3"}, ":b": {"S": "3"}}} | Invalid FilterExpression: The BETWEEN operator requires same data type for lower and upper bounds; lower bound operand: AttributeValue: {N:3}, upper bound operand: AttributeValue: {S:3}
+            Query              | {"TableName": "ConditionOrderTable", "KeyConditionExpression": "pk = :k AND sk BETWEEN :a AND :b", "ExpressionAttributeValues": {":k": {"S": "k"}, ":a": {"N": "3"}, ":b": {"S": "3"}}} | Invalid KeyConditionExpression: The BETWEEN operator requires same data type for lower and upper bounds; lower bound operand: AttributeValue: {N:3}, upper bound operand: AttributeValue: {S:3}
+            PutItem            | {"TableName": "ConditionOrderTable", "Item": {"pk": {"S": "a"}}, "ConditionExpression": "x BETWEEN :a AND :b", "ExpressionAttributeValues": {":a": {"N": "3"}, ":b": {"S": "3"}}} | 1 validation error detected: Invalid ConditionExpression: The BETWEEN operator requires same data type for lower and upper bounds; lower bound operand: AttributeValue: {N:3}, upper bound operand: AttributeValue: {S:3}
+            UpdateItem         | {"TableName": "ConditionOrderTable", "Key": {"pk": {"S": "a"}}, "UpdateExpression": "SET q = :a", "ConditionExpression": "x BETWEEN :a AND :b", "ExpressionAttributeValues": {":a": {"N": "3"}, ":b": {"S": "3"}}} | 1 validation error detected: Invalid ConditionExpression: The BETWEEN operator requires same data type for lower and upper bounds; lower bound operand: AttributeValue: {N:3}, upper bound operand: AttributeValue: {S:3}
+            DeleteItem         | {"TableName": "ConditionOrderTable", "Key": {"pk": {"S": "a"}}, "ConditionExpression": "x BETWEEN :a AND :b", "ExpressionAttributeValues": {":a": {"N": "3"}, ":b": {"S": "3"}}} | 1 validation error detected: Invalid ConditionExpression: The BETWEEN operator requires same data type for lower and upper bounds; lower bound operand: AttributeValue: {N:3}, upper bound operand: AttributeValue: {S:3}
+            TransactWriteItems | {"TransactItems": [{"ConditionCheck": {"TableName": "ConditionOrderTable", "Key": {"pk": {"S": "a"}}, "ConditionExpression": "x BETWEEN :a AND :b", "ExpressionAttributeValues": {":a": {"N": "3"}, ":b": {"S": "3"}}}}]} | Invalid ConditionExpression: The BETWEEN operator requires same data type for lower and upper bounds; lower bound operand: AttributeValue: {N:3}, upper bound operand: AttributeValue: {S:3}
+            TransactWriteItems | {"TransactItems": [{"ConditionCheck": {"TableName": "ConditionOrderTable", "Key": {"pk": {"S": "a"}}, "ConditionExpression": "x BETWEEN :a AND :b", "ExpressionAttributeValues": {":a": {"N": "3"}, ":b": {"N": "1"}}}}]} | Invalid ConditionExpression: The BETWEEN operator requires upper bound to be greater than or equal to lower bound; lower bound operand: AttributeValue: {N:3}, upper bound operand: AttributeValue: {N:1}
+            TransactWriteItems | {"TransactItems": [{"Put": {"TableName": "ConditionOrderTable", "Item": {"pk": {"S": "a"}}, "ConditionExpression": "x BETWEEN :a AND :b", "ExpressionAttributeValues": {":a": {"N": "3"}, ":b": {"S": "3"}}}}]} | Invalid ConditionExpression: The BETWEEN operator requires same data type for lower and upper bounds; lower bound operand: AttributeValue: {N:3}, upper bound operand: AttributeValue: {S:3}
+            TransactWriteItems | {"TransactItems": [{"Put": {"TableName": "ConditionOrderTable", "Item": {"pk": {"S": "a"}}, "ConditionExpression": "x BETWEEN :a AND :b", "ExpressionAttributeValues": {":a": {"N": "3"}, ":b": {"N": "1"}}}}]} | Invalid ConditionExpression: The BETWEEN operator requires upper bound to be greater than or equal to lower bound; lower bound operand: AttributeValue: {N:3}, upper bound operand: AttributeValue: {N:1}
             """)
     void expressionErrorsComeFromTheFirstFailingConditionInWrittenOrder(String operation, String body, String message) {
         createOnDemandTableForGsiUpdates("ConditionOrderTable");
@@ -5864,6 +6064,35 @@ given()
             .body("message", equalTo(message));
 
         deleteTable("ConditionOrderTable");
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            "UpdateExpression": "SET q = :w", "ConditionExpression": "a = = b", "ExpressionAttributeValues": {":w": {"S": "w"}}                      | Invalid ConditionExpression: Syntax error; token: "=", near: "= = b"
+            "UpdateExpression": "SET q = :w", "ConditionExpression": "((a = :w))", "ExpressionAttributeValues": {":w": {"S": "w"}}                   | Invalid ConditionExpression: The expression has redundant parentheses;
+            "UpdateExpression": "SET q = :w", "ConditionExpression": "x < :v", "ExpressionAttributeValues": {":w": {"S": "w"}, ":v": {"BOOL": true}} | Invalid ConditionExpression: Incorrect operand type for operator or function; operator or function: <, operand type: BOOL
+            "ConditionExpression": "contains(x, x)"                                                                                                  | Invalid ConditionExpression: The first operand must be distinct from the remaining operands for this operator or function; operator: contains, first operand: [x]
+            "UpdateExpression": "FOO q = :w", "ExpressionAttributeValues": {":w": {"S": "w"}}                                                        | Invalid UpdateExpression: Syntax error; token: "FOO", near: "FOO q"
+            "UpdateExpression": "SET q = :w", "ExpressionAttributeValues": {":w": {"S": "w"}, ":z": {"S": "z"}}                                      | Value provided in ExpressionAttributeValues unused in expressions: keys: {:z}
+            "UpdateExpression": ""                                                                                                                   | Invalid UpdateExpression: The expression can not be empty;
+            "UpdateExpression": "", "ConditionExpression": "a = :missing"                                                                            | Invalid ConditionExpression: An expression attribute value used in expression is not defined; attribute value: :missing
+            "UpdateExpression": "SET name = :w", "ExpressionAttributeValues": {":w": {"S": "w"}}                                                     | Invalid UpdateExpression: Attribute name is a reserved keyword; reserved keyword: name
+            "UpdateExpression": "SET q = :w", "AttributeUpdates": {"q": {"Action": "PUT", "Value": {"S": "w"}}}                                      | Can not use both expression and non-expression parameters in the same request: Non-expression parameters: {AttributeUpdates} Expression parameters: {UpdateExpression}
+            """)
+    void updateItemPutsExpressionErrorsInTheValidationEnvelope(String members, String message) {
+        createOnDemandTableForGsiUpdates("UpdateEnvelopeTable");
+
+        given()
+            .header("X-Amz-Target", "DynamoDB_20120810.UpdateItem")
+            .contentType(DYNAMODB_CONTENT_TYPE)
+            .body("{\"TableName\": \"UpdateEnvelopeTable\", \"Key\": {\"pk\": {\"S\": \"a\"}}, " + members + "}")
+        .when().post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", containsString("ValidationException"))
+            .body("message", equalTo("1 validation error detected: " + message));
+
+        deleteTable("UpdateEnvelopeTable");
     }
 
     @ParameterizedTest
@@ -5925,7 +6154,27 @@ given()
             """)
     void itemWritesGetTheOlderChecksWhenTheNewerValidatorGivesUp(String operation, String body,
             String message) {
-        String deep = "{\"M\": {\"n\": ".repeat(63) + "{\"S\": \"leaf\"}" + "}}".repeat(63);
+        String deep = nestedMap(63, "n", "{\"S\": \"leaf\"}");
+        given()
+            .header("X-Amz-Target", "DynamoDB_20120810." + operation)
+            .contentType(DYNAMODB_CONTENT_TYPE)
+            .body(body.replace("\"DEEP\"", deep))
+        .when().post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", containsString("ValidationException"))
+            .body("message", equalTo(message));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            Query | {"TableName": "Missing", "KeyConditions": {"pk": {"ComparisonOperator": "EQ", "AttributeValueList": [{"S": "a"}]}}, "QueryFilter": {"b": {"ComparisonOperator": "NULL"}, "c": {"ComparisonOperator": "NULL"}}, "ConditionalOperator": "XOR", "Select": "BOGUS"} | Value 'XOR' at 'conditionalOperator' failed to satisfy constraint: Member must satisfy enum value set: [AND, OR]
+            Scan  | {"TableName": "Missing", "ScanFilter": {"a": {"ComparisonOperator": "EQ", "AttributeValueList": ["DEEP"]}}, "ConditionalOperator": "AND"} | ConditionalOperator can only be used when Filter or Expected has two or more elements
+            Scan  | {"TableName": "Missing", "ConditionalOperator": "AND"} | ConditionalOperator cannot be used without Filter or Expected
+            """)
+    void queryAndScanCheckTheConditionalOperatorBeforeTheTableLookup(String operation, String body,
+            String message) {
+        String deep = nestedMap(40, "n", "{\"S\": \"leaf\"}");
         given()
             .header("X-Amz-Target", "DynamoDB_20120810." + operation)
             .contentType(DYNAMODB_CONTENT_TYPE)
