@@ -4041,21 +4041,24 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
 
     private List<String> parseAuthorizationScopes(String value) {
         try {
-            return value == null || value.isBlank() ? List.of() : JSON.readValue(value, new TypeReference<List<String>>() {});
+            return value == null || value.isBlank() ? List.of() : JSON.readerFor(new TypeReference<List<String>>() {})
+                    .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readValue(value);
         } catch (Exception e) {
             throw new AwsException("BadRequestException", "Invalid authorizationScopes", 400);
         }
     }
 
-    public MethodConfig updateMethod(String region, String apiId, String resourceId, String httpMethod, List<Map<String, String>> patchOperations) {
+    public synchronized MethodConfig updateMethod(String region, String apiId, String resourceId, String httpMethod, List<Map<String, String>> patchOperations) {
         MethodConfig method = getMethod(region, apiId, resourceId, httpMethod);
         if (patchOperations != null) {
             String nextAuthType = method.getAuthorizationType();
             String nextAuthorizerId = method.getAuthorizerId();
+            boolean touchesAuth = false;
             for (Map<String, String> op : patchOperations) {
                 String path = op.getOrDefault("path", "");
                 String opType = op.get("op");
                 String value = op.get("value");
+                touchesAuth |= "/authorizationType".equals(path) || "/authorizerId".equals(path);
                 // httpMethod, methodResponses and methodIntegration are not patchable here.
                 if (!UPDATE_METHOD_PATHS.contains(path)
                         && !path.startsWith("/requestParameters/") && !path.startsWith("/requestModels/")
@@ -4092,7 +4095,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                             Map.of(unescapeJsonPointer(path.substring("/requestParameters/".length())), Boolean.TRUE));
                 }
             }
-            if (("CUSTOM".equals(nextAuthType) || "COGNITO_USER_POOLS".equals(nextAuthType))
+            if (touchesAuth && ("CUSTOM".equals(nextAuthType) || "COGNITO_USER_POOLS".equals(nextAuthType))
                     && (nextAuthorizerId == null || nextAuthorizerId.isBlank())) {
                 throw new AwsException("BadRequestException", "Invalid authorizer ID specified. Setting the "
                         + "authorization type to CUSTOM or COGNITO_USER_POOLS requires a valid authorizer.", 400);

@@ -144,6 +144,9 @@ class ApiGatewayUpdateMethodIntegrationTest {
         patch(url, "{\"op\":\"replace\",\"path\":\"/apiKeyRequired\",\"value\":\"true\"},"
                 + "{\"op\":\"replace\",\"path\":\"/authorizationScopes\",\"value\":\"not json\"}")
                 .statusCode(400);
+        patch(url, "{\"op\":\"replace\",\"path\":\"/apiKeyRequired\",\"value\":\"true\"},"
+                + "{\"op\":\"replace\",\"path\":\"/authorizationScopes\",\"value\":\"[\\\"a\\\"] {}\"}")
+                .statusCode(400);
         given().get(url).then().statusCode(200).body("apiKeyRequired", equalTo(false));
     }
 
@@ -170,5 +173,17 @@ class ApiGatewayUpdateMethodIntegrationTest {
         patch(url, "{\"op\":\"add\",\"path\":\"/authorizationScopes\",\"value\":\"x\"},"
                 + "{\"op\":\"add\",\"path\":\"/authorizationScopes\",\"value\":\"x\"}").statusCode(200);
         given().get(url).then().body("authorizationScopes", contains("x"));
+    }
+
+    @Test
+    void testPatchNotTouchingAuthorizationAllowedOnCustomMethodWithoutAuthorizer() {
+        String apiId = given().contentType("application/json").body("{\"name\":\"method-custom\"}")
+                .post("/restapis").then().statusCode(201).extract().path("id");
+        String rootId = given().get("/restapis/" + apiId + "/resources").then().extract().path("item[0].id");
+        String url = "/restapis/" + apiId + "/resources/" + rootId + "/methods/GET";
+        given().contentType("application/json").body("{\"authorizationType\":\"CUSTOM\"}")
+                .put(url).then().statusCode(201);
+        patch(url, "{\"op\":\"replace\",\"path\":\"/apiKeyRequired\",\"value\":\"true\"}").statusCode(200);
+        given().get(url).then().body("apiKeyRequired", equalTo(true));
     }
 }
