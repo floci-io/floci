@@ -184,7 +184,7 @@ AWS service quotas.
 | **Account** | GetAccount, UpdateAccount |
 | **Tags** | TagResource, UntagResource, GetTags (ListTagsForResource) |
 
-`UpdateMethod` refuses an unknown or immutable patch path with `Invalid patch path <path>` and applies nothing, and so does an operation that cannot apply to its path (such as `add` on `/authorizationType` or `move` anywhere). `CUSTOM` or `COGNITO_USER_POOLS` needs an `authorizerId` on the method or in the same patch, and `add` or `remove` on `/authorizationScopes/<scope>` (or on `/authorizationScopes` with the scope in `value`) changes one scope; `replace` on one scope is refused.
+`UpdateMethod` refuses an unknown or immutable patch path (`httpMethod`, `methodResponses`, `methodIntegration`) with `Invalid patch path <path>`, and an operation that cannot apply to a known path (such as `remove` on `/authorizationType` or `move` anywhere) with `Invalid patch operation specified. Must be 'add'|'remove'|'replace'`; either way nothing is applied. On the scalar members `add` acts as `replace`, and `remove` clears `authorizerId`, `operationName` and `requestValidatorId`. `CUSTOM` or `COGNITO_USER_POOLS` needs an `authorizerId` on the method or in the same patch, and removing the `authorizerId` of such a method is refused. `add` or `remove` on `/authorizationScopes/<scope>` (or on `/authorizationScopes` with the scope in `value`) changes one scope; `replace` on one scope is refused.
 
 Documentation part listing covers created parts. The `UNDOCUMENTED` location status does not
 discover API locations without documentation content yet.
