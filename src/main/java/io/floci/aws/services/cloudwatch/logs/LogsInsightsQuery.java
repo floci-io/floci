@@ -25,13 +25,13 @@ import java.util.regex.Pattern;
  *
  * <p>Implements the subset of the Logs Insights query language that clients use in practice:
  * <ul>
- *   <li>{@code fields a, b, ...} — projection (defaults to {@code @timestamp, @message})</li>
- *   <li>{@code filter <field> = 'v'} / {@code filter <field> != 'v'} — equality / inequality</li>
- *   <li>{@code filter ispresent(field)} and {@code filter field like /regex/} — presence and pattern matching</li>
+ *   <li>{@code fields a, b, ...}: projection (defaults to {@code @timestamp, @message})</li>
+ *   <li>{@code filter <field> = 'v'} / {@code filter <field> != 'v'}: equality / inequality</li>
+ *   <li>{@code filter ispresent(field)} and {@code filter field like /regex/}: presence and pattern matching</li>
  *   <li>{@code filter a = 'x' or b = 'y'}: any comparison matches; {@code or} in any case, with parentheses</li>
- *   <li>{@code stats count(*) by bin(1h)} — aggregation with optional grouping</li>
+ *   <li>{@code stats count(*) by bin(1h)}: aggregation with optional grouping</li>
  *   <li>{@code sort <field> [asc|desc]}</li>
- *   <li>{@code dedup <field, ...>} — keep the first row per unique tuple (applied after sort)</li>
+ *   <li>{@code dedup <field, ...>}: keep the first row per unique tuple (applied after sort)</li>
  *   <li>{@code limit N}</li>
  * </ul>
  * Fields may be the synthetic {@code @timestamp} / {@code @message} / {@code @ingestionTime} /
