@@ -255,6 +255,8 @@ grep -qE '/redshift/|/cloudformation/|RdsZeroEtlInitialLoadDockerNightlyIntegrat
 grep -qE '/rds/|/rdsdata/' "$SHARD_FILE" && pull postgres:16.3-alpine
 # RdsEndpointsInVpcDockerNightlyIntegrationTest serves each instance through a relay on EC2's socat image.
 starts RdsEndpointsInVpcDockerNightlyIntegrationTest && configured_image ec2 socat-image
+# ElbV2AddressesInVpcDockerNightlyIntegrationTest runs its node relays, targets and client on EC2's socat image.
+starts ElbV2AddressesInVpcDockerNightlyIntegrationTest && configured_image ec2 socat-image
 # The template-database restore fixture selects its own PostgreSQL image.
 # Read that override so its first CreateDBInstance does not also have to pull PostGIS.
 POSTGIS_TEST="$(find src/test/java -name RdsTemplateDatabaseRestoreDockerNightlyIntegrationTest.java -print -quit)"
