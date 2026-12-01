@@ -66,6 +66,7 @@ public class TableBucket {
     public TableBucket withMetricsConfigurationEnabled(boolean enabled) {
         TableBucket copy = new TableBucket(name, arn, createdAt, ownerAccountId, encryptionConfiguration,
                 storageClassConfiguration, tags);
+        copy.setTableBucketId(tableBucketId);
         copy.setResourcePolicy(resourcePolicy);
         copy.setMaintenanceConfigurations(maintenanceConfigurations);
         copy.setNamespaces(namespaces);
