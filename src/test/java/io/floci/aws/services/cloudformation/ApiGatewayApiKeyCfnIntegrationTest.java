@@ -194,7 +194,7 @@ class ApiGatewayApiKeyCfnIntegrationTest {
         // The update creates a key in place of the deleted one before the secret fails it.
         cloudFormation(stack, "UpdateStack", ROLLBACK_TEMPLATE.formatted(properties, FAILING_RESOURCE), Map.of());
         describeStacks(stack, "UPDATE_ROLLBACK_COMPLETE");
-        given().when().get("/apikeys").then()
+        given().when().get("/apikeys?limit=500").then()
             .statusCode(200)
             .body("item.name", not(hasItem(name)));
 

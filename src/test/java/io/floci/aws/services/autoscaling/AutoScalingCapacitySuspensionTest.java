@@ -1,6 +1,7 @@
 package io.floci.aws.services.autoscaling;
 
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.services.autoscaling.model.AsgInstance;
 import io.floci.aws.services.autoscaling.model.AsgOptionalFields;
 import io.floci.aws.services.autoscaling.model.AutoScalingGroup;
@@ -55,7 +56,7 @@ class AutoScalingCapacitySuspensionTest {
         ec2 = mock(Ec2Service.class);
         service.ec2Service = ec2;
         reconciler = new AutoScalingReconciler(service, ec2, mock(ElbV2Service.class));
-        when(ec2.isInstanceContainerRunning(anyString())).thenReturn(true);
+        when(ec2.instanceContainerLiveness(anyString())).thenReturn(ContainerLiveness.RUNNING);
         when(ec2.describeInstances(eq(REGION), anyList(), isNull()))
                 .thenReturn(List.of(reservation("i-original")));
         LaunchTemplate template = new LaunchTemplate();

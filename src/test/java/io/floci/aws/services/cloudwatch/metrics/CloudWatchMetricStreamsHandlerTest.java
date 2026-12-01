@@ -66,6 +66,15 @@ class CloudWatchMetricStreamsHandlerTest {
         return (String) response.getEntity();
     }
 
+    /** A name Get would refuse must not be storable, or a stream could be created and never read back. */
+    @Test
+    void putRefusesANameGetWouldRefuse() {
+        AwsException put = assertThrows(AwsException.class,
+                () -> queryHandler.handle("PutMetricStream", putParams("bad.name"), REGION));
+        assertEquals("InvalidParameterValue", put.getErrorCode());
+        assertTrue(streamsService.listMetricStreams(REGION).isEmpty());
+    }
+
     @Test
     void queryPutParsesTheNestedMembersAndAnswersWithTheArn() {
         String xml = query("PutMetricStream", putParams("stream-a"));

@@ -8,7 +8,11 @@ import io.floci.aws.core.common.JsonErrorResponseUtils;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestContext;
+import io.floci.aws.services.bedrock.model.ApplicationInferenceProfile;
+import io.floci.aws.services.bedrock.model.EnforcedGuardrailConfiguration;
 import io.floci.aws.services.bedrock.model.Guardrail;
+import io.floci.aws.services.iam.IamService;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.DELETE;
@@ -46,13 +50,17 @@ public class BedrockController {
     private final BedrockService bedrockService;
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
+    private final RequestContext requestContext;
+    private final IamService iamService;
 
     @Inject
     public BedrockController(BedrockService bedrockService, RegionResolver regionResolver,
-                             ObjectMapper objectMapper) {
+                             ObjectMapper objectMapper, RequestContext requestContext, IamService iamService) {
         this.bedrockService = bedrockService;
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
+        this.requestContext = requestContext;
+        this.iamService = iamService;
     }
 
     // Guardrails
@@ -179,13 +187,13 @@ public class BedrockController {
                                           @QueryParam("nextToken") String nextToken,
                                           @Context HttpHeaders headers) {
         String region = regionResolver.resolveRegion(headers);
-        PaginatedResult<BedrockModelCatalog.InferenceProfile> page = bedrockService.listInferenceProfiles(typeEquals,
+        PaginatedResult<BedrockService.InferenceProfileView> page = bedrockService.listInferenceProfiles(typeEquals,
                 Pagination.parseMaxResults(maxResults, "ValidationException"), nextToken, region);
 
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode summaries = response.putArray("inferenceProfileSummaries");
-        for (BedrockModelCatalog.InferenceProfile profile : page.items()) {
-            summaries.add(inferenceProfileNode(profile, region));
+        for (BedrockService.InferenceProfileView profile : page.items()) {
+            summaries.add(inferenceProfileNode(profile));
         }
         if (page.nextToken() != null) {
             response.put("nextToken", page.nextToken());
@@ -199,7 +207,31 @@ public class BedrockController {
                                         @Context HttpHeaders headers) {
         String region = regionResolver.resolveRegion(headers);
         return Response.ok(inferenceProfileNode(
-                bedrockService.getInferenceProfile(inferenceProfileIdentifier, region), region)).build();
+                bedrockService.getInferenceProfile(inferenceProfileIdentifier, region))).build();
+    }
+
+    @POST
+    @Path("/inference-profiles")
+    public Response createInferenceProfile(@Context HttpHeaders headers, String body) {
+        String region = regionResolver.resolveRegion(headers);
+        JsonNode request = readTree(body);
+        ApplicationInferenceProfile profile = bedrockService.createApplicationInferenceProfile(
+                textOrNull(request, "inferenceProfileName"), textOrNull(request, "description"),
+                textOrNull(request.path("modelSource"), "copyFrom"),
+                applicationProfileTags(request.get("tags")),
+                textOrNull(request, "clientRequestToken"), region);
+        ObjectNode response = objectMapper.createObjectNode();
+        response.put("inferenceProfileArn", profile.getInferenceProfileArn());
+        response.put("status", "ACTIVE");
+        return Response.status(201).entity(response).build();
+    }
+
+    @DELETE
+    @Path("/inference-profiles/{inferenceProfileIdentifier: .+}")
+    public Response deleteInferenceProfile(@PathParam("inferenceProfileIdentifier") String identifier,
+                                           @Context HttpHeaders headers) {
+        bedrockService.deleteApplicationInferenceProfile(identifier, regionResolver.resolveRegion(headers));
+        return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     // Resource policies
@@ -238,6 +270,45 @@ public class BedrockController {
         return Response.ok().build();
     }
 
+    // Account-level enforced guardrail configurations
+
+    @PUT
+    @Path("/enforcedGuardrailsConfiguration")
+    public Response putEnforcedGuardrailConfiguration(@Context HttpHeaders headers, String body) {
+        EnforcedGuardrailConfiguration configuration = bedrockService.putEnforcedGuardrailConfiguration(
+                readTree(body), callerArn(), regionResolver.resolveRegion(headers));
+
+        ObjectNode response = objectMapper.createObjectNode();
+        response.put("configId", configuration.getConfigId());
+        response.put("updatedAt", iso8601(configuration.getUpdatedAt()));
+        response.put("updatedBy", configuration.getUpdatedBy());
+        return Response.ok(response).build();
+    }
+
+    @GET
+    @Path("/enforcedGuardrailsConfiguration")
+    public Response listEnforcedGuardrailsConfiguration(@Context HttpHeaders headers,
+                                                        @QueryParam("nextToken") String nextToken) {
+        PaginatedResult<EnforcedGuardrailConfiguration> page = bedrockService.listEnforcedGuardrailConfigurations(
+                nextToken, regionResolver.resolveRegion(headers));
+
+        ObjectNode response = objectMapper.createObjectNode();
+        ArrayNode configurations = response.putArray("guardrailsConfig");
+        page.items().forEach(configuration -> configurations.add(enforcedGuardrailConfigurationNode(configuration)));
+        if (page.nextToken() != null) {
+            response.put("nextToken", page.nextToken());
+        }
+        return Response.ok(response).build();
+    }
+
+    @DELETE
+    @Path("/enforcedGuardrailsConfiguration/{configId}")
+    public Response deleteEnforcedGuardrailConfiguration(@Context HttpHeaders headers,
+                                                         @PathParam("configId") String configId) {
+        bedrockService.deleteEnforcedGuardrailConfiguration(configId, regionResolver.resolveRegion(headers));
+        return Response.ok().build();
+    }
+
     // Tags
 
     @POST
@@ -246,7 +317,7 @@ public class BedrockController {
         String region = regionResolver.resolveRegion(headers);
         JsonNode request = readTree(body);
         bedrockService.tagResource(textOrNull(request, "resourceARN"),
-                BedrockService.parseTagList(request.get("tags")), region);
+                bedrockTagResourceTags(request.get("tags")), region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
@@ -312,7 +383,7 @@ public class BedrockController {
 
     private ObjectNode foundationModelNode(BedrockModelCatalog.FoundationModel model, String region) {
         ObjectNode node = objectMapper.createObjectNode();
-        node.put("modelArn", foundationModelArn(model.modelId(), region));
+        node.put("modelArn", bedrockService.foundationModelArn(model.modelId(), region));
         node.put("modelId", model.modelId());
         node.put("modelName", model.modelName());
         node.put("providerName", model.providerName());
@@ -324,29 +395,30 @@ public class BedrockController {
         if (model.servedInRegion(region)) {
             inferenceTypes.add("ON_DEMAND");
         }
+        if (model.servedThroughProfileFrom(region)) {
+            inferenceTypes.add("INFERENCE_PROFILE");
+        }
         node.putObject("modelLifecycle").put("status", model.lifecycleStatus());
         return node;
     }
 
-    private ObjectNode inferenceProfileNode(BedrockModelCatalog.InferenceProfile profile, String region) {
+    private ObjectNode inferenceProfileNode(BedrockService.InferenceProfileView profile) {
         ObjectNode node = objectMapper.createObjectNode();
         node.put("inferenceProfileName", profile.inferenceProfileName());
-        node.put("inferenceProfileArn", regionResolver.buildArn("bedrock", region,
-                "inference-profile/" + profile.inferenceProfileId()));
+        node.put("inferenceProfileArn", profile.inferenceProfileArn());
         node.put("inferenceProfileId", profile.inferenceProfileId());
+        if (profile.description() != null) {
+            node.put("description", profile.description());
+        }
         node.put("createdAt", iso8601(profile.createdAt()));
-        node.put("updatedAt", iso8601(profile.createdAt()));
+        node.put("updatedAt", iso8601(profile.updatedAt()));
         ArrayNode models = node.putArray("models");
-        for (String destination : profile.routes().get(region)) {
-            models.addObject().put("modelArn", foundationModelArn(profile.modelId(), destination));
+        for (String modelArn : profile.models()) {
+            models.addObject().put("modelArn", modelArn);
         }
         node.put("status", "ACTIVE");
-        node.put("type", "SYSTEM_DEFINED");
+        node.put("type", profile.type());
         return node;
-    }
-
-    private String foundationModelArn(String modelId, String region) {
-        return regionResolver.buildArn("bedrock", region, "", "foundation-model/" + modelId);
     }
 
     private ObjectNode guardrailSummaryNode(Guardrail guardrail) {
@@ -363,6 +435,29 @@ public class BedrockController {
         node.put("updatedAt", iso8601(guardrail.getUpdatedAt()));
         setIfPresent(node, "crossRegionDetails", guardrail.getCrossRegionDetails());
         return node;
+    }
+
+    /** {@code owner} is always {@code ACCOUNT}: the only {@code ConfigurationOwner} in the AWS model. */
+    private ObjectNode enforcedGuardrailConfigurationNode(EnforcedGuardrailConfiguration configuration) {
+        ObjectNode node = objectMapper.createObjectNode();
+        node.put("configId", configuration.getConfigId());
+        node.put("guardrailArn", configuration.getGuardrailArn());
+        node.put("guardrailId", configuration.getGuardrailId());
+        node.put("guardrailVersion", configuration.getGuardrailVersion());
+        setIfPresent(node, "selectiveContentGuarding", configuration.getSelectiveContentGuarding());
+        setIfPresent(node, "modelEnforcement", configuration.getModelEnforcement());
+        node.put("createdAt", iso8601(configuration.getCreatedAt()));
+        node.put("createdBy", configuration.getCreatedBy());
+        node.put("updatedAt", iso8601(configuration.getUpdatedAt()));
+        node.put("updatedBy", configuration.getUpdatedBy());
+        node.put("owner", "ACCOUNT");
+        return node;
+    }
+
+    /** The calling identity's ARN, or the account root when the access key belongs to no IAM identity. */
+    private String callerArn() {
+        return iamService.resolveCallerArn(requestContext.getAccessKeyId())
+                .orElseGet(() -> regionResolver.buildGlobalArn("iam", "root"));
     }
 
     private void setIfPresent(ObjectNode node, String field, JsonNode value) {
@@ -389,5 +484,17 @@ public class BedrockController {
             return null;
         }
         return value.asText();
+    }
+
+    private static Map<String, String> applicationProfileTags(JsonNode tags) {
+        Map<String, String> parsed = BedrockService.parseTagList(tags);
+        BedrockTagValidator.validate(tags, "key", "value", "ValidationException", "tags");
+        return parsed;
+    }
+
+    private static Map<String, String> bedrockTagResourceTags(JsonNode tags) {
+        Map<String, String> parsed = BedrockService.parseTagList(tags);
+        BedrockTagValidator.validateRequired(tags, "key", "value", "ValidationException", "tags");
+        return parsed;
     }
 }

@@ -1,12 +1,7 @@
 package io.floci.aws.services.ecs;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
-import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
 import io.floci.aws.services.ecs.container.EcsContainerManager;
 import io.floci.aws.services.ecs.container.EcsTaskHandle;
 import io.floci.aws.services.ecs.model.ContainerDefinition;
@@ -19,9 +14,9 @@ import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -31,8 +26,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /** DAEMON scheduling: one task per ACTIVE container instance, nothing else. */
@@ -41,8 +37,56 @@ class EcsServiceDaemonSchedulingTest {
     private static final String REGION = "us-east-1";
 
     @Test
+    void daemonLaunchCarriesTheRegisteredEc2HostsVpc() {
+        EcsContainerManager manager = mock(EcsContainerManager.class);
+        when(manager.removeLeftoverContainers()).thenReturn(true);
+        // Both launch paths succeed: the assertion detects lost host context, not a null mock handle.
+        when(manager.startTask(any(), any(), any(), eq(REGION))).thenAnswer(invocation ->
+                new EcsTaskHandle(invocation.<EcsTask>getArgument(0).getTaskArn(), Map.of("agent", "cid"), Map.of()));
+        EcsService service = EcsServiceFixtures.builder().dockerMode().containerManager(manager).build();
+        try {
+            service.createCluster("daemon-origin", REGION);
+            ContainerInstance host = service.registerContainerInstance("daemon-origin", null, List.of(), REGION);
+            ClientVpc origin = new ClientVpc("000000000000", REGION, "vpc-host");
+            when(manager.vpcForInstance("000000000000", REGION, host.getEc2InstanceId()))
+                    .thenReturn(Optional.of(origin));
+            when(manager.startTask(any(), any(), any(), eq(REGION), eq(origin))).thenAnswer(invocation ->
+                    new EcsTaskHandle(invocation.<EcsTask>getArgument(0).getTaskArn(), Map.of("agent", "cid"), Map.of()));
+            registerTaskDef(service);
+            service.createService("daemon-origin", "daemon-svc", "daemon-fam", 1, LaunchType.EC2,
+                    List.of(), null, null, "DAEMON", null, null, REGION);
+            service.reconcileServices();
+            assertEquals(1, runningTasks(service).size());
+            verify(manager).startTask(any(), any(), any(), eq(REGION), eq(origin));
+        } finally {
+            service.beginTeardown();
+        }
+    }
+
+    @Test
+    void unknownRegisteredHostDoesNotInventVpcContext() {
+        EcsContainerManager manager = mock(EcsContainerManager.class);
+        when(manager.removeLeftoverContainers()).thenReturn(true);
+        when(manager.startTask(any(), any(), any(), eq(REGION))).thenAnswer(invocation ->
+                new EcsTaskHandle(invocation.<EcsTask>getArgument(0).getTaskArn(), Map.of("agent", "cid"), Map.of()));
+        EcsService service = EcsServiceFixtures.builder().dockerMode().containerManager(manager).build();
+        try {
+            service.createCluster("daemon-unknown-origin", REGION);
+            service.registerContainerInstance("daemon-unknown-origin", null, List.of(), REGION);
+            registerTaskDef(service);
+            service.createService("daemon-unknown-origin", "daemon-svc", "daemon-fam", 1, LaunchType.EC2,
+                    List.of(), null, null, "DAEMON", null, null, REGION);
+            service.reconcileServices();
+            assertEquals(1, runningTasks(service).size());
+            verify(manager).startTask(any(), any(), any(), eq(REGION));
+        } finally {
+            service.beginTeardown();
+        }
+    }
+
+    @Test
     void daemonServiceRunsExactlyOneTaskPerActiveContainerInstance() {
-        EcsService service = newMockModeService();
+        EcsService service = EcsServiceFixtures.mockModeService();
         service.createCluster("daemon-cluster", REGION);
         ContainerInstance a = service.registerContainerInstance("daemon-cluster", null, List.of(), REGION);
         ContainerInstance b = service.registerContainerInstance("daemon-cluster", null, List.of(), REGION);
@@ -77,15 +121,10 @@ class EcsServiceDaemonSchedulingTest {
         // Docker mode with a container manager that refuses to start anything: launchTasks
         // hands back a task already STOPPED. That must neither cover the instance nor count
         // towards runningCount, or ServicesStable would be satisfied by a dead daemon.
-        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
-        when(config.services().ecs().mock()).thenReturn(false);
-        when(config.effectiveBaseUrl()).thenReturn("http://localhost:4566");
         EcsContainerManager containerManager = mock(EcsContainerManager.class);
         when(containerManager.startTask(any(), any(), any(), anyString()))
                 .thenThrow(new RuntimeException("no docker here"));
-        EcsService service = new EcsService(new RegionResolver(REGION, "000000000000"), containerManager,
-                config, mock(EcsLoadBalancerRegistrar.class), new InMemoryStorageFactory(), null);
-        service.initializeStorage();
+        EcsService service = EcsServiceFixtures.builder().dockerMode().containerManager(containerManager).build();
         service.createCluster("daemon-fail", REGION);
         service.registerContainerInstance("daemon-fail", null, List.of(), REGION);
         registerTaskDef(service);
@@ -108,7 +147,7 @@ class EcsServiceDaemonSchedulingTest {
 
     @Test
     void strandedStoppingDaemonTaskStillHoldsItsInstance() {
-        EcsService service = newMockModeService();
+        EcsService service = EcsServiceFixtures.mockModeService();
         service.createCluster("daemon-stopping", REGION);
         ContainerInstance a = service.registerContainerInstance("daemon-stopping", null, List.of(), REGION);
         registerTaskDef(service);
@@ -136,7 +175,7 @@ class EcsServiceDaemonSchedulingTest {
 
     @Test
     void taskDefinitionChangeReplacesTheDaemonTaskOnEveryInstance() {
-        EcsService service = newMockModeService();
+        EcsService service = EcsServiceFixtures.mockModeService();
         service.createCluster("daemon-roll", REGION);
         ContainerInstance a = service.registerContainerInstance("daemon-roll", null, List.of(), REGION);
         ContainerInstance b = service.registerContainerInstance("daemon-roll", null, List.of(), REGION);
@@ -165,7 +204,7 @@ class EcsServiceDaemonSchedulingTest {
 
     @Test
     void forceNewDeploymentReplacesTheDaemonTaskOnEveryInstance() {
-        EcsService service = newMockModeService();
+        EcsService service = EcsServiceFixtures.mockModeService();
         service.createCluster("daemon-force", REGION);
         ContainerInstance a = service.registerContainerInstance("daemon-force", null, List.of(), REGION);
         ContainerInstance b = service.registerContainerInstance("daemon-force", null, List.of(), REGION);
@@ -185,7 +224,7 @@ class EcsServiceDaemonSchedulingTest {
 
     @Test
     void unchangedDaemonServiceDoesNotChurnItsTasks() {
-        EcsService service = newMockModeService();
+        EcsService service = EcsServiceFixtures.mockModeService();
         service.createCluster("daemon-steady", REGION);
         service.registerContainerInstance("daemon-steady", null, List.of(), REGION);
         service.registerContainerInstance("daemon-steady", null, List.of(), REGION);
@@ -269,7 +308,7 @@ class EcsServiceDaemonSchedulingTest {
 
     @Test
     void daemonIsRejectedForFargateAndForNonEcsDeploymentControllers() {
-        EcsService service = newMockModeService();
+        EcsService service = EcsServiceFixtures.mockModeService();
         service.createCluster("daemon-reject", REGION);
         registerTaskDef(service);
 
@@ -325,50 +364,12 @@ class EcsServiceDaemonSchedulingTest {
     }
 
     private static EcsService newDockerModeServiceWhoseStopsFail() {
-        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
-        when(config.services().ecs().mock()).thenReturn(false);
-        when(config.effectiveBaseUrl()).thenReturn("http://localhost:4566");
         EcsContainerManager containerManager = mock(EcsContainerManager.class);
         when(containerManager.removeLeftoverContainers()).thenReturn(true);
         when(containerManager.startTask(any(), any(), any(), anyString())).thenAnswer(inv ->
                 new EcsTaskHandle(inv.<EcsTask>getArgument(0).getTaskArn(), Map.of("agent", "cid"), Map.of()));
         when(containerManager.stopTaskAndCollectExitCodes(any()))
                 .thenThrow(new RuntimeException("docker unavailable"));
-        EcsService service = new EcsService(new RegionResolver(REGION, "000000000000"), containerManager,
-                config, mock(EcsLoadBalancerRegistrar.class), new InMemoryStorageFactory(), null);
-        service.initializeStorage();
-        return service;
-    }
-
-    private static EcsService newMockModeService() {
-        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
-        when(config.services().ecs().mock()).thenReturn(true);
-        when(config.effectiveBaseUrl()).thenReturn("http://localhost:4566");
-        EcsService service = new EcsService(
-                new RegionResolver(REGION, "000000000000"),
-                mock(EcsContainerManager.class),
-                config,
-                mock(EcsLoadBalancerRegistrar.class),
-                new InMemoryStorageFactory(),
-                null);
-        service.initializeStorage();
-        return service;
-    }
-
-    private static final class InMemoryStorageFactory extends StorageFactory {
-        private final Map<String, StorageBackend<String, ?>> stores = new HashMap<>();
-
-        private InMemoryStorageFactory() {
-            super(null, null);
-        }
-
-        @Override
-        @SuppressWarnings("unchecked")
-        public <V> AccountAwareStorageBackend<V> create(String serviceName,
-                                                    String fileName,
-                                                    TypeReference<Map<String, V>> typeReference) {
-            return (AccountAwareStorageBackend<V>) stores.computeIfAbsent(fileName,
-                    ignored -> AccountAwareStorageBackend.inMemory("000000000000"));
-        }
+        return EcsServiceFixtures.builder().dockerMode().containerManager(containerManager).build();
     }
 }

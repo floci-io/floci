@@ -1,5 +1,8 @@
 package io.floci.aws.services.cloudformation;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RestAssuredJsonUtils;
@@ -24,7 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * <p>Previously the type had no provisioner case, so it fell through to the generic stub: the resource
  * reported CREATE_COMPLETE with a physical id but the bus was never registered with the EventBridge
  * service. Any {@code AWS::Events::Rule} referencing it via {@code {"Ref": bus}} then failed
- * "EventBus not found", rolling the whole stack back. Per the AWS spec {@code Ref} returns the bus
+ * "Event bus ... does not exist.", rolling the whole stack back. Per the AWS spec {@code Ref} returns the bus
  * <em>name</em> and {@code Fn::GetAtt "Arn"} the ARN.
  *
  * <p>All resources are metadata-only (no container), so the test is Docker-free.
@@ -266,7 +269,7 @@ class CloudFormationEventBusIntegrationTest {
         String busName = "domain-events-" + suffix;
         String stackName = "eventbus-stack-" + suffix;
 
-        // The stub-only behaviour failed the Rule with "EventBus not found" -> ROLLBACK.
+        // The stub-only behaviour failed the Rule with "Event bus ... does not exist." -> ROLLBACK.
         createStack(stackName, eventBusAndRuleTemplate(busName));
         assertStackStatus(stackName, "CREATE_COMPLETE");
 
@@ -401,7 +404,7 @@ class CloudFormationEventBusIntegrationTest {
             throw new AssertionError("collision failure was not preserved: " + resources);
         }
         String events = describeStackEvents(stackB);
-        if (!events.contains("EventBus already exists: " + busName)) {
+        if (!events.contains("Event bus " + busName + " already exists.")) {
             throw new AssertionError("collision reason was not preserved: " + events);
         }
 
@@ -548,11 +551,226 @@ class CloudFormationEventBusIntegrationTest {
         }
     }
 
+    @Test
+    void partnerEventBusIsProvisionedFromItsEventSourceName() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String busName = "aws.partner/example.com/cfn-" + suffix;
+        String stackName = "eventbus-partner-" + suffix;
+
+        createStack(stackName, partnerEventBusTemplate(busName, busName));
+        assertStackStatus(stackName, "CREATE_COMPLETE");
+
+        JsonPath bus = callEventBridge("AWSEvents.DescribeEventBus", "{\"Name\":\"" + busName + "\"}", 200);
+        assertEquals(busName, bus.getString("Name"));
+        if (!bus.getString("Arn").endsWith(":event-bus/" + busName)) {
+            throw new AssertionError("unexpected partner bus ARN: " + bus.getString("Arn"));
+        }
+
+        deleteStack(stackName);
+        CfnStackWaits.awaitStackDeleted(stackName);
+        callEventBridge("AWSEvents.DescribeEventBus", "{\"Name\":\"" + busName + "\"}", 400);
+    }
+
+    @Test
+    void ruleOnAPartnerEventBusIsProvisionedAndRemovedWithTheStack() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String busName = "aws.partner/example.com/cfn-rule-" + suffix;
+        String stackName = "eventbus-partner-rule-" + suffix;
+        String template = """
+                {
+                  "Resources": {
+                    "Bus": {
+                      "Type": "AWS::Events::EventBus",
+                      "Properties": { "Name": "%1$s", "EventSourceName": "%1$s" }
+                    },
+                    "Rule": {
+                      "Type": "AWS::Events::Rule",
+                      "DependsOn": "Bus",
+                      "Properties": {
+                        "Name": "partner-rule",
+                        "EventBusName": "%1$s",
+                        "EventPattern": { "source": ["example.com"] }
+                      }
+                    }
+                  }
+                }
+                """.formatted(busName);
+
+        createStack(stackName, template);
+        assertStackStatus(stackName, "CREATE_COMPLETE");
+        JsonPath rule = callEventBridge("AWSEvents.DescribeRule",
+                "{\"Name\":\"partner-rule\",\"EventBusName\":\"" + busName + "\"}", 200);
+        assertEquals(busName, rule.getString("EventBusName"));
+        if (!rule.getString("Arn").endsWith(":rule/" + busName + "/partner-rule")) {
+            throw new AssertionError("unexpected partner rule ARN: " + rule.getString("Arn"));
+        }
+
+        deleteStack(stackName);
+        CfnStackWaits.awaitStackDeleted(stackName);
+        callEventBridge("AWSEvents.DescribeEventBus", "{\"Name\":\"" + busName + "\"}", 400);
+    }
+
+    @Test
+    void partnerEventBusUpdateValidatesASuppliedEventSourceName() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String busName = "aws.partner/example.com/cfn-update-" + suffix;
+        String stackName = "eventbus-partner-update-" + suffix;
+
+        createStack(stackName, partnerEventBusTemplate(busName, busName));
+        assertStackStatus(stackName, "CREATE_COMPLETE");
+        String busArn = callEventBridge("AWSEvents.DescribeEventBus",
+                "{\"Name\":\"" + busName + "\"}", 200).getString("Arn");
+
+        updateStack(stackName, """
+                {
+                  "Resources": {
+                    "Bus": {
+                      "Type": "AWS::Events::EventBus",
+                      "Properties": { "Name": "%s" }
+                    }
+                  }
+                }
+                """.formatted(busName));
+        assertStackStatus(stackName, "UPDATE_COMPLETE");
+
+        updateStack(stackName, partnerEventBusTemplate(busName, busName));
+        assertStackStatus(stackName, "UPDATE_COMPLETE");
+
+        updateStack(stackName, partnerEventBusTemplate(busName, "aws.partner/example.com/other-" + suffix));
+        assertStackStatus(stackName, "UPDATE_ROLLBACK_COMPLETE");
+        String events = describeStackEvents(stackName);
+        if (!events.contains("Name must match EventSourceName")) {
+            throw new AssertionError("partner-name mismatch on update was not preserved: " + events);
+        }
+
+        assertEquals(busArn, callEventBridge("AWSEvents.DescribeEventBus",
+                "{\"Name\":\"" + busName + "\"}", 200).getString("Arn"));
+
+        deleteStack(stackName);
+        CfnStackWaits.awaitStackDeleted(stackName);
+    }
+
+    @Test
+    void partnerEventBusNameMustMatchItsEventSourceName() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stackName = "eventbus-partner-mismatch-" + suffix;
+
+        createStack(stackName, partnerEventBusTemplate("aws.partner/example.com/a-" + suffix,
+                "aws.partner/example.com/b-" + suffix));
+        assertStackStatus(stackName, "ROLLBACK_COMPLETE");
+        String events = describeStackEvents(stackName);
+        if (!events.contains("Name must match EventSourceName")) {
+            throw new AssertionError("partner-name mismatch was not preserved: " + events);
+        }
+    }
+
+    @Test
+    void malformedPartnerEventSourceNameIsAValidationError() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stackName = "eventbus-partner-malformed-" + suffix;
+        String sourceName = "aws.partner/cfn-" + suffix;
+
+        createStack(stackName, partnerEventBusTemplate(sourceName, sourceName));
+        assertStackStatus(stackName, "ROLLBACK_COMPLETE");
+        String events = describeStackEvents(stackName);
+        if (!events.contains("Invalid AWS::Events::EventBus EventSourceName")) {
+            throw new AssertionError("malformed partner source name was not preserved: " + events);
+        }
+    }
+
+    @Test
+    void partnerEventBusRejectsAPolicy() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String busName = "aws.partner/example.com/cfn-policy-" + suffix;
+        String stackName = "eventbus-partner-policy-" + suffix;
+        String template = """
+                {
+                  "Resources": {
+                    "Bus": {
+                      "Type": "AWS::Events::EventBus",
+                      "Properties": {
+                        "Name": "%1$s",
+                        "EventSourceName": "%1$s",
+                        "Policy": {
+                          "Version": "2012-10-17",
+                          "Statement": [{
+                            "Sid": "AllowAccount",
+                            "Effect": "Allow",
+                            "Principal": {"AWS": "arn:aws:iam::111122223333:root"},
+                            "Action": "events:PutEvents",
+                            "Resource": "*"
+                          }]
+                        }
+                      }
+                    }
+                  }
+                }
+                """.formatted(busName);
+
+        createStack(stackName, template);
+        assertStackStatus(stackName, "ROLLBACK_COMPLETE");
+        String events = describeStackEvents(stackName);
+        if (!events.contains("Policy is not supported on a partner event bus")) {
+            throw new AssertionError("partner bus policy rejection was not preserved: " + events);
+        }
+        callEventBridge("AWSEvents.DescribeEventBus", "{\"Name\":\"" + busName + "\"}", 400);
+    }
+
+    @Test
+    void eventBusPolicyOnAPartnerEventBusFails() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String busName = "aws.partner/example.com/cfn-bus-policy-" + suffix;
+        String stackName = "eventbus-partner-bus-policy-" + suffix;
+        String template = """
+                {
+                  "Resources": {
+                    "Bus": {
+                      "Type": "AWS::Events::EventBus",
+                      "Properties": { "Name": "%1$s", "EventSourceName": "%1$s" }
+                    },
+                    "BusPolicy": {
+                      "Type": "AWS::Events::EventBusPolicy",
+                      "Properties": {
+                        "EventBusName": { "Ref": "Bus" },
+                        "StatementId": "AllowAccount",
+                        "Action": "events:PutEvents",
+                        "Principal": "111122223333"
+                      }
+                    }
+                  }
+                }
+                """.formatted(busName);
+
+        createStack(stackName, template);
+        assertStackStatus(stackName, "ROLLBACK_COMPLETE");
+        String events = describeStackEvents(stackName);
+        if (!events.contains("at &apos;eventBusName&apos;")) {
+            throw new AssertionError("partner bus policy statement was not refused: " + events);
+        }
+        callEventBridge("AWSEvents.DescribeEventBus", "{\"Name\":\"" + busName + "\"}", 400);
+    }
+
+    private static String partnerEventBusTemplate(String busName, String eventSourceName) {
+        return """
+                {
+                  "Resources": {
+                    "Bus": {
+                      "Type": "AWS::Events::EventBus",
+                      "Properties": {
+                        "Name": "%s",
+                        "EventSourceName": "%s"
+                      }
+                    }
+                  }
+                }
+                """.formatted(busName, eventSourceName);
+    }
+
     // "Policy" is deliberately absent: an inline resource policy is supported (see
     // provisionEventBridgeEventBus), so rejecting it would regress templates main supports today.
     @ParameterizedTest
     @ValueSource(strings = {
-            "EventSourceName", "KmsKeyIdentifier", "DeadLetterConfig", "LogConfig"
+            "KmsKeyIdentifier", "DeadLetterConfig", "LogConfig"
     })
     void unsupportedEventBusPropertiesFailInsteadOfBeingIgnored(String propertyName) {
         String suffix = Long.toString(System.nanoTime(), 36);
@@ -666,6 +884,44 @@ class CloudFormationEventBusIntegrationTest {
 
     private Map<String, Object> describeBus(String busName) {
         return callEventBridge("AWSEvents.DescribeEventBus", "{\"Name\":\"" + busName + "\"}", 200).getMap("");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"object", "string", "substitution"})
+    void eventBusPolicyJsonSurvivesResolutionAndNoOpUpdate(String form) throws Exception {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String busName = "resolved-policy-bus-" + suffix;
+        String stackName = "resolved-policy-stack-" + suffix;
+        ObjectMapper mapper = new ObjectMapper();
+        ObjectNode template = (ObjectNode) mapper.readTree(eventBusWithPolicyTemplate(busName, "AllowEvents"));
+        ObjectNode properties = (ObjectNode) template.path("Resources").path("Bus").path("Properties");
+        JsonNode policy = properties.get("Policy");
+        if ("string".equals(form)) {
+            properties.put("Policy", policy.toString());
+        } else if ("substitution".equals(form)) {
+            ((ObjectNode) policy.path("Statement").get(0)).put("Resource",
+                    "arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:event-bus/" + busName);
+            properties.set("Policy", mapper.createObjectNode().put("Fn::Sub", policy.toString()));
+        }
+        String body = template.toString();
+
+        createStack(stackName, body);
+        try {
+            assertStackStatus(stackName, "CREATE_COMPLETE");
+            JsonNode stored = mapper.readTree((String) describeBus(busName).get("Policy"));
+            assertEquals("AllowEvents", stored.path("Statement").get(0).path("Sid").asText());
+            if ("substitution".equals(form)) {
+                assertEquals("arn:aws:events:us-east-1:000000000000:event-bus/" + busName,
+                        stored.path("Statement").get(0).path("Resource").asText());
+            }
+            updateStack(stackName, CfnUpdates.forceUpdate(body));
+            assertStackStatus(stackName, "UPDATE_COMPLETE");
+            assertEquals(stored, mapper.readTree((String) describeBus(busName).get("Policy")));
+        } finally {
+            deleteStack(stackName);
+            CfnStackWaits.awaitStackDeleted(stackName);
+        }
+        callEventBridge("AWSEvents.DescribeEventBus", "{\"Name\":\"" + busName + "\"}", 400);
     }
 
     @Test

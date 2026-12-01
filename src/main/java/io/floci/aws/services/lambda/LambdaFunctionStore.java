@@ -130,6 +130,12 @@ public class LambdaFunctionStore implements Resettable {
         return backend.get(regionKey(region, functionName, version));
     }
 
+    /** As {@link #getForAccount}, reading a pre-multi-account record in place instead of moving it. */
+    public Optional<LambdaFunction> readForAccount(
+            String accountId, String region, String functionName, String version) {
+        return AccountAwareStorageBackend.readInAccount(backend, accountId, regionKey(region, functionName, version));
+    }
+
     private static boolean belongsToAccount(LambdaFunction function, String accountId) {
         if (function.getAccountId() != null && !function.getAccountId().isBlank()) {
             return accountId.equals(function.getAccountId());
@@ -144,6 +150,25 @@ public class LambdaFunctionStore implements Resettable {
     public List<LambdaFunction> list(String region) {
         String prefix = "lambda::" + region + "::";
         return backend.scan(key -> key.startsWith(prefix) && key.endsWith("::$LATEST"));
+    }
+
+    /**
+     * Lists an account's functions and their published versions without relying on request context, including one
+     * stored before accounts were kept apart, which stays unprefixed until it is next read.
+     */
+    public List<LambdaFunction> listWithVersionsForAccount(String accountId, String region) {
+        String prefix = "lambda::" + region + "::";
+        if (backend instanceof AccountAwareStorageBackend<LambdaFunction> aware) {
+            List<LambdaFunction> functions = new ArrayList<>(
+                    aware.scanForAccount(accountId, key -> key.startsWith(prefix)));
+            aware.scanRaw(rawKey -> rawKey.startsWith(prefix)).stream()
+                    .filter(function -> belongsToAccount(function, accountId))
+                    .forEach(functions::add);
+            return functions;
+        }
+        return backend.scan(key -> key.startsWith(prefix)).stream()
+                .filter(function -> belongsToAccount(function, accountId))
+                .toList();
     }
 
     /** Lists the caller's {@code $LATEST} functions without relying on request context. */
@@ -174,19 +199,13 @@ public class LambdaFunctionStore implements Resettable {
     }
 
     /**
-     * Like {@link #list(String)}, but across every account's partition. For async callers
-     * that have no {@code RequestContext} and so would otherwise see only the default
-     * account's functions.
+     * Every function's {@code $LATEST}, across every Region and every account's partition. For
+     * async callers that have no {@code RequestContext} and so would otherwise see only the
+     * default account's functions in one Region.
      */
-    public List<LambdaFunction> listAllAccounts(String region) {
-        String prefix = "lambda::" + region + "::";
-        Predicate<String> filter = key -> key.startsWith(prefix) && key.endsWith("::$LATEST");
-        if (backend instanceof AccountAwareStorageBackend<LambdaFunction> aware) {
-            return aware.scanAllAccountEntries(filter).stream()
-                    .map(AccountAwareStorageBackend.AccountEntry::value)
-                    .toList();
-        }
-        return backend.scan(filter);
+    public List<LambdaFunction> listAllAccounts() {
+        Predicate<String> filter = key -> key.startsWith("lambda::") && key.endsWith("::$LATEST");
+        return AccountAwareStorageBackend.valuesInEveryAccount(backend, filter);
     }
 
     public List<LambdaFunction> listAll() {

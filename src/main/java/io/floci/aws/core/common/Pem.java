@@ -6,6 +6,7 @@ import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter;
 import org.bouncycastle.openssl.PEMKeyPair;
 import org.bouncycastle.openssl.PEMParser;
 import org.bouncycastle.openssl.jcajce.JcaPEMKeyConverter;
+import org.bouncycastle.pkcs.PKCS10CertificationRequest;
 import org.jboss.logging.Logger;
 
 import java.io.StringReader;
@@ -48,6 +49,26 @@ public final class Pem {
             LOG.error("Failed to parse certificate", e);
             throw new CertificateMaterialException("Certificate parsing failed: " + e.getMessage(), e);
         }
+    }
+
+    /**
+     * The PKCS#10 certificate signing request a PEM block holds. Not logged: the request is a caller's, and each
+     * caller turns the failure into its own error.
+     *
+     * @throws CertificateMaterialException "is not a PEM CERTIFICATE REQUEST" when the text holds another PEM block
+     *                                      or none, "could not be parsed: ..." when it can't be read
+     */
+    public static PKCS10CertificationRequest parseCertificateRequest(String csrPem) {
+        Object parsed;
+        try (PEMParser parser = new PEMParser(new StringReader(csrPem))) {
+            parsed = parser.readObject();
+        } catch (Exception e) {
+            throw new CertificateMaterialException("could not be parsed: " + e.getMessage(), e);
+        }
+        if (parsed instanceof PKCS10CertificationRequest request) {
+            return request;
+        }
+        throw new CertificateMaterialException("is not a PEM CERTIFICATE REQUEST");
     }
 
     /** The private key a PEM block holds, whether it is a key pair or a bare PKCS#8 key. */

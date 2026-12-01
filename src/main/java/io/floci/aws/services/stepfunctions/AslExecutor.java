@@ -22,6 +22,8 @@ import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.CsvParser;
 import io.floci.aws.core.common.CustomResourceLiveness;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.PassedRoleLookups;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServiceRegistry;
@@ -29,8 +31,8 @@ import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.cloudformation.CloudFormationQueryHandler;
 import io.floci.aws.services.dynamodb.DynamoDbFacade;
 import io.floci.aws.services.dynamodb.DynamoDbJsonHandler;
-import io.floci.aws.services.dynamodb.backend.DynamoDbItemAccess;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Scope;
+import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ecs.EcsJsonHandler;
 import io.floci.aws.services.ecs.EcsService;
@@ -61,6 +63,7 @@ import io.floci.aws.services.scheduler.model.Schedule;
 import io.floci.aws.services.scheduler.model.ScheduleRequest;
 import io.floci.aws.services.sns.SnsJsonHandler;
 import io.floci.aws.services.sqs.SqsJsonHandler;
+import io.floci.aws.services.stepfunctions.LambdaTaskAuthorizer.Permission;
 import io.floci.aws.services.stepfunctions.StepFunctionsService.TokenTimeout;
 import io.floci.aws.services.stepfunctions.StepFunctionsService.TokenWait;
 import io.floci.aws.services.stepfunctions.model.Execution;
@@ -132,6 +135,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.IntFunction;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
@@ -285,6 +289,8 @@ public class AslExecutor {
     private final EmrServerlessTaskInvoker emrServerlessTaskInvoker;
     private final SdkManagementTaskInvoker sdkManagementTaskInvoker;
     private final EmulatorConfig config;
+    private final RegionResolver regionResolver;
+    private final PassedRoleLookups passedRoleLookups;
     private final NestedTaskCredentials nestedTaskCredentials;
     private final CustomResourceLiveness customResourceLiveness;
     private final Clock clock;
@@ -319,7 +325,8 @@ public class AslExecutor {
                        ServiceRegistry serviceRegistry, NestedTaskCredentials nestedTaskCredentials,
                        LambdaTaskAuthorizer lambdaTaskAuthorizer, ApiGatewayTaskInvoker apiGatewayTaskInvoker,
                        EmrTaskInvoker emrTaskInvoker, EmrServerlessTaskInvoker emrServerlessTaskInvoker,
-                       SdkManagementTaskInvoker sdkManagementTaskInvoker, EventBridgeInvoker eventBridgeInvoker) {
+                       SdkManagementTaskInvoker sdkManagementTaskInvoker, EventBridgeInvoker eventBridgeInvoker,
+                       RegionResolver regionResolver, PassedRoleLookups passedRoleLookups) {
         this(lambdaExecutor, targetResolver, dynamoDb, dynamoDbJsonHandler,
                 sqsJsonHandler, snsJsonHandler, cloudFormationHandler,
                 ec2Service, s3Service, ecsService, ecsJsonHandler,
@@ -327,7 +334,8 @@ public class AslExecutor {
                 objectMapper, jsonataEvaluator, sfnService, config, vertx, customResourceLiveness,
                 Clock.systemUTC(), TimeUnit.NANOSECONDS::sleep, null, redshiftDataHandler, serviceRegistry,
                 nestedTaskCredentials, lambdaTaskAuthorizer, null, null, apiGatewayTaskInvoker, emrTaskInvoker,
-                emrServerlessTaskInvoker, sdkManagementTaskInvoker, null, eventBridgeInvoker);
+                emrServerlessTaskInvoker, sdkManagementTaskInvoker, null, eventBridgeInvoker, regionResolver,
+                passedRoleLookups);
     }
 
     AslExecutor(LambdaExecutorService lambdaExecutor, LambdaTargetResolver targetResolver,
@@ -347,8 +355,10 @@ public class AslExecutor {
                 Duration expressMaxExecutionTimeOverride, LongSupplier nanoTimeOverride,
                 ApiGatewayTaskInvoker apiGatewayTaskInvoker, EmrTaskInvoker emrTaskInvoker,
                 EmrServerlessTaskInvoker emrServerlessTaskInvoker, SdkManagementTaskInvoker sdkManagementTaskInvoker,
-                NestedWaiter nestedWaiter, EventBridgeInvoker eventBridgeInvoker) {
+                NestedWaiter nestedWaiter, EventBridgeInvoker eventBridgeInvoker, RegionResolver regionResolver,
+                PassedRoleLookups passedRoleLookups) {
         this.apiGatewayTaskInvoker = apiGatewayTaskInvoker;
+        this.passedRoleLookups = passedRoleLookups;
         this.emrTaskInvoker = emrTaskInvoker;
         this.emrServerlessTaskInvoker = emrServerlessTaskInvoker;
         this.sdkManagementTaskInvoker = sdkManagementTaskInvoker;
@@ -383,6 +393,11 @@ public class AslExecutor {
         this.jsonataEvaluator = jsonataEvaluator;
         this.sfnService = sfnService;
         this.config = config;
+        // Built without one, as by the constructors kept for tests, it reads the configuration's default Region, as
+        // the injected resolver does.
+        this.regionResolver = regionResolver != null || config == null
+                ? regionResolver
+                : new RegionResolver(config.defaultRegion(), config.defaultAccountId());
         this.clock = clock;
         this.sleeper = sleeper;
         this.nestedWaiter = nestedWaiter != null ? nestedWaiter : ExecutionStatusSubscription::awaitChange;
@@ -417,7 +432,7 @@ public class AslExecutor {
                 eventBridgeHandler, schedulerService, schedulerController, rdsDataService,
                 objectMapper, jsonataEvaluator, sfnService, config, vertx, customResourceLiveness,
                 Clock.systemUTC(), TimeUnit.NANOSECONDS::sleep, null, null, null, null, null, null, null, null, null,
-                null, null, null, null);
+                null, null, null, null, null, null);
     }
 
     // Kept for tests that do not exercise the Redshift Data API integration.
@@ -439,7 +454,7 @@ public class AslExecutor {
                 eventBridgeHandler, schedulerService, schedulerController, rdsDataService,
                 objectMapper, jsonataEvaluator, sfnService, config, vertx, customResourceLiveness,
                 clock, sleeper, maxWaitSecondsOverride, null, null, null, null, null, null, null, null, null, null,
-                null, null);
+                null, null, null, null);
     }
 
     AslExecutor(LambdaExecutorService lambdaExecutor, LambdaFunctionStore functionStore,
@@ -961,10 +976,8 @@ public class AslExecutor {
                                          JsonNode context, ObjectNode variables,
                                          long executionDeadlineNanos) throws Exception {
         String resource = stateDef.path("Resource").asText();
-        boolean isWaitForToken = resource.endsWith(".waitForTaskToken");
-        String effectiveResource = isWaitForToken
-                ? resource.substring(0, resource.length() - ".waitForTaskToken".length())
-                : resource;
+        boolean isWaitForToken = StatesIntegration.isCallback(resource);
+        String effectiveResource = StatesIntegration.withoutCallback(resource);
         boolean isActivity = isActivityArn(effectiveResource);
         MockedTaskInvocation mockedInvocation = findMockedInvocation(context, stateName);
         // A mocked task never calls the integrated service, so it neither registers a task token
@@ -978,11 +991,11 @@ public class AslExecutor {
         }
 
         JsonNode effectiveInput;
-        // Read Credentials for IAM checks and nested account routing.
-        boolean nestedTask = NestedTaskCredentials.isNested(StatesIntegration.parse(resource).orElse(null));
+        // Read Credentials for IAM checks and for the account a Lambda or service task's calls run in.
+        boolean routedTask = NestedTaskCredentials.routes(resource);
         JsonNode credentials = null;
         boolean readCredentials = stateDef.has("Credentials")
-                && (iamEnforcementEnabled() || (mockedInvocation == null && nestedTask));
+                && (iamEnforcementEnabled() || (mockedInvocation == null && routedTask));
         // Otherwise only the scheduled event reads them, and what it cannot read it leaves out.
         boolean recordCredentialsOnly = stateDef.has("Credentials") && !readCredentials && !isActivity;
         JsonNode recordedCredentials = null;
@@ -1031,21 +1044,22 @@ public class AslExecutor {
             addTaskStartedEvent(chain, profile);
             try {
                 String taskAccount = null;
-                if (mockedInvocation == null && credentials != null && nestedTask) {
+                if (mockedInvocation == null && credentials != null && routedTask) {
                     taskAccount = nestedTaskCredentials.account(credentials, resource, effectiveInput, sm);
                 }
                 if (mockedInvocation == null) {
-                    NestedTaskCredentials.validateTargetAccount(resource, effectiveInput, sm, taskAccount);
+                    NestedTaskCredentials.validateTarget(resource, effectiveInput, sm, taskAccount);
                 }
                 JsonNode resourceInput = effectiveInput;
                 String resourceToken = taskToken;
+                String resourceAccount = taskAccount;
                 taskResult = mockedInvocation != null
                         ? mockedTaskResult(mockedInvocation.steps(), stateName, mockedInvocation.responseIndex())
                         : RequestScopes.callAsChecked(taskAccount, () -> invokeResource(
                                 effectiveResource, resourceInput, sm, resourceToken,
                                 context.path("Execution").path("Id").asText(null),
                                 executionDeadlineNanos, taskDeadlineNanos,
-                                jsonata ? null : stateDef.path("Parameters"), taskCredentials,
+                                jsonata ? null : stateDef.path("Parameters"), taskCredentials, resourceAccount,
                                 jobResponse -> RequestScopes.runAs(
                                         AwsArnUtils.parse(sm.getStateMachineArn()).accountId(),
                                         () -> addTaskSubmittedEvent(chain, profile, jobResponse))));
@@ -1258,9 +1272,23 @@ public class AslExecutor {
     }
 
     /** Integrations {@link TaskPermissions} does not map stay unchecked, Lambda and API Gateway check their own. */
-    private void authorizeTask(StatesIntegration integration, JsonNode input, StateMachine sm, JsonNode credentials) {
-        Optional<TaskPermissions> required = TaskPermissions.of(integration, input, sm,
-                redshiftDataHandler == null ? null : redshiftDataHandler.storedResourceArns());
+    private void authorizeTask(StatesIntegration integration, JsonNode input, StateMachine sm, JsonNode credentials,
+                               String taskToken, String taskAccount) {
+        // NestedTaskCredentials has decided this one. Its callback form does not reach it, so it is decided here.
+        if (credentials != null && taskToken == null && NestedTaskCredentials.isNested(integration)) {
+            return;
+        }
+        Optional<TaskPermissions> required = TaskPermissions.of(integration, input,
+                NestedTaskCredentials.inAccount(sm, taskAccount),
+                redshiftDataHandler == null ? null : redshiftDataHandler.storedResourceArns(), ecsService,
+                taskToken != null, new TaskPermissions.ControlServices(
+                        cloudFormationHandler == null ? null : cloudFormationHandler.storedResourceArns(),
+                        sdkManagementTaskInvoker == null ? null : sdkManagementTaskInvoker.secretsStoredResourceArns(),
+                        sfnService == null || !sfnService.isResolvable() ? null : sfnService.get(),
+                        schedulerService,
+                        eventBridgeInvoker == null ? null : eventBridgeInvoker.storedResourceArns()),
+                new TaskPermissions.RequestLookups(passedRoleLookups, dynamoDbTables(sm)),
+                AwsArnUtils.parse(sm.getStateMachineArn()).accountId());
         if (required.isEmpty()) {
             return;
         }
@@ -1268,7 +1296,27 @@ public class AslExecutor {
             NestedTaskCredentials.validateShape(credentials);
         }
         lambdaTaskAuthorizer.authorize(sm, credentials == null ? null : credentials.path("RoleArn").asText(),
-                required.get().deniedError(), required.get().permissions());
+                required.get().deniedError(), required.get().permissions(), required.get().checksExecutionRole());
+    }
+
+    /** The DynamoDB table of a name in the state machine's Region, as its task's call finds it; null for none. */
+    private Function<String, TableDefinition> dynamoDbTables(StateMachine sm) {
+        if (dynamoDb == null) {
+            return null;
+        }
+        Scope scope = dynamoDb.scope(AwsArnUtils.parse(sm.getStateMachineArn()).region());
+        return name -> dynamoDb.tables().findTable(scope, name).orElse(null);
+    }
+
+    /**
+     * A Distributed Map's reads and writes are evaluated as its execution role, before the S3 call that needs them.
+     * An execution with a mock test case is evaluated too: a test case cannot mock a Map state, so its S3 calls stay
+     * real, as an unmocked task's call in that execution does and is evaluated.
+     */
+    private void authorizeMapS3(StateMachine sm, String refusedError, List<Permission> permissions) {
+        if (iamEnforcementEnabled()) {
+            lambdaTaskAuthorizer.authorizeMapS3(sm, refusedError, permissions);
+        }
     }
 
     private boolean iamEnforcementEnabled() {
@@ -1276,7 +1324,7 @@ public class AslExecutor {
                 && config.services().iam().enforcementEnabled();
     }
 
-    /** {@code accountId} is null for the state machine's own account, the account the execution runs in. */
+    /** {@code accountId} is null for the account the task's calls run in, the state machine's or its role's. */
     private LambdaFunction resolveLambdaFunction(String accountId, String region, String name, String qualifier) {
         try {
             return accountId == null
@@ -1332,13 +1380,15 @@ public class AslExecutor {
 
     /**
      * @param credentials the task's resolved {@code Credentials}, read only under IAM enforcement or
-     *                    for a nested execution, or null when the task runs as the execution role
+     *                    for a Lambda or service task, or null when the task runs as the execution role
+     * @param taskAccount the account of the {@code Credentials} role the task's calls run in, or null for the
+     *                    state machine's
      * @param jobSubmitted called with the response of the call that started a {@code .sync} job,
      *                     once it has returned and before the job is waited on
      */
     private JsonNode invokeResource(String resource, JsonNode input, StateMachine sm, String taskToken,
                                     String executionArn, long executionDeadlineNanos, long taskDeadlineNanos,
-                                    JsonNode rawParameters, JsonNode credentials,
+                                    JsonNode rawParameters, JsonNode credentials, String taskAccount,
                                     Consumer<JsonNode> jobSubmitted) throws Exception {
         String credentialsRoleArn = credentials == null ? null : credentials.path("RoleArn").asText(null);
         // Support Lambda resources: direct ARN or optimized integration
@@ -1384,8 +1434,9 @@ public class AslExecutor {
                                 + stateMachineArn.region() + "'");
             }
             String region = ref.region() != null ? ref.region() : stateMachineArn.region();
-            String accountId = ref.account() == null || ref.account().equals(stateMachineArn.accountId())
-                    ? null : ref.account();
+            // A function named without its account is the one of the account the task's calls run in.
+            String callerAccount = taskAccount != null ? taskAccount : stateMachineArn.accountId();
+            String accountId = ref.account() == null || ref.account().equals(callerAccount) ? null : ref.account();
             String invokedQualifier = ref.qualifier();
             // The task invokes the function as its role: the execution role, or the role its
             // Credentials name once the execution role has assumed it. The role's policies or the
@@ -1401,7 +1452,7 @@ public class AslExecutor {
                     invokingRoleArn = credentialsRoleArn;
                 }
                 String functionArn = LambdaArnUtils.functionArn(functionRef, stateMachineArn.partition(), region,
-                        stateMachineArn.accountId());
+                        callerAccount);
                 if (invokedQualifier != null && extractLambdaQualifier(functionRef) == null) {
                     functionArn += ":" + invokedQualifier;
                 }
@@ -1454,8 +1505,14 @@ public class AslExecutor {
             return invokeNonIntegrationResource(resource, input, taskToken);
         }
 
+        // AWS SDK integrations support Request Response and .waitForTaskToken only, never Run a Job,
+        // so a .sync or .sync:2 form is refused before anything is called.
+        if (integration.sdk() && integration.suffix().startsWith(".sync")) {
+            throw OptimizedIntegrations.unsupported(integration);
+        }
+
         if (iamEnforcementEnabled()) {
-            authorizeTask(integration, input, sm, credentials);
+            authorizeTask(integration, input, sm, credentials, taskToken, taskAccount);
         }
 
         if (integration.is("apigateway", "invoke") && integration.suffix().isEmpty()) {
@@ -1469,7 +1526,7 @@ public class AslExecutor {
         // DynamoDB optimized integrations (4 actions)
         if (integration.isOptimizedService("dynamodb")) {
             String operation = integration.api();
-            String region = extractRegionFromArn(sm.getStateMachineArn());
+            String region = regionResolver.regionOf(sm.getStateMachineArn());
             try {
                 return invokeDynamoDb(operation, input, region);
             } catch (AwsException e) {
@@ -1480,56 +1537,56 @@ public class AslExecutor {
         // AWS SDK service integrations: DynamoDB
         if (integration.isSdkService("dynamodb")) {
             String camelCaseAction = integration.api();
-            String region = extractRegionFromArn(sm.getStateMachineArn());
+            String region = regionResolver.regionOf(sm.getStateMachineArn());
             return invokeAwsSdkDynamoDb(camelCaseAction, input, region);
         }
 
         // AWS SDK service integrations: Redshift Data API (provisioned clusters and Serverless workgroups)
         if (integration.isSdkService("redshiftdata") && integration.suffix().isEmpty()) {
-            String region = extractRegionFromArn(sm.getStateMachineArn());
+            String region = regionResolver.regionOf(sm.getStateMachineArn());
             return invokeAwsSdkRedshiftData(integration, input, region);
         }
 
         // AWS SDK service integration: RDS Data API ExecuteStatement
         if (integration.isSdkService("rdsdata")) {
-            String region = extractRegionFromArn(sm.getStateMachineArn());
+            String region = regionResolver.regionOf(sm.getStateMachineArn());
             return invokeAwsSdkRdsData(integration, input, region);
         }
 
         // SQS optimized integration
         if (integration.is("sqs", "sendMessage")) {
-            String region = extractRegionFromArn(sm.getStateMachineArn());
+            String region = regionResolver.regionOf(sm.getStateMachineArn());
             return invokeOptimizedSqsSendMessage(input, region);
         }
 
         // HTTP optimized integration
         if (integration.is("http", "invoke")) {
-            String region = extractRegionFromArn(sm.getStateMachineArn());
+            String region = regionResolver.regionOf(sm.getStateMachineArn());
             return invokeHttp(input, region);
         }
 
         // AWS SDK service integration: SQS SendMessage
         if (integration.isSdk("sqs", "sendMessage")) {
-            String region = extractRegionFromArn(sm.getStateMachineArn());
+            String region = regionResolver.regionOf(sm.getStateMachineArn());
             return invokeAwsSdkSqsSendMessage(input, region);
         }
 
         // SNS optimized integration
         if (integration.is("sns", "publish")) {
-            String region = extractRegionFromArn(sm.getStateMachineArn());
+            String region = regionResolver.regionOf(sm.getStateMachineArn());
             return invokeSnsPublish(input, region, "SNS.");
         }
 
         // AWS SDK service integration: SNS Publish
         if (integration.isSdk("sns", "publish")) {
-            String region = extractRegionFromArn(sm.getStateMachineArn());
+            String region = regionResolver.regionOf(sm.getStateMachineArn());
             return invokeSnsPublish(input, region, "Sns.");
         }
 
         // AWS SDK service integration: CloudFormation (query protocol → JSON)
         if (integration.isSdkService("cloudformation")) {
             String action = integration.api();
-            String region = extractRegionFromArn(sm.getStateMachineArn());
+            String region = regionResolver.regionOf(sm.getStateMachineArn());
             return invokeAwsSdkCloudFormation(action, input, region);
         }
 
@@ -1544,7 +1601,8 @@ public class AslExecutor {
         }
 
         if (SdkManagementTaskInvoker.supports(integration)) {
-            return sdkManagementTaskInvoker.invoke(integration, input, extractRegionFromArn(sm.getStateMachineArn()));
+            return sdkManagementTaskInvoker.invoke(integration, input,
+                    regionResolver.regionOf(sm.getStateMachineArn()));
         }
 
         // ECS optimized integration: arn:<partition>:states:::ecs:runTask (request-response, .sync, .waitForTaskToken).
@@ -1552,13 +1610,19 @@ public class AslExecutor {
         // variant arrives here as the bare runTask resource and simply launches the task while the token
         // future blocks for SendTaskSuccess.
         if (integration.isAnySuffix("ecs", "runTask")) {
+            // AWS defines request-response, .sync and .waitForTaskToken for ecs:runTask, so any other
+            // pattern (.sync:2) is refused before a task is launched rather than after.
+            String suffix = integration.suffix();
+            if (!suffix.isEmpty() && !".sync".equals(suffix) && !".waitForTaskToken".equals(suffix)) {
+                throw OptimizedIntegrations.unsupported(integration);
+            }
             // A non-null taskToken means the original resource ended with .waitForTaskToken (stripped
             // upstream). Its failure semantics match .sync — a task placement failure fails the state —
             // whereas request-response returns the {Tasks,Failures} envelope without failing the state.
             String mode = taskToken != null
                     ? ".waitForTaskToken"
                     : integration.suffix();
-            String region = extractRegionFromArn(sm.getStateMachineArn());
+            String region = regionResolver.regionOf(sm.getStateMachineArn());
             return invokeEcsRunTask(mode, input, region, executionArn, executionDeadlineNanos, taskDeadlineNanos,
                     jobSubmitted);
         }
@@ -1566,7 +1630,7 @@ public class AslExecutor {
         // EMR optimized integrations: request-response and .sync. AWS supports no .waitForTaskToken
         // variant, so one carrying a token falls through to Unsupported resource.
         if (integration.isOptimizedService("elasticmapreduce") && taskToken == null) {
-            String region = extractRegionFromArn(sm.getStateMachineArn());
+            String region = regionResolver.regionOf(sm.getStateMachineArn());
             return invokeEmr(integration, input, region, executionArn, executionDeadlineNanos, taskDeadlineNanos,
                     jobSubmitted);
         }
@@ -1574,33 +1638,33 @@ public class AslExecutor {
         // EMR Serverless optimized integrations: request-response and .sync, with no .waitForTaskToken
         // variant either.
         if (integration.isOptimizedService("emr-serverless") && taskToken == null) {
-            String region = extractRegionFromArn(sm.getStateMachineArn());
+            String region = regionResolver.regionOf(sm.getStateMachineArn());
             return invokeEmrServerless(integration, input, region, executionArn, executionDeadlineNanos,
                     taskDeadlineNanos, jobSubmitted);
         }
 
         // AWS SDK service integrations: Step Functions
         if (integration.isSdkService("sfn")) {
-            String region = extractRegionFromArn(sm.getStateMachineArn());
+            String region = regionResolver.regionOf(sm.getStateMachineArn());
             return invokeAwsSdkSfn(integration, input, region);
         }
 
         // AWS SDK service integrations: EventBridge Scheduler
         if (integration.isSdkService("scheduler")) {
-            String region = extractRegionFromArn(sm.getStateMachineArn());
+            String region = regionResolver.regionOf(sm.getStateMachineArn());
             return invokeAwsSdkScheduler(integration, input, region);
         }
 
         // EventBridge optimized integration
         if (integration.is("events", "putEvents")) {
-            String region = extractRegionFromArn(sm.getStateMachineArn());
-            return invokeOptimizedPutEvents(input, region);
+            String region = regionResolver.regionOf(sm.getStateMachineArn());
+            return invokeOptimizedPutEvents(input, region, AwsArnUtils.parse(sm.getStateMachineArn()).accountId());
         }
 
         // Nested state machine integration
         if (integration.isAnySuffix("states", "startExecution")) {
             String mode = integration.suffix();
-            String region = extractRegionFromArn(sm.getStateMachineArn());
+            String region = regionResolver.regionOf(sm.getStateMachineArn());
             return invokeNestedStateMachine(mode, input, region, executionArn, executionDeadlineNanos,
                     taskDeadlineNanos, rawParameters, jobSubmitted);
         }
@@ -1672,7 +1736,7 @@ public class AslExecutor {
         ObjectNode result = objectMapper.createObjectNode();
         ArrayNode regions = objectMapper.createArrayNode();
         AwsPartition partition = AwsPartitions.find(AwsArnUtils.parse(stateMachineArn).partition())
-                .orElseGet(() -> AwsPartitions.forRegionOrCommercial(extractRegionFromArn(stateMachineArn)));
+                .orElseGet(() -> AwsPartitions.forRegionOrCommercial(regionResolver.regionOf(stateMachineArn)));
         for (AwsPartition.Region name : ec2Service.describeRegions(partition, false)) {
             ObjectNode region = objectMapper.createObjectNode();
             region.put("RegionName", name.id());
@@ -1954,16 +2018,57 @@ public class AslExecutor {
      * {@code EventBridge.FailedEntry}, carrying the response as the cause so the caller can see
      * which entry it was.
      */
-    private JsonNode invokeOptimizedPutEvents(JsonNode input, String region) throws Exception {
+    private JsonNode invokeOptimizedPutEvents(JsonNode input, String region, String machineAccount) throws Exception {
+        JsonNode request = normalizeOptimizedPutEventsInput(input);
+        JsonNode entries = request.path("Entries");
+        Map<String, List<Integer>> byAccount = new LinkedHashMap<>();
+        if (entries.isArray()) {
+            for (int i = 0; i < entries.size(); i++) {
+                byAccount.computeIfAbsent(NestedTaskCredentials.putEventsAccount(entries.get(i), machineAccount),
+                        account -> new ArrayList<>()).add(i);
+            }
+        }
+        if (byAccount.size() < 2) {
+            String account = byAccount.isEmpty() ? null : byAccount.keySet().iterator().next();
+            return putEventsResult(RequestScopes.callAsChecked(account, () -> putEvents(request, region)));
+        }
+        // Entries reaching buses of different accounts: each account's go there, answered in request order.
+        ObjectNode result = objectMapper.createObjectNode();
+        ArrayNode resultEntries = objectMapper.createArrayNode();
+        JsonNode[] answered = new JsonNode[entries.size()];
+        int failed = 0;
+        for (Map.Entry<String, List<Integer>> group : byAccount.entrySet()) {
+            ObjectNode part = ((ObjectNode) request).deepCopy();
+            ArrayNode partEntries = part.putArray("Entries");
+            group.getValue().forEach(index -> partEntries.add(entries.get(index)));
+            JsonNode partResult = RequestScopes.callAsChecked(group.getKey(), () -> putEvents(part, region));
+            failed += partResult.path("FailedEntryCount").asInt();
+            for (int i = 0; i < group.getValue().size(); i++) {
+                answered[group.getValue().get(i)] = partResult.path("Entries").path(i);
+            }
+        }
+        for (JsonNode entry : answered) {
+            resultEntries.add(entry);
+        }
+        result.put("FailedEntryCount", failed);
+        result.set("Entries", resultEntries);
+        return putEventsResult(result);
+    }
+
+    private JsonNode putEvents(JsonNode request, String region) {
         Response response;
         try {
-            response = eventBridgeHandler.handle("PutEvents", normalizeOptimizedPutEventsInput(input), region);
+            response = eventBridgeHandler.handle("PutEvents", request, region);
         } catch (AwsException e) {
             throw new FailStateException(sdkExceptionName("EventBridge", e.getErrorCode()), e.getMessage());
         }
         if (!(response.getEntity() instanceof JsonNode result)) {
             throw new FailStateException("EventBridge.SdkClientException", "PutEvents returned no response body");
         }
+        return result;
+    }
+
+    private JsonNode putEventsResult(JsonNode result) throws JsonProcessingException {
         if (result.path("FailedEntryCount").asInt() > 0) {
             throw new FailStateException("EventBridge.FailedEntry", objectMapper.writeValueAsString(result));
         }
@@ -2318,12 +2423,6 @@ public class AslExecutor {
             return resp;
         }
 
-        if (!".sync".equals(mode)) {
-            // Only request-response (""), .sync and .waitForTaskToken are valid; reject typos rather
-            // than silently treating an unknown suffix as .sync.
-            throw new FailStateException("States.TaskFailed", "Unsupported ecs:runTask mode: " + mode);
-        }
-
         // .sync — wait until every launched task reaches STOPPED, then surface success or failure.
         // All tasks must be polled (not just the first): with Count > 1, a failure in any task must
         // fail the state, otherwise tasks beyond the first would run unmonitored. The wait is bounded
@@ -2456,23 +2555,43 @@ public class AslExecutor {
                 + "] which was managing this resource was aborted";
     }
 
-    /** Best effort, like AWS: a task that is already gone does not change how the state ends. */
+    /**
+     * Best effort, like AWS: a task that is already gone, which ECS answers with InvalidParameterException, does not
+     * change how the state ends, nor does one already stopped, which StopTask answers as it is. Any other refusal is a
+     * fault, raised as the integration's ECS error once every task has been asked to stop, as the emr-serverless undo
+     * raises its own; any other failure is raised at once.
+     */
     private void stopEcsTasks(String cluster, List<String> taskArns, String executionArn, String region) {
+        FailStateException fault = null;
         for (String taskArn : taskArns) {
             try {
                 ecsService.stopTask(cluster, taskArn, syncAbortCause(executionArn), region);
-            } catch (RuntimeException e) {
+            } catch (AwsException e) {
+                if (!"InvalidParameterException".equals(e.getErrorCode())) {
+                    fault = fault != null ? fault : new FailStateException("ECS." + e.getErrorCode(), e.getMessage());
+                    continue;
+                }
                 LOG.warnv("ecs:runTask.sync ended before its task {0} did, and the task could not be stopped: {1}",
                         taskArn, e.getMessage());
             }
         }
+        if (fault != null) {
+            throw fault;
+        }
     }
 
-    /** Best effort, like AWS: a child that already ended does not change how the state ends. */
+    /**
+     * Best effort, like AWS: a child that is gone, which Step Functions answers with ExecutionDoesNotExist, does not
+     * change how the state ends, nor does one that already ended, which StopExecution leaves as it is. Any other
+     * refusal is a fault, raised as the integration names a refused StartExecution, and any other failure is raised.
+     */
     private void abortChildExecution(String childExecutionArn, String executionArn) {
         try {
             sfnService.get().stopExecution(childExecutionArn, syncAbortCause(executionArn), null);
-        } catch (RuntimeException e) {
+        } catch (AwsException e) {
+            if (!"ExecutionDoesNotExist".equals(e.getErrorCode())) {
+                throw new FailStateException(optimizedSfnErrorName(e.getErrorCode()), e.getMessage());
+            }
             LOG.warnv("states:startExecution.sync ended before its child {0} did, and the child could not be stopped: {1}",
                     childExecutionArn, e.getMessage());
         }
@@ -2622,13 +2741,9 @@ public class AslExecutor {
                 return objectMapper.createObjectNode();
             }
             case "getItem" -> {
-                JsonNode key = input.path("Key");
-                JsonNode item = dynamoDb.items().getItem(scope, tableName, key);
-                ObjectNode result = objectMapper.createObjectNode();
-                if (item != null) {
-                    result.set("Item", item);
-                }
-                return result;
+                // The GetItem request as DynamoDB reads it, so ProjectionExpression and AttributesToGet decide
+                // which attributes come back, as the dynamodb:Attributes the task was authorized for say.
+                return dynamoDbRequest("GetItem", input, region, "DynamoDB.");
             }
             case "deleteItem" -> {
                 JsonNode key = input.path("Key");
@@ -2642,23 +2757,9 @@ public class AslExecutor {
                 return objectMapper.createObjectNode();
             }
             case "scan" -> {
-                String filterExpression = input.has("FilterExpression")
-                        ? input.get("FilterExpression").asText() : null;
-                JsonNode exprAttrNames = input.has("ExpressionAttributeNames")
-                        ? input.get("ExpressionAttributeNames") : null;
-                JsonNode exprAttrValues = input.has("ExpressionAttributeValues")
-                        ? input.get("ExpressionAttributeValues") : null;
-                Integer limit = input.has("Limit") ? input.get("Limit").asInt() : null;
-                JsonNode scanFilter = input.has("ScanFilter") ? input.get("ScanFilter") : null;
-                DynamoDbItemAccess.ScanPage scanResult = dynamoDb.items().scan(
-                        scope, tableName, filterExpression, exprAttrNames, exprAttrValues, scanFilter, limit, null);
-                ObjectNode response = objectMapper.createObjectNode();
-                ArrayNode items = objectMapper.createArrayNode();
-                scanResult.items().forEach(items::add);
-                response.set("Items", items);
-                response.put("Count", scanResult.items().size());
-                response.put("ScannedCount", scanResult.scannedCount());
-                return response;
+                // As getItem: the Scan request as DynamoDB reads it, so ProjectionExpression, AttributesToGet and
+                // Select decide what each item returns.
+                return dynamoDbRequest("Scan", input, region, "DynamoDB.");
             }
             case "updateItem" -> {
                 JsonNode key = input.path("Key");
@@ -2692,14 +2793,18 @@ public class AslExecutor {
     private JsonNode invokeAwsSdkDynamoDb(String camelCaseAction, JsonNode input, String region) {
         // Convert camelCase to PascalCase (e.g., putItem → PutItem)
         String pascalAction = Character.toUpperCase(camelCaseAction.charAt(0)) + camelCaseAction.substring(1);
+        return dynamoDbRequest(pascalAction, input, region, "DynamoDb.");
+    }
 
+    /** One DynamoDB request through its JSON handler, a failure named with {@code errorPrefix}. */
+    private JsonNode dynamoDbRequest(String pascalAction, JsonNode input, String region, String errorPrefix) {
         Response response;
         try {
             response = dynamoDbJsonHandler.handle(pascalAction, input, region);
         } catch (AwsException e) {
-            throw new FailStateException("DynamoDb." + e.getErrorCode(), e.getMessage());
+            throw new FailStateException(errorPrefix + e.getErrorCode(), e.getMessage());
         } catch (Exception e) {
-            throw new FailStateException("DynamoDb.InternalServerError",
+            throw new FailStateException(errorPrefix + "InternalServerError",
                     e.getMessage() != null ? e.getMessage() : "DynamoDB error");
         }
 
@@ -2711,9 +2816,9 @@ public class AslExecutor {
                 String errorName = errorNode.path("__type").asText("UnknownError");
                 String errorMessage = errorNode.path("message").asText(
                         errorNode.path("Message").asText("DynamoDB operation failed"));
-                throw new FailStateException("DynamoDb." + errorName, errorMessage);
+                throw new FailStateException(errorPrefix + errorName, errorMessage);
             }
-            throw new FailStateException("DynamoDb.ServiceException", "DynamoDB operation failed");
+            throw new FailStateException(errorPrefix + "ServiceException", "DynamoDB operation failed");
         }
 
         if (entity instanceof JsonNode jsonNode) {
@@ -2860,9 +2965,13 @@ public class AslExecutor {
             request.put("Message", message.toString());
         }
 
+        // A topic or endpoint ARN names its account, whichever account the task's calls run in.
+        String arn = request.path("TopicArn").isTextual() ? request.path("TopicArn").asText()
+                : request.path("TargetArn").asText(null);
+        String account = AwsArnUtils.isArnFor(arn, "sns") ? AwsArnUtils.parse(arn).accountId() : null;
         Response response;
         try {
-            response = snsJsonHandler.handle("Publish", request, region);
+            response = RequestScopes.callAsChecked(account, () -> snsJsonHandler.handle("Publish", request, region));
         } catch (AwsException e) {
             throw new FailStateException(errorPrefix + snsExceptionName(e.getErrorCode()), e.getMessage());
         } catch (Exception e) {
@@ -3323,7 +3432,7 @@ public class AslExecutor {
         // Map input-processing fields, including ItemsPath and MaxConcurrencyPath, resolve against
         // the effective state input after InputPath has been applied.
         JsonNode mapInput = applyInputPath(stateDef, input, context);
-        ResolvedMapItems resolvedItems = resolveMapItems(stateDef, mapInput, jsonata, context, variables);
+        ResolvedMapItems resolvedItems = resolveMapItems(stateDef, mapInput, jsonata, context, variables, sm);
         JsonNode items = resolvedItems.items();
 
         if (!items.isArray()) {
@@ -3840,7 +3949,7 @@ public class AslExecutor {
     }
 
     private MapRunIdentity newMapRunIdentity(JsonNode stateDef, StateMachine sm, JsonNode context) {
-        String region = extractRegionFromArn(sm.getStateMachineArn());
+        String region = regionResolver.regionOf(sm.getStateMachineArn());
         String account = AwsArnUtils.accountOrDefault(sm.getStateMachineArn(), null);
         String smName = context.path("StateMachine").path("Name").asText(sm.getName());
         String label = stateDef.path("Label").asText(null);
@@ -3866,7 +3975,7 @@ public class AslExecutor {
         String transformation = writerConfig.path("Transformation").asText("NONE");
         String outputType = writerConfig.path("OutputType").asText("JSON");
 
-        String region = extractRegionFromArn(sm.getStateMachineArn());
+        String region = regionResolver.regionOf(sm.getStateMachineArn());
         String account = AwsArnUtils.accountOrDefault(sm.getStateMachineArn(), null);
         String smName = context.path("StateMachine").path("Name").asText(sm.getName());
 
@@ -3897,6 +4006,9 @@ public class AslExecutor {
                         "ResultWriter " + (jsonata ? "Arguments" : "Parameters")
                                 + " must resolve to an object", "ResultWriter/Arguments");
             }
+            // Every object is evaluated before the first is written, so a refusal leaves no partial export.
+            authorizeMapS3(sm, "States.ResultWriterFailed",
+                    TaskPermissions.resultWriterExport(loc, mapRun.id(), !failedChildren.isEmpty(), sm));
             JsonNode bucketNode = loc.get("Bucket");
             if (bucketNode == null) {
                 throw new FailStateException("States.ResultWriterFailed",
@@ -3932,12 +4044,10 @@ public class AslExecutor {
             // The run id alone keys the exported result set under the user-supplied S3 prefix.
             String mapRunId = mapRun.id();
             String mapRunArn = mapRun.arn();
-            String base = prefix.isEmpty()
-                    ? mapRunId + "/"
-                    : prefix + (prefix.endsWith("/") ? "" : "/") + mapRunId + "/";
+            String base = TaskPermissions.resultWriterBase(prefix, mapRunId);
 
-            String succeededKey = base + "SUCCEEDED_0.json";
-            String manifestKey = base + "manifest.json";
+            String succeededKey = base + TaskPermissions.RESULT_WRITER_SUCCEEDED;
+            String manifestKey = base + TaskPermissions.RESULT_WRITER_MANIFEST;
 
             byte[] succeededBytes = serializeResultFile(formatted, outputType);
             s3Service.putObject(bucket, succeededKey, succeededBytes, "application/json", new HashMap<>());
@@ -3948,7 +4058,7 @@ public class AslExecutor {
             ObjectNode resultFiles = manifest.putObject("ResultFiles");
             ArrayNode failedFiles = resultFiles.putArray("FAILED");
             if (!failedChildren.isEmpty()) {
-                String failedKey = base + "FAILED_0.json";
+                String failedKey = base + TaskPermissions.RESULT_WRITER_FAILED;
                 byte[] failedBytes = serializeResultFile(
                         formatFailedChildren(failedChildren, region, account, smName, mapRun.label()),
                         outputType);
@@ -4076,8 +4186,8 @@ public class AslExecutor {
         return objectMapper.writeValueAsBytes(formatted);
     }
 
-    private ResolvedMapItems resolveMapItems(JsonNode stateDef, JsonNode input,
-                                             boolean jsonata, JsonNode context, ObjectNode variables) throws Exception {
+    private ResolvedMapItems resolveMapItems(JsonNode stateDef, JsonNode input, boolean jsonata, JsonNode context,
+                                             ObjectNode variables, StateMachine sm) throws Exception {
         if (jsonata && stateDef.has("Items")) {
             JsonNode itemsNode = stateDef.get("Items");
             if (itemsNode.isTextual() && JsonataEvaluator.isExpression(itemsNode.asText())) {
@@ -4090,7 +4200,7 @@ public class AslExecutor {
         }
 
         if (stateDef.has("ItemReader")) {
-            return resolveItemReaderItems(stateDef.get("ItemReader"), input, context, jsonata, variables);
+            return resolveItemReaderItems(stateDef.get("ItemReader"), input, context, jsonata, variables, sm);
         }
 
         JsonNode itemsPath = stateDef.path("ItemsPath");
@@ -4101,7 +4211,7 @@ public class AslExecutor {
 
     private ResolvedMapItems resolveItemReaderItems(JsonNode itemReader, JsonNode input,
                                                     JsonNode context, boolean jsonata,
-                                                    ObjectNode variables) throws Exception {
+                                                    ObjectNode variables, StateMachine sm) throws Exception {
         String resource = itemReader.path("Resource").asText(null);
         StatesIntegration integration = StatesIntegration.parse(resource).orElse(null);
         boolean listObjects = integration != null && integration.is("s3", "listObjectsV2");
@@ -4112,7 +4222,7 @@ public class AslExecutor {
 
         int maxItems = resolveItemReaderMaxItems(itemReader, input, jsonata, context, variables);
         if (listObjects) {
-            return resolveListObjectsItems(itemReader, input, context, jsonata, variables, maxItems);
+            return resolveListObjectsItems(itemReader, input, context, jsonata, variables, maxItems, sm);
         }
 
         String inputType = itemReader.path("ReaderConfig").path("InputType").asText(null);
@@ -4124,12 +4234,15 @@ public class AslExecutor {
         JsonNode resolvedParameters = resolveItemReaderParameters(itemReader, input, context, jsonata, variables);
         String bucket = resolvedParameters.path("Bucket").asText(null);
         String key = resolvedParameters.path("Key").asText(null);
+        String versionId = resolvedParameters.path("VersionId").asText(null);
+        authorizeMapS3(sm, "States.ItemReaderFailed",
+                TaskPermissions.itemReaderGetObject(bucket, key, versionId, sm));
         if (bucket == null || key == null) {
             throw new FailStateException("States.Runtime", "ItemReader Parameters must include Bucket and Key");
         }
 
         try {
-            S3Object object = s3Service.getObject(bucket, key);
+            S3Object object = s3Service.getObject(bucket, key, versionId);
             if ("JSONL".equals(inputType)) {
                 return new ResolvedMapItems(applyMaxItems(maxItems, readJsonLines(object.getData())),
                         MapItemsSource.ITEM_READER_ARRAY);
@@ -4283,13 +4396,14 @@ public class AslExecutor {
 
     private ResolvedMapItems resolveListObjectsItems(JsonNode itemReader, JsonNode input, JsonNode context,
                                                      boolean jsonata, ObjectNode variables,
-                                                     int maxItems) throws Exception {
+                                                     int maxItems, StateMachine sm) throws Exception {
         JsonNode parameters = resolveItemReaderParameters(itemReader, input, context, jsonata, variables);
         String bucket = parameters.path("Bucket").asText(null);
+        String prefix = parameters.path("Prefix").asText(null);
+        authorizeMapS3(sm, "States.ItemReaderFailed", TaskPermissions.itemReaderListObjects(bucket, prefix, sm));
         if (bucket == null) {
             throw new FailStateException("States.Runtime", "ItemReader Parameters must include Bucket");
         }
-        String prefix = parameters.path("Prefix").asText(null);
 
         ArrayNode items = objectMapper.createArrayNode();
         try {
@@ -5546,12 +5660,20 @@ public class AslExecutor {
                 // reference path written there is resolved the same way every other argument is,
                 // and a path that matches nothing fails the state instead of formatting as the
                 // path string itself.
-                JsonNode templateArg = resolveIntrinsicArg(parts.get(0), root, context);
-                String template = templateArg.isTextual() ? templateArg.asText() : templateArg.toString();
+                String templateExpression = parts.get(0).trim();
+                boolean literalTemplate = templateExpression.startsWith("'") && templateExpression.endsWith("'");
+                JsonNode templateArg = resolveIntrinsicArg(templateExpression, root, context);
+                String template = literalTemplate
+                        ? templateExpression.substring(1, templateExpression.length() - 1)
+                        : templateArg.isTextual() ? templateArg.asText() : templateArg.toString();
                 StringBuilder sb = new StringBuilder();
                 int argIdx = 1;
                 for (int i = 0; i < template.length(); i++) {
-                    if (i + 1 < template.length() && template.charAt(i) == '{' && template.charAt(i + 1) == '}') {
+                    if (literalTemplate && template.charAt(i) == '\\' && i + 1 < template.length()
+                            && isIntrinsicEscapedCharacter(template.charAt(i + 1))) {
+                        sb.append(template.charAt(++i));
+                    } else if (i + 1 < template.length() && template.charAt(i) == '{'
+                            && template.charAt(i + 1) == '}') {
                         if (argIdx >= parts.size()) {
                             throw new FailStateException("States.Runtime", "States.Format: not enough arguments");
                         }
@@ -6036,10 +6158,12 @@ public class AslExecutor {
             return applyIntrinsic(arg, root, context);
         }
         if (arg.startsWith("'") && arg.endsWith("'")) {
-            return objectMapper.getNodeFactory().textNode(arg.substring(1, arg.length() - 1));
+            return objectMapper.getNodeFactory().textNode(
+                    unescapeIntrinsicLiteral(arg.substring(1, arg.length() - 1), '\''));
         }
         if (arg.startsWith("\"") && arg.endsWith("\"")) {
-            return objectMapper.getNodeFactory().textNode(arg.substring(1, arg.length() - 1));
+            return objectMapper.getNodeFactory().textNode(
+                    unescapeIntrinsicLiteral(arg.substring(1, arg.length() - 1), '"'));
         }
         if ("true".equals(arg) || "false".equals(arg)) {
             return objectMapper.getNodeFactory().booleanNode(Boolean.parseBoolean(arg));
@@ -6057,6 +6181,25 @@ public class AslExecutor {
                 return resolvePath(arg, root, context);
             }
         }
+    }
+
+    private static String unescapeIntrinsicLiteral(String literal, char quote) {
+        StringBuilder value = new StringBuilder(literal.length());
+        for (int i = 0; i < literal.length(); i++) {
+            char c = literal.charAt(i);
+            if (c == '\\' && i + 1 < literal.length()
+                    && ((quote == '\'' && isIntrinsicEscapedCharacter(literal.charAt(i + 1)))
+                    || (quote == '"' && (literal.charAt(i + 1) == '"' || literal.charAt(i + 1) == '\\')))) {
+                value.append(literal.charAt(++i));
+            } else {
+                value.append(c);
+            }
+        }
+        return value.toString();
+    }
+
+    private static boolean isIntrinsicEscapedCharacter(char c) {
+        return c == '\'' || c == '{' || c == '}' || c == '\\';
     }
 
     /**
@@ -6104,12 +6247,18 @@ public class AslExecutor {
         int start = 0;
         for (int i = 0; i < argsStr.length(); i++) {
             char c = argsStr.charAt(i);
-            if (c == '\'' && !inDoubleQuote) inSingleQuote = !inSingleQuote;
-            else if (c == '"' && !inSingleQuote) inDoubleQuote = !inDoubleQuote;
-            else if (!inSingleQuote && !inDoubleQuote) {
-                if (c == '(') depth++;
-                else if (c == ')') depth--;
-                else if (c == ',' && depth == 0) {
+            if (c == '\\' && (inSingleQuote || inDoubleQuote) && i + 1 < argsStr.length()) {
+                i++;
+            } else if (c == '\'' && !inDoubleQuote) {
+                inSingleQuote = !inSingleQuote;
+            } else if (c == '"' && !inSingleQuote) {
+                inDoubleQuote = !inDoubleQuote;
+            } else if (!inSingleQuote && !inDoubleQuote) {
+                if (c == '(') {
+                    depth++;
+                } else if (c == ')') {
+                    depth--;
+                } else if (c == ',' && depth == 0) {
                     result.add(argsStr.substring(start, i).trim());
                     start = i + 1;
                 }
@@ -6175,7 +6324,7 @@ public class AslExecutor {
         }
         details.put("resource", profile.resource());
         if ("Task".equals(profile.prefix())) {
-            details.put("region", extractRegionFromArn(sm.getStateMachineArn()));
+            details.put("region", regionResolver.regionOf(sm.getStateMachineArn()));
             details.put("parameters", effectiveInput.toString());
         } else {
             details.put("input", effectiveInput.toString());
@@ -6466,10 +6615,6 @@ public class AslExecutor {
         } catch (Exception e) {
             return objectMapper.createObjectNode();
         }
-    }
-
-    private String extractRegionFromArn(String arn) {
-        return AwsArnUtils.regionOrDefault(arn, config.defaultRegion());
     }
 
     private String normalizeS3Region(String region) {

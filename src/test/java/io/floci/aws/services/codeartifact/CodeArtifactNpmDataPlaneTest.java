@@ -8,6 +8,7 @@ import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.services.codeartifact.CodeArtifactService.AuthorizationTokenScope;
+import io.floci.aws.testing.ParallelLocks;
 import io.vertx.core.Future;
 import io.vertx.core.Vertx;
 import io.vertx.core.http.HttpClient;
@@ -20,6 +21,7 @@ import io.vertx.ext.web.Router;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -69,6 +71,7 @@ import static org.mockito.Mockito.when;
  * real container-creation path (config injection, {@code VERDACCIO_PUBLIC_URL}) is covered by the
  * Docker-gated npm client integration test.
  */
+@ResourceLock(ParallelLocks.PORTS)
 class CodeArtifactNpmDataPlaneTest {
 
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -345,6 +348,38 @@ class CodeArtifactNpmDataPlaneTest {
 
         assertEquals(201, response.statusCode());
         assertEquals(true, upstreamReceivedPut.get());
+    }
+
+    /**
+     * The forwarded publish adds a routing-context end handler, which replaces any handler set on
+     * the response itself. The request's own release must survive that, or the repository keeps an
+     * active sidecar use forever and its Verdaccio container outlives DeleteRepository, reset and
+     * shutdown.
+     */
+    @Test
+    void aForwardedPublishEndsItsSidecarUse() throws Exception {
+        upstream = vertx.createHttpServer()
+                .requestHandler(request -> request.response().setStatusCode(201).end())
+                .listen(0, "127.0.0.1")
+                .toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
+
+        CodeArtifactService service = mock(CodeArtifactService.class);
+        when(service.resolveAuthorizationToken("good-token", DOMAIN))
+                .thenReturn(Optional.of(new AuthorizationTokenScope("000000000000", "us-east-1")));
+        when(service.ensureFormatContainerId("npm", "us-east-1", DOMAIN, "000000000000", REPOSITORY))
+                .thenReturn(NPM_REPOSITORY_ID);
+        VerdaccioSidecarClient verdaccioClient = mock(VerdaccioSidecarClient.class);
+        when(verdaccioClient.ensureReady(eq(NPM_REPOSITORY_ID), anyString()))
+                .thenReturn("http://127.0.0.1:" + upstream.actualPort());
+        startDataPlane(service, verdaccioClient);
+
+        HttpResponse response = put("/codeartifact/npm/" + DOMAIN + "/" + REPOSITORY + "/my-pkg", "good-token",
+                npmPublishEnvelope("my-pkg", "1.0.0", "my-pkg-1.0.0.tgz",
+                        "fresh bytes".getBytes(StandardCharsets.UTF_8)));
+
+        assertEquals(201, response.statusCode());
+        verify(verdaccioClient).beginUse(NPM_REPOSITORY_ID);
+        verify(verdaccioClient, timeout(2000)).endUse(NPM_REPOSITORY_ID);
     }
 
     /**
@@ -639,11 +674,8 @@ class CodeArtifactNpmDataPlaneTest {
 
         byte[] content = "fresh bytes".getBytes(StandardCharsets.UTF_8);
         String oversizedReadme = "x".repeat(1_000_001);
-        String envelope = "{\"name\":\"my-pkg\",\"versions\":{\"1.0.0\":{\"name\":\"my-pkg\",\"version\":\"1.0.0\","
-                + "\"readme\":\"" + oversizedReadme + "\",\"dist\":{\"tarball\":\"http://ignored/my-pkg-1.0.0.tgz\","
-                + "\"integrity\":\"" + npmIntegrity(content) + "\"}}},\"_attachments\":{\"my-pkg-1.0.0.tgz\":{"
-                + "\"content_type\":\"application/octet-stream\",\"data\":\""
-                + Base64.getEncoder().encodeToString(content) + "\",\"length\":" + content.length + "}}}";
+        String envelope = npmPublishEnvelope("my-pkg", "1.0.0", "my-pkg-1.0.0.tgz", content, null,
+                "\"readme\":\"" + oversizedReadme + "\"");
 
         HttpResponse response = put("/codeartifact/npm/" + DOMAIN + "/" + REPOSITORY + "/my-pkg", "good-token",
                 envelope);
@@ -681,11 +713,8 @@ class CodeArtifactNpmDataPlaneTest {
 
         byte[] content = "fresh bytes".getBytes(StandardCharsets.UTF_8);
         String oversizedReadme = "x".repeat(1_000_001);
-        String envelope = "{\"name\":\"my-pkg\",\"versions\":{\"1.0.0\":{\"name\":\"my-pkg\",\"version\":\"1.0.0\","
-                + "\"readme\":\"" + oversizedReadme + "\",\"dist\":{\"tarball\":\"http://ignored/my-pkg-1.0.0.tgz\","
-                + "\"integrity\":\"" + npmIntegrity(content) + "\"}}},\"_attachments\":{\"my-pkg-1.0.0.tgz\":{"
-                + "\"content_type\":\"application/octet-stream\",\"data\":\""
-                + Base64.getEncoder().encodeToString(content) + "\",\"length\":" + content.length + "}}}";
+        String envelope = npmPublishEnvelope("my-pkg", "1.0.0", "my-pkg-1.0.0.tgz", content, null,
+                "\"readme\":\"" + oversizedReadme + "\"");
 
         HttpResponse response = put("/codeartifact/npm/" + DOMAIN + "/" + REPOSITORY + "/my-pkg", "good-token",
                 envelope);
@@ -913,8 +942,11 @@ class CodeArtifactNpmDataPlaneTest {
         givenStoredVersion(verdaccioClient, null, "big-pkg", "1.0.0", "big-pkg-1.0.0.tgz", content, Map.of());
         startDataPlane(service, verdaccioClient);
 
-        HttpResponse response = put("/codeartifact/npm/" + DOMAIN + "/" + REPOSITORY + "/big-pkg", "good-token",
-                npmPublishEnvelope("big-pkg", "1.0.0", "big-pkg-1.0.0.tgz", content));
+        // This streams roughly 94 MiB through HTTP and disk before hashing it. Its correctness
+        // assertion needs a separate deadline from the small routing requests on a busy runner.
+        HttpResponse response = request(HttpMethod.PUT,
+                "/codeartifact/npm/" + DOMAIN + "/" + REPOSITORY + "/big-pkg", "good-token",
+                npmPublishEnvelope("big-pkg", "1.0.0", "big-pkg-1.0.0.tgz", content), null, 30);
 
         assertEquals(200, response.statusCode());
         assertEquals(false, upstreamReceivedPut.get());
@@ -1327,7 +1359,8 @@ class CodeArtifactNpmDataPlaneTest {
         when(service.ensureFormatContainerId("npm", "us-east-1", DOMAIN, "000000000000", REPOSITORY))
                 .thenReturn(NPM_REPOSITORY_ID);
         VerdaccioSidecarManager leases = new VerdaccioSidecarManager(mock(ContainerBuilder.class),
-                mock(ContainerLifecycleManager.class), mock(EmulatorConfig.class));
+                mock(ContainerLifecycleManager.class), mock(EmulatorConfig.class),
+                new CodeArtifactContainerRuns(mock(ContainerLifecycleManager.class), mock(EmulatorConfig.class)).containers());
         leases.registerRepository(NPM_REPOSITORY_ID);
         VerdaccioSidecarClient verdaccioClient = mock(VerdaccioSidecarClient.class);
         doAnswer(call -> {
@@ -1596,8 +1629,14 @@ class CodeArtifactNpmDataPlaneTest {
         ServiceConfigAccess serviceConfigAccess = mock(ServiceConfigAccess.class);
         when(serviceConfigAccess.isEnabled("codeartifact")).thenReturn(codeArtifactEnabled);
         Router router = Router.router(vertx);
-        new CodeArtifactNpmDataPlane(service, verdaccioClient, externalConnectionImporter, serviceConfigAccess,
-                vertx, new ObjectMapper())
+        // A fresh, unstubbed mock, the same convention the overload above already documents for
+        // externalConnectionImporter: every test here that never configures it relies on
+        // Mockito's own default (Optional.empty()/false) to mean "no upstreams configured,
+        // proceed with the ordinary proxy" exactly as if this importer did not exist.
+        CodeArtifactNpmUpstreamRepositoryImporter upstreamRepositoryImporter =
+                mock(CodeArtifactNpmUpstreamRepositoryImporter.class);
+        new CodeArtifactNpmDataPlane(service, verdaccioClient, externalConnectionImporter, upstreamRepositoryImporter,
+                serviceConfigAccess, vertx, new ObjectMapper())
                 .register(router);
         dataPlane = vertx.createHttpServer().requestHandler(router)
                 .listen(0, "127.0.0.1")
@@ -1633,6 +1672,11 @@ class CodeArtifactNpmDataPlaneTest {
 
     private HttpResponse request(HttpMethod method, String path, String bearerToken, String body, String accept)
             throws Exception {
+        return request(method, path, bearerToken, body, accept, 6);
+    }
+
+    private HttpResponse request(HttpMethod method, String path, String bearerToken, String body, String accept,
+            int timeoutSeconds) throws Exception {
         RequestOptions options = new RequestOptions()
                 .setHost("127.0.0.1")
                 .setPort(dataPlane.actualPort())
@@ -1653,12 +1697,8 @@ class CodeArtifactNpmDataPlaneTest {
                     resp.headers().forEach(h -> headers.put(h.getKey().toLowerCase(), h.getValue()));
                     return new HttpResponse(resp.statusCode(), buffer.toString(StandardCharsets.UTF_8), headers);
                 }));
-        // 6 seconds, not the 2 used elsewhere in this file: this single wait now covers every
-        // stage of the chain above (request creation, send, body read) rather than one stage each
-        // getting its own 2-second budget the way three separate blocking calls used to, so it
-        // needs the combined allowance to avoid trading the body-read flake this replaced for a
-        // tighter timeout on a busy runner.
-        return responseFuture.toCompletionStage().toCompletableFuture().get(6, TimeUnit.SECONDS);
+        // Bound the complete request chain, including sending and reading the response body.
+        return responseFuture.toCompletionStage().toCompletableFuture().get(timeoutSeconds, TimeUnit.SECONDS);
     }
 
     private record HttpResponse(int statusCode, String body, Map<String, String> headers) {}

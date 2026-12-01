@@ -8,6 +8,7 @@ import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.function.IntPredicate;
 import java.util.function.UnaryOperator;
 
 /**
@@ -163,13 +164,19 @@ public final class SigV4Canonicalization {
 
     /** RFC 3986 percent-encoding as SigV4 defines it: {@code /} is escaped, {@code -._~} are not. */
     public static String uriEncode(String value) {
+        return percentEncode(value, SigV4Canonicalization::isSigV4Unreserved);
+    }
+
+    /**
+     * Percent-encodes every byte of {@code value} that {@code keep} rejects, using upper-case hex.
+     * Callers whose safe character set differs from SigV4's unreserved set share this byte loop.
+     */
+    public static String percentEncode(String value, IntPredicate keep) {
         StringBuilder encoded = new StringBuilder(value.length());
         for (byte raw : value.getBytes(StandardCharsets.UTF_8)) {
             int b = raw & 0xFF;
-            char ch = (char) b;
-            if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9')
-                    || ch == '-' || ch == '.' || ch == '_' || ch == '~') {
-                encoded.append(ch);
+            if (keep.test(b)) {
+                encoded.append((char) b);
             } else {
                 encoded.append('%')
                         .append(Character.toUpperCase(Character.forDigit((b >> 4) & 0xF, 16)))
@@ -177,6 +184,11 @@ public final class SigV4Canonicalization {
             }
         }
         return encoded.toString();
+    }
+
+    private static boolean isSigV4Unreserved(int b) {
+        return (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
+                || b == '-' || b == '.' || b == '_' || b == '~';
     }
 
     private static String decodeQueryComponent(String value) {

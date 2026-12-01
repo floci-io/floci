@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
+import jakarta.ws.rs.HttpMethod;
 import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.Produces;
@@ -12,6 +13,7 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.UriInfo;
 
 /**
  * Dispatcher for the AWS services that put their tag endpoints on {@code /v1/tags/{resourceArn}}
@@ -46,7 +48,9 @@ public class V1TagsController extends AbstractTagsController {
     @POST
     @Consumes(MediaType.APPLICATION_JSON)
     public Response listTagsForResourceByQuery(@Context HttpHeaders headers,
+                                               @Context UriInfo uriInfo,
                                                @QueryParam("resourceArn") String resourceArn) {
+        dispatcher().resolveHandler(resourceArn, uriInfo, HttpMethod.POST);
         return dispatcher().listTagsForArn(headers, resourceArn);
     }
 }

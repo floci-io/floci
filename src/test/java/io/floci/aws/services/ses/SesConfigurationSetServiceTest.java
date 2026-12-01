@@ -2,6 +2,7 @@ package io.floci.aws.services.ses;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.PersistentStorage;
 import io.floci.aws.services.ses.model.ConfigurationSet;
@@ -24,6 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
 
 /**
  * Unit test for the extracted configuration-set domain: store ownership, key derivation and name
@@ -44,7 +46,8 @@ class SesConfigurationSetServiceTest {
 
     @BeforeEach
     void setUp() {
-        service = new SesConfigurationSetService(new InMemoryStorage<>());
+        service = new SesConfigurationSetService(new InMemoryStorage<>(), mock(SesEventPublisher.class),
+                new RegionResolver(REGION, "000000000000"));
     }
 
     @Test
@@ -155,6 +158,55 @@ class SesConfigurationSetServiceTest {
     }
 
     @Test
+    void setDeliveryOptions_omittedSharedPoolDeliveryModeKeepsStoredValue() {
+        service.create(cs("my-cs"), REGION);
+        DeliveryOptions regional = new DeliveryOptions();
+        regional.setSharedPoolDeliveryMode("REGIONAL");
+        regional.setTlsPolicy("REQUIRE");
+        service.setDeliveryOptions("my-cs", regional, REGION, pool -> true);
+
+        DeliveryOptions tlsOnly = new DeliveryOptions();
+        tlsOnly.setTlsPolicy("OPTIONAL");
+        service.setDeliveryOptions("my-cs", tlsOnly, REGION, pool -> true);
+        DeliveryOptions stored = service.get("my-cs", REGION).getDeliveryOptions();
+        assertEquals("OPTIONAL", stored.getTlsPolicy());
+        assertEquals("REGIONAL", stored.getSharedPoolDeliveryMode());
+
+        service.setDeliveryOptions("my-cs", null, REGION, pool -> true);
+        stored = service.get("my-cs", REGION).getDeliveryOptions();
+        assertNull(stored.getTlsPolicy());
+        assertEquals("REGIONAL", stored.getSharedPoolDeliveryMode());
+
+        DeliveryOptions global = new DeliveryOptions();
+        global.setSharedPoolDeliveryMode("GLOBAL");
+        service.setDeliveryOptions("my-cs", global, REGION, pool -> true);
+        assertEquals("GLOBAL", service.get("my-cs", REGION).getDeliveryOptions().getSharedPoolDeliveryMode());
+    }
+
+    @Test
+    void setDeliveryOptions_withoutStoredModeClearsAsBefore() {
+        service.create(cs("my-cs"), REGION);
+        DeliveryOptions tls = new DeliveryOptions();
+        tls.setTlsPolicy("REQUIRE");
+        service.setDeliveryOptions("my-cs", tls, REGION, pool -> true);
+
+        service.setDeliveryOptions("my-cs", null, REGION, pool -> true);
+        assertNull(service.get("my-cs", REGION).getDeliveryOptions());
+    }
+
+    @Test
+    void validateDeliveryOptions_rejectsUnknownSharedPoolDeliveryMode() {
+        DeliveryOptions bad = new DeliveryOptions();
+        bad.setSharedPoolDeliveryMode("EVERYWHERE");
+        assertTrue(assertThrows(AwsException.class, () -> service.validateDeliveryOptions(bad, pool -> true))
+                .getMessage().contains("enum value set: [GLOBAL, REGIONAL, ACCOUNT]"));
+
+        DeliveryOptions account = new DeliveryOptions();
+        account.setSharedPoolDeliveryMode("ACCOUNT");
+        service.validateDeliveryOptions(account, pool -> true);
+    }
+
+    @Test
     void validateDeliveryOptions_orderAndPredicate() {
         DeliveryOptions badTls = new DeliveryOptions();
         badTls.setTlsPolicy("BOGUS");
@@ -203,7 +255,8 @@ class SesConfigurationSetServiceTest {
     void messageSecurityOptions_surviveAPersistentStorageReload(@TempDir Path dir) {
         Path file = dir.resolve("ses-config-sets.json");
         SesConfigurationSetService writer = new SesConfigurationSetService(
-                new PersistentStorage<>(file, new TypeReference<Map<String, ConfigurationSet>>() {}));
+                new PersistentStorage<>(file, new TypeReference<Map<String, ConfigurationSet>>() {}),
+                mock(SesEventPublisher.class), new RegionResolver(REGION, "000000000000"));
         writer.create(cs("smime-cs"), REGION);
         writer.create(cs("default-cs"), REGION);
         writer.updateMessageSecurityOptions("smime-cs",
@@ -214,7 +267,8 @@ class SesConfigurationSetServiceTest {
         PersistentStorage<String, ConfigurationSet> reloaded =
                 new PersistentStorage<>(file, new TypeReference<Map<String, ConfigurationSet>>() {});
         reloaded.load();
-        SesConfigurationSetService reader = new SesConfigurationSetService(reloaded);
+        SesConfigurationSetService reader = new SesConfigurationSetService(reloaded, mock(SesEventPublisher.class),
+                new RegionResolver(REGION, "000000000000"));
 
         SigningScheme smime = reader.get("smime-cs", REGION).getMessageSecurityOptions().getSigningScheme();
         assertEquals("DETACHED", smime.getSmimeScheme().getSignatureFormat());

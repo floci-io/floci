@@ -22,6 +22,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.URI;
@@ -39,6 +40,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -47,6 +49,7 @@ import static org.mockito.Mockito.when;
 class StepFunctionsTaskCredentialsIntegrationTest {
     private static final String SOURCE = "000000000331";
     private static final String TARGET = "000000000332";
+    private static final String FOREIGN = "222222222222";
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final String PASS = """
             {"StartAt":"Done","States":{"Done":{"Type":"Pass","End":true}}}
@@ -189,6 +192,30 @@ class StepFunctionsTaskCredentialsIntegrationTest {
                 .statusCode(200).body("executions.size()", Matchers.equalTo(0));
     }
 
+    /** With enforcement off a Map's role is not looked at, so one that does not exist still reads and exports. */
+    @Test
+    void mapS3CallsRetainDefaultIamDisabledBehavior() throws Exception {
+        String bucket = sfn().bucket(SOURCE, "us-east-1", "credentials-map-");
+        String s3 = auth(SOURCE, "s3");
+        given().port(baseUri.getPort()).header("Authorization", s3).body("[1,2]")
+                .put("/" + bucket + "/items.json").then().statusCode(200);
+        String definition = MAPPER.writeValueAsString(Map.of("StartAt", "Run", "States", Map.of("Run", Map.of(
+                "Type", "Map", "End", true,
+                "ItemReader", Map.of("Resource", "arn:aws:states:::s3:getObject",
+                        "ReaderConfig", Map.of("InputType", "JSON"),
+                        "Parameters", Map.of("Bucket", bucket, "Key", "items.json")),
+                "ResultWriter", Map.of("Resource", "arn:aws:states:::s3:putObject",
+                        "Parameters", Map.of("Bucket", bucket, "Prefix", "out")),
+                "ItemProcessor", Map.of("ProcessorConfig", Map.of("Mode", "DISTRIBUTED", "ExecutionType", "STANDARD"),
+                        "StartAt", "Item", "States", Map.of("Item", Map.of("Type", "Pass", "End", true)))))));
+
+        Response done = terminal(SOURCE, start(machine(SOURCE, definition, "STANDARD"), "{}"));
+
+        assertEquals("SUCCEEDED", done.jsonPath().getString("status"), done.asString());
+        String manifest = MAPPER.readTree(done.jsonPath().getString("output")).path("ResultWriterDetails").path("Key").asText();
+        given().port(baseUri.getPort()).header("Authorization", s3).get("/" + bucket + "/" + manifest).then().statusCode(200);
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"direct", "optimized"})
     void lambdaCredentialsRetainDefaultIamDisabledBehavior(String integration) throws Exception {
@@ -217,13 +244,13 @@ class StepFunctionsTaskCredentialsIntegrationTest {
         verify(lambdaExecutor).invoke(argThat(fn -> fn != null && function.equals(fn.getFunctionArn())), any(), any());
     }
 
-    /** The execution role does not exist, and neither does the Credentials role: nothing evaluates either. */
+    /** The execution role does not exist, and the Credentials role trusts and allows nothing: nothing evaluates either. */
     @ParameterizedTest
     @ValueSource(strings = {"sqs:sendMessage", "aws-sdk:sqs:sendMessage"})
     void sqsCredentialsRetainDefaultIamDisabledBehavior(String integration) throws Exception {
         SqsTestQueue queue = SqsTestQueue.create(sqsService, SOURCE, "us-east-1", "credentials-");
         cleanup.register(queue::delete);
-        String taskRole = "arn:aws:iam::" + TARGET + ":role/no-such-role";
+        String taskRole = inertRole();
         String definition = MAPPER.writeValueAsString(Map.of("StartAt", "Send", "States", Map.of("Send", Map.of(
                 "Type", "Task", "Resource", "arn:aws:states:::" + integration,
                 "Credentials", Map.of("RoleArn", taskRole),
@@ -237,7 +264,7 @@ class StepFunctionsTaskCredentialsIntegrationTest {
         assertEquals(taskRole, taskScheduled(execution).path("taskCredentials").path("roleArn").asText());
     }
 
-    /** Nothing evaluates a role that does not exist, nor a publisher no policy allows. */
+    /** Nothing evaluates a role that trusts nothing, nor a publisher no policy allows. */
     @ParameterizedTest
     @ValueSource(strings = {"sns:publish", "aws-sdk:sns:publish", "events:putEvents"})
     void messagingCredentialsRetainDefaultIamDisabledBehavior(String integration) throws Exception {
@@ -245,7 +272,7 @@ class StepFunctionsTaskCredentialsIntegrationTest {
                 ? Map.of("TopicArn", EnforcementFixtures.createTopic(cleanup, baseUri.getPort(), auth(SOURCE, "sns"),
                         "credentials-" + UUID.randomUUID()), "Message", "hello")
                 : Map.of("Entries", List.of(Map.of("Source", "credentials", "DetailType", "t", "Detail", "{}")));
-        String taskRole = "arn:aws:iam::" + TARGET + ":role/no-such-role";
+        String taskRole = inertRole();
         String definition = MAPPER.writeValueAsString(Map.of("StartAt", "Send", "States", Map.of("Send", Map.of(
                 "Type", "Task", "Resource", "arn:aws:states:::" + integration,
                 "Credentials", Map.of("RoleArn", taskRole), "Parameters", arguments, "End", true))));
@@ -257,23 +284,21 @@ class StepFunctionsTaskCredentialsIntegrationTest {
         assertEquals(taskRole, taskScheduled(execution).path("taskCredentials").path("roleArn").asText());
     }
 
-    /** Nothing evaluates a role that does not exist, nor a writer no policy allows. */
+    /** Nothing evaluates a role that trusts nothing, nor a writer no policy allows. */
     @ParameterizedTest
     @ValueSource(strings = {"dynamodb:putItem", "aws-sdk:dynamodb:putItem", "s3:putObject", "aws-sdk:s3:putObject"})
     void dataCredentialsRetainDefaultIamDisabledBehavior(String integration) throws Exception {
-        String name = "credentials-" + UUID.randomUUID();
         Map<String, Object> arguments;
         if (integration.contains("dynamodb")) {
+            String name = "credentials-" + UUID.randomUUID();
             dynamoDb("CreateTable", Map.of("TableName", name, "BillingMode", "PAY_PER_REQUEST",
                     "AttributeDefinitions", List.of(Map.of("AttributeName", "pk", "AttributeType", "S")),
                     "KeySchema", List.of(Map.of("AttributeName", "pk", "KeyType", "HASH"))));
             cleanup.register(() -> dynamoDb("DeleteTable", Map.of("TableName", name)));
             arguments = Map.of("TableName", name, "Item", Map.of("pk", Map.of("S", "a")));
         } else {
-            given().port(baseUri.getPort()).header("Authorization", auth(SOURCE, "s3")).put("/" + name)
-                    .then().statusCode(200);
-            cleanup.register(() -> EnforcementFixtures.removeBucket(baseUri.getPort(), auth(SOURCE, "s3"), name));
-            arguments = Map.of("Bucket", name, "Key", "a", "Body", "hello");
+            String bucket = sfn().bucket(SOURCE, "us-east-1", "credentials-");
+            arguments = Map.of("Bucket", bucket, "Key", "a", "Body", "hello");
         }
         assertDataTaskIsNotEvaluated(integration, arguments, "SUCCEEDED");
     }
@@ -290,9 +315,53 @@ class StepFunctionsTaskCredentialsIntegrationTest {
         assertDataTaskIsNotEvaluated(integration, arguments, "FAILED");
     }
 
+    /** Past authorization, ECS answers: nothing here reaches anything, and no role is evaluated. */
+    @ParameterizedTest
+    @ValueSource(strings = {"ecs:runTask", "ecs:runTask.sync", "aws-sdk:ecs:updateService", "aws-sdk:ecs:describeServices"})
+    void ecsCredentialsRetainDefaultIamDisabledBehavior(String integration) throws Exception {
+        Map<String, Object> arguments = integration.startsWith("ecs:")
+                ? Map.of("TaskDefinition", "no-such-family-" + UUID.randomUUID())
+                : Map.of("Cluster", "no-such-cluster", "Service", "any", "Services", List.of("any"));
+        assertDataTaskIsNotEvaluated(integration, arguments, "FAILED");
+    }
+
+    @Test
+    void ecsListServicesCredentialsRetainDefaultIamDisabledBehavior() throws Exception {
+        assertDataTaskIsNotEvaluated("aws-sdk:ecs:listServices", Map.of(), "SUCCEEDED");
+    }
+
+    /** Past authorization, the service answers: these name what it does not have. */
+    @ParameterizedTest
+    @CsvSource({"elasticmapreduce:addStep,ClusterId,j-NOSUCHCLUSTER,FAILED",
+            "emr-serverless:startApplication,ApplicationId,00nosuchapp00000,FAILED"})
+    void emrCredentialsRetainDefaultIamDisabledBehavior(String integration, String member, String value, String status)
+            throws Exception {
+        Map<String, Object> arguments = integration.contains("addStep")
+                ? Map.of(member, value, "Step", Map.of("Name", "job", "ActionOnFailure", "CONTINUE",
+                        "HadoopJarStep", Map.of("Jar", "command-runner.jar")))
+                : Map.of(member, value);
+        assertDataTaskIsNotEvaluated(integration, arguments, status);
+    }
+
+    /** Past authorization, the service answers: these name what it does not have, or nothing it needs. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {"aws-sdk:scheduler:deleteSchedule|{\"Name\":\"no-such-schedule\"}|FAILED",
+            "aws-sdk:cloudformation:listStacks|{}|SUCCEEDED",
+            "aws-sdk:cloudformation:describeStacks|{\"StackName\":\"no-such-stack\"}|FAILED",
+            "http:invoke|{\"Method\":\"GET\"}|FAILED",
+            "aws-sdk:ec2:describeRegions|{}|SUCCEEDED",
+            "aws-sdk:lambda:listEventSourceMappings|{}|SUCCEEDED",
+            "aws-sdk:secretsmanager:describeSecret|{\"SecretId\":\"no-such-secret\"}|FAILED",
+            "aws-sdk:sfn:describeMapRun|{\"MapRunArn\":\"arn:aws:states:us-east-1:000000000001:mapRun:m/l:i\"}|FAILED",
+            "aws-sdk:sfn:sendTaskSuccess|{\"TaskToken\":\"no-such-token\"}|FAILED"})
+    void controlCredentialsRetainDefaultIamDisabledBehavior(String integration, String arguments, String status)
+            throws Exception {
+        assertDataTaskIsNotEvaluated(integration, MAPPER.readValue(arguments, Map.class), status);
+    }
+
     private void assertDataTaskIsNotEvaluated(String integration, Map<String, Object> arguments, String status)
             throws Exception {
-        String taskRole = "arn:aws:iam::" + TARGET + ":role/no-such-role";
+        String taskRole = inertRole();
         String definition = MAPPER.writeValueAsString(Map.of("StartAt", "Send", "States", Map.of("Send", Map.of(
                 "Type", "Task", "Resource", "arn:aws:states:::" + integration,
                 "Credentials", Map.of("RoleArn", taskRole), "Parameters", arguments, "End", true))));
@@ -311,8 +380,9 @@ class StepFunctionsTaskCredentialsIntegrationTest {
                 .then().statusCode(200);
     }
 
+    /** Read for the account the call runs in, as a nested task's are, so a path that does not resolve fails the task. */
     @Test
-    void credentialsThatDoNotResolveStillPassWithEnforcementOff() throws Exception {
+    void credentialsThatDoNotResolveFailTheTaskWithEnforcementOff() throws Exception {
         SqsTestQueue queue = SqsTestQueue.create(sqsService, SOURCE, "us-east-1", "credentials-");
         cleanup.register(queue::delete);
         String definition = MAPPER.writeValueAsString(Map.of("StartAt", "Send", "States", Map.of("Send", Map.of(
@@ -320,11 +390,56 @@ class StepFunctionsTaskCredentialsIntegrationTest {
                 "Credentials", Map.of("RoleArn.$", "$.missing"),
                 "Parameters", Map.of("QueueUrl", queue.url(), "MessageBody", "hello"), "End", true))));
 
-        String execution = start(machine(SOURCE, definition, "STANDARD"), "{}");
-        Response done = terminal(SOURCE, execution);
+        Response done = terminal(SOURCE, start(machine(SOURCE, definition, "STANDARD"), "{}"));
+
+        assertEquals("FAILED", done.jsonPath().getString("status"), done.asString());
+        assertEquals("States.Runtime", done.jsonPath().getString("error"), done.asString());
+        assertTrue(queue.receive().isEmpty(), done.asString());
+    }
+
+    /**
+     * The Credentials role is the one the execution role assumes to make the call, so the call reaches what the role's
+     * account owns (Developer Guide, "Accessing cross-account AWS resources in Step Functions"): a function named
+     * without its ARN is the one of the role's account, not the same-named one of the state machine's.
+     */
+    @Test
+    void aLambdaTaskWithAForeignRoleInvokesTheFunctionOfTheRolesAccount() throws Exception {
+        String name = "credentials-worker-" + UUID.randomUUID();
+        String own = function(SOURCE, name);
+        String foreign = function(FOREIGN, name);
+        when(lambdaExecutor.invoke(any(), any(), any())).thenReturn(
+                new InvokeResult(200, null, "{\"ok\":true}".getBytes(StandardCharsets.UTF_8), null, "req"));
+        String definition = MAPPER.writeValueAsString(Map.of("StartAt", "Call", "States", Map.of("Call", Map.of(
+                "Type", "Task", "Resource", "arn:aws:states:::lambda:invoke",
+                "Credentials", Map.of("RoleArn", role(FOREIGN)),
+                "Parameters", Map.of("FunctionName", name), "End", true))));
+
+        Response done = terminal(SOURCE, start(machine(SOURCE, definition, "STANDARD"), "{}"));
 
         assertEquals("SUCCEEDED", done.jsonPath().getString("status"), done.asString());
-        assertTrue(taskScheduled(execution).path("taskCredentials").isMissingNode(), done.asString());
+        verify(lambdaExecutor).invoke(argThat(fn -> fn != null && foreign.equals(fn.getFunctionArn())), any(), any());
+        verify(lambdaExecutor, never()).invoke(argThat(fn -> fn != null && own.equals(fn.getFunctionArn())), any(), any());
+    }
+
+    /** As for a function: a queue named without its URL is the one of the role's account. */
+    @ParameterizedTest
+    @ValueSource(strings = {"sqs:sendMessage", "aws-sdk:sqs:sendMessage"})
+    void anSqsTaskWithAForeignRoleSendsToTheQueueOfTheRolesAccount(String integration) throws Exception {
+        String name = "credentials-" + UUID.randomUUID().toString().substring(0, 8);
+        SqsTestQueue own = SqsTestQueue.named(sqsService, SOURCE, "us-east-1", name);
+        cleanup.register(own::delete);
+        SqsTestQueue foreign = SqsTestQueue.named(sqsService, FOREIGN, "us-east-1", name);
+        cleanup.register(foreign::delete);
+        String definition = MAPPER.writeValueAsString(Map.of("StartAt", "Send", "States", Map.of("Send", Map.of(
+                "Type", "Task", "Resource", "arn:aws:states:::" + integration,
+                "Credentials", Map.of("RoleArn", role(FOREIGN)),
+                "Parameters", Map.of("QueueUrl", name, "MessageBody", "hello"), "End", true))));
+
+        Response done = terminal(SOURCE, start(machine(SOURCE, definition, "STANDARD"), "{}"));
+
+        assertEquals("SUCCEEDED", done.jsonPath().getString("status"), done.asString());
+        assertEquals("hello", foreign.receive().getFirst().getBody());
+        assertTrue(own.receive().isEmpty());
     }
 
     private JsonNode taskScheduled(String execution) throws Exception {
@@ -399,14 +514,39 @@ class StepFunctionsTaskCredentialsIntegrationTest {
     }
 
     private String role() {
+        return role(TARGET);
+    }
+
+    private String role(String account) {
         String name = "nested-" + UUID.randomUUID();
-        return EnforcementFixtures.createRole(cleanup, baseUri.getPort(), TARGET, "/", name, """
+        return EnforcementFixtures.createRole(cleanup, baseUri.getPort(), account, "/", name, """
                         {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"sts:AssumeRole",
                         "Principal":{"AWS":"arn:aws:iam::%s:root"}}]}
                         """.formatted(SOURCE), """
                         {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
                         "Action":"states:StartExecution","Resource":"*"}]}
                         """);
+    }
+
+    /** A role of the state machine's account that trusts nothing and is allowed nothing, which enforcement refuses. */
+    private String inertRole() {
+        return EnforcementFixtures.createRole(cleanup, baseUri.getPort(), SOURCE, "/", "inert-" + UUID.randomUUID(), """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"sts:AssumeRole",
+                 "Principal":{"Service":"lambda.amazonaws.com"}}]}
+                """, """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Deny","Action":"*","Resource":"*"}]}
+                """);
+    }
+
+    private String function(String account, String name) {
+        cleanup.register(() -> given().port(baseUri.getPort()).header("Authorization", auth(account, "lambda"))
+                .delete("/2015-03-31/functions/{name}", name).then().statusCode(204));
+        given().port(baseUri.getPort()).header("Authorization", auth(account, "lambda"))
+                .contentType("application/json").body(Map.of(
+                        "FunctionName", name, "Runtime", "nodejs20.x", "Handler", "index.handler",
+                        "Role", "arn:aws:iam::" + account + ":role/lambda-role"))
+                .post("/2015-03-31/functions").then().statusCode(201);
+        return "arn:aws:lambda:us-east-1:" + account + ":function:" + name;
     }
 
     private String machine(String account, String definition, String type) throws Exception {

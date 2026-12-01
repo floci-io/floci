@@ -7,6 +7,8 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.datasync.model.DataSyncAgent;
@@ -27,6 +29,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
 
@@ -42,7 +45,7 @@ import java.util.function.Function;
  * back.
  */
 @ApplicationScoped
-public class DataSyncService {
+public class DataSyncService implements StoredResourceArns {
 
     private static final Logger LOG = Logger.getLogger(DataSyncService.class);
 
@@ -114,8 +117,9 @@ public class DataSyncService {
 
     public DataSyncAgent getAgent(String agentArn) {
         requireArn(agentArn, "AgentArn");
-        return agents.get(agentArn).orElseThrow(() -> new AwsException("InvalidRequestException",
-                "Agent " + agentArn + " is not found.", 400));
+        return agents.get(agentArn).filter(agent -> regionResolver.inRequestRegion(agentArn))
+                .orElseThrow(() -> new AwsException("InvalidRequestException",
+                        "Agent " + agentArn + " is not found.", 400));
     }
 
     public DataSyncAgent updateAgent(String agentArn, String name) {
@@ -134,7 +138,7 @@ public class DataSyncService {
     }
 
     public Page<DataSyncAgent> listAgents(String nextToken, int maxResults) {
-        List<DataSyncAgent> all = agents.scan(key -> true);
+        List<DataSyncAgent> all = agents.scan(regionResolver::inRequestRegion);
         all.sort(Comparator.comparing(DataSyncAgent::getAgentArn));
         return paginate(all, DataSyncAgent::getAgentArn, nextToken, maxResults);
     }
@@ -174,8 +178,9 @@ public class DataSyncService {
 
     public DataSyncLocation getLocation(String locationArn) {
         requireArn(locationArn, "LocationArn");
-        return locations.get(locationArn).orElseThrow(() -> new AwsException("InvalidRequestException",
-                "Location " + locationArn + " is not found.", 400));
+        return locations.get(locationArn).filter(location -> regionResolver.inRequestRegion(locationArn))
+                .orElseThrow(() -> new AwsException("InvalidRequestException",
+                        "Location " + locationArn + " is not found.", 400));
     }
 
     public DataSyncLocation getLocation(String locationArn, DataSyncLocationType expected) {
@@ -216,7 +221,7 @@ public class DataSyncService {
 
     public Page<DataSyncLocation> listLocations(JsonNode filters, String nextToken, int maxResults) {
         List<DataSyncLocation> all = new ArrayList<>();
-        for (DataSyncLocation location : locations.scan(key -> true)) {
+        for (DataSyncLocation location : locations.scan(regionResolver::inRequestRegion)) {
             if (matchesLocationFilters(location, filters)) {
                 all.add(location);
             }
@@ -258,8 +263,9 @@ public class DataSyncService {
 
     public DataSyncTask getTask(String taskArn) {
         requireArn(taskArn, "TaskArn");
-        return tasks.get(taskArn).orElseThrow(() -> new AwsException("InvalidRequestException",
-                "Task " + taskArn + " is not found.", 400));
+        return tasks.get(taskArn).filter(task -> regionResolver.inRequestRegion(taskArn))
+                .orElseThrow(() -> new AwsException("InvalidRequestException",
+                        "Task " + taskArn + " is not found.", 400));
     }
 
     public DataSyncTask updateTask(JsonNode request) {
@@ -304,7 +310,7 @@ public class DataSyncService {
 
     public Page<DataSyncTask> listTasks(JsonNode filters, String nextToken, int maxResults) {
         List<DataSyncTask> all = new ArrayList<>();
-        for (DataSyncTask task : tasks.scan(key -> true)) {
+        for (DataSyncTask task : tasks.scan(regionResolver::inRequestRegion)) {
             if (matchesTaskFilters(task, filters)) {
                 all.add(task);
             }
@@ -319,16 +325,59 @@ public class DataSyncService {
         return new LinkedHashMap<>(findTaggable(resourceArn).getTags());
     }
 
-    public void tagResource(String resourceArn, Map<String, String> tags) {
+    /**
+     * Gives the resource a new map holding its tags and {@code tags}. Tag calls run one at a time, so two of them never
+     * lose one's tags, and a lookup reads one whole set.
+     */
+    public synchronized void tagResource(String resourceArn, Map<String, String> tags) {
         DataSyncTaggable resource = findTaggable(resourceArn);
-        resource.getTags().putAll(tags);
+        Map<String, String> merged = new LinkedHashMap<>(resource.getTags());
+        merged.putAll(tags);
+        resource.setTags(merged);
         persist(resourceArn, resource);
     }
 
-    public void untagResource(String resourceArn, List<String> tagKeys) {
+    /** Gives the resource a new map without {@code tagKeys}, one tag call at a time, as {@link #tagResource}. */
+    public synchronized void untagResource(String resourceArn, List<String> tagKeys) {
         DataSyncTaggable resource = findTaggable(resourceArn);
-        tagKeys.forEach(resource.getTags()::remove);
+        Map<String, String> remaining = new LinkedHashMap<>(resource.getTags());
+        tagKeys.forEach(remaining::remove);
+        resource.setTags(remaining);
         persist(resourceArn, resource);
+    }
+
+    @Override
+    public String namespace() {
+        return "datasync";
+    }
+
+    /** A request names an agent, a location or a task by its ARN: nothing to find. */
+    @Override
+    public Optional<String> find(String type, List<String> names, String region) {
+        return Optional.empty();
+    }
+
+    /**
+     * The tags of the agent, the location or the task whose ARN is {@code arn}, in the request's account, where the tag
+     * handlers read: an ARN of another account names none. Read in place under the ARN itself, which each is stored
+     * under, an agent, a location or a task stored before storage was account-aware included. A task execution's ARN
+     * reads nothing, Floci holding no tags of its own for it. Tag calls give the resource a new map, so the read is of
+     * one whole set.
+     */
+    @Override
+    public Map<String, String> storedTags(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, "datasync")) {
+            return Map.of();
+        }
+        String account = regionResolver.getAccountId();
+        if (!AwsArnUtils.parse(arn).accountId().equals(account)) {
+            return Map.of();
+        }
+        Optional<DataSyncTaggable> resource = AccountAwareStorageBackend.readInAccount(agents, account, arn)
+                .<DataSyncTaggable>map(agent -> agent)
+                .or(() -> AccountAwareStorageBackend.readInAccount(locations, account, arn).map(location -> location))
+                .or(() -> AccountAwareStorageBackend.readInAccount(tasks, account, arn).map(task -> task));
+        return new LinkedHashMap<>(resource.map(DataSyncTaggable::getTags).orElse(Map.of()));
     }
 
     private DataSyncTaggable findTaggable(String resourceArn) {
@@ -336,6 +385,7 @@ public class DataSyncService {
         return agents.get(resourceArn).<DataSyncTaggable>map(agent -> agent)
                 .or(() -> locations.get(resourceArn).map(location -> location))
                 .or(() -> tasks.get(resourceArn).map(task -> task))
+                .filter(resource -> regionResolver.inRequestRegion(resourceArn))
                 .orElseThrow(() -> new AwsException("InvalidRequestException",
                         "Resource " + resourceArn + " is not found.", 400));
     }

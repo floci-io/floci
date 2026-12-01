@@ -16,6 +16,8 @@ import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -388,7 +390,8 @@ class AppSyncIntegrationTest {
             .body("""
                 {
                   "name": "Query",
-                  "definition": "type Query { hello: String, getItem(id: ID!): Item }"
+                  "definition": "type Query { hello: String, getItem(id: ID!): Item }",
+                  "format": "SDL"
                 }
                 """)
         .when()
@@ -430,7 +433,7 @@ class AppSyncIntegrationTest {
             .header("Authorization", AUTH)
             .contentType("application/json")
             .body("""
-                {"definition": "type Query { hello: String, goodbye: String }"}
+                {"definition": "type Query { hello: String, goodbye: String }", "format": "SDL"}
                 """)
         .when()
             .post("/v1/apis/" + apiId + "/types/Query")
@@ -448,7 +451,8 @@ class AppSyncIntegrationTest {
             .body("""
                 {
                   "name": "TempType",
-                  "definition": "type TempType { id: ID }"
+                  "definition": "type TempType { id: ID }",
+                  "format": "SDL"
                 }
                 """)
         .when()
@@ -699,9 +703,20 @@ class AppSyncIntegrationTest {
                 """)
             .urlEncodingEnabled(false)
         .when()
-            .post("/v1/tags/" + apiArn)
+            .post(tagsPath(apiArn))
         .then()
             .statusCode(204);
+
+        // AWS serves AppSync's tagging on /v1/tags/{resourceArn}, the ARN's slash encoded as an SDK sends it: one sent
+        // unencoded is no route of AppSync's.
+        given()
+            .header("Authorization", AUTH)
+            .urlEncodingEnabled(false)
+        .when()
+            .get("/v1/tags/" + apiArn)
+        .then()
+            .statusCode(400)
+            .body("message", equalTo("Invalid resource ARN: " + apiArn));
     }
 
     @Test
@@ -713,7 +728,7 @@ class AppSyncIntegrationTest {
             .header("Authorization", AUTH)
             .urlEncodingEnabled(false)
         .when()
-            .get("/v1/tags/" + apiArn)
+            .get(tagsPath(apiArn))
         .then()
             .statusCode(200)
             .body("tags.env", equalTo("test"))
@@ -730,7 +745,7 @@ class AppSyncIntegrationTest {
             .queryParam("tagKeys", "team")
             .urlEncodingEnabled(false)
         .when()
-            .delete("/v1/tags/" + apiArn)
+            .delete(tagsPath(apiArn))
         .then()
             .statusCode(204);
 
@@ -738,7 +753,7 @@ class AppSyncIntegrationTest {
             .header("Authorization", AUTH)
             .urlEncodingEnabled(false)
         .when()
-            .get("/v1/tags/" + apiArn)
+            .get(tagsPath(apiArn))
         .then()
             .statusCode(200)
             .body("tags.team", nullValue())
@@ -943,12 +958,15 @@ class AppSyncIntegrationTest {
 
     @Test
     @Order(108)
-    void createTypeMissingNameReturns400() {
+    void createTypeInfersNameAndRejectsMissingDefinition() {
         given()
             .header("Authorization", AUTH)
             .contentType("application/json")
             .body("""
-                {"definition": "type Foo { id: ID }"}
+                {
+                  "definition": "type Foo { id: ID }",
+                  "format": "SDL"
+                }
                 """)
         .when()
             .post("/v1/apis/" + apiId + "/types")
@@ -959,14 +977,16 @@ class AppSyncIntegrationTest {
             .header("Authorization", AUTH)
             .contentType("application/json")
             .body("""
-                {}
+                {
+                  "format": "SDL"
+                }
                 """)
         .when()
             .post("/v1/apis/" + apiId + "/types")
         .then()
             .statusCode(400)
             .body("__type", equalTo("BadRequestException"))
-            .body("message", containsString("A type name is required"));
+            .body("message", containsString("A type definition is required"));
     }
 
     @Test
@@ -1139,7 +1159,8 @@ class AppSyncIntegrationTest {
             .body("""
                 {
                   "name": "StandaloneDeleteType",
-                  "definition": "type StandaloneDeleteType { id: ID }"
+                  "definition": "type StandaloneDeleteType { id: ID }",
+                  "format": "SDL"
                 }
                 """)
         .when()
@@ -1627,7 +1648,11 @@ class AppSyncIntegrationTest {
             .header("Authorization", AUTH)
             .contentType("application/json")
             .body("""
-                {"name": "%s", "definition": "type %s { id: ID }"}
+                {
+                  "name": "%s",
+                  "definition": "type %s { id: ID }",
+                  "format": "SDL"
+                }
                 """.formatted(typeName, typeName))
         .when()
             .post("/v1/apis/" + apiId + "/types")
@@ -1638,7 +1663,11 @@ class AppSyncIntegrationTest {
             .header("Authorization", AUTH)
             .contentType("application/json")
             .body("""
-                {"name": "%s", "definition": "type %s { id: ID }"}
+                {
+                  "name": "%s",
+                  "definition": "type %s { id: ID }",
+                  "format": "SDL"
+                }
                 """.formatted(typeName, typeName))
         .when()
             .post("/v1/apis/" + apiId + "/types")
@@ -4049,5 +4078,10 @@ class AppSyncIntegrationTest {
             .statusCode(404)
             .body("__type", equalTo("NotFoundException"))
             .body("message", containsString("Type not found:"));
+    }
+
+    /** The tag route of a resource, its ARN encoded as an SDK sends it. */
+    private static String tagsPath(String arn) {
+        return "/v1/tags/" + URLEncoder.encode(arn, StandardCharsets.UTF_8);
     }
 }

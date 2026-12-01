@@ -1,26 +1,36 @@
 package io.floci.aws.services.lambda;
 
+import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.lambda.LambdaClient;
+import software.amazon.awssdk.services.lambda.model.FunctionConfiguration;
+import software.amazon.awssdk.services.lambda.model.ResourceConflictException;
 
 import java.io.ByteArrayOutputStream;
 import java.util.Base64;
+import java.util.List;
+import java.util.Map;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * DeleteFunction with a Qualifier removes one published version, not the function.
  *
- * <p>Behaviour here mirrors the live service, which was measured for each case: deleting
- * {@code $LATEST} or an alias name is rejected, a version an alias references is a conflict,
+ * <p>Deleting {@code $LATEST} or an alias name is rejected, a version an alias references is a conflict,
  * a version that does not exist is a silent success, and the function, its other versions
  * and its aliases all survive.
  */
@@ -225,6 +235,27 @@ class LambdaDeleteFunctionQualifierIntegrationTest {
         .then()
             .statusCode(200)
             .body("FunctionVersion", equalTo("1"));
+    }
+
+    @Test
+    @Order(7)
+    void deletingAWeightedVersionRequiresRemovingItsAliasReference() {
+        try (LambdaClient lambda = AwsTestClients.create(LambdaClient.builder(), "000000000000", Region.US_EAST_1)) {
+            lambda.createAlias(r -> r.functionName(FN).name("canary").functionVersion("1")
+                    .routingConfig(c -> c.additionalVersionWeights(Map.of("3", 0.1))));
+
+            ResourceConflictException conflict = assertThrows(ResourceConflictException.class,
+                    () -> lambda.deleteFunction(r -> r.functionName(FN).qualifier("3")));
+            assertEquals(409, conflict.statusCode());
+            assertTrue(conflict.getMessage().contains("canary"));
+            assertEquals("3", lambda.getFunction(r -> r.functionName(FN).qualifier("3")).configuration().version());
+
+            lambda.deleteAlias(r -> r.functionName(FN).name("canary"));
+            lambda.deleteFunction(r -> r.functionName(FN).qualifier("3"));
+            List<String> remaining = lambda.listVersionsByFunction(r -> r.functionName(FN)).versions()
+                    .stream().map(FunctionConfiguration::version).toList();
+            assertThat(remaining, containsInAnyOrder("$LATEST", "1"));
+        }
     }
 
     @Test

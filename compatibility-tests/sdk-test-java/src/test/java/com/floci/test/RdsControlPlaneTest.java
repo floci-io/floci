@@ -47,6 +47,7 @@ import software.amazon.awssdk.services.rds.model.DbSnapshotAlreadyExistsExceptio
 import software.amazon.awssdk.services.rds.model.DbSnapshotNotFoundException;
 import software.amazon.awssdk.services.rds.model.DescribeCertificatesResponse;
 import software.amazon.awssdk.services.rds.model.DescribeDBLogFilesDetails;
+import software.amazon.awssdk.services.rds.model.DescribeDbInstancesRequest;
 import software.amazon.awssdk.services.rds.model.DescribeDbProxiesResponse;
 import software.amazon.awssdk.services.rds.model.DescribeDbProxyEndpointsResponse;
 import software.amazon.awssdk.services.rds.model.DescribeDbProxyTargetGroupsResponse;
@@ -78,6 +79,7 @@ import software.amazon.awssdk.services.rds.model.Tag;
 import software.amazon.awssdk.services.rds.model.UpgradeTarget;
 import software.amazon.awssdk.services.rds.model.ValidStorageOptions;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.logging.Level;
@@ -542,8 +544,8 @@ class RdsControlPlaneTest {
     }
 
     @Test
-    @DisplayName("ModifyDBInstance resizes and upgrades an instance, and Describe reports it")
-    void sdkResizesAndUpgradesAStandaloneInstance() {
+    @DisplayName("ModifyDBInstance applies minor upgrades and refuses major upgrades atomically")
+    void sdkResizesAndAppliesMinorEngineUpgrades() {
         String instanceName = TestFixtures.uniqueName("rds-resize-db");
         try {
             createDbInstance(rds, instanceName, "resize-secret");
@@ -557,6 +559,7 @@ class RdsControlPlaneTest {
             assertThat(modified.dbInstanceClass()).isEqualTo("db.t3.large");
             assertThat(modified.allocatedStorage()).isEqualTo(100);
             assertThat(modified.engineVersion()).isEqualTo("16.4");
+            assertThat(modified.dbInstanceStatus()).isEqualTo("available");
 
             DBInstance described = rds.describeDBInstances(b -> b.dbInstanceIdentifier(instanceName))
                     .dbInstances().get(0);
@@ -574,11 +577,20 @@ class RdsControlPlaneTest {
                     .isInstanceOfSatisfying(RdsException.class, e -> assertThat(
                             e.awsErrorDetails().errorCode()).isEqualTo("InvalidParameterCombination"));
 
-            DBInstance upgraded = rds.modifyDBInstance(b -> b
+            assertThatThrownBy(() -> rds.modifyDBInstance(b -> b
                     .dbInstanceIdentifier(instanceName)
+                    .dbInstanceClass("db.t3.xlarge")
+                    .allocatedStorage(200)
                     .engineVersion("17.2")
-                    .allowMajorVersionUpgrade(true)).dbInstance();
-            assertThat(upgraded.engineVersion()).isEqualTo("17.2");
+                    .allowMajorVersionUpgrade(true)))
+                    .isInstanceOfSatisfying(RdsException.class, e -> assertThat(
+                            e.awsErrorDetails().errorCode()).isEqualTo("InvalidParameterCombination"));
+
+            DBInstance afterRejectedUpgrades = rds.describeDBInstances(b -> b.dbInstanceIdentifier(instanceName))
+                    .dbInstances().get(0);
+            assertThat(afterRejectedUpgrades.engineVersion()).isEqualTo("16.4");
+            assertThat(afterRejectedUpgrades.dbInstanceClass()).isEqualTo("db.t3.large");
+            assertThat(afterRejectedUpgrades.allocatedStorage()).isEqualTo(100);
         } finally {
             deleteDbInstance(rds, instanceName);
         }
@@ -618,6 +630,8 @@ class RdsControlPlaneTest {
                     .engineVersion("16.4"))
                     .dbSnapshot();
             assertThat(modified.engineVersion()).isEqualTo("16.4");
+            DBSnapshot unchanged = rds.modifyDBSnapshot(b -> b.dbSnapshotIdentifier(snapshotName)).dbSnapshot();
+            assertThat(unchanged.engineVersion()).isEqualTo("16.4");
 
             DBSnapshot deleted = rds.deleteDBSnapshot(b -> b.dbSnapshotIdentifier(snapshotName)).dbSnapshot();
             assertThat(deleted.status()).isEqualTo("deleted");
@@ -1111,7 +1125,7 @@ class RdsControlPlaneTest {
 
     private static CreateDbInstanceResponse createDbInstance(
             RdsClient client, String name, String password) {
-        return client.createDBInstance(b -> b
+        CreateDbInstanceResponse created = client.createDBInstance(b -> b
                 .dbInstanceIdentifier(name)
                 .engine("postgres")
                 .engineVersion("16.3")
@@ -1120,6 +1134,8 @@ class RdsControlPlaneTest {
                 .dbName("app")
                 .dbInstanceClass("db.t3.micro")
                 .allocatedStorage(20));
+        TestFixtures.waitForAvailableDbInstance(client, name);
+        return created;
     }
 
     private static RdsClient rdsClient(Region region) {
@@ -1247,7 +1263,7 @@ class RdsControlPlaneTest {
                     .optionGroupName(optionGroupName)))
                     .isInstanceOf(InvalidOptionGroupStateException.class);
 
-            deleteDbInstance(rds, instanceName);
+            deleteDbInstanceAndWait(rds, instanceName);
             rds.deleteOptionGroup(b -> b.optionGroupName(optionGroupName));
         } finally {
             deleteDbInstance(rds, instanceName);
@@ -1288,12 +1304,17 @@ class RdsControlPlaneTest {
 
     private static void deleteDbInstance(RdsClient client, String name) {
         try {
-            client.deleteDBInstance(b -> b
-                    .dbInstanceIdentifier(name)
-                    .skipFinalSnapshot(true));
+            deleteDbInstanceAndWait(client, name);
         } catch (Exception e) {
-            LOG.log(Level.FINE, "RDS DB instance already absent during cleanup " + name, e);
+            LOG.log(Level.FINE, "Could not confirm deletion of RDS DB instance " + name, e);
         }
+    }
+
+    private static void deleteDbInstanceAndWait(RdsClient client, String name) {
+        client.deleteDBInstance(b -> b.dbInstanceIdentifier(name).skipFinalSnapshot(true));
+        Duration timeout = Duration.ofMinutes(TestFixtures.isRealAws() ? 30 : 2);
+        DescribeDbInstancesRequest request = DescribeDbInstancesRequest.builder().dbInstanceIdentifier(name).build();
+        client.waiter().waitUntilDBInstanceDeleted(request, TestFixtures.waiterOverride(timeout));
     }
 
     private static void deregisterProxyTarget(

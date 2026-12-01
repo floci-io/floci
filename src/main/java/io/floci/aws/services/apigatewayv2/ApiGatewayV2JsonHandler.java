@@ -83,6 +83,7 @@ public class ApiGatewayV2JsonHandler {
                 case "DeleteIntegrationResponse" -> handleDeleteIntegrationResponse(request, region);
                 case "CreateModel" -> handleCreateModel(request, region);
                 case "GetModel" -> handleGetModel(request, region);
+                case "GetModelTemplate" -> handleGetModelTemplate(request, region);
                 case "GetModels" -> handleGetModels(request, region);
                 case "UpdateModel" -> handleUpdateModel(request, region);
                 case "DeleteModel" -> handleDeleteModel(request, region);
@@ -240,9 +241,7 @@ public class ApiGatewayV2JsonHandler {
 
     private Response handleCreateIntegration(JsonNode request, String region) {
         String apiId = request.path("ApiId").asText();
-        @SuppressWarnings("unchecked")
-        Map<String, Object> map = toLowerCamelCase(objectMapper.convertValue(request, Map.class));
-        Integration integration = service.createIntegration(region, apiId, map);
+        Integration integration = service.createIntegration(region, apiId, integrationRequest(request));
         return Response.status(201).entity(toIntegrationNode(integration).toString()).build();
     }
 
@@ -264,10 +263,28 @@ public class ApiGatewayV2JsonHandler {
     private Response handleUpdateIntegration(JsonNode request, String region) {
         String apiId = request.path("ApiId").asText();
         String integrationId = request.path("IntegrationId").asText();
+        Integration integration = service.updateIntegration(region, apiId, integrationId, integrationRequest(request));
+        return Response.ok(toIntegrationNode(integration).toString()).build();
+    }
+
+    /**
+     * The integration request with lower-camel-case member names. RequestParameters and
+     * ResponseParameters keys keep their case, since an integration subtype's parameters are named
+     * by its action's members and a response mapping key is validated as sent. ResponseParameters
+     * of any JSON type reaches the service, which rejects anything but an object.
+     */
+    private Map<String, Object> integrationRequest(JsonNode request) {
         @SuppressWarnings("unchecked")
         Map<String, Object> map = toLowerCamelCase(objectMapper.convertValue(request, Map.class));
-        Integration integration = service.updateIntegration(region, apiId, integrationId, map);
-        return Response.ok(toIntegrationNode(integration).toString()).build();
+        JsonNode requestParameters = request.get("RequestParameters");
+        if (requestParameters != null && requestParameters.isObject()) {
+            map.put("requestParameters",
+                    objectMapper.convertValue(requestParameters, new TypeReference<Map<String, Object>>() {}));
+        }
+        if (request.has("ResponseParameters")) {
+            map.put("responseParameters", objectMapper.convertValue(request.get("ResponseParameters"), Object.class));
+        }
+        return map;
     }
 
     // ──────────────────────────── Stage ────────────────────────────
@@ -476,6 +493,14 @@ public class ApiGatewayV2JsonHandler {
         return Response.ok(root.toString()).build();
     }
 
+    private Response handleGetModelTemplate(JsonNode request, String region) {
+        String apiId = request.path("ApiId").asText();
+        String modelId = request.path("ModelId").asText();
+        String template = service.getModelTemplate(region, apiId, modelId);
+        ObjectNode response = objectMapper.createObjectNode().put("Value", template);
+        return Response.ok(response.toString()).build();
+    }
+
     private Response handleUpdateModel(JsonNode request, String region) {
         String apiId = request.path("ApiId").asText();
         String modelId = request.path("ModelId").asText();
@@ -639,9 +664,21 @@ public class ApiGatewayV2JsonHandler {
     private ObjectNode toIntegrationNode(Integration i) {
         ObjectNode node = objectMapper.createObjectNode();
         node.put("IntegrationId", i.getIntegrationId());
+        if (i.getDescription() != null) {
+            node.put("Description", i.getDescription());
+        }
         node.put("IntegrationType", i.getIntegrationType());
+        if (i.getIntegrationSubtype() != null) {
+            node.put("IntegrationSubtype", i.getIntegrationSubtype());
+        }
         if (i.getConnectionType() != null) node.put("ConnectionType", i.getConnectionType());
         if (i.getConnectionId() != null) node.put("ConnectionId", i.getConnectionId());
+        if (i.getTlsConfig() != null) {
+            ObjectNode tlsConfig = node.putObject("TlsConfig");
+            if (i.getTlsConfig().getServerNameToVerify() != null) {
+                tlsConfig.put("ServerNameToVerify", i.getTlsConfig().getServerNameToVerify());
+            }
+        }
         node.put("PayloadFormatVersion", i.getPayloadFormatVersion());
         if (i.getCredentialsArn() != null) {
             node.put("CredentialsArn", i.getCredentialsArn());
@@ -658,6 +695,9 @@ public class ApiGatewayV2JsonHandler {
         if (i.getRequestParameters() != null) {
             ObjectNode requestParameters = node.putObject("RequestParameters");
             i.getRequestParameters().forEach(requestParameters::put);
+        }
+        if (i.getResponseParameters() != null) {
+            node.set("ResponseParameters", objectMapper.valueToTree(i.getResponseParameters()));
         }
         if (i.getTemplateSelectionExpression() != null) {
             node.put("TemplateSelectionExpression", i.getTemplateSelectionExpression());

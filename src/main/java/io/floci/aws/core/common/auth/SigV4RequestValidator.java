@@ -19,6 +19,7 @@ import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
@@ -37,17 +38,18 @@ import java.util.stream.Collectors;
 public final class SigV4RequestValidator {
 
     private static final Logger LOG = Logger.getLogger(SigV4RequestValidator.class);
+    private static final Pattern UNSAFE_IN_A_LOG_LINE = Pattern.compile("[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]");
     private static final DateTimeFormatter DATETIME_FMT =
             DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'").withZone(ZoneOffset.UTC);
 
     /**
      * Well-known local-dev credential pair used pervasively by default AWS SDK clients
-     * (AwsBasicCredentials.create("test", "test")) against this emulator, mirrored from the
-     * identical fallback in S3Service/PreSignedUrlFilter. Deliberately not a fallback for any
-     * other unregistered access key, only this exact, already-public pair is honored.
+     * (AwsBasicCredentials.create("test", "test")) against this emulator. Every site that honors it
+     * reads it from here. Deliberately not a fallback for any other unregistered access key, only
+     * this exact, already-public pair is honored.
      */
-    private static final String LEGACY_ACCESS_KEY_ID = "test";
-    private static final String LEGACY_SECRET_KEY = "test";
+    public static final String LEGACY_ACCESS_KEY_ID = "test";
+    public static final String LEGACY_SECRET_KEY = "test";
 
     private final IamService iamService;
 
@@ -124,7 +126,7 @@ public final class SigV4RequestValidator {
 
             if (expectedIdentityValue != null && !expectedIdentityValue.equals(identity)) {
                 LOG.debugv("{0} {1} mismatch: expected={2}, got={3}",
-                        logLabel, identityParamName, expectedIdentityValue, identity);
+                        logLabel, identityParamName, sanitizeForLog(expectedIdentityValue), sanitizeForLog(identity));
                 return false;
             }
 
@@ -184,7 +186,7 @@ public final class SigV4RequestValidator {
             return valid;
 
         } catch (Exception e) {
-            LOG.debugv("{0} validation error: {1}", logLabel, e.getMessage());
+            LOG.debugv("{0} validation error: {1}", logLabel, sanitizeForLog(e.getMessage()));
             return false;
         }
     }
@@ -296,9 +298,11 @@ public final class SigV4RequestValidator {
     /**
      * Strips control characters (CR, LF, etc.) from an attacker-controlled value before it is
      * interpolated into a log line, preventing log injection / forged multi-line log entries.
+     * Unicode's own line and paragraph separators go for the same reason, and format characters
+     * such as a bidi override because they change how the rest of the line reads.
      */
     public static String sanitizeForLog(String value) {
-        return value == null ? null : value.replaceAll("\\p{Cntrl}", "");
+        return value == null ? null : UNSAFE_IN_A_LOG_LINE.matcher(value).replaceAll("");
     }
 
     /** SigV4 canonical header value normalization: trim, then collapse whitespace runs to one space. */

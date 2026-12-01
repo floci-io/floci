@@ -21,6 +21,14 @@ and report its id as `HostedZoneId`, so `route53 get-hosted-zone` and
 namespace; if you added records of your own to the zone, the delete fails with
 `HostedZoneNotEmpty` and the namespace is kept. HTTP namespaces have no zone.
 
+Namespaces, services and operations are kept per account and region, as AWS
+keeps them. An operation that names one by id or ARN (`GetNamespace`,
+`GetService`, `GetOperation`, `DeleteService`, `RegisterInstance`, the tag
+operations and the rest) answers it only in the region it was created in, and
+returns `NamespaceNotFound`, `ServiceNotFound`, `OperationNotFound` or
+`ResourceNotFoundException` for one created in another region. A record stored
+before Floci recorded its region is answered in every region.
+
 `ListNamespaces`, `ListServices`, and `ListOperations` accept `MaxResults` from
 1 to 100 (default 100) and an opaque `NextToken`. Final and empty collections
 omit the token. Tokens are scoped to the action, account, region, and effective
@@ -35,6 +43,14 @@ Namespace filters remain unsupported. Service filtering uses the first
 ignored. These existing filter limitations are unchanged.
 
 ### DNS resolution
+
+For a querying workload with a known VPC, private namespace answers require an
+association with the namespace's backing Route 53 zone. Additional associations
+and their removal take effect on subsequent queries. An unrelated known VPC cannot
+read private registrations. Callers without a known VPC retain unscoped private
+answers for compatibility. Conflicting runtime identities return DNS REFUSED
+before any record lookup or forwarding. The most specific visible private zone wins, and its
+negative answers do not fall back to a public namespace.
 
 A DNS namespace is answerable, not just storable. Floci's embedded DNS server
 resolves `<service>.<namespace>` to the `AWS_INSTANCE_IPV4` of the instances
@@ -78,10 +94,16 @@ capped at 4096 bytes. Oversized answers are truncated at whole-record boundaries
 and carry the DNS truncation flag. The embedded server remains UDP-only; TCP
 retry is not implemented.
 
-Two limits are worth knowing. `HTTP` namespaces do not resolve, matching AWS,
-where they are reachable only through `DiscoverInstances`. The embedded DNS server only runs
-when Floci itself runs inside Docker, so name resolution is available to
-containers, not to processes on the host.
+`HTTP` namespaces do not resolve, matching AWS, where they are reachable only
+through `DiscoverInstances`.
+
+When Floci itself runs in Docker, the containers it launches resolve these names
+through it, and publishing the Floci container's port 53/udp lets the host's
+resolver use it too. When Floci runs natively, the containers it launches resolve
+them through a listener on the Docker bridge, which needs a Linux host and
+permission to bind port 53, and the host's own resolver can be pointed at a
+listener on `127.0.0.1` set with `FLOCI_DNS_HOST_PORT`. See
+[DNS](../configuration/environment-variables.md#dns) for both.
 
 ## Supported Operations
 

@@ -90,15 +90,15 @@ class CodePipelineEventPublisherTest {
     }
 
     /**
-     * The console host follows the pipeline's partition where a user guide states one; EUSC and
-     * ISO have no published host and keep the commercial one.
+     * The console host follows the pipeline's partition where a user guide states one; ISO has no
+     * published host and keeps the commercial one.
      */
     @ParameterizedTest
     @CsvSource({
             "us-east-1,       console.aws.amazon.com",
             "cn-north-1,      console.amazonaws.cn",
             "us-gov-west-1,   console.amazonaws-us-gov.com",
-            "eusc-de-east-1,  console.aws.amazon.com",
+            "eusc-de-east-1,  eusc-de-east-1.console.amazonaws-eusc.eu",
             "us-iso-east-1,   console.aws.amazon.com"})
     void approvalLinksUseTheConsoleHostOfThePipelinesPartition(String region, String host) throws Exception {
         CodePipelineEventPublisher publisher =

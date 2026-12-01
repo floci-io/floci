@@ -1,0 +1,45 @@
+package io.floci.aws.services.sagemaker;
+
+import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.StoredResourceArns;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
+
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+/**
+ * What IAM asks SageMaker of the resources a request names: the tags it keeps on a model, an endpoint
+ * configuration, an endpoint or a training job, which the request-resources table's resource-tag keys for those types
+ * take as their values ({@code aws:ResourceTag/<key>}).
+ */
+@ApplicationScoped
+public class SageMakerStoredResourceArns implements StoredResourceArns {
+
+    private final SageMakerService sageMaker;
+
+    @Inject
+    public SageMakerStoredResourceArns(SageMakerService sageMaker) {
+        this.sageMaker = sageMaker;
+    }
+
+    @Override
+    public String namespace() {
+        return "sagemaker";
+    }
+
+    /** A request names a SageMaker resource by the name its ARN ends in: nothing to find. */
+    @Override
+    public Optional<String> find(String type, List<String> names, String region) {
+        return Optional.empty();
+    }
+
+    @Override
+    public Map<String, String> storedTags(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, "sagemaker")) {
+            return Map.of();
+        }
+        return StoredResourceArns.withEmptyValues(sageMaker.storedTags(arn));
+    }
+}
