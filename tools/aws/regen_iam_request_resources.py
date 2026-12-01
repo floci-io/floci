@@ -996,6 +996,104 @@ def with_vendored_formats(namespace: str, formats: dict[str, str], source: dict)
     return {kind: vendored.get(kind, written) for kind, written in formats.items()}
 
 
+# What each ARN format variable matches, as the reader matches it (`RequestResourceMembers.pattern`): the partition one
+# or more characters but a colon, the Region and the account none or more of them, any other variable one or more of
+# any character. A variable is `(colon, least)`: whether it takes a colon and the fewest characters it takes.
+FORMAT_VARIABLE_CLASSES = {"Partition": (False, 1), "Region": (False, 0), "Account": (False, 0)}
+ANY_VARIABLE_CLASS = (True, 1)
+
+
+def _format_steps(format_: str) -> list:
+    """The format as the steps its pattern takes: each literal character, and each variable as its class."""
+    steps: list = []
+    at = 0
+    for variable in VARIABLE_RE.finditer(format_):
+        steps += format_[at:variable.start()]
+        steps.append(FORMAT_VARIABLE_CLASSES.get(variable.group(1), ANY_VARIABLE_CLASS))
+        at = variable.end()
+    return steps + list(format_[at:])
+
+
+def _format_states(steps: list, states: frozenset[int], character: str | None) -> frozenset[int]:
+    """The positions in `steps` the pattern may be at after reading `character` from `states`, each position taken past
+    the variables that may match nothing; `character` None takes the starting states only that far."""
+    moved: set[int] = set()
+    for at in states:
+        if character is None:
+            moved.add(at)
+        elif at < len(steps):
+            step = steps[at]
+            if isinstance(step, str):
+                if step == character:
+                    moved.add(at + 1)
+            elif step[0] or character != ":":
+                # A variable takes the character and either ends there or stays at `at` to take more.
+                moved.update((at, at + 1))
+    reached = set(moved)
+    for at in sorted(moved):
+        while at < len(steps) and not isinstance(steps[at], str) and steps[at][1] == 0:
+            at += 1
+            reached.add(at)
+    return frozenset(reached)
+
+
+def format_within(inner: str, outer: str) -> bool:
+    """Whether every ARN `inner`'s pattern matches, `outer`'s matches too, the formats read as the reader reads them:
+    an endpoint group's `accelerator/${ResourceId}/listener/${ListenerId}/endpoint-group/${EndpointGroupId}` lies within
+    its accelerator's `accelerator/${ResourceId}`, the accelerator's id taking any character."""
+    if not format_pattern(outer).fullmatch(format_sample(inner)):
+        return False
+    steps_in, steps_out = _format_steps(inner), _format_steps(outer)
+    # Every character either format writes, a colon, and one standing for any other.
+    alphabet = set(VARIABLE_RE.sub("", inner + outer)) | {":", "\0"}
+    start = (_format_states(steps_in, frozenset({0}), None), _format_states(steps_out, frozenset({0}), None))
+    seen, pending = {start}, [start]
+    while pending:
+        states_in, states_out = pending.pop()
+        if len(steps_in) in states_in and len(steps_out) not in states_out:
+            return False
+        for character in alphabet:
+            reached_in = _format_states(steps_in, states_in, character)
+            if reached_in:
+                reached = (reached_in, _format_states(steps_out, states_out, character))
+                if reached not in seen:
+                    seen.add(reached)
+                    pending.append(reached)
+    return True
+
+
+def format_pattern(format_: str) -> re.Pattern:
+    """The format's pattern as the reader builds it (`RequestResourceMembers.pattern`)."""
+    parts, at = [], 0
+    for variable in VARIABLE_RE.finditer(format_):
+        colon, least = FORMAT_VARIABLE_CLASSES.get(variable.group(1), ANY_VARIABLE_CLASS)
+        parts += [re.escape(format_[at:variable.start()]), ("." if colon else "[^:]") + ("+" if least else "*")]
+        at = variable.end()
+    return re.compile("".join(parts) + re.escape(format_[at:]))
+
+
+def format_sample(format_: str) -> str:
+    """An ARN the format's pattern matches, each variable one character but a colon."""
+    return VARIABLE_RE.sub("x", format_)
+
+
+def narrower_formats(formats: dict[str, dict[str, str]],
+                     path_formats: dict[str, dict[str, str]]) -> dict[str, dict[str, list[str]]]:
+    """Each namespace's types, with the types of its own whose formats lie within theirs and not the other way
+    (`format_within`): an ARN of such a type fits the wider format too, and is the narrower type's, an endpoint group's
+    ARN under its accelerator's. The reader takes an ARN a member names as the type it fits only when no narrower type
+    the resource does not read fits it as well. Read from the formats as they stand, route types' among them."""
+    narrower: dict[str, dict[str, list[str]]] = {}
+    for namespace in sorted(set(formats) | set(path_formats)):
+        kinds = {**formats.get(namespace, {}), **path_formats.get(namespace, {})}
+        for outer, wide in sorted(kinds.items()):
+            inner = sorted(kind for kind, narrow in kinds.items()
+                           if kind != outer and format_within(narrow, wide) and not format_within(wide, narrow))
+            if inner:
+                narrower.setdefault(namespace, {})[outer] = inner
+    return narrower
+
+
 # --------------------------------------------------------------------------- #
 # botocore
 # --------------------------------------------------------------------------- #
@@ -5445,6 +5543,7 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
         "mintedIds": minted,
         "mintedSuffixes": suffixes,
         "integerVariables": integer_variables(operations, namespaces, data),
+        "narrowerFormats": narrower_formats(formats, path_formats),
         "forwardedActions": forwarded,
         "statementActions": statement_types,
         "statements": statements_for(sources, statement_types, formats),
@@ -5608,7 +5707,8 @@ def render(document: dict) -> str:
     lines = ["{"]
     for key in ("_source", "namespaces", "notCovered", "otherNamespaces", "arnFormats", "pathFormats",
                 "resourceTagKeys",
-                "resourceKeys", "unqualified", "mintedIds", "mintedSuffixes", "integerVariables", "forwardedActions",
+                "resourceKeys", "unqualified", "mintedIds", "mintedSuffixes", "integerVariables", "narrowerFormats",
+                "forwardedActions",
                 "statementActions", "statements"):
         lines.append(f'  "{key}": {json.dumps(document[key])},')
     lines.append('  "operations": {')
@@ -6046,6 +6146,9 @@ def derive(document: dict, data: Path) -> list[str]:
     integers = integer_variables(document["operations"], document["namespaces"], data)
     if document.get("integerVariables", {}) != integers:
         problems.append(f"integerVariables differ from botocore: expected {json.dumps(integers)}")
+    narrower = narrower_formats(document["arnFormats"], document.get("pathFormats", {}))
+    if document.get("narrowerFormats", {}) != narrower:
+        problems.append(f"narrowerFormats differ from the formats: expected {json.dumps(narrower)}")
     unqualified = unqualified_types(document["arnFormats"], document["operations"], document["namespaces"], data)
     if document["unqualified"] != unqualified:
         problems.append(f"the file checks {json.dumps(document['unqualified'])} without a qualifier, the reference "

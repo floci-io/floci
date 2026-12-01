@@ -529,7 +529,7 @@ public final class RequestResources {
             }
             if (resource.arn() != null) {
                 for (String named : values(form, body, resource.arn())) {
-                    if (longerFormat(named, resource.types(), formats)) {
+                    if (narrowerFormat(named, resource.types(), formats)) {
                         continue;
                     }
                     // An ARN fitting a customer's format and one AWS owns is AWS's: the account `aws` tells them apart.
@@ -828,21 +828,21 @@ public final class RequestResources {
     }
 
     /**
-     * Whether an ARN fits the format of a type of the namespace the resource does not read, longer than every one of
-     * its own that it fits: an endpoint group's ARN under its accelerator's, {@code accelerator/<id>/listener/...},
-     * is the endpoint group's, not the accelerator's.
+     * Whether an ARN fits the format of a type of the namespace the resource does not read, which the table gives as
+     * lying within every one of its own that it fits ({@code narrowerFormats}): an endpoint group's ARN under its
+     * accelerator's, {@code accelerator/<id>/listener/...}, is the endpoint group's, not the accelerator's.
      */
-    private static boolean longerFormat(String arn, List<String> types,
-                                        Map<String, RequestResourceMembers.ArnFormat> formats) {
+    private static boolean narrowerFormat(String arn, List<String> types,
+                                          Map<String, RequestResourceMembers.ArnFormat> formats) {
         List<RequestResourceMembers.ArnFormat> fits = types.stream().map(formats::get)
                 .filter(format -> format != null && format.pattern().matcher(arn).matches()).toList();
         // A type checked without its qualifier takes the longer ARNs of its versions and aliases on purpose.
-        if (fits.stream().anyMatch(RequestResourceMembers.ArnFormat::unqualified)) {
+        if (fits.isEmpty() || fits.stream().anyMatch(RequestResourceMembers.ArnFormat::unqualified)) {
             return false;
         }
-        int own = fits.stream().mapToInt(format -> format.format().length()).max().orElse(Integer.MAX_VALUE);
         return formats.entrySet().stream().anyMatch(other -> !types.contains(other.getKey())
-                && other.getValue().format().length() > own && other.getValue().pattern().matcher(arn).matches());
+                && fits.stream().allMatch(own -> own.narrower().contains(other.getKey()))
+                && other.getValue().pattern().matcher(arn).matches());
     }
 
     /**

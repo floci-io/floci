@@ -4282,6 +4282,65 @@ def test_an_example_arn_with_a_variable_empty_names_it_empty_for_a_request_leavi
                                   REPOSITORIES) == [package]
 
 
+ACCELERATOR = "arn:${Partition}:globalaccelerator::${Account}:accelerator/${ResourceId}"
+LISTENER = "arn:${Partition}:globalaccelerator::${Account}:accelerator/${ResourceId}/listener/${ListenerId}"
+ENDPOINT_GROUP = ("arn:${Partition}:globalaccelerator::${Account}:accelerator/${ResourceId}/listener/${ListenerId}"
+                  "/endpoint-group/${EndpointGroupId}")
+
+
+def test_a_format_lies_within_another_when_every_arn_of_it_fits_the_other():
+    """A format lies within another when the other's pattern matches every ARN its own does, each variable read as the
+    reader reads it: an id takes any character, so an endpoint group's format lies within its accelerator's and its
+    listener's; the Region and the account take none or any but a colon, so an empty Region, or the account `aws`,
+    lies within a variable one; an id takes a colon too; a literal takes itself alone, and a variable may not
+    stand for one."""
+    assert r.format_within(ENDPOINT_GROUP, ACCELERATOR)
+    assert r.format_within(ENDPOINT_GROUP, LISTENER)
+    assert r.format_within(LISTENER, ACCELERATOR)
+    assert not r.format_within(ACCELERATOR, LISTENER)
+    assert r.format_within("arn:${Partition}:s3::${Account}:accesspoint/${AccessPointAlias}",
+                           "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}")
+    assert not r.format_within("arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}",
+                               "arn:${Partition}:s3::${Account}:accesspoint/${AccessPointAlias}")
+    assert r.format_within("arn:${Partition}:ram::aws:permission/${ResourcePath}",
+                           "arn:${Partition}:ram:${Region}:${Account}:permission/${ResourcePath}")
+    assert not r.format_within("arn:${Partition}:svc:${Region}:${Account}:a:${Id}",
+                               "arn:${Partition}:svc:${Region}:${Account}:a:b${Id}")
+    assert r.format_within("arn:${Partition}:svc:${Region}:${Account}:a:b:${Id}",
+                           "arn:${Partition}:svc:${Region}:${Account}:a:${Id}")
+    assert not r.format_within("arn:${Partition}:svc:${Region}:${Account}:a:${Id}",
+                               "arn:${Partition}:svc:${Region}:${Account}:${Kind}/${Id}")
+
+
+def test_a_namespace_gives_each_format_the_ones_strictly_within_it():
+    """Each type is given the types of its namespace whose formats lie within its own and not the other way, route types
+    among them; formats that only overlap, or match the same ARNs, give nothing."""
+    formats = {"globalaccelerator": {"accelerator": ACCELERATOR, "listener": LISTENER, "endpointgroup": ENDPOINT_GROUP,
+                                     "attachment": "arn:${Partition}:globalaccelerator::${Account}:attachment/${Id}"},
+               "svc": {"one": "arn:${Partition}:svc:${Region}:${Account}:thing/${Name}",
+                       "same": "arn:${Partition}:svc:${Region}:${Account}:thing/${Other}",
+                       "left": "arn:${Partition}:svc:${Region}:${Account}:a/${Id}",
+                       "right": "arn:${Partition}:svc:${Region}:${Account}:${Id}/b"}}
+    assert r.narrower_formats(formats, {"svc": {"route": "arn:${Partition}:svc:${Region}:${Account}:thing/x/y"}}) == {
+        "globalaccelerator": {"accelerator": ["endpointgroup", "listener"], "listener": ["endpointgroup"]},
+        "svc": {"one": ["route"], "same": ["route"]}}
+
+
+def test_a_built_document_gives_the_nested_formats_and_the_check_derives_them_again(isolated, tmp_path):
+    """The table gives each type the types whose formats lie within its own, and the check derives them again from
+    the formats, reporting a file that gives others."""
+    write_models(tmp_path, {"svc": model({"DescribeListener": {"ListenerArn": "String"}})})
+    formats = {kind: written.replace("globalaccelerator", "svc") for kind, written in
+               (("accelerator", ACCELERATOR), ("listener", LISTENER), ("endpointgroup", ENDPOINT_GROUP))}
+    document = r.build([reference("svc", {"DescribeListener": ["listener"]}, formats)], "test", tmp_path,
+                       "botocore test")
+    assert document["narrowerFormats"] == {"svc": {"accelerator": ["endpointgroup", "listener"],
+                                                   "listener": ["endpointgroup"]}}
+    assert r.validate(with_apis_named(document)) == [] and r.derive(document, tmp_path) == []
+    document["narrowerFormats"] = {"svc": {"accelerator": ["listener"]}}
+    assert any("narrowerFormats differ from the formats" in problem for problem in r.derive(document, tmp_path))
+
+
 def test_a_vendored_arn_format_replaces_the_reference_wildcard_alone(tmp_path, monkeypatch):
     """A namespace's vendored ARN format takes the place of the Service Reference's where the reference ends the format
     in a wildcard, the vendored one having a variable there; one differing anywhere else is refused, the source being
