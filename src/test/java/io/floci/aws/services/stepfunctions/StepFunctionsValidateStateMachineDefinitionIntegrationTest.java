@@ -623,6 +623,33 @@ class StepFunctionsValidateStateMachineDefinitionIntegrationTest {
                 .body("diagnostics[0].location", equalTo("/States/ProcessItems/ItemReader/Resource"));
     }
 
+    /** The Developer Guide lists Resource, Parameters or Arguments, and ReaderConfig: any other field is refused. */
+    @Test
+    void anItemReaderFieldTheGuideDoesNotListIsRefused() {
+        String def = """
+                {"StartAt":"ProcessItems","States":{"ProcessItems":{"Type":"Map",
+                  "ItemReader":{"Resource":"arn:aws:states:::s3:getObject",
+                    "ReaderConfig":{"InputType":"JSON"},
+                    "Parameters":{"Bucket":"map-inputs","Key":"workers.json"},
+                    "Credentials":{"RoleArn":"arn:aws:iam::000000000000:role/reader"}},
+                  "ItemProcessor":{"ProcessorConfig":{"Mode":"DISTRIBUTED","ExecutionType":"STANDARD"},
+                    "StartAt":"PassItem","States":{"PassItem":{"Type":"Pass","End":true}}},
+                  "End":true}}}
+                """;
+
+        validateDefinition(def)
+                .then().statusCode(200)
+                .body("result", equalTo("FAIL"))
+                .body("diagnostics", hasSize(1))
+                .body("diagnostics[0].code", equalTo("SCHEMA_VALIDATION_FAILED"))
+                .body("diagnostics[0].message", equalTo("Field 'Credentials' is not supported"))
+                .body("diagnostics[0].location", equalTo("/States/ProcessItems/ItemReader"));
+        createStateMachine("item-reader-unknown-field", def)
+                .then().statusCode(400)
+                .body("__type", containsString("InvalidDefinition"))
+                .body("message", containsString("Field 'Credentials' is not supported"));
+    }
+
     @Test
     void unsupportedItemReaderInputType_returnsFailWithSchemaError() {
         given().contentType(CT).header("X-Amz-Target", TARGET)
@@ -1981,6 +2008,54 @@ class StepFunctionsValidateStateMachineDefinitionIntegrationTest {
                       "P":{"Type":"Pass","Output":{"doubled":"{% $states.input.n * 2 %}"},"End":true}}},
                     "End":true}}}
                 """.replace("__MAP_QUERY_LANGUAGE__", mapQueryLanguage);
+    }
+
+    // The three values the issue reports as wrongly accepted: a bare name, a call with a suffix
+    // after its argument list, and a call with an index after it. All three must be FAIL.
+    private static Stream<String> valuesNeitherJsonPathNorIntrinsicCall() {
+        return Stream.of("foo", "States.StringToJson($.payload).status", "States.Array($.a, $.b)[0]");
+    }
+
+    @ParameterizedTest
+    @MethodSource("valuesNeitherJsonPathNorIntrinsicCall")
+    void payloadTemplateValueNeitherJsonPathNorIntrinsicCall_returnsFailWithSchemaError(String value) {
+        validateDefinition(passWithParameter(value))
+                .then().statusCode(200)
+                .body("result", equalTo("FAIL"))
+                .body("diagnostics", hasSize(1))
+                .body("diagnostics[0].severity", equalTo("ERROR"))
+                .body("diagnostics[0].code", equalTo("SCHEMA_VALIDATION_FAILED"))
+                .body("diagnostics[0].message", equalTo(
+                        "The value for the field 'x.$' must be a valid JSONPath"
+                                + " or a valid intrinsic function call"))
+                .body("diagnostics[0].location", equalTo("/States/S/Parameters"));
+    }
+
+    @Test
+    void payloadTemplateValueNeitherJsonPathNorIntrinsicCall_rejectedAtCreateStateMachine() {
+        createStateMachine("intrinsic-field-" + System.nanoTime(), passWithParameter("foo"))
+                .then().statusCode(400)
+                .body("__type", equalTo("InvalidDefinition"))
+                .body("message", containsString(
+                        "The value for the field 'x.$' must be a valid JSONPath"
+                                + " or a valid intrinsic function call"));
+    }
+
+    @Test
+    void payloadTemplateValueThatIsOneIntrinsicCall_returnsOK() {
+        validateDefinition(passWithParameter("States.Array($.a)"))
+                .then().statusCode(200)
+                .body("result", equalTo("OK"))
+                .body("diagnostics", hasSize(0));
+    }
+
+    private static String passWithParameter(String value) {
+        ObjectNode root = OBJECT_MAPPER.createObjectNode();
+        root.put("StartAt", "S");
+        root.putObject("States").putObject("S")
+                .put("Type", "Pass").put("End", true)
+                .putObject("Parameters").put("x.$", value);
+        return root.toString();
     }
 
     private static List<Map<String, Object>> diagnosticsOf(String definition) {

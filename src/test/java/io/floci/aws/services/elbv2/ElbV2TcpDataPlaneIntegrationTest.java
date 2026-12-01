@@ -4,7 +4,7 @@ import io.floci.aws.core.common.Pem;
 import io.floci.aws.services.acm.CertificateGenerator;
 import io.floci.aws.services.acm.model.KeyAlgorithm;
 import io.floci.aws.services.ec2.Ec2Service;
-import io.floci.aws.testing.RealElbV2DataPlaneProfile;
+import io.floci.aws.testing.RdsMockProfile;
 import io.floci.aws.testutil.LogCapture;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -67,13 +67,14 @@ import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 @QuarkusTest
-@TestProfile(RealElbV2DataPlaneProfile.class)
+@TestProfile(RdsMockProfile.class)
 class ElbV2TcpDataPlaneIntegrationTest {
 
     @Inject
@@ -119,13 +120,13 @@ class ElbV2TcpDataPlaneIntegrationTest {
         loadBalancerArn = client.createLoadBalancer(request -> request
                 .name("tcp-regression-nlb")
                 .type(LoadBalancerTypeEnum.NETWORK)
-                .subnets(Ec2Service.defaultSubnetId("us-east-1", "a")))
+                .subnets(Ec2Service.defaultSubnetId("us-east-1", "a", "000000000000")))
                 .loadBalancers().getFirst().loadBalancerArn();
         targetGroupArn = client.createTargetGroup(request -> request
                 .name("tcp-regression-tg")
                 .protocol(ProtocolEnum.TCP)
                 .port(backend.actualPort())
-                .vpcId(Ec2Service.defaultVpcId("us-east-1"))
+                .vpcId(Ec2Service.defaultVpcId("us-east-1", "000000000000"))
                 .targetType(TargetTypeEnum.IP)
                 .healthCheckProtocol(ProtocolEnum.HTTP)
                 .healthCheckPort(Integer.toString(healthBackend.actualPort()))
@@ -256,43 +257,39 @@ class ElbV2TcpDataPlaneIntegrationTest {
     @Test
     void tcpListenerRelaysServerGreetingBeforeClientSendsBytes() throws Exception {
         byte[] greeting = {0, 5, 42, (byte) 0xff};
-        replaceBackend(new NetServerOptions(), socket -> {
-            socket.write(Buffer.buffer(greeting));
-            socket.handler(socket::write);
-        });
+        replaceBackendWithGreeting(greeting);
         try (Socket socket = connect(listenerPort)) {
-            assertArrayEquals(greeting, socket.getInputStream().readNBytes(greeting.length));
-            assertEcho(socket, new byte[]{1, 2, 3});
+            assertGreetingAndEcho(socket, greeting, new byte[]{1, 2, 3});
         }
     }
 
     @Test
-    void replacingBackendDoesNotRequireItsReleasedPort() throws Exception {
+    void replacingBackendDoesNotRequireItsOccupiedPort() throws Exception {
         NetServer original = backend;
         int oldPort = original.actualPort();
-        NetServer competingListener = vertx.createNetServer().connectHandler(NetSocket::close);
-        NetServer closingBackend = mock(NetServer.class);
+        byte[] greeting = {7, 19, 31, (byte) 0xff};
+        NetServer retainedBackend = mock(NetServer.class);
         try {
-            backend = closingBackend;
+            backend = retainedBackend;
             when(backend.actualPort()).thenReturn(oldPort);
-            when(backend.close()).thenAnswer(invocation -> {
-                original.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
-                competingListener.listen(oldPort, "127.0.0.1")
-                        .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
-                return Future.succeededFuture();
-            });
-            replaceBackend(new NetServerOptions(), socket -> socket.handler(socket::write));
-            assertEquals(oldPort, competingListener.actualPort());
+            when(backend.close()).thenReturn(Future.succeededFuture());
+            replaceBackendWithGreeting(greeting);
+            assertEquals(oldPort, original.actualPort());
+            assertNotEquals(oldPort, backend.actualPort());
+            assertEquals(List.of(backend.actualPort()),
+                    client.describeTargetHealth(request -> request.targetGroupArn(targetGroupArn))
+                            .targetHealthDescriptions().stream().map(target -> target.target().port()).toList());
+            try (Socket socket = connect(oldPort)) {
+                assertEcho(socket, new byte[]{1, 2, 3});
+            }
             try (Socket socket = connect(listenerPort)) {
-                assertEcho(socket, new byte[]{0, 42, (byte) 0xff});
+                assertGreetingAndEcho(socket, greeting, new byte[]{0, 42, (byte) 0xff});
             }
         } finally {
-            if (backend == closingBackend) {
+            if (backend == retainedBackend) {
                 backend = original;
             }
-            assertAll("Close the original backend and the competing listener",
-                    () -> original.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS),
-                    () -> competingListener.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS));
+            original.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
         }
     }
 
@@ -341,8 +338,8 @@ class ElbV2TcpDataPlaneIntegrationTest {
     void secondListenerOnTcpPortRegistersWithoutTakingThePort(ProtocolEnum protocol) throws Exception {
         String otherLbArn = client.createLoadBalancer(request -> request.name("tcp-regression-other")
                 .type(protocol == ProtocolEnum.TCP ? LoadBalancerTypeEnum.NETWORK : LoadBalancerTypeEnum.APPLICATION)
-                .subnets(Ec2Service.defaultSubnetId("us-east-1", "a"),
-                        Ec2Service.defaultSubnetId("us-east-1", "b")))
+                .subnets(Ec2Service.defaultSubnetId("us-east-1", "a", "000000000000"),
+                        Ec2Service.defaultSubnetId("us-east-1", "b", "000000000000")))
                 .loadBalancers().getFirst().loadBalancerArn();
         try {
             Action action = protocol == ProtocolEnum.TCP
@@ -369,8 +366,8 @@ class ElbV2TcpDataPlaneIntegrationTest {
         LoadBalancer other = client.createLoadBalancer(
                 request -> request.name("tcp-regression-parked")
                         .type(LoadBalancerTypeEnum.APPLICATION)
-                        .subnets(Ec2Service.defaultSubnetId("us-east-1", "a"),
-                                Ec2Service.defaultSubnetId("us-east-1", "b")))
+                        .subnets(Ec2Service.defaultSubnetId("us-east-1", "a", "000000000000"),
+                                Ec2Service.defaultSubnetId("us-east-1", "b", "000000000000")))
                 .loadBalancers().getFirst();
         try {
             client.createListener(request -> request.loadBalancerArn(other.loadBalancerArn())
@@ -405,8 +402,8 @@ class ElbV2TcpDataPlaneIntegrationTest {
     void listenerStartsAfterExternalPortOwnerReleasesIt(ProtocolEnum protocol) throws Exception {
         LoadBalancer other = client.createLoadBalancer(request -> request.name("tcp-regression-occupied")
                 .type(protocol == ProtocolEnum.TCP ? LoadBalancerTypeEnum.NETWORK : LoadBalancerTypeEnum.APPLICATION)
-                .subnets(Ec2Service.defaultSubnetId("us-east-1", "a"),
-                        Ec2Service.defaultSubnetId("us-east-1", "b")))
+                .subnets(Ec2Service.defaultSubnetId("us-east-1", "a", "000000000000"),
+                        Ec2Service.defaultSubnetId("us-east-1", "b", "000000000000")))
                 .loadBalancers().getFirst();
         try (ServerSocket occupied = new ServerSocket(0)) {
             int port = occupied.getLocalPort();
@@ -485,7 +482,7 @@ class ElbV2TcpDataPlaneIntegrationTest {
     @Test
     void updatingForwardActionOnlyChangesNewTcpConnections() throws Exception {
         String emptyTgArn = client.createTargetGroup(request -> request.name("tcp-regression-empty")
-                .protocol(ProtocolEnum.TCP).port(12345).vpcId(Ec2Service.defaultVpcId("us-east-1"))
+                .protocol(ProtocolEnum.TCP).port(12345).vpcId(Ec2Service.defaultVpcId("us-east-1", "000000000000"))
                 .targetType(TargetTypeEnum.IP)).targetGroups().getFirst().targetGroupArn();
         try {
             try (Socket established = connect(listenerPort)) {
@@ -573,6 +570,18 @@ class ElbV2TcpDataPlaneIntegrationTest {
                 assertEquals(port, reservation.getLocalPort());
             }
         });
+    }
+
+    private void replaceBackendWithGreeting(byte[] greeting) throws Exception {
+        replaceBackend(new NetServerOptions(), socket -> {
+            socket.write(Buffer.buffer(greeting));
+            socket.handler(socket::write);
+        });
+    }
+
+    private static void assertGreetingAndEcho(Socket socket, byte[] greeting, byte[] payload) throws IOException {
+        assertArrayEquals(greeting, socket.getInputStream().readNBytes(greeting.length));
+        assertEcho(socket, payload);
     }
 
     private static void assertEcho(Socket socket, byte[] payload) throws IOException {

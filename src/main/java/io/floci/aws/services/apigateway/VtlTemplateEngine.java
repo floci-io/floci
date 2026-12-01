@@ -15,9 +15,11 @@ import org.apache.velocity.runtime.directive.Break;
 import org.apache.velocity.runtime.directive.Define;
 import org.apache.velocity.runtime.directive.Evaluate;
 import org.apache.velocity.runtime.directive.Foreach;
+import org.apache.velocity.runtime.directive.ForeachScope;
 import org.apache.velocity.runtime.directive.Include;
 import org.apache.velocity.runtime.directive.Macro;
 import org.apache.velocity.runtime.directive.Parse;
+import org.apache.velocity.runtime.directive.Scope;
 import org.apache.velocity.runtime.directive.Stop;
 import org.apache.velocity.runtime.parser.StandardParser;
 import org.apache.velocity.runtime.resource.ResourceCacheImpl;
@@ -59,6 +61,8 @@ import java.util.Set;
         StringResourceRepositoryImpl.class,
         Foreach.class,
         SandboxedForeach.class,
+        ForeachScope.class,
+        Scope.class,
         Include.class,
         Parse.class,
         Macro.class,
@@ -150,9 +154,8 @@ public class VtlTemplateEngine {
             map.put("authorizer", ctx.authorizer());
         }
 
-        if (ctx.gatewayResponseContext() != null) {
-            // A gateway response sees the full request context plus $context.error.
-            map.putAll(ctx.gatewayResponseContext());
+        if (ctx.requestContext() != null) {
+            map.putAll(ctx.requestContext());
         }
 
         map.put("responseOverride", responseOverride);
@@ -193,10 +196,11 @@ public class VtlTemplateEngine {
     // ────────── Context variable classes ──────────
 
     /**
-     * Request context for VTL evaluation. {@code gatewayResponseContext} is only set while a
-     * gateway response template renders: its entries are merged into {@code $context}, which is
-     * how {@code $context.error} ({@code message}, {@code messageString}, {@code responseType},
-     * {@code validationErrorString}), {@code $context.path} and the other request fields reach it.
+     * Request context for VTL evaluation. The entries of {@code requestContext} are
+     * merged into {@code $context}. A gateway response template gets {@code $context.error}
+     * ({@code message}, {@code messageString}, {@code responseType}, {@code validationErrorString}),
+     * {@code $context.path} and the other request fields that way, and a WebSocket mapping template
+     * {@code $context.connectionId} and the rest of its route's request context.
      */
     public record VtlContext(
             String body,
@@ -210,7 +214,7 @@ public class VtlTemplateEngine {
             String accountId,
             Map<String, String> stageVariables,
             Map<String, Object> authorizer,
-            Map<String, Object> gatewayResponseContext
+            Map<String, Object> requestContext
     ) {
         public VtlContext(String body,
                           Map<String, String> headers,

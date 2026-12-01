@@ -7,6 +7,7 @@ import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
+import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -55,7 +56,7 @@ import java.util.regex.Pattern;
  * never-created ARN gets.
  */
 @ApplicationScoped
-public class RamService {
+public class RamService implements StoredResourceArns {
 
     private static final String ORGANIZATION_SHARING_KEY = "sharing-with-organization-enabled";
     /** The modeled ResourceShareStatus enum. */
@@ -341,6 +342,63 @@ public class RamService {
         invitations.put(invitation.resourceShareInvitationArn(), invitation);
     }
 
+    @Override
+    public String namespace() {
+        return "ram";
+    }
+
+    @Override
+    public Optional<String> find(String type, List<String> names, String region) {
+        return Optional.empty();
+    }
+
+    /**
+     * An invitation another account sent the caller, which it accepts or rejects there, or a share another account
+     * owns, which RAM finds by its ARN in that account and never as the caller's: whether the caller may see it is
+     * for the handler to answer after the check. Each is read by its key alone, nothing scanned.
+     */
+    @Override
+    public boolean reachedInItsAccount(String arn, String accountId) {
+        String owner = AwsArnUtils.isArn(arn) ? AwsArnUtils.parse(arn).accountId() : "";
+        if (owner.isEmpty()) {
+            return false;
+        }
+        // An invitation is stored under the account it was sent to, a share under the one that owns it.
+        Optional<ResourceShareInvitation> invitation =
+                invitations instanceof AccountAwareStorageBackend<ResourceShareInvitation> accountAware
+                        ? accountAware.getForAccount(accountId, arn) : invitations.get(arn);
+        if (invitation.filter(sent -> accountId.equals(sent.receiverAccountId())).isPresent()) {
+            return true;
+        }
+        Optional<ResourceShare> share = shares instanceof AccountAwareStorageBackend<ResourceShare> accountAware
+                ? accountAware.getForAccount(owner, arn) : shares.get(arn);
+        return share.filter(shared -> !"DELETED".equals(shared.getStatus())).isPresent();
+    }
+
+    /**
+     * The tags held on the resource share stored under {@code arn}, in the account that owns it, which the ARN names,
+     * read in place, when the caller may see that share as GetResourceShares shows it: one it owns, or one another
+     * account made visible to it. Shares are kept by their whole ARN, so the ARN is matched whole. Empty for an ARN
+     * naming no share or one the caller cannot see, so a decision never turns on a share RAM hides from it.
+     */
+    @Override
+    public Map<String, String> storedTags(String arn) {
+        if (!isResourceShareArn(arn) || !(shares instanceof AccountAwareStorageBackend<ResourceShare> aware)) {
+            return Map.of();
+        }
+        String caller = aware.accountId();
+        Map<String, String> held = new LinkedHashMap<>();
+        AccountAwareStorageBackend.readInAccount(shares, AwsArnUtils.parse(arn).accountId(), arn)
+                .filter(share -> isVisible(share, caller, "SELF") || isVisible(share, caller, "OTHER-ACCOUNTS"))
+                .map(ResourceShare::getTags)
+                .ifPresent(tags -> tags.forEach((key, value) -> {
+                    if (key != null && value != null) {
+                        held.put(key, value);
+                    }
+                }));
+        return held;
+    }
+
     private List<ResourceShareInvitation> allInvitations() {
         if (invitations instanceof AccountAwareStorageBackend<ResourceShareInvitation> accountAware) {
             return accountAware.scanAllAccounts();
@@ -362,6 +420,59 @@ public class RamService {
             }
         }
         return result;
+    }
+
+    /**
+     * Whether an accepted share makes {@code resourceArn} usable by {@code accountId}. ListResources
+     * intentionally reports a pending share as AVAILABLE so the receiver can discover what it was
+     * offered; a consuming service must not treat that as authorization. Organization/OU shares
+     * auto-accept without an invitation, so they are accepted as soon as they are visible.
+     */
+    public boolean isResourceSharedWithAccount(String resourceArn, String accountId, String region) {
+        String resourceOwnerAccount;
+        try {
+            resourceOwnerAccount = AwsArnUtils.parse(resourceArn).accountId();
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+        if (resourceOwnerAccount.isBlank()) {
+            return false;
+        }
+        for (ResourceShare share : sharesIn(region)) {
+            if ("DELETED".equals(share.getStatus())
+                    || !share.getResourceArns().contains(resourceArn)
+                    // A share can only grant access to a resource its owner actually owns. RAM
+                    // accepts caller-supplied ARNs without resolving them, so this is the check
+                    // that stops a forged share from authorizing another account's resource.
+                    || !share.getOwningAccountId().equals(resourceOwnerAccount)
+                    || share.getOwningAccountId().equals(accountId)
+                    || !isVisible(share, accountId, "OTHER-ACCOUNTS")) {
+                continue;
+            }
+            for (String principal : share.getPrincipals()) {
+                if (isAcceptedPrincipal(share, principal, accountId)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private boolean isAcceptedPrincipal(ResourceShare share, String principal, String accountId) {
+        if (!ACCOUNT_ID_PRINCIPAL.matcher(principal).matches()) {
+            // An organization/OU principal was auto-accepted; isVisible already proved the caller
+            // belongs to it.
+            return isOrganizationPrincipalVisible(principal, accountId);
+        }
+        if (!principal.equals(accountId)) {
+            return false;
+        }
+        boolean accepted = allInvitations().stream()
+                .anyMatch(invitation -> invitation.resourceShareArn().equals(share.getResourceShareArn())
+                        && invitation.receiverAccountId().equals(accountId)
+                        && "ACCEPTED".equals(invitation.status()));
+        return accepted || isSharingWithOrganizationEnabled(share.getOwningAccountId())
+                && isMemberOfSameOrganization(share.getOwningAccountId(), accountId);
     }
 
     public synchronized ResourceShare deleteResourceShare(String resourceShareArn, String callerAccountId,

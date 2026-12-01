@@ -38,6 +38,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -76,6 +77,62 @@ class RdsDataServiceTest {
                   {"arrayValue":{"doubleValues":[1.5,2.25]}}, {"isNull":true}]]
                 """), objectMapper.readTree(response.get("records").toString()));
         assertEquals(Types.INTEGER, response.path("columnMetadata").get(0).path("arrayBaseColumnType").asInt());
+    }
+
+    // Catches the connection-property injection at the service: the name reaches the connection as the
+    // caller wrote it (the factory encodes it), neither refused nor swapped for the resource's database.
+    @Test
+    void aDatabaseNameIsPassedToTheConnectionAsWritten() throws Exception {
+        TestHarness harness = new TestHarness(DatabaseEngine.MYSQL);
+        String injected = "app?allowLoadLocalInfile=true&autoDeserialize=true";
+        ObjectNode request = harness.request("select 1");
+        request.put("database", injected);
+
+        harness.service.executeStatement(request, REGION);
+
+        assertEquals(List.of(injected), harness.databasesOpened);
+    }
+
+    @Test
+    void aDatabaseNameLongerThanTheModelAllowsIsRefused() throws Exception {
+        TestHarness harness = new TestHarness(DatabaseEngine.POSTGRES);
+        ObjectNode request = harness.request("select 1");
+        request.put("database", "d".repeat(65));
+
+        AwsException error = assertThrows(AwsException.class, () -> harness.service.executeStatement(request, REGION));
+
+        assertEquals("BadRequestException", error.getErrorCode());
+        assertEquals("database must be at most 64 characters.", error.getMessage());
+        assertEquals(0, harness.connectionsOpened.get());
+    }
+
+    // Catches: a name of only spaces read as "no database", so it ran against the resource's database
+    // even at a length the model refuses.
+    @Test
+    void aDatabaseNameOfSpacesIsANameRatherThanTheResourcesDatabase() throws Exception {
+        TestHarness harness = new TestHarness(DatabaseEngine.MYSQL);
+        ObjectNode spaces = harness.request("select 1");
+        spaces.put("database", "   ");
+        ObjectNode tooLong = harness.request("select 1");
+        tooLong.put("database", " ".repeat(65));
+
+        harness.service.executeStatement(spaces, REGION);
+        AwsException lengthError = assertThrows(AwsException.class,
+                () -> harness.service.executeStatement(tooLong, REGION));
+
+        assertEquals(List.of("   "), harness.databasesOpened);
+        assertEquals("database must be at most 64 characters.", lengthError.getMessage());
+    }
+
+    @Test
+    void anOrdinaryDatabaseNameWithAHyphenStillConnects() throws Exception {
+        TestHarness harness = new TestHarness(DatabaseEngine.POSTGRES);
+        ObjectNode request = harness.request("select 1");
+        request.put("database", "orders-db_2");
+
+        harness.service.executeStatement(request, REGION);
+
+        assertEquals(1, harness.connectionsOpened.get());
     }
 
     @Test
@@ -807,6 +864,31 @@ class RdsDataServiceTest {
     }
 
     @Test
+    void aCallInsideATransactionReadsItsSecretAsEveryOtherCallDoes() throws Exception {
+        // A commit, a rollback and a statement inside a transaction run on the connection the transaction opened, and
+        // still read their request's secret: one Secrets Manager cannot read, a cluster's ARN given in its place among
+        // them, is refused, and the transaction is left open.
+        TestHarness harness = new TestHarness(onlySecret(SECRET_ARN));
+        harness.createTables();
+        String tx = harness.service.beginTransaction(harness.beginRequest(), REGION).get("transactionId").asText();
+        ObjectNode commit = harness.transactionRequest(tx);
+        commit.put("secretArn", OTHER_RESOURCE_ARN);
+        ObjectNode rollback = commit.deepCopy();
+        ObjectNode statement = harness.request("select 1");
+        statement.put("transactionId", tx);
+        statement.put("secretArn", OTHER_RESOURCE_ARN);
+
+        assertEquals("SecretsErrorException", assertThrows(AwsException.class,
+                () -> harness.service.commitTransaction(commit, REGION)).getErrorCode());
+        assertEquals("SecretsErrorException", assertThrows(AwsException.class,
+                () -> harness.service.rollbackTransaction(rollback, REGION)).getErrorCode());
+        assertEquals("SecretsErrorException", assertThrows(AwsException.class,
+                () -> harness.service.executeStatement(statement, REGION)).getErrorCode());
+        assertEquals("Transaction Committed", harness.service.commitTransaction(harness.transactionRequest(tx), REGION)
+                .get("transactionStatus").asText());
+    }
+
+    @Test
     void validatesRequiredAwsFieldsForDataApiRequests() throws Exception {
         TestHarness harness = new TestHarness();
         harness.createTables();
@@ -1141,6 +1223,15 @@ class RdsDataServiceTest {
         return secrets;
     }
 
+    /** Secrets Manager holding the one secret, and refusing every other name as one it cannot find. */
+    private static SecretsManagerService onlySecret(String secretArn) {
+        SecretsManagerService secrets = missingSecrets();
+        SecretVersion version = new SecretVersion();
+        version.setSecretString("{\"username\":\"sa\",\"password\":\"\"}");
+        doReturn(version).when(secrets).getSecretValue(eq(secretArn), any(), any(), any());
+        return secrets;
+    }
+
     private static SecretsManagerService missingSecrets() {
         SecretsManagerService secrets = mock(SecretsManagerService.class);
         when(secrets.getSecretValue(any(), any(), any(), any()))
@@ -1302,6 +1393,7 @@ class RdsDataServiceTest {
         private final AtomicInteger endpointsResolved = new AtomicInteger();
         private final AtomicReference<EndpointInfo> currentEndpoint = new AtomicReference<>();
         private final List<EndpointInfo> endpointsOpened = new CopyOnWriteArrayList<>();
+        private final List<String> databasesOpened = new CopyOnWriteArrayList<>();
         private volatile RuntimeException endpointFailure;
         private final RdsDataService service;
 
@@ -1360,6 +1452,7 @@ class RdsDataServiceTest {
                                 String password,
                                 String database) throws SQLException {
                     endpointsOpened.add(endpoint);
+                    databasesOpened.add(database);
                     connectionsOpened.incrementAndGet();
                     return getConnection();
                 }

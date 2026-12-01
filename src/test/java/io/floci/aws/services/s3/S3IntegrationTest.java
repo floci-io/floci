@@ -210,7 +210,12 @@ class S3IntegrationTest {
             .statusCode(200)
             .body(containsString("CopyObjectResult"));
 
-        // Verify the copy
+        given().when().get("/test-bucket/greeting-copy.txt").then().statusCode(403)
+                .body("Error.Code", equalTo("InvalidObjectState"));
+        given().body("<RestoreRequest><Days>1</Days></RestoreRequest>")
+                .when().post("/test-bucket/greeting-copy.txt?restore").then().statusCode(202);
+
+        // Verify the restored copy
         given()
             .header("x-amz-checksum-mode", "ENABLED")
         .when()
@@ -249,7 +254,12 @@ class S3IntegrationTest {
             .statusCode(200)
             .body(containsString("CopyObjectResult"));
 
-        // Verify the copy inherits the source checksum (CRC64NVME)
+        given().when().get("/test-bucket/greeting-copy-no-override.txt").then().statusCode(403)
+                .body("Error.Code", equalTo("InvalidObjectState"));
+        given().body("<RestoreRequest><Days>1</Days></RestoreRequest>")
+                .when().post("/test-bucket/greeting-copy-no-override.txt?restore").then().statusCode(202);
+
+        // Verify the restored copy inherits the source checksum (CRC64NVME)
         given()
             .header("x-amz-checksum-mode", "ENABLED")
         .when()
@@ -1857,6 +1867,83 @@ class S3IntegrationTest {
         given().delete("/cache-control-bucket");
     }
 
+    // --- System headers under the copy metadata directive ---
+
+    @Test
+    void copyObjectReplaceDropsOmittedSystemHeaders() {
+        putObjectWithSystemHeaders("replace-headers-bucket");
+
+        given()
+            .header("x-amz-copy-source", "/replace-headers-bucket/source.html")
+            .header("x-amz-metadata-directive", "REPLACE")
+            .header("x-amz-meta-owner", "team-b")
+        .when()
+            .put("/replace-headers-bucket/replaced.html")
+        .then()
+            .statusCode(200)
+            .body(containsString("CopyObjectResult"));
+
+        given()
+        .when()
+            .head("/replace-headers-bucket/replaced.html")
+        .then()
+            .statusCode(200)
+            .header("x-amz-meta-owner", equalTo("team-b"))
+            .header("Content-Type", equalTo("binary/octet-stream"))
+            .header("Content-Encoding", nullValue())
+            .header("Content-Disposition", nullValue())
+            .header("Cache-Control", nullValue());
+
+        deleteBucketWithKeys("replace-headers-bucket", "source.html", "replaced.html");
+    }
+
+    @Test
+    void copyObjectCopyDirectiveKeepsSystemHeaders() {
+        putObjectWithSystemHeaders("copy-headers-bucket");
+
+        given()
+            .header("x-amz-copy-source", "/copy-headers-bucket/source.html")
+            .header("x-amz-metadata-directive", "COPY")
+        .when()
+            .put("/copy-headers-bucket/copied.html")
+        .then()
+            .statusCode(200)
+            .body(containsString("CopyObjectResult"));
+
+        given()
+        .when()
+            .head("/copy-headers-bucket/copied.html")
+        .then()
+            .statusCode(200)
+            .header("Content-Type", startsWith("text/html"))
+            .header("Content-Encoding", equalTo("gzip"))
+            .header("Content-Disposition", equalTo("attachment; filename=\"page.html\""))
+            .header("Cache-Control", equalTo("max-age=60"));
+
+        deleteBucketWithKeys("copy-headers-bucket", "source.html", "copied.html");
+    }
+
+    private void putObjectWithSystemHeaders(String bucket) {
+        given().put("/" + bucket).then().statusCode(200);
+        given()
+            .contentType("text/html")
+            .header("Content-Encoding", "gzip")
+            .header("Content-Disposition", "attachment; filename=\"page.html\"")
+            .header("Cache-Control", "max-age=60")
+            .body("<p>page</p>")
+        .when()
+            .put("/" + bucket + "/source.html")
+        .then()
+            .statusCode(200);
+    }
+
+    private void deleteBucketWithKeys(String bucket, String... keys) {
+        for (String key : keys) {
+            given().delete("/" + bucket + "/" + key);
+        }
+        given().delete("/" + bucket);
+    }
+
     // --- Content-Disposition header preservation ---
 
     @Test
@@ -1955,9 +2042,103 @@ class S3IntegrationTest {
 
     @Test
     @Order(76)
+    void anEncryptionRuleWithoutBlockedTypesKeepsSseCustomerBlocking() {
+        given()
+            .put("/sse-policy-bucket")
+        .then()
+            .statusCode(200);
+
+        given()
+            .body("<ServerSideEncryptionConfiguration><Rule>"
+                    + "<ApplyServerSideEncryptionByDefault><SSEAlgorithm>AES256</SSEAlgorithm>"
+                    + "</ApplyServerSideEncryptionByDefault></Rule></ServerSideEncryptionConfiguration>")
+        .when()
+            .put("/sse-policy-bucket?encryption")
+        .then()
+            .statusCode(200);
+
+        given()
+        .when()
+            .get("/sse-policy-bucket?encryption")
+        .then()
+            .statusCode(200)
+            .body(containsString("<BlockedEncryptionTypes><EncryptionType>SSE-C</EncryptionType>"));
+
+        given()
+            .header("x-amz-server-side-encryption-customer-algorithm", "AES256")
+            .header("x-amz-server-side-encryption-customer-key", SSE_CUSTOMER_KEY)
+            .header("x-amz-server-side-encryption-customer-key-MD5", SSE_CUSTOMER_KEY_MD5)
+            .body("blocked")
+        .when()
+            .put("/sse-policy-bucket/blocked.txt")
+        .then()
+            .statusCode(403)
+            .body(containsString("AccessDenied"));
+
+        given()
+            .body("<ServerSideEncryptionConfiguration><Rule>"
+                    + "<ApplyServerSideEncryptionByDefault><SSEAlgorithm>AES256</SSEAlgorithm>"
+                    + "</ApplyServerSideEncryptionByDefault><BlockedEncryptionTypes>"
+                    + "<EncryptionType>NONE</EncryptionType></BlockedEncryptionTypes></Rule>"
+                    + "</ServerSideEncryptionConfiguration>")
+        .when()
+            .put("/sse-policy-bucket?encryption")
+        .then()
+            .statusCode(200);
+
+        given()
+        .when()
+            .get("/sse-policy-bucket?encryption")
+        .then()
+            .statusCode(200)
+            .body(containsString("<EncryptionType>NONE</EncryptionType>"));
+
+        given()
+            .header("x-amz-server-side-encryption-customer-algorithm", "AES256")
+            .header("x-amz-server-side-encryption-customer-key", SSE_CUSTOMER_KEY)
+            .header("x-amz-server-side-encryption-customer-key-MD5", SSE_CUSTOMER_KEY_MD5)
+            .body("allowed")
+        .when()
+            .put("/sse-policy-bucket/allowed.txt")
+        .then()
+            .statusCode(200);
+
+        given().delete("/sse-policy-bucket/allowed.txt");
+        given().delete("/sse-policy-bucket");
+    }
+
+    @Test
+    @Order(76)
     void createSseBucketAndPutObject() {
         given()
             .put("/sse-bucket")
+        .then()
+            .statusCode(200);
+
+        given()
+        .when()
+            .get("/sse-bucket?encryption")
+        .then()
+            .statusCode(200)
+            .body(containsString("<BlockedEncryptionTypes><EncryptionType>SSE-C</EncryptionType>"));
+
+        given()
+            .header("x-amz-server-side-encryption-customer-algorithm", "AES256")
+            .header("x-amz-server-side-encryption-customer-key", SSE_CUSTOMER_KEY)
+            .header("x-amz-server-side-encryption-customer-key-MD5", SSE_CUSTOMER_KEY_MD5)
+            .body("blocked")
+        .when()
+            .put("/sse-bucket/default-blocked.txt")
+        .then()
+            .statusCode(403)
+            .body(containsString("AccessDenied"));
+
+        given()
+            .body("<ServerSideEncryptionConfiguration><Rule><BlockedEncryptionTypes>"
+                    + "<EncryptionType>NONE</EncryptionType></BlockedEncryptionTypes></Rule>"
+                    + "</ServerSideEncryptionConfiguration>")
+        .when()
+            .put("/sse-bucket?encryption")
         .then()
             .statusCode(200);
 
@@ -1987,15 +2168,49 @@ class S3IntegrationTest {
 
         given()
             .contentType("text/plain")
+            .header("x-amz-server-side-encryption", "aws:kms:dsse")
+            .header("x-amz-server-side-encryption-aws-kms-key-id", kmsKeyId)
+            .body("dsse-encrypted-content")
+        .when()
+            .put("/sse-bucket/dsse-encrypted.txt")
+        .then()
+            .statusCode(200)
+            .header("x-amz-server-side-encryption", equalTo("aws:kms:dsse"))
+            .header("x-amz-server-side-encryption-aws-kms-key-id", equalTo(kmsKeyId));
+
+        given()
+            .contentType("text/plain")
+            .header("x-amz-server-side-encryption-aws-kms-key-id", kmsKeyId)
+            .body("kms-id-without-algorithm")
+        .when()
+            .put("/sse-bucket/kms-id-without-algorithm.txt")
+        .then()
+            .statusCode(400)
+            .body(containsString("InvalidArgument"))
+            .body(containsString("Server Side Encryption with AWS KMS managed key requires HTTP header x-amz-server-side-encryption : aws:kms"));
+
+        given()
+            .contentType("text/plain")
             .header("x-amz-server-side-encryption", "AES256")
             .header("x-amz-server-side-encryption-aws-kms-key-id", kmsKeyId)
-            .body("aes-content")
+            .body("aes-with-kms-id")
         .when()
             .put("/sse-bucket/aes-with-kms-id.txt")
         .then()
-            .statusCode(200)
-            .header("x-amz-server-side-encryption", equalTo("AES256"))
-            .header("x-amz-server-side-encryption-aws-kms-key-id", nullValue());
+            .statusCode(400)
+            .body(containsString("InvalidArgument"))
+            .body(containsString("Server Side Encryption with AWS KMS managed key requires HTTP header x-amz-server-side-encryption : aws:kms"));
+
+        given()
+            .contentType("text/plain")
+            .header("x-amz-server-side-encryption-aws-kms-key-id", "")
+            .body("empty-kms-id")
+        .when()
+            .put("/sse-bucket/empty-kms-id.txt")
+        .then()
+            .statusCode(400)
+            .body(containsString("InvalidArgument"))
+            .body(containsString("Server Side Encryption with AWS KMS managed key requires HTTP header x-amz-server-side-encryption : aws:kms"));
     }
 
     @Test
@@ -2019,11 +2234,11 @@ class S3IntegrationTest {
 
         given()
         .when()
-            .get("/sse-bucket/aes-with-kms-id.txt")
+            .get("/sse-bucket/dsse-encrypted.txt")
         .then()
             .statusCode(200)
-            .header("x-amz-server-side-encryption", equalTo("AES256"))
-            .header("x-amz-server-side-encryption-aws-kms-key-id", nullValue());
+            .header("x-amz-server-side-encryption", equalTo("aws:kms:dsse"))
+            .header("x-amz-server-side-encryption-aws-kms-key-id", equalTo(kmsKeyId));
     }
 
     @Test
@@ -2048,7 +2263,7 @@ class S3IntegrationTest {
 
     @Test
     @Order(79)
-    void copyObjectPreservesServerSideEncryption() {
+    void copyObjectTakesTheDestinationBucketDefaultEncryptionUnlessTheRequestNamesOne() {
         given()
             .header("x-amz-copy-source", "/sse-bucket/encrypted.txt")
         .when()
@@ -2068,7 +2283,7 @@ class S3IntegrationTest {
             .statusCode(200)
             .header("x-amz-server-side-encryption", equalTo("AES256"));
 
-        String kmsKeyId = "arn:aws:kms:us-east-1:000000000000:key/test-key";
+        // The source is aws:kms, but sse-bucket has no default encryption configuration: the copy is SSE-S3.
         given()
             .header("x-amz-copy-source", "/sse-bucket/kms-encrypted.txt")
         .when()
@@ -2076,12 +2291,32 @@ class S3IntegrationTest {
         .then()
             .statusCode(200)
             .body(containsString("CopyObjectResult"))
+            .header("x-amz-server-side-encryption", equalTo("AES256"))
+            .header("x-amz-server-side-encryption-aws-kms-key-id", nullValue());
+
+        given()
+        .when()
+            .head("/sse-bucket/kms-encrypted-copy.txt")
+        .then()
+            .statusCode(200)
+            .header("x-amz-server-side-encryption", equalTo("AES256"))
+            .header("x-amz-server-side-encryption-aws-kms-key-id", nullValue());
+
+        String kmsKeyId = "arn:aws:kms:us-east-1:000000000000:key/test-key";
+        given()
+            .header("x-amz-copy-source", "/sse-bucket/encrypted.txt")
+            .header("x-amz-server-side-encryption", "aws:kms")
+            .header("x-amz-server-side-encryption-aws-kms-key-id", kmsKeyId)
+        .when()
+            .put("/sse-bucket/kms-requested-copy.txt")
+        .then()
+            .statusCode(200)
             .header("x-amz-server-side-encryption", equalTo("aws:kms"))
             .header("x-amz-server-side-encryption-aws-kms-key-id", equalTo(kmsKeyId));
 
         given()
         .when()
-            .head("/sse-bucket/kms-encrypted-copy.txt")
+            .head("/sse-bucket/kms-requested-copy.txt")
         .then()
             .statusCode(200)
             .header("x-amz-server-side-encryption", equalTo("aws:kms"))
@@ -2322,6 +2557,7 @@ class S3IntegrationTest {
         given().delete("/sse-bucket/aes-with-kms-id.txt");
         given().delete("/sse-bucket/kms-encrypted.txt");
         given().delete("/sse-bucket/kms-encrypted-copy.txt");
+        given().delete("/sse-bucket/kms-requested-copy.txt");
         given().delete("/sse-bucket/sse-c.txt");
         given().delete("/sse-bucket/sse-c-copy.txt");
         given().delete("/sse-bucket");
@@ -3223,6 +3459,36 @@ class S3IntegrationTest {
         .then()
             .statusCode(200)
             .body(containsString("ListBucketResult"));
+    }
+
+    @Test
+    @Order(118)
+    void putBucketEncryptionRefusesAKeyIdentifierWithALineBreakAndTheBucketKeepsWorking() {
+        String body = "<ServerSideEncryptionConfiguration><Rule>"
+                + "<ApplyServerSideEncryptionByDefault><SSEAlgorithm>aws:kms</SSEAlgorithm>"
+                + "<KMSMasterKeyID>key\nid</KMSMasterKeyID></ApplyServerSideEncryptionByDefault>"
+                + "</Rule></ServerSideEncryptionConfiguration>";
+        given()
+            .contentType("application/xml")
+            .body(body)
+        .when()
+            .put("/test-bucket?encryption")
+        .then()
+            .statusCode(400)
+            .body(containsString("InvalidArgument"));
+        given()
+            .contentType("text/plain")
+            .body("safe-data")
+        .when()
+            .put("/test-bucket/plain.txt")
+        .then()
+            .statusCode(200);
+        given()
+        .when()
+            .get("/test-bucket/plain.txt")
+        .then()
+            .statusCode(200)
+            .body(containsString("safe-data"));
     }
 
     @Test

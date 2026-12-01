@@ -1,6 +1,7 @@
 package io.floci.aws.services.mwaa.proxy;
 
 import io.floci.aws.core.common.docker.ContainerExec;
+import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testutil.FreePorts;
 import io.vertx.core.Vertx;
 import io.vertx.core.VertxOptions;
@@ -12,6 +13,7 @@ import io.vertx.core.http.RequestOptions;
 import io.vertx.core.json.JsonObject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -35,7 +37,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * single-event-loop-thread {@link Vertx}, so a slow CLI call can only avoid starving unrelated
  * traffic if it no longer runs on that thread.
  */
+@ResourceLock(ParallelLocks.PORTS)
 class MwaaWebProxyCliOffloadTest {
+
+    private static final MwaaWebProxy.AirflowAccount NO_ACCOUNT = new MwaaWebProxy.AirflowAccount("admin", "unused");
 
     private Vertx vertx;
 
@@ -66,7 +71,7 @@ class MwaaWebProxyCliOffloadTest {
         };
 
         MwaaWebProxy proxy = new MwaaWebProxy("env1", vertx, "127.0.0.1", backend.actualPort(),
-                (environmentName, token) -> true, slowExecutor);
+                (environmentName, token) -> true, slowExecutor, (environmentName, token) -> false, NO_ACCOUNT);
         int proxyPort = FreePorts.anyInterfacePort();
         proxy.start(proxyPort);
 
@@ -138,7 +143,7 @@ class MwaaWebProxyCliOffloadTest {
             return new ContainerExec.Result(0, "", "", false);
         };
         MwaaWebProxy proxy = new MwaaWebProxy("env1", vertx, "127.0.0.1", 1,
-                (environmentName, token) -> true, slowExecutor);
+                (environmentName, token) -> true, slowExecutor, (environmentName, token) -> false, NO_ACCOUNT);
         int proxyPort = FreePorts.anyInterfacePort();
         proxy.start(proxyPort);
 
@@ -185,7 +190,7 @@ class MwaaWebProxyCliOffloadTest {
             throw new IllegalStateException("exec timed out in container abc123");
         };
         MwaaWebProxy proxy = new MwaaWebProxy("env1", vertx, "127.0.0.1", 1,
-                (environmentName, token) -> true, failingExecutor);
+                (environmentName, token) -> true, failingExecutor, (environmentName, token) -> false, NO_ACCOUNT);
         int proxyPort = FreePorts.anyInterfacePort();
         proxy.start(proxyPort);
 

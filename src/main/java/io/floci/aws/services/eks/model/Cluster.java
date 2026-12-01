@@ -5,6 +5,7 @@ import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.fasterxml.jackson.databind.JsonNode;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -22,6 +23,14 @@ public class Cluster {
 
     @JsonProperty("arn")
     private String arn;
+
+    @JsonProperty("clientRequestToken")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String clientRequestToken;
+
+    @JsonProperty("createRequest")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private JsonNode createRequest;
 
     @JsonProperty("createdAt")
     @JsonFormat(shape = JsonFormat.Shape.NUMBER)
@@ -62,7 +71,7 @@ public class Cluster {
     private String platformVersion;
 
     @JsonProperty("tags")
-    private Map<String, String> tags;
+    private volatile Map<String, String> tags;
 
     @JsonIgnore
     private String containerId;
@@ -111,6 +120,16 @@ public class Cluster {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private String nodeInstanceType;
 
+    /** Private IPv4 address leased for the cluster node from its VPC subnet. Internal persisted metadata. */
+    @JsonProperty("nodePrivateIp")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String nodePrivateIp;
+
+    /** The IPv4 /28 prefixes leased for the cluster node's pods in its subnet. Internal persisted metadata. */
+    @JsonProperty("nodePodPrefixes")
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    private List<String> nodePodPrefixes;
+
     /**
      * Caller-supplied k3s arguments passed at creation via reserved floci tags.
      * Internal persisted metadata omitted from AWS API responses.
@@ -128,15 +147,60 @@ public class Cluster {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private Boolean defaultStorageClass;
 
+    /**
+     * The Region that qualifies this cluster's Docker container and volume names, or null for a
+     * name without one. Cluster names are unique only within a Region, so a cluster outside the
+     * default Region, or one sharing its name with a cluster in another Region, is qualified.
+     * Persisted because a restore re-derives the Docker name from the record, and a cluster
+     * created before Region qualification must keep its unqualified name. Internal metadata
+     * omitted from AWS API responses.
+     */
+    @JsonProperty("dockerNameRegion")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String dockerNameRegion;
+
     // Internal persisted map of joined EC2 instance IDs to their region.
     @JsonProperty("joinedInstanceIds")
     @JsonInclude(JsonInclude.Include.NON_EMPTY)
     private Map<String, String> joinedInstanceIds;
 
+    /**
+     * Whether the cluster was created with EKS Auto Mode compute on, so that its node stands for Auto Mode's own
+     * nodes; false for one that turned compute on later, whose node stands for the nodes it had, which Auto Mode leaves
+     * as they were. Null for a cluster stored before Floci recorded it. Internal metadata omitted from AWS API
+     * responses.
+     */
+    @JsonProperty("createdWithAutoModeCompute")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Boolean createdWithAutoModeCompute;
+
     private AccessConfig accessConfig;
+
+    @JsonProperty("computeConfig")
+    private ComputeConfig computeConfig;
+
+    @JsonProperty("storageConfig")
+    private StorageConfig storageConfig;
+
+    @JsonProperty("upgradePolicy")
+    private UpgradePolicy upgradePolicy;
+
+    /** A cluster stored before Floci kept the policy reports EKS's default, which existing clusters were given too. */
+    public UpgradePolicy getUpgradePolicy() { return upgradePolicy == null ? UpgradePolicy.DEFAULT : upgradePolicy; }
+    public void setUpgradePolicy(UpgradePolicy upgradePolicy) { this.upgradePolicy = upgradePolicy; }
+
+    /** Whether the cluster holds a policy of its own, which one stored before Floci kept the policy does not. */
+    @JsonIgnore
+    public boolean hasStoredUpgradePolicy() { return upgradePolicy != null; }
 
     public AccessConfig getAccessConfig() { return accessConfig; }
     public void setAccessConfig(AccessConfig accessConfig) { this.accessConfig = accessConfig; }
+
+    public ComputeConfig getComputeConfig() { return computeConfig; }
+    public void setComputeConfig(ComputeConfig computeConfig) { this.computeConfig = computeConfig; }
+
+    public StorageConfig getStorageConfig() { return storageConfig; }
+    public void setStorageConfig(StorageConfig storageConfig) { this.storageConfig = storageConfig; }
 
     public Map<String, String> getJoinedInstanceIds() {
         if (joinedInstanceIds != null && !(joinedInstanceIds instanceof ConcurrentHashMap)) {
@@ -158,11 +222,22 @@ public class Cluster {
 
     public Cluster() {}
 
+    public Boolean getCreatedWithAutoModeCompute() { return createdWithAutoModeCompute; }
+    public void setCreatedWithAutoModeCompute(Boolean createdWithAutoModeCompute) {
+        this.createdWithAutoModeCompute = createdWithAutoModeCompute;
+    }
+
     public String getName() { return name; }
     public void setName(String name) { this.name = name; }
 
     public String getArn() { return arn; }
     public void setArn(String arn) { this.arn = arn; }
+
+    public String getClientRequestToken() { return clientRequestToken; }
+    public void setClientRequestToken(String clientRequestToken) { this.clientRequestToken = clientRequestToken; }
+
+    public JsonNode getCreateRequest() { return createRequest; }
+    public void setCreateRequest(JsonNode createRequest) { this.createRequest = createRequest; }
 
     public Instant getCreatedAt() { return createdAt; }
     public void setCreatedAt(Instant createdAt) { this.createdAt = createdAt; }
@@ -203,6 +278,12 @@ public class Cluster {
     public String getNodeInstanceType() { return nodeInstanceType; }
     public void setNodeInstanceType(String nodeInstanceType) { this.nodeInstanceType = nodeInstanceType; }
 
+    public String getNodePrivateIp() { return nodePrivateIp; }
+    public void setNodePrivateIp(String nodePrivateIp) { this.nodePrivateIp = nodePrivateIp; }
+
+    public List<String> getNodePodPrefixes() { return nodePodPrefixes; }
+    public void setNodePodPrefixes(List<String> nodePodPrefixes) { this.nodePodPrefixes = nodePodPrefixes; }
+
     public List<String> getClusterArgs() { return clusterArgs; }
     public void setClusterArgs(List<String> clusterArgs) { this.clusterArgs = clusterArgs; }
 
@@ -224,6 +305,9 @@ public class Cluster {
     public String getDockerName() { return dockerName; }
     public void setDockerName(String dockerName) { this.dockerName = dockerName; }
 
+    public String getDockerNameRegion() { return dockerNameRegion; }
+    public void setDockerNameRegion(String dockerNameRegion) { this.dockerNameRegion = dockerNameRegion; }
+
     public String getPodCidr() { return podCidr; }
     public void setPodCidr(String podCidr) { this.podCidr = podCidr; }
 
@@ -240,6 +324,8 @@ public class Cluster {
         Cluster c = new Cluster();
         c.name = this.name;
         c.arn = this.arn;
+        c.clientRequestToken = this.clientRequestToken;
+        c.createRequest = this.createRequest;
         c.createdAt = this.createdAt;
         c.version = this.version;
         c.endpoint = this.endpoint;
@@ -261,11 +347,18 @@ public class Cluster {
         c.finalizePending = this.finalizePending;
         c.explicitVersion = this.explicitVersion;
         c.dockerName = this.dockerName;
+        c.dockerNameRegion = this.dockerNameRegion;
         c.nodeInstanceType = this.nodeInstanceType;
+        c.nodePrivateIp = this.nodePrivateIp;
+        c.nodePodPrefixes = this.nodePodPrefixes != null ? new ArrayList<>(this.nodePodPrefixes) : null;
         c.clusterArgs = this.clusterArgs != null ? new ArrayList<>(this.clusterArgs) : null;
         c.defaultStorageClass = this.defaultStorageClass;
         c.joinedInstanceIds = this.joinedInstanceIds != null ? new ConcurrentHashMap<>(this.joinedInstanceIds) : null;
+        c.createdWithAutoModeCompute = this.createdWithAutoModeCompute;
         c.accessConfig = this.accessConfig;
+        c.computeConfig = this.computeConfig;
+        c.storageConfig = this.storageConfig;
+        c.upgradePolicy = this.upgradePolicy;
         return c;
     }
 }

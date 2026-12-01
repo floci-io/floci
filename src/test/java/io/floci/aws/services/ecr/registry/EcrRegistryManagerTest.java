@@ -18,6 +18,7 @@ import com.github.dockerjava.api.model.ContainerNetworkSettings;
 import com.github.dockerjava.api.model.ContainerPort;
 import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.Info;
+import com.github.dockerjava.api.model.StreamType;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerBuilder;
@@ -29,20 +30,31 @@ import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.core.common.docker.HostBlindPortAllocator;
 import io.floci.aws.core.common.docker.PortAllocator;
+import io.floci.aws.core.common.docker.SidecarHealthHelper;
 import io.floci.aws.testing.ManualClock;
+import io.floci.aws.testing.ParallelLocks;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.MockMakers;
+import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 
 import java.io.Closeable;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -67,6 +79,7 @@ import static org.mockito.Mockito.when;
  * {@link PortAllocator} that skips the host probe ({@link HostBlindPortAllocator}) and a mocked Docker layer so the
  * failure path can be exercised without a Docker daemon or free host ports.
  */
+@ResourceLock(ParallelLocks.PORTS)
 class EcrRegistryManagerTest {
 
     private static final int BASE_PORT = 6100;
@@ -89,9 +102,11 @@ class EcrRegistryManagerTest {
     private InspectImageCmd inspectImage;
     private RegionResolver regionResolver;
     private EcrRegistryManager manager;
+    private MockedStatic<SidecarHealthHelper> health;
 
     @BeforeEach
     void setUp() {
+        health = Mockito.mockStatic(SidecarHealthHelper.class, Mockito.withSettings().mockMaker(MockMakers.INLINE));
         portAllocator = new HostBlindPortAllocator();
 
         containerBuilder = Mockito.mock(ContainerBuilder.class);
@@ -140,6 +155,164 @@ class EcrRegistryManagerTest {
 
         manager = new EcrRegistryManager(containerBuilder, lifecycleManager, logStreamer,
                 containerDetector, currentContainerNetworkResolver, portAllocator, config, regionResolver);
+    }
+
+    @AfterEach
+    void tearDown() {
+        health.close();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void ensureStartedWaitsForRegistryHttpWhenStartingOrAdopting(boolean adopt) {
+        ContainerLifecycleManager.ContainerInfo info =
+                new ContainerLifecycleManager.ContainerInfo("container-id", Map.of());
+        if (adopt) {
+            Container existing = Mockito.mock(Container.class);
+            when(existing.getId()).thenReturn("container-id");
+            when(existing.getPorts()).thenReturn(new ContainerPort[] {
+                    new ContainerPort().withIp("127.0.0.1").withPrivatePort(5000).withPublicPort(BASE_PORT)
+            });
+            when(lifecycleManager.findByName(REGISTRY_NAME)).thenReturn(Optional.of(existing));
+            when(lifecycleManager.adopt("container-id", List.of(5000), Optional.empty())).thenReturn(info);
+        } else {
+            when(lifecycleManager.createAndStart(any())).thenReturn(info);
+        }
+
+        manager.ensureStarted();
+
+        health.verify(() -> SidecarHealthHelper.waitForHealth("http://localhost:" + BASE_PORT, "/v2/"));
+        manager.ensureStarted();
+        health.verifyNoMoreInteractions();
+    }
+
+    @Test
+    void ensureStartedRetriesReadinessAfterHealthCheckFails() {
+        when(lifecycleManager.createAndStart(any())).thenReturn(
+                new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
+        health.when(() -> SidecarHealthHelper.waitForHealth("http://localhost:" + BASE_PORT, "/v2/"))
+                .thenThrow(new IllegalStateException("Registry is not healthy"))
+                .thenAnswer(invocation -> null);
+
+        assertFalse(manager.tryEnsureStarted());
+        assertTrue(manager.tryEnsureStarted());
+
+        health.verify(() -> SidecarHealthHelper.waitForHealth("http://localhost:" + BASE_PORT, "/v2/"), times(2));
+        verify(lifecycleManager).createAndStart(any());
+    }
+
+    @Test
+    void ensureStartedReconcilesOnlyAfterHttpReadiness() throws Exception {
+        when(lifecycleManager.createAndStart(any())).thenReturn(
+                new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
+        List<String> events = new ArrayList<>();
+        RegistryHttpClient client = Mockito.mock(RegistryHttpClient.class);
+        when(client.baseUrl()).thenReturn("http://localhost:" + BASE_PORT);
+        when(client.catalogStrict()).thenAnswer(invocation -> {
+            events.add("catalog");
+            return List.of("repository");
+        });
+        manager = Mockito.spy(manager);
+        Mockito.doReturn(client).when(manager).httpClient();
+        health.when(() -> SidecarHealthHelper.waitForHealth(client.baseUrl(), "/v2/"))
+                .thenAnswer(invocation -> {
+                    events.add("healthy");
+                    return null;
+                });
+        manager.setReconcileHook(repositories -> {
+            assertEquals(List.of("repository"), repositories);
+            events.add("reconciled");
+        });
+
+        manager.ensureStarted();
+
+        assertEquals(List.of("healthy", "catalog", "reconciled"), events);
+    }
+
+    @Test
+    void aCatalogTheRegistryFailedToGiveIsReadAgainRatherThanTakenAsEmpty() throws Exception {
+        when(lifecycleManager.createAndStart(any())).thenReturn(
+                new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
+        RegistryHttpClient client = registryClient();
+        when(client.catalogStrict())
+                .thenThrow(new IOException("Registry catalog returned 500"))
+                .thenReturn(List.of("legacy/service"));
+        List<List<String>> reconciled = new ArrayList<>();
+        manager.setReconcileHook(reconciled::add);
+
+        manager.ensureStarted();
+
+        assertFalse(manager.isCatalogReconciled());
+        assertTrue(reconciled.isEmpty());
+
+        manager.ensureCatalogReconciled();
+        manager.ensureCatalogReconciled();
+
+        assertTrue(manager.isCatalogReconciled());
+        assertEquals(List.of(List.of("legacy/service")), reconciled);
+        verify(client, times(2)).catalogStrict();
+    }
+
+    @Test
+    void aFailedCatalogRetryWaitsBeforeTheNextRead() throws Exception {
+        when(lifecycleManager.createAndStart(any())).thenReturn(
+                new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
+        ManualClock clock = new ManualClock(Instant.parse("2026-11-21T00:00:00Z"));
+        manager.setClock(clock);
+        RegistryHttpClient client = registryClient();
+        when(client.catalogStrict()).thenThrow(new IOException("Registry catalog returned 500"));
+        manager.setReconcileHook(repositories -> { });
+
+        manager.ensureStarted();
+        manager.ensureCatalogReconciled();
+        clock.advance(Duration.ofMillis(EcrRegistryManager.RECONCILE_RETRY_MILLIS - 1));
+        manager.ensureCatalogReconciled();
+
+        verify(client, times(2)).catalogStrict();
+
+        clock.advance(Duration.ofMillis(1));
+        manager.ensureCatalogReconciled();
+
+        verify(client, times(3)).catalogStrict();
+        assertFalse(manager.isCatalogReconciled());
+    }
+
+    @Test
+    void aCatalogRetryWaitsForTheRegistryToStart() throws Exception {
+        RegistryHttpClient client = registryClient();
+        manager.setReconcileHook(repositories -> { });
+
+        manager.ensureCatalogReconciled();
+
+        verify(client, never()).catalogStrict();
+        assertFalse(manager.isCatalogReconciled());
+    }
+
+    @Test
+    void aRecoveredRegistryHasItsCatalogReadAgain() throws Exception {
+        when(lifecycleManager.createAndStart(any()))
+                .thenReturn(new ContainerLifecycleManager.ContainerInfo("first-container", Map.of()))
+                .thenReturn(new ContainerLifecycleManager.ContainerInfo("second-container", Map.of()));
+        RegistryHttpClient client = registryClient();
+        when(client.catalogStrict()).thenReturn(List.of()).thenReturn(List.of("restored/service"));
+        List<List<String>> reconciled = new ArrayList<>();
+        manager.setReconcileHook(reconciled::add);
+
+        manager.ensureStarted();
+        when(lifecycleManager.presenceOf("first-container")).thenReturn(ContainerPresence.ABSENT);
+        manager.ensureStarted();
+
+        assertTrue(manager.isCatalogReconciled());
+        assertEquals(List.of(List.of(), List.of("restored/service")), reconciled);
+    }
+
+    /** A registry client the manager uses in place of HTTP, answering the health check at once. */
+    private RegistryHttpClient registryClient() {
+        RegistryHttpClient client = Mockito.mock(RegistryHttpClient.class);
+        when(client.baseUrl()).thenReturn("http://localhost:" + BASE_PORT);
+        manager = Mockito.spy(manager);
+        Mockito.doReturn(client).when(manager).httpClient();
+        return client;
     }
 
     @Test
@@ -305,7 +478,7 @@ class EcrRegistryManagerTest {
                 .thenReturn(new ContainerLifecycleManager.ContainerInfo("second-container", Map.of()));
         Closeable firstLogStream = Mockito.mock(Closeable.class);
         Closeable secondLogStream = Mockito.mock(Closeable.class);
-        when(logStreamer.attach(anyString(), anyString(), anyString(), anyString(), anyString()))
+        when(logStreamer.attachPolled(anyString(), anyString(), anyString(), anyString(), anyString()))
                 .thenReturn(firstLogStream, secondLogStream);
 
         assertTrue(manager.tryEnsureStarted());
@@ -415,8 +588,8 @@ class EcrRegistryManagerTest {
 
         manager.ensureStarted();
 
-        verify(logStreamer).attach(eq("container-id"), eq("/aws/ecr/registry"), any(), eq("us-east-1"), eq("ecr:registry"));
-        verify(logStreamer, never()).attachFromNow(any(), any(), any(), any(), any());
+        verify(logStreamer).attachPolled(eq("container-id"), eq("/aws/ecr/registry"), any(), eq("us-east-1"), eq("ecr:registry"));
+        verify(logStreamer, never()).attachPolledFromNow(any(), any(), any(), any(), any());
     }
 
     @Test
@@ -434,8 +607,8 @@ class EcrRegistryManagerTest {
 
         manager.ensureStarted();
 
-        verify(logStreamer).attachFromNow(eq("0123456789abcdef"), eq("/aws/ecr/registry"), any(), eq("us-east-1"), eq("ecr:registry"));
-        verify(logStreamer, never()).attach(any(), any(), any(), any(), any());
+        verify(logStreamer).attachPolledFromNow(eq("0123456789abcdef"), eq("/aws/ecr/registry"), any(), eq("us-east-1"), eq("ecr:registry"));
+        verify(logStreamer, never()).attachPolled(any(), any(), any(), any(), any());
     }
 
     @Test
@@ -942,6 +1115,45 @@ class EcrRegistryManagerTest {
                 "/var/lib/registry/docker/registry/v2/repositories/000000000000/us-east-1/team/app/_uploads");
     }
 
+    /** The registry's API lists tags only; untagged manifests are read from the revision links of its storage. */
+    @Test
+    void heldManifestDigestsAreReadFromTheRevisionLinks() {
+        when(lifecycleManager.createAndStart(any())).thenReturn(
+                new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
+        String revisions = "/var/lib/registry/docker/registry/v2/repositories/000000000000/us-east-1/team/app"
+                + "/_manifests/revisions/sha256";
+        String first = "a".repeat(64);
+        String second = "0123456789abcdef".repeat(4);
+        DockerClient dockerClient = Mockito.mock(DockerClient.class);
+        ExecCreateCmd execCreate = Mockito.mock(ExecCreateCmd.class, Mockito.RETURNS_SELF);
+        ExecCreateCmdResponse exec = Mockito.mock(ExecCreateCmdResponse.class);
+        when(exec.getId()).thenReturn("exec-id");
+        when(execCreate.exec()).thenReturn(exec);
+        when(dockerClient.execCreateCmd("container-id")).thenReturn(execCreate);
+        ExecStartCmd execStart = Mockito.mock(ExecStartCmd.class);
+        when(execStart.exec(any())).thenAnswer(invocation -> {
+            @SuppressWarnings("unchecked")
+            ResultCallback<Frame> callback = invocation.getArgument(0);
+            callback.onNext(new Frame(StreamType.STDOUT, (revisions + "/" + first + "/link\n" + revisions + "/"
+                    + second + "/link\n" + revisions + "/not-a-digest/link\n").getBytes(StandardCharsets.UTF_8)));
+            callback.onComplete();
+            return callback;
+        });
+        when(dockerClient.execStartCmd("exec-id")).thenReturn(execStart);
+        InspectExecCmd inspect = Mockito.mock(InspectExecCmd.class);
+        InspectExecResponse result = Mockito.mock(InspectExecResponse.class);
+        when(result.getExitCodeLong()).thenReturn(0L);
+        when(inspect.exec()).thenReturn(result);
+        when(dockerClient.inspectExecCmd("exec-id")).thenReturn(inspect);
+        when(lifecycleManager.getDockerClient()).thenReturn(dockerClient);
+        manager.ensureStarted();
+
+        assertEquals(Set.of("sha256:" + first, "sha256:" + second),
+                manager.heldManifestDigests("000000000000/us-east-1/team/app"));
+        verify(execCreate).withCmd("timeout", "-k", "1", "10", "sh", "-c", "[ -d '" + revisions + "' ] || exit 0; "
+                + "find '" + revisions + "' -mindepth 2 -maxdepth 2 -name link");
+    }
+
     @Test
     @SuppressWarnings("unchecked")
     void runGarbageCollectTimeoutWithExecStillRunningKeepsAdmissionClosed() throws Exception {
@@ -960,7 +1172,10 @@ class EcrRegistryManagerTest {
         when(execCreateCmd.exec()).thenReturn(execResponse);
         when(execResponse.getId()).thenReturn("gc-exec-1");
         ExecStartCmd execStartCmd = Mockito.mock(ExecStartCmd.class, Mockito.RETURNS_SELF);
-        when(dockerClient.execStartCmd("gc-exec-1")).thenReturn(execStartCmd);
+        // The collection's output holds its connection for minutes, so it streams on the streaming client.
+        DockerClient streamingDockerClient = Mockito.mock(DockerClient.class);
+        when(lifecycleManager.getStreamingDockerClient()).thenReturn(streamingDockerClient);
+        when(streamingDockerClient.execStartCmd("gc-exec-1")).thenReturn(execStartCmd);
         ResultCallback.Adapter<Frame> execCallback = Mockito.mock(ResultCallback.Adapter.class);
         when(execStartCmd.exec(any())).thenReturn(execCallback);
         when(execCallback.awaitCompletion(anyLong(), any())).thenReturn(false);
@@ -1002,5 +1217,18 @@ class EcrRegistryManagerTest {
             assertEquals(Optional.empty(), EcrRegistryManager.imageRegion(image), image);
         }
         assertEquals(Optional.empty(), EcrRegistryManager.imageRegion(null));
+    }
+
+    @Test
+    void anImageInAnEcrRepositoryNamesItsRepositoryAndTheTagOrDigestItAsksFor() {
+        String digest = "sha256:" + "d".repeat(64);
+        assertEquals(Optional.of(new EcrRegistryManager.EcrImage("123456789012", "us-east-1", "spark/custom", "7.5.0",
+                null)), EcrRegistryManager.ecrImage("123456789012.dkr.ecr.us-east-1.amazonaws.com/spark/custom:7.5.0"));
+        assertEquals(Optional.of(new EcrRegistryManager.EcrImage("000000000000", "us-west-2", "spark", null, digest)),
+                EcrRegistryManager.ecrImage("localhost:4566/000000000000/us-west-2/spark@" + digest));
+        // Neither a tag nor a digest asks for latest.
+        assertEquals(Optional.of(new EcrRegistryManager.EcrImage("000000000000", "eu-west-1", "spark", "latest",
+                null)), EcrRegistryManager.ecrImage("000000000000.dkr.ecr.eu-west-1.localhost:4566/spark"));
+        assertEquals(Optional.empty(), EcrRegistryManager.ecrImage("python:3.12"));
     }
 }

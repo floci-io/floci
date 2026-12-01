@@ -12,9 +12,11 @@ import io.floci.aws.services.ses.model.EmailInsights;
 import io.floci.aws.services.ses.model.ExportJob;
 import io.floci.aws.services.ses.model.InsightsEvent;
 import io.floci.aws.services.ses.model.SentEmail;
+import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.ThreadStates;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.ArgumentCaptor;
 
 import java.nio.charset.StandardCharsets;
@@ -25,6 +27,7 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -48,6 +51,7 @@ import static org.mockito.Mockito.when;
  * a cancel lands in the window between the object being written and the job being marked complete.
  * The worker runs on a captured task here, so that window is reachable.
  */
+@ResourceLock(ParallelLocks.PORTS)
 class SesExportJobServiceTest {
 
     private static final String REGION = "eu-north-1";
@@ -126,8 +130,9 @@ class SesExportJobServiceTest {
 
         tasks.forEach(Runnable::run);
 
-        assertEquals(ExportJob.STATUS_CANCELLED,
-                service.getExportJob(REGION, job.getJobId()).getJobStatus());
+        ExportJob stored = service.getExportJob(REGION, job.getJobId());
+        assertEquals(ExportJob.STATUS_CANCELLED, stored.getJobStatus());
+        assertNull(stored.getCompletedTimestamp(), "SES leaves a cancelled job without one");
         verify(s3Service, never()).putObject(anyString(), anyString(), any(), anyString(),
                 any(Map.class));
     }
@@ -353,5 +358,38 @@ class SesExportJobServiceTest {
 
         assertEquals("Cannot cancel an export job that has a <COMPLETED> status.",
                 thrown.getMessage());
+    }
+
+    @Test
+    void cancellingACancelledJobAgainSucceeds() {
+        ExportJob job = createJob();
+        service.cancelExportJob(REGION, job.getJobId());
+
+        service.cancelExportJob(REGION, job.getJobId());
+
+        assertEquals(ExportJob.STATUS_CANCELLED,
+                service.getExportJob(REGION, job.getJobId()).getJobStatus());
+    }
+
+    @Test
+    void anUnknownJobIsNotFoundOnlyWhenItsIdIsShapedLikeOne() {
+        String unknown = "7b9563a7-12fc-4129-ab8c-bd4783006c08";
+
+        AwsException notFound = assertThrows(AwsException.class,
+                () -> service.cancelExportJob(REGION, unknown));
+        assertEquals("NotFoundException", notFound.getErrorCode());
+        assertEquals(404, notFound.getHttpStatus());
+        assertEquals("Job ID: <" + unknown + "> not found", notFound.getMessage());
+
+        String upperCase = unknown.toUpperCase(Locale.ROOT);
+        AwsException upperCaseNotFound = assertThrows(AwsException.class,
+                () -> service.getExportJob(REGION, upperCase));
+        assertEquals("NotFoundException", upperCaseNotFound.getErrorCode());
+        assertEquals("Job ID: <" + upperCase + "> not found", upperCaseNotFound.getMessage());
+
+        AwsException malformed = assertThrows(AwsException.class,
+                () -> service.getExportJob(REGION, unknown + "0"));
+        assertEquals("BadRequestException", malformed.getErrorCode());
+        assertEquals("Invalid JobId", malformed.getMessage());
     }
 }

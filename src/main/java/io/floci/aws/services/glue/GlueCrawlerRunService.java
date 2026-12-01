@@ -3,6 +3,9 @@ package io.floci.aws.services.glue;
 import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.storage.RegionScopedStorage;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.glue.model.Crawler;
@@ -22,12 +25,18 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
 
 /**
- * Glue crawler runs. No data store is crawled and no table is written: a crawl follows the crawler
- * state machine (READY, RUNNING, back to READY with a LastCrawl status) and settles lazily when
- * read. With the default {@code crawler-run-duration-seconds} of 0 a crawl finishes as soon as it
- * starts; a positive duration keeps the crawler RUNNING for that long.
+ * Glue crawler runs. A crawl follows the crawler state machine (READY, RUNNING, back to READY with a
+ * LastCrawl status) and settles lazily when read, asking the {@link CrawlRunner} how it ended. With the
+ * default {@code crawler-run-duration-seconds} of 0 a crawl finishes as soon as it starts; a positive
+ * duration keeps the crawler RUNNING for that long. A crawl that reads a data store (a JDBC target)
+ * reads it in the background and stays RUNNING until the read has finished as well; what it found is
+ * written when the crawl settles, and discarded when the crawl was stopped first.
  *
  * <p>Every public method is synchronized. Starting and stopping a crawl, and the crawler mutations
  * AWS refuses while a crawl runs (UpdateCrawler, DeleteCrawler), check the crawl state and act on
@@ -42,6 +51,7 @@ public class GlueCrawlerRunService {
     static final String STATE_RUNNING = "RUNNING";
     static final String STATUS_SUCCEEDED = "SUCCEEDED";
     static final String STATUS_CANCELLED = "CANCELLED";
+    static final String STATUS_FAILED = "FAILED";
 
     private static final String LOG_GROUP = "/aws-glue/crawlers";
     static final String CRAWL_ID_PREFIX = "crawl:";
@@ -55,17 +65,51 @@ public class GlueCrawlerRunService {
     private final GlueService glueService;
     private final int runDurationSeconds;
     private final Clock clock;
+    private final CrawlRunner crawlRunner;
+    private final Executor readExecutor;
+    // Crawl id to the background read of its data stores. In memory: a crawl still reading when Floci
+    // stopped has none after a restart, and its next settle reads again.
+    private final Map<String, CompletableFuture<CrawlRunner.CatalogWrite>> reads = new ConcurrentHashMap<>();
 
     @Inject
-    public GlueCrawlerRunService(StorageFactory storageFactory, GlueService glueService, EmulatorConfig config) {
-        this(storageFactory.create("glue", "crawler_runs.json", new TypeReference<>() {}),
-                storageFactory.create("glue", "workflow_run_crawls.json", new TypeReference<>() {}),
-                glueService, config.services().glue().crawlerRunDurationSeconds(), Clock.systemUTC());
+    public GlueCrawlerRunService(StorageFactory storageFactory, GlueService glueService, EmulatorConfig config,
+                                 RegionResolver regionResolver, JdbcCrawlRunner jdbcCrawlRunner) {
+        this(new RegionScopedStorage<>(storageFactory, regionResolver, "glue", "crawler_runs.json", new TypeReference<>() {}),
+                new RegionScopedStorage<>(storageFactory, regionResolver,
+                        "glue", "workflow_run_crawls.json", new TypeReference<>() {}),
+                glueService, config.services().glue().crawlerRunDurationSeconds(), Clock.systemUTC(),
+                jdbcCrawlRunner, readerThreads(regionResolver));
+    }
+
+    /**
+     * A read runs on its own thread, in the account and Region of the request that started it, since the
+     * stores it reads are scoped to them.
+     */
+    private static Executor readerThreads(RegionResolver regionResolver) {
+        return task -> {
+            String accountId = regionResolver.getAccountId();
+            String region = regionResolver.getRegion();
+            Thread.ofVirtual().name("glue-crawl-read").start(() -> RequestScopes.runAs(accountId, region, task));
+        };
     }
 
     GlueCrawlerRunService(StorageBackend<String, CrawlerRunRecord> recordStore,
                           StorageBackend<String, List<FinishedCrawl>> workflowCrawlStore, GlueService glueService,
                           int runDurationSeconds, Clock clock) {
+        this(recordStore, workflowCrawlStore, glueService, runDurationSeconds, clock, CrawlRunner.NO_DATA_STORE);
+    }
+
+    GlueCrawlerRunService(StorageBackend<String, CrawlerRunRecord> recordStore,
+                          StorageBackend<String, List<FinishedCrawl>> workflowCrawlStore, GlueService glueService,
+                          int runDurationSeconds, Clock clock, CrawlRunner crawlRunner) {
+        // Only for a runner that reads no data store, which never hands a read to the executor.
+        this(recordStore, workflowCrawlStore, glueService, runDurationSeconds, clock, crawlRunner, Runnable::run);
+    }
+
+    /** {@code readExecutor} must run each task after the call that hands it over has returned. */
+    GlueCrawlerRunService(StorageBackend<String, CrawlerRunRecord> recordStore,
+                          StorageBackend<String, List<FinishedCrawl>> workflowCrawlStore, GlueService glueService,
+                          int runDurationSeconds, Clock clock, CrawlRunner crawlRunner, Executor readExecutor) {
         if (runDurationSeconds < 0) {
             throw new IllegalArgumentException(
                     "floci.services.glue.crawler-run-duration-seconds must not be negative: " + runDurationSeconds);
@@ -75,6 +119,8 @@ public class GlueCrawlerRunService {
         this.glueService = glueService;
         this.runDurationSeconds = runDurationSeconds;
         this.clock = clock;
+        this.crawlRunner = crawlRunner;
+        this.readExecutor = readExecutor;
     }
 
     public synchronized String startCrawler(String name) {
@@ -100,6 +146,9 @@ public class GlueCrawlerRunService {
         record.setCurrentWorkflowRunId(workflowRunId);
         recordStore.put(name, record);
         LOG.infov("Started Glue crawler {0}", name);
+        if (crawlRunner.readsDataStore(name)) {
+            startRead(name, crawlId);
+        }
         settle(record);
         return crawlId;
     }
@@ -110,7 +159,8 @@ public class GlueCrawlerRunService {
         if (record.getCurrentStart() == null) {
             throw new AwsException("CrawlerNotRunningException", "Crawler with name " + name + " isn't running", 400);
         }
-        finish(record, clock.instant(), STATUS_CANCELLED);
+        reads.remove(record.getCurrentCrawlId());
+        finish(record, clock.instant(), CrawlOutcome.cancelled());
         LOG.infov("Stopped Glue crawler {0}", name);
     }
 
@@ -128,6 +178,7 @@ public class GlueCrawlerRunService {
         if (record.getLastStatus() != null) {
             LastCrawlInfo lastCrawl = new LastCrawlInfo();
             lastCrawl.setStatus(record.getLastStatus());
+            lastCrawl.setErrorMessage(record.getLastErrorMessage());
             lastCrawl.setStartTime(record.getLastStart());
             lastCrawl.setLogGroup(LOG_GROUP);
             lastCrawl.setLogStream(crawler.getName());
@@ -215,7 +266,8 @@ public class GlueCrawlerRunService {
     }
 
     /** A crawl of a workflow run as the workflow graph reports it: the {@code Crawl} structure. */
-    public record WorkflowCrawl(String crawlerName, String state, Instant startedOn, Instant completedOn) {}
+    public record WorkflowCrawl(String crawlerName, String state, Instant startedOn, Instant completedOn,
+                                String errorMessage) {}
 
     /** The crawls, settled, that belong to a workflow run: finished ones and a crawl still running. */
     public synchronized List<WorkflowCrawl> crawlsInWorkflowRun(String workflowRunId) {
@@ -223,13 +275,14 @@ public class GlueCrawlerRunService {
         for (CrawlerRunRecord stored : recordStore.scan(key -> true)) {
             CrawlerRunRecord record = settledRecord(stored.getCrawlerName());
             if (record.getCurrentStart() != null && workflowRunId.equals(record.getCurrentWorkflowRunId())) {
-                running.add(new WorkflowCrawl(record.getCrawlerName(), STATE_RUNNING, record.getCurrentStart(), null));
+                running.add(new WorkflowCrawl(record.getCrawlerName(), STATE_RUNNING, record.getCurrentStart(), null,
+                        null));
             }
         }
         List<WorkflowCrawl> crawls = new ArrayList<>();
         for (FinishedCrawl crawl : workflowCrawlStore.get(workflowRunId).orElse(List.of())) {
             crawls.add(new WorkflowCrawl(crawl.getCrawlerName(), crawl.getStatus(), crawl.getStartedAt(),
-                    crawl.getFinishedAt()));
+                    crawl.getFinishedAt(), crawl.getErrorMessage()));
         }
         crawls.addAll(running);
         crawls.sort(Comparator.comparing(WorkflowCrawl::startedOn));
@@ -299,9 +352,9 @@ public class GlueCrawlerRunService {
         List<Double> runtimes = record.getRuntimeSeconds();
         metrics.put("LastRuntimeSeconds", runtimes.isEmpty() ? 0.0 : runtimes.getLast());
         metrics.put("MedianRuntimeSeconds", median(runtimes));
-        metrics.put("TablesCreated", 0);
-        metrics.put("TablesUpdated", 0);
-        metrics.put("TablesDeleted", 0);
+        metrics.put("TablesCreated", record.getLastTablesCreated());
+        metrics.put("TablesUpdated", record.getLastTablesUpdated());
+        metrics.put("TablesDeleted", record.getLastTablesDeleted());
         return metrics;
     }
 
@@ -330,12 +383,86 @@ public class GlueCrawlerRunService {
             return;
         }
         Instant finishesAt = record.getCurrentStart().plusSeconds(runDurationSeconds);
-        if (!clock.instant().isBefore(finishesAt)) {
-            finish(record, finishesAt, STATUS_SUCCEEDED);
+        if (clock.instant().isBefore(finishesAt)) {
+            return;
+        }
+        String name = record.getCrawlerName();
+        if (!crawlRunner.readsDataStore(name)) {
+            finish(record, finishesAt, runCrawl(name));
+            return;
+        }
+        String crawlId = record.getCurrentCrawlId();
+        CompletableFuture<CrawlRunner.CatalogWrite> read = reads.get(crawlId);
+        if (read == null) {
+            startRead(name, crawlId);
+            return;
+        }
+        if (!read.isDone()) {
+            return;
+        }
+        reads.remove(crawlId);
+        // A read that outlasts the run duration ends the crawl when it finishes, not when the duration ran out.
+        Instant now = clock.instant();
+        finish(record, finishesAt.isAfter(now) ? finishesAt : now, write(name, read.join()));
+    }
+
+    private void startRead(String name, String crawlId) {
+        CompletableFuture<CrawlRunner.CatalogWrite> read = new CompletableFuture<>();
+        reads.put(crawlId, read);
+        try {
+            readExecutor.execute(() -> {
+                read.complete(readDataStores(name));
+                readFinished(name, crawlId);
+            });
+        } catch (RejectedExecutionException e) {
+            LOG.warnv(e, "Glue crawler {0} could not start reading its data stores", name);
+            read.complete(() -> CrawlOutcome.failed("Floci is shutting down"));
         }
     }
 
-    private void finish(CrawlerRunRecord record, Instant finishedAt, String status) {
+    private CrawlRunner.CatalogWrite readDataStores(String name) {
+        try {
+            return crawlRunner.read(name);
+        } catch (RuntimeException e) {
+            LOG.warnv(e, "Glue crawler {0} could not read its data stores: {1}", name, e.getMessage());
+            String message = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+            return () -> CrawlOutcome.failed(message);
+        }
+    }
+
+    /** Settles the crawl a background read belonged to, so what it found is written without waiting for a read. */
+    private synchronized void readFinished(String name, String crawlId) {
+        CrawlerRunRecord record = recordStore.get(name).orElse(null);
+        if (record == null || !crawlId.equals(record.getCurrentCrawlId())) {
+            reads.remove(crawlId);
+            return;
+        }
+        settle(record);
+    }
+
+    private CrawlOutcome write(String name, CrawlRunner.CatalogWrite write) {
+        try {
+            return write.apply();
+        } catch (RuntimeException e) {
+            LOG.warnv(e, "Glue crawler {0} could not write what it found: {1}", name, e.getMessage());
+            return CrawlOutcome.failed(e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName());
+        }
+    }
+
+    /**
+     * A runner that throws must still end the crawl: otherwise the crawl stays active, every later read
+     * invokes the runner again, and a workflow's crawl never reaches its completion history.
+     */
+    private CrawlOutcome runCrawl(String crawlerName) {
+        try {
+            return crawlRunner.run(crawlerName);
+        } catch (RuntimeException e) {
+            LOG.warnv(e, "Glue crawler {0} failed: {1}", crawlerName, e.getMessage());
+            return CrawlOutcome.failed(e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName());
+        }
+    }
+
+    private void finish(CrawlerRunRecord record, Instant finishedAt, CrawlOutcome outcome) {
         List<Double> runtimes = new ArrayList<>(record.getRuntimeSeconds());
         runtimes.add(Duration.between(record.getCurrentStart(), finishedAt).toMillis() / 1000.0);
         if (runtimes.size() > MAX_RUNTIME_HISTORY) {
@@ -346,7 +473,11 @@ public class GlueCrawlerRunService {
         finished.setSequence(record.getFinishedCount() + 1);
         finished.setStartedAt(record.getCurrentStart());
         finished.setFinishedAt(finishedAt);
-        finished.setStatus(status);
+        finished.setStatus(outcome.status());
+        finished.setErrorMessage(outcome.errorMessage());
+        finished.setTablesCreated(outcome.tablesCreated());
+        finished.setTablesUpdated(outcome.tablesUpdated());
+        finished.setTablesDeleted(outcome.tablesDeleted());
         finished.setCrawlId(record.getCurrentCrawlId());
         finished.setOriginRunId(record.getCurrentOriginRunId());
         finished.setWorkflowRunId(record.getCurrentWorkflowRunId());
@@ -365,7 +496,11 @@ public class GlueCrawlerRunService {
         record.setRecentCrawls(recent);
         record.setFinishedCount(finished.getSequence());
         record.setLastStart(record.getCurrentStart());
-        record.setLastStatus(status);
+        record.setLastStatus(outcome.status());
+        record.setLastErrorMessage(outcome.errorMessage());
+        record.setLastTablesCreated(outcome.tablesCreated());
+        record.setLastTablesUpdated(outcome.tablesUpdated());
+        record.setLastTablesDeleted(outcome.tablesDeleted());
         record.setLastMessagePrefix(record.getCurrentMessagePrefix());
         record.setCurrentStart(null);
         record.setCurrentMessagePrefix(null);

@@ -8,13 +8,19 @@ import com.github.dockerjava.api.command.ExecCreateCmdResponse;
 import com.github.dockerjava.api.command.ExecStartCmd;
 import com.github.dockerjava.api.model.Frame;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
+import io.floci.aws.services.ssmmessages.AgentMessage;
+import io.floci.aws.services.ssmmessages.DataChannelRouter;
+import io.floci.aws.testing.ParallelLocks;
 import io.vertx.core.Vertx;
 import io.vertx.core.http.HttpServer;
 import io.vertx.ext.web.Router;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.io.InputStream;
+import java.net.InetAddress;
 import java.net.URI;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -30,6 +36,7 @@ import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class EcsExecChannelHandlerTest {
 
     private static final String RUNTIME_ID = "container-1";
@@ -71,18 +78,22 @@ class EcsExecChannelHandlerTest {
             }
             return attach;
         });
-        when(docker.execStartCmd("exec-1")).thenReturn(startCmd);
+        // The session's stream holds its connection for as long as the session, so it uses the streaming client.
+        DockerClient streamingDocker = mock(DockerClient.class);
+        when(streamingDocker.execStartCmd("exec-1")).thenReturn(startCmd);
 
         ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
         when(lifecycleManager.getDockerClient()).thenReturn(docker);
+        when(lifecycleManager.getStreamingDockerClient()).thenReturn(streamingDocker);
 
         Router router = Router.router(vertx);
-        new EcsExecChannelHandler(sessions, lifecycleManager, new ObjectMapper(), vertx).init(router);
-        HttpServer server = vertx.createHttpServer().requestHandler(router).listen(0)
+        EcsExecChannelHandler handler = new EcsExecChannelHandler(sessions, lifecycleManager, new ObjectMapper(), vertx);
+        new DataChannelRouter(List.of(handler)).init(router);
+        HttpServer server = vertx.createHttpServer().requestHandler(router).listen(0, InetAddress.getLoopbackAddress().getHostAddress())
                 .toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS);
 
         PluginClient client = new PluginClient(vertx, session, URI.create("http://localhost:" + server.actualPort()
-                + EcsExecChannelHandler.CHANNEL_PATH_PREFIX + session.sessionId()));
+                + DataChannelRouter.CHANNEL_PATH_PREFIX + session.sessionId()));
         try {
             client.open();
             assertEquals(AgentMessage.PAYLOAD_HANDSHAKE_REQUEST, client.next().payloadType());

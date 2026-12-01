@@ -1,0 +1,47 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/apigateway/latest/developerguide/apigateway-tagging-supported-resources.html"
+    ],
+    "fetcher": "tools/aws/fetch_apigateway_tag_inheritance.py",
+    "retrieved": "2026-12-01",
+    "note": "The Developer Guide's sentences on the tags API Gateway V1 resources inherit, copied as they stand: the rule, each parent it names with the children it lists, and the precedence of a resource's own tags."
+  },
+  "rule": "Tags cannot be set directly on other resources. However, in the Amazon API Gateway V1 API, child resources inherit the tags that are set on parent resources.",
+  "parents": [
+    {
+      "type": "RestApi",
+      "sentence": "If a tag is set on a RestApi resource, that tag is inherited by the following child resources of that RestApi for Attribute-based access control:",
+      "children": [
+        "Authorizer",
+        "Deployment",
+        "Documentation",
+        "GatewayResponse",
+        "Integration",
+        "Method",
+        "Model",
+        "Resource",
+        "ResourcePolicy",
+        "Setting",
+        "Stage"
+      ]
+    },
+    {
+      "type": "DomainName",
+      "sentence": "If a tag is set on a DomainName, that tag is inherited by any BasePathMapping, ApiMapping, and RoutingRule resources under it.",
+      "children": [
+        "BasePathMapping",
+        "ApiMapping",
+        "RoutingRule"
+      ]
+    },
+    {
+      "type": "UsagePlan",
+      "sentence": "If a tag is set on a UsagePlan, that tag is inherited by any UsagePlanKey resources under it.",
+      "children": [
+        "UsagePlanKey"
+      ]
+    }
+  ],
+  "precedence": "If a stage receives a tag both ways, the tag that was set directly on the stage takes precedence."
+}

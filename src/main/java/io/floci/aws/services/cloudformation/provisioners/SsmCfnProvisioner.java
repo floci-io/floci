@@ -3,10 +3,10 @@ package io.floci.aws.services.cloudformation.provisioners;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
 import io.floci.aws.services.ssm.SsmService;
 import io.floci.aws.services.ssm.model.Parameter;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -22,7 +22,9 @@ import java.util.Set;
 import java.util.TreeSet;
 
 /**
- * Provisions {@code AWS::SSM::Parameter}. The parameter name is the physical id and {@code Ref}.
+ * Provisions {@code AWS::SSM::Parameter}. The parameter name is the physical id and {@code Ref}, without the
+ * surrounding spaces {@code PutParameter} strips before it stores the parameter. A prior physical id recorded
+ * with those spaces is a different name, so the update replaces that parameter.
  *
  * <p>A create, and the replacement a changed name makes, is one {@code PutParameter} that carries
  * the template's tags and does not overwrite, as AWS's handler sends it: a name that already exists
@@ -35,6 +37,7 @@ import java.util.TreeSet;
 @ApplicationScoped
 public class SsmCfnProvisioner implements CfnResourceProvisioner {
 
+    private static final String TYPE = "AWS::SSM::Parameter";
     private static final int PARAMETER_NAME_MAX_LENGTH = 2048;
     private static final String SSM_TEMPLATE_TAG_KEYS_ATTR = "FlociSsmTemplateTagKeys";
     private static final ObjectMapper MAPPER = new ObjectMapper();
@@ -47,7 +50,7 @@ public class SsmCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public Set<String> resourceTypes() {
-        return Set.of("AWS::SSM::Parameter");
+        return Set.of(TYPE);
     }
 
     @Override
@@ -60,8 +63,9 @@ public class SsmCfnProvisioner implements CfnResourceProvisioner {
             ReplacementCleanup.endRollbackRetry(r);
         }
         Map<String, String> attributesBefore = new HashMap<>(r.getAttributes());
-        String name = ctx.stablePhysicalName(ctx.resolveOptional(props, "Name"),
-                r.getLogicalId(), PARAMETER_NAME_MAX_LENGTH, false);
+        NamedChange change = ctx.changes(TYPE, props, ctx.resolveOptional(props, "Name"),
+                r.getLogicalId(), PARAMETER_NAME_MAX_LENGTH, false, SsmService::withoutSurroundingSpaces);
+        String name = change.name();
         String value = ctx.resolveOptional(props, "Value");
         if (value == null) {
             value = "";
@@ -73,7 +77,7 @@ public class SsmCfnProvisioner implements CfnResourceProvisioner {
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         SsmService.validateTagKeys(tags);
         // A dispatcher stub created nothing, so a parameter that takes over its id is a create.
-        if (ctx.reusesPriorEntity(name) && !CfnResourceDispatcher.isStub(name, attributesBefore)) {
+        if (ctx.isUpdate() && !change.replaces() && !CfnResourceDispatcher.isStub(name, attributesBefore)) {
             snapshotBeforeUpdate(r, name, attributesBefore, tags.keySet(), ctx.region());
             ssmService.putParameter(name, value, type, null, true, ctx.region());
             reconcileTags(name, templateTagKeys(attributesBefore), tags, ctx.region());
@@ -92,7 +96,7 @@ public class SsmCfnProvisioner implements CfnResourceProvisioner {
         } else {
             r.getAttributes().put(SSM_TEMPLATE_TAG_KEYS_ATTR, String.join(",", new TreeSet<>(tags.keySet())));
         }
-        ReplacementCleanup.record(r, ctx, attributesBefore);
+        ReplacementCleanup.record(r, ctx, attributesBefore, change.replaces());
     }
 
     /**
@@ -123,18 +127,9 @@ public class SsmCfnProvisioner implements CfnResourceProvisioner {
         if (current.getPolicies() != null) {
             snapshot.putArray("policies").addAll(current.getPolicies());
         }
-        // A managed key the parameter did not carry is listed without a value, so the rollback removes it.
         Set<String> managedKeys = new TreeSet<>(templateTagKeys(attributesBefore));
         managedKeys.addAll(desiredTagKeys);
-        Map<String, String> currentTags = current.getTags() == null ? Map.of() : current.getTags();
-        ArrayNode tagKeys = snapshot.putArray("tagKeys");
-        ObjectNode tags = snapshot.putObject("tags");
-        for (String key : managedKeys) {
-            tagKeys.add(key);
-            if (currentTags.containsKey(key)) {
-                tags.put(key, currentTags.get(key));
-            }
-        }
+        CfnRollback.putTagSnapshot(snapshot, managedKeys, current.getTags() == null ? Map.of() : current.getTags());
         r.getAttributes().put(CfnRollback.SSM_PARAMETER_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
     }
 
@@ -262,13 +257,9 @@ public class SsmCfnProvisioner implements CfnResourceProvisioner {
                 && Objects.equals(tier, current.getTier())
                 && Objects.equals(policies, current.getPolicies());
         if (!unchanged) {
-            ssmService.putParameter(name, value, type, description, true, null, keyId, allowedPattern, tier,
-                    policies, region);
+            ssmService.restoreParameter(name, value, type, description, keyId, allowedPattern, tier, policies,
+                    region);
         }
-        List<String> managedKeys = new ArrayList<>();
-        snapshot.path("tagKeys").forEach(key -> managedKeys.add(key.asText()));
-        Map<String, String> tags = new HashMap<>();
-        snapshot.path("tags").properties().forEach(tag -> tags.put(tag.getKey(), tag.getValue().asText()));
-        reconcileTags(name, managedKeys, tags, region);
+        reconcileTags(name, CfnRollback.snapshotTagKeys(snapshot), CfnRollback.snapshotTags(snapshot), region);
     }
 }

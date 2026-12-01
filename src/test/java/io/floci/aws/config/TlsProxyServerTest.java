@@ -1,12 +1,16 @@
 package io.floci.aws.config;
 
+import io.floci.aws.config.TlsProxyServer.ServerNameTarget;
+import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testutil.FreePorts;
+import io.vertx.core.Context;
 import io.vertx.core.Vertx;
 import io.vertx.core.net.NetServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.io.IOException;
 import java.net.Inet4Address;
@@ -17,9 +21,12 @@ import java.net.Socket;
 import java.net.SocketException;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -38,6 +45,8 @@ import static org.mockito.Mockito.when;
  * Floci. The stub backends simply emit a marker on connect; the proxy pipes it back, letting
  * the test assert which backend a given first byte was routed to.
  */
+@ResourceLock(ParallelLocks.TLS_CONFIG)
+@ResourceLock(ParallelLocks.PORTS)
 class TlsProxyServerTest {
 
     /** TLS ClientHello content type — the first byte the proxy keys protocol detection on. */
@@ -67,6 +76,12 @@ class TlsProxyServerTest {
         EmulatorConfig config = mock(EmulatorConfig.class);
         EmulatorConfig.TlsConfig tls = mock(EmulatorConfig.TlsConfig.class);
         when(config.port()).thenReturn(publicPort);
+        when(config.baseUrl()).thenReturn("http://base.example.test:4566");
+        when(config.hostname()).thenReturn(Optional.of("api.example.test"));
+        when(config.dns()).thenReturn(mock(EmulatorConfig.DnsConfig.class));
+        when(config.services()).thenReturn(mock(EmulatorConfig.ServicesConfig.class));
+        when(config.services().lambda()).thenReturn(mock(EmulatorConfig.LambdaServiceConfig.class));
+        when(config.services().iot()).thenReturn(mock(EmulatorConfig.IotServiceConfig.class));
         when(config.tls()).thenReturn(tls);
         when(tls.enabled()).thenReturn(tlsEnabled);
         when(tls.awsHttpsPort()).thenReturn(awsHttpsPort);
@@ -152,6 +167,167 @@ class TlsProxyServerTest {
 
     @Test
     @Timeout(20)
+    void awsHttpsPort_routesAKnownServerNameAndLeavesTheRestToFloci() throws Exception {
+        httpBackend = startMarkerBackend("PLAIN");
+        httpsBackend = startMarkerBackend("TLS");
+        NetServer albBackend = startMarkerBackend("ALB");
+        try {
+            int[] ports = FreePorts.anyInterfacePorts(2);
+            int publicPort = ports[0];
+            int awsHttpsPort = ports[1];
+            EmulatorConfig config = configWith(true, publicPort, awsHttpsPort);
+            when(config.services().iot().endpointAddress()).thenReturn(Optional.of("  MQTT.example.test:8443  "));
+            proxy = new TlsProxyServer(vertx, config, "127.0.0.1",
+                    httpBackend.actualPort(), httpsBackend.actualPort());
+            proxy.routeServerNames(port -> true, (port, name, allowAliases) -> port == awsHttpsPort && allowAliases
+                    && !name.equals("other.example.test") ? new ServerNameTarget(albBackend.actualPort(), "listener") : null);
+
+            assertEquals("ALB", roundTrip(awsHttpsPort, TlsClientHelloTest.clientHello("ALB.example.test").getBytes()));
+            assertEquals("TLS", roundTrip(awsHttpsPort, TlsClientHelloTest.clientHello("other.example.test").getBytes()));
+            assertEquals("TLS", roundTrip(awsHttpsPort, TlsClientHelloTest.clientHello(null).getBytes()));
+            for (String endpoint : Set.of("localhost.floci.io", "api.example.test", "base.example.test",
+                    "host.docker.internal", "sqs.us-east-1.localhost.floci.io", "mqtt.example.test")) {
+                assertEquals("TLS", roundTrip(awsHttpsPort, TlsClientHelloTest.clientHello(endpoint).getBytes()),
+                        endpoint);
+            }
+            assertEquals("PLAIN", roundTrip(awsHttpsPort, new byte[]{(byte) 'G'}));
+            assertEquals("TLS", roundTrip(publicPort, TlsClientHelloTest.clientHello("alb.example.test").getBytes()),
+                    "the public port never routes by server name");
+        } finally {
+            closeBackend(albBackend);
+        }
+    }
+
+    @Test
+    @Timeout(20)
+    void awsHttpsPort_waitsForAClientHelloSplitAcrossWrites() throws Exception {
+        httpsBackend = startMarkerBackend("TLS");
+        NetServer albBackend = startMarkerBackend("ALB");
+        try {
+            int[] ports = FreePorts.anyInterfacePorts(2);
+            int awsHttpsPort = ports[1];
+            ManualDeadline deadline = new ManualDeadline();
+            proxy = new TlsProxyServer(vertx, configWith(true, ports[0], awsHttpsPort), "127.0.0.1",
+                    4510, httpsBackend.actualPort(), deadline);
+            proxy.routeServerNames(port -> true, (port, name, allowAliases) -> "alb.example.test".equals(name)
+                    ? new ServerNameTarget(albBackend.actualPort(), "listener") : null);
+            byte[] hello = TlsClientHelloTest.clientHello("alb.example.test").getBytes();
+
+            awaitListening(awsHttpsPort);
+            try (Socket sock = new Socket("127.0.0.1", awsHttpsPort)) {
+                sock.setTcpNoDelay(true);
+                sock.setSoTimeout(5000);
+                sock.getOutputStream().write(hello, 0, 3);
+                sock.getOutputStream().flush();
+                // Armed means the proxy has read the partial record and is waiting for the rest.
+                deadline.awaitArmed();
+                sock.getOutputStream().write(hello, 3, hello.length - 3);
+                sock.getOutputStream().flush();
+                byte[] buf = new byte[64];
+                int n = sock.getInputStream().read(buf);
+                assertEquals("ALB", new String(buf, 0, n, StandardCharsets.UTF_8));
+            }
+        } finally {
+            closeBackend(albBackend);
+        }
+    }
+
+    @Test
+    @Timeout(20)
+    void awsHttpsPort_aRouteThatThrowsLeavesTheConnectionWithFloci() throws Exception {
+        httpsBackend = startMarkerBackend("TLS");
+        int[] ports = FreePorts.anyInterfacePorts(2);
+        proxy = new TlsProxyServer(vertx, configWith(true, ports[0], ports[1]), "127.0.0.1",
+                4510, httpsBackend.actualPort());
+        proxy.routeServerNames(port -> true, (port, name, allowAliases) -> {
+            throw new IllegalStateException("route failed");
+        });
+
+        assertEquals("TLS", roundTrip(ports[1], TlsClientHelloTest.clientHello("alb.example.test").getBytes()));
+    }
+
+    @Test
+    @Timeout(20)
+    void awsHttpsPort_aStalledPartialClientHelloGoesToFlociAtItsDeadline() throws Exception {
+        httpsBackend = startMarkerBackend("TLS");
+        int[] ports = FreePorts.anyInterfacePorts(2);
+        ManualDeadline deadline = new ManualDeadline();
+        proxy = new TlsProxyServer(vertx, configWith(true, ports[0], ports[1]), "127.0.0.1",
+                4510, httpsBackend.actualPort(), deadline);
+        proxy.routeServerNames(port -> true,
+                (port, name, allowAliases) -> fail("a partial ClientHello has no server name to route"));
+        byte[] hello = TlsClientHelloTest.clientHello("alb.example.test").getBytes();
+
+        awaitListening(ports[1]);
+        try (Socket sock = new Socket("127.0.0.1", ports[1])) {
+            sock.setSoTimeout(5000);
+            sock.getOutputStream().write(hello, 0, 3);
+            sock.getOutputStream().flush();
+            deadline.awaitArmed().run();
+            byte[] buf = new byte[64];
+            int n = sock.getInputStream().read(buf);
+            assertEquals("TLS", new String(buf, 0, n, StandardCharsets.UTF_8));
+        }
+    }
+
+    @Test
+    @Timeout(20)
+    void awsHttpsPort_bytesTrickledAfterTheFirstNeverPushTheDeadlineBack() throws Exception {
+        httpsBackend = startMarkerBackend("TLS");
+        int[] ports = FreePorts.anyInterfacePorts(2);
+        ManualDeadline deadline = new ManualDeadline();
+        proxy = new TlsProxyServer(vertx, configWith(true, ports[0], ports[1]), "127.0.0.1",
+                4510, httpsBackend.actualPort(), deadline);
+        proxy.routeServerNames(port -> true,
+                (port, name, allowAliases) -> fail("the deadline passed before the ClientHello was complete"));
+        byte[] hello = TlsClientHelloTest.clientHello("alb.example.test").getBytes();
+
+        awaitListening(ports[1]);
+        try (Socket sock = new Socket("127.0.0.1", ports[1])) {
+            sock.setTcpNoDelay(true);
+            sock.setSoTimeout(5000);
+            sock.getOutputStream().write(hello[0]);
+            sock.getOutputStream().flush();
+            Runnable expire = deadline.awaitArmed();
+            for (int i = 1; i < hello.length - 1; i++) {
+                sock.getOutputStream().write(hello[i]);
+                sock.getOutputStream().flush();
+            }
+            // The deadline armed by the first byte still fires: the later ones neither cancel nor re-arm it.
+            expire.run();
+            byte[] buf = new byte[64];
+            int n = sock.getInputStream().read(buf);
+            assertEquals("TLS", new String(buf, 0, n, StandardCharsets.UTF_8));
+        }
+        assertEquals(1, deadline.armCount());
+    }
+
+    @Test
+    @Timeout(20)
+    void awsHttpsPort_withNoListenerClaimingNamesTheFirstBytesGoStraightToFloci() throws Exception {
+        httpsBackend = startMarkerBackend("TLS");
+        int[] ports = FreePorts.anyInterfacePorts(2);
+        ManualDeadline deadline = new ManualDeadline();
+        proxy = new TlsProxyServer(vertx, configWith(true, ports[0], ports[1]), "127.0.0.1",
+                4510, httpsBackend.actualPort(), deadline);
+        proxy.routeServerNames(port -> false,
+                (port, name, allowAliases) -> fail("no listener claims server names on this port"));
+        byte[] hello = TlsClientHelloTest.clientHello("alb.example.test").getBytes();
+
+        awaitListening(ports[1]);
+        try (Socket sock = new Socket("127.0.0.1", ports[1])) {
+            sock.setSoTimeout(5000);
+            sock.getOutputStream().write(hello, 0, 3);
+            sock.getOutputStream().flush();
+            byte[] buf = new byte[64];
+            int n = sock.getInputStream().read(buf);
+            assertEquals("TLS", new String(buf, 0, n, StandardCharsets.UTF_8));
+        }
+        assertEquals(0, deadline.armCount(), "a port no listener claims names on never waits for a whole ClientHello");
+    }
+
+    @Test
+    @Timeout(20)
     void tlsDisabled_bindsNothing() throws Exception {
         int publicPort = FreePorts.anyInterfacePort();
         proxy = new TlsProxyServer(vertx, configWith(false, publicPort, 443), "127.0.0.1", 4510, 4511);
@@ -159,6 +335,39 @@ class TlsProxyServerTest {
     }
 
     // ---- helpers ----
+
+    /** Records the ClientHello deadline the proxy arms, and fires it on the connection's own context on request. */
+    private static final class ManualDeadline implements TlsProxyServer.ClientHelloDeadline {
+        private final CompletableFuture<Runnable> firstArmed = new CompletableFuture<>();
+        private final AtomicInteger arms = new AtomicInteger();
+        private final Set<Long> cancelled = ConcurrentHashMap.newKeySet();
+
+        @Override
+        public long arm(Runnable expired) {
+            long id = arms.incrementAndGet();
+            Context context = Vertx.currentContext();
+            firstArmed.complete(() -> context.runOnContext(ignored -> {
+                if (!cancelled.contains(id)) {
+                    expired.run();
+                }
+            }));
+            return id;
+        }
+
+        @Override
+        public void cancel(long id) {
+            cancelled.add(id);
+        }
+
+        /** Waits until the proxy arms its first deadline and returns what fires it. */
+        Runnable awaitArmed() throws Exception {
+            return firstArmed.get(5, TimeUnit.SECONDS);
+        }
+
+        int armCount() {
+            return arms.get();
+        }
+    }
 
     private NetServer startMarkerBackend(String marker) throws Exception {
         NetServer server = vertx.createNetServer();
@@ -176,9 +385,13 @@ class TlsProxyServerTest {
     }
 
     private String roundTrip(int proxyPort, byte firstByte) throws Exception {
+        return roundTrip(proxyPort, new byte[]{firstByte});
+    }
+
+    private String roundTrip(int proxyPort, byte[] firstBytes) throws Exception {
         awaitListening(proxyPort);
         try (Socket sock = new Socket("127.0.0.1", proxyPort)) {
-            sock.getOutputStream().write(new byte[]{firstByte});
+            sock.getOutputStream().write(firstBytes);
             sock.getOutputStream().flush();
             byte[] buf = new byte[64];
             int n = sock.getInputStream().read(buf);

@@ -1,6 +1,7 @@
 package io.floci.aws.services.autoscaling;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.services.autoscaling.model.AsgInstance;
 import io.floci.aws.services.autoscaling.model.AutoScalingGroup;
 import io.floci.aws.services.autoscaling.model.CapacityReservationSpecification;
@@ -33,6 +34,7 @@ import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import static io.floci.aws.services.autoscaling.TargetMatchers.onlyTarget;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -51,6 +53,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class AutoScalingReconcilerTest {
@@ -83,7 +86,7 @@ class AutoScalingReconcilerTest {
         reconciler.reconcile(asg);
         assertEquals(List.of(), asg.getInstances());
         verify(elbV2Service, times(2)).deregisterTargets(eq("us-east-1"), eq("owned-target-group"),
-                argThat(targets -> targets.size() == 1 && "i-cleanup".equals(targets.getFirst().getId())));
+                onlyTarget("i-cleanup"));
     }
 
     static Stream<Arguments> targetCleanupFailures() {
@@ -172,13 +175,40 @@ class AutoScalingReconcilerTest {
         reservation.setInstances(List.of(ec2Instance));
         when(ec2Service.describeInstances("us-east-1", List.of("i-cleanup"), null))
                 .thenReturn(List.of(reservation));
-        when(ec2Service.isInstanceContainerRunning("i-cleanup")).thenAnswer(invocation ->
-                "running".equals(ec2Instance.getState().getName()));
+        when(ec2Service.instanceContainerLiveness("i-cleanup")).thenAnswer(invocation ->
+                "running".equals(ec2Instance.getState().getName()) ? ContainerLiveness.RUNNING : ContainerLiveness.NOT_RUNNING);
         doAnswer(invocation -> {
             ec2Instance.setState(InstanceState.terminated());
             return List.of();
         }).when(ec2Service).terminateInstances("us-east-1", List.of("i-cleanup"));
         return asg;
+    }
+
+    @Test
+    void unknownEc2ContainerHealthPreservesMembershipAndTargetsUntilRetry() {
+        AutoScalingService asgService = scalingService();
+        Ec2Service ec2Service = mock(Ec2Service.class);
+        ElbV2Service elbV2Service = mock(ElbV2Service.class);
+        AutoScalingReconciler reconciler = new AutoScalingReconciler(asgService, ec2Service, elbV2Service);
+        AutoScalingGroup asg = new AutoScalingGroup();
+        asg.setRegion("us-east-1");
+        asg.setAutoScalingGroupName("app-asg");
+        asg.setDesiredCapacity(1);
+        asg.setTargetGroupARNs(List.of("owned-target-group"));
+        asg.getInstances().add(instance("i-probe", "InService"));
+        when(ec2Service.describeInstances("us-east-1", List.of("i-probe"), null))
+                .thenReturn(List.of(reservation(runningEc2Instance("i-probe"))));
+        when(ec2Service.instanceContainerLiveness("i-probe"))
+                .thenReturn(ContainerLiveness.UNKNOWN, ContainerLiveness.RUNNING);
+
+        reconciler.reconcile(asg);
+        assertEquals(List.of("i-probe"), asg.getInstances().stream().map(AsgInstance::getInstanceId).toList());
+        assertEquals(1, asg.getDesiredCapacity());
+
+        reconciler.reconcile(asg);
+        assertEquals(List.of("i-probe"), asg.getInstances().stream().map(AsgInstance::getInstanceId).toList());
+        verify(ec2Service, never()).terminateInstances(anyString(), anyList());
+        verify(elbV2Service, never()).deregisterTargets(anyString(), anyString(), anyList());
     }
 
     @Test
@@ -704,7 +734,7 @@ class AutoScalingReconcilerTest {
             asg.setDesiredCapacity(1);
             asg.setTargetGroupARNs(List.of(targetGroup));
             asg.getInstances().add(instance(id, "InService"));
-            when(ec2Service.isInstanceContainerRunning(id)).thenReturn(true);
+            when(ec2Service.instanceContainerLiveness(id)).thenReturn(ContainerLiveness.RUNNING);
 
             reconciler.reconcile(asg);
 
@@ -732,7 +762,7 @@ class AutoScalingReconcilerTest {
         reservation.setInstances(List.of(ec2Instance));
         when(ec2Service.describeInstances("us-east-1", List.of("i-pending"), null))
                 .thenReturn(List.of(reservation));
-        when(ec2Service.isInstanceContainerRunning("i-pending")).thenReturn(false);
+        when(ec2Service.instanceContainerLiveness("i-pending")).thenReturn(ContainerLiveness.NOT_RUNNING);
 
         reconciler.reconcile(asg);
 
@@ -839,13 +869,42 @@ class AutoScalingReconcilerTest {
         asg.setDesiredCapacity(0);
         asg.setLoadBalancerNames(List.of("classic-lb"));
         asg.getInstances().add(instance("i-dead", "InService"));
-        when(ec2Service.isInstanceContainerRunning("i-dead")).thenReturn(false);
+        when(ec2Service.instanceContainerLiveness("i-dead")).thenReturn(ContainerLiveness.NOT_RUNNING);
 
         reconciler.reconcile(asg);
 
         assertEquals(0, asg.getInstances().size());
         verify(elbClassicService).deregisterInstances(
                 eq(asg.getRegion()), eq("classic-lb"), eq(List.of("i-dead")));
+    }
+
+    @Test
+    void reconcileLeavesTheCapacityOfAnEksManagedGroupToEks() {
+        AutoScalingService asgService = scalingService();
+        Ec2Service ec2Service = mock(Ec2Service.class);
+        ElbV2Service elbV2Service = mock(ElbV2Service.class);
+        AutoScalingReconciler reconciler = new AutoScalingReconciler(asgService, ec2Service, elbV2Service);
+        AutoScalingGroup asg = new AutoScalingGroup();
+        asg.setRegion("us-east-1");
+        asg.setAutoScalingGroupName("eks-workers-1a2b3c4d");
+        asg.setEksManaged(true);
+        asg.setMinSize(1);
+        asg.setMaxSize(3);
+        asg.setDesiredCapacity(2);
+        asg.setTargetGroupARNs(List.of("node-target-group"));
+        AsgInstance node = instance("i-0123456789abcdef0", "InService");
+        asg.getInstances().add(node);
+        // EC2 does not run the node's container, so the stale check of an ordinary group would drop it.
+        when(ec2Service.instanceContainerLiveness("i-0123456789abcdef0")).thenReturn(ContainerLiveness.NOT_RUNNING);
+
+        reconciler.reconcile(asg);
+
+        assertEquals(List.of(node), asg.getInstances());
+        assertEquals("InService", node.getLifecycleState());
+        assertEquals("Healthy", node.getHealthStatus());
+        assertEquals(2, asg.getDesiredCapacity());
+        verifyNoInteractions(ec2Service, elbV2Service);
+        verify(asgService, never()).reconcileIfPresent(any(), any());
     }
 
     @Test
@@ -867,7 +926,7 @@ class AutoScalingReconcilerTest {
         reservation.setInstances(List.of(ec2Instance));
         when(ec2Service.describeInstances(asg.getRegion(), List.of("i-pending"), null))
                 .thenReturn(List.of(reservation));
-        when(ec2Service.isInstanceContainerRunning("i-pending")).thenReturn(true);
+        when(ec2Service.instanceContainerLiveness("i-pending")).thenReturn(ContainerLiveness.RUNNING);
 
         reconciler.reconcile(asg);
 
@@ -926,7 +985,7 @@ class AutoScalingReconcilerTest {
         asg.setDesiredCapacity(0);
         asg.setTargetGroupARNs(List.of("arn:aws:elasticloadbalancing:us-east-1:000000000000:targetgroup/app/123"));
         asg.getInstances().add(instance("i-keep", "InService"));
-        when(ec2Service.isInstanceContainerRunning("i-keep")).thenReturn(true);
+        when(ec2Service.instanceContainerLiveness("i-keep")).thenReturn(ContainerLiveness.RUNNING);
         when(ec2Service.terminateInstances("us-east-1", List.of("i-keep")))
                 .thenThrow(new AwsException("InsufficientInstanceCapacity", "termination refused", 500));
 
@@ -959,7 +1018,7 @@ class AutoScalingReconcilerTest {
         asg.setAutoScalingGroupName("app-asg");
         asg.setDesiredCapacity(0);
         asg.getInstances().add(instance("i-keep", "InService"));
-        when(ec2Service.isInstanceContainerRunning("i-keep")).thenReturn(true);
+        when(ec2Service.instanceContainerLiveness("i-keep")).thenReturn(ContainerLiveness.RUNNING);
         when(ec2Service.terminateInstances("us-east-1", List.of("i-keep")))
                 .thenThrow(new AwsException("InsufficientInstanceCapacity", "termination refused", 500));
 
@@ -985,7 +1044,7 @@ class AutoScalingReconcilerTest {
         asg.setDesiredCapacity(0);
         asg.setTargetGroupARNs(List.of("arn:aws:elasticloadbalancing:us-east-1:000000000000:targetgroup/app/123"));
         asg.getInstances().add(instance("i-gone", "InService"));
-        when(ec2Service.isInstanceContainerRunning("i-gone")).thenReturn(true);
+        when(ec2Service.instanceContainerLiveness("i-gone")).thenReturn(ContainerLiveness.RUNNING);
 
         reconciler.reconcile(asg);
 
@@ -1221,7 +1280,7 @@ class AutoScalingReconcilerTest {
         asg.setAutoScalingGroupName("app-asg");
         asg.setDesiredCapacity(0);
         asg.getInstances().add(instance("i-keep", "InService"));
-        when(ec2Service.isInstanceContainerRunning("i-keep")).thenReturn(true);
+        when(ec2Service.instanceContainerLiveness("i-keep")).thenReturn(ContainerLiveness.RUNNING);
         when(ec2Service.terminateInstances("us-east-1", List.of("i-keep")))
                 .thenThrow(new AwsException("InsufficientInstanceCapacity", "termination refused", 500));
 
@@ -1249,7 +1308,7 @@ class AutoScalingReconcilerTest {
         asg.setAutoScalingGroupName("app-asg");
         asg.setDesiredCapacity(0);
         asg.getInstances().add(instance("i-keep", "InService"));
-        when(ec2Service.isInstanceContainerRunning("i-keep")).thenReturn(true);
+        when(ec2Service.instanceContainerLiveness("i-keep")).thenReturn(ContainerLiveness.RUNNING);
         when(ec2Service.terminateInstances("us-east-1", List.of("i-keep")))
                 .thenThrow(new AwsException("RequestLimitExceeded", "Request limit exceeded.", 503));
 
@@ -1276,7 +1335,7 @@ class AutoScalingReconcilerTest {
         asg.setAutoScalingGroupName("app-asg");
         asg.setDesiredCapacity(0);
         asg.getInstances().add(instance("i-keep", "InService"));
-        when(ec2Service.isInstanceContainerRunning("i-keep")).thenReturn(true);
+        when(ec2Service.instanceContainerLiveness("i-keep")).thenReturn(ContainerLiveness.RUNNING);
         when(ec2Service.terminateInstances("us-east-1", List.of("i-keep")))
                 .thenThrow(new IllegalStateException("x".repeat(300)));
 
@@ -1297,7 +1356,7 @@ class AutoScalingReconcilerTest {
         asg.setAutoScalingGroupName("app-asg");
         asg.setDesiredCapacity(0);
         asg.getInstances().add(instance("i-keep", "InService"));
-        when(ec2Service.isInstanceContainerRunning("i-keep")).thenReturn(true);
+        when(ec2Service.instanceContainerLiveness("i-keep")).thenReturn(ContainerLiveness.RUNNING);
         when(ec2Service.terminateInstances("us-east-1", List.of("i-keep")))
                 .thenThrow(new IllegalStateException());
 

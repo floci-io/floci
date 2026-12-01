@@ -7,6 +7,8 @@ import io.floci.aws.services.redshift.RedshiftAuditSql;
 import io.floci.aws.services.redshift.RedshiftAuditSql.UserChange;
 import io.floci.aws.services.redshift.RedshiftAuditSql.UserChanges;
 import io.floci.aws.services.redshift.proxy.S3CopySimulator.S3TransferException;
+import io.floci.aws.services.redshift.spectrum.BackendSql;
+import io.floci.aws.services.redshift.spectrum.PostgresBackendSession;
 import io.floci.aws.services.redshift.spectrum.PostgresExtendedBackendSession;
 import io.floci.aws.services.redshift.spectrum.SpectrumColumn;
 import io.floci.aws.services.redshift.spectrum.SpectrumInterceptor;
@@ -34,6 +36,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.LockSupport;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 
 /**
  * Replaces the transparent {@code bridge()} for Redshift connections so SQL in Simple and Extended
@@ -78,13 +81,20 @@ public class RedshiftInterceptingBridge {
     private final String databaseUser;
     private final UserChanges auditUserChanges = new UserChanges();
     private final PostgresExtendedBackendSession relationalBackend;
-    private final Map<String, PostgresWireDecoder.ParseMessage> relationalStatements = new HashMap<>();
+    private final Map<String, RelationalStatement> relationalStatements = new HashMap<>();
+    private final Map<String, BoundPortal> relationalPortals = new HashMap<>();
     private final ExtendedQuerySession session = new ExtendedQuerySession();
     private final Map<String, SpectrumInterceptor.Plan> spectrumStatements = new HashMap<>();
     private final Map<String, SpectrumInterceptor.Plan> spectrumPortals = new HashMap<>();
     private final Map<String, ExtendedSpectrumExchange.PortalCursor> spectrumCursors = new HashMap<>();
     private final BackendResponseCoordinator coordinator = new BackendResponseCoordinator(session);
     private final CopyBackendSession copyBackend;
+    private Consumer<CopyLoadError> loadErrorSink;
+
+    void loadErrorSink(Consumer<CopyLoadError> sink) {
+        loadErrorSink = sink;
+        copyBackend.loadErrorSink(sink);
+    }
 
     private final ReentrantLock backendLock;
     /** Budget of {@link #runWithBackendOwned} only; the Extended Query paths keep {@link #PUMP_PARK_WAIT_MS}. */
@@ -94,6 +104,7 @@ public class RedshiftInterceptingBridge {
     private boolean extendedSpectrumError;
     private boolean rolledBackInCycle;
     private boolean auditCycleFailed;
+    private boolean udfStateDirty;
 
     public RedshiftInterceptingBridge(Socket client, Socket backend, S3Service s3Service, IamService iamService) {
         this(client, backend, s3Service, iamService, null);
@@ -148,8 +159,14 @@ public class RedshiftInterceptingBridge {
      * budget the caller supplies.
      */
     RedshiftInterceptingBridge(Socket client, Socket backend, ReentrantLock backendLock, long ownershipWaitMillis) {
-        this(client, backend, null, null, null, List.of(), null, null, null, null, null, null, backendLock,
-                ownershipWaitMillis, null);
+        this(client, backend, null, backendLock, ownershipWaitMillis);
+    }
+
+    /** For tests: as above, with the Spectrum interceptor whose ownership-gated paths the test drives. */
+    RedshiftInterceptingBridge(Socket client, Socket backend, SpectrumInterceptor spectrumInterceptor,
+                               ReentrantLock backendLock, long ownershipWaitMillis) {
+        this(client, backend, null, null, null, List.of(), spectrumInterceptor, "000000000000:c", "dev", null, null,
+                null, backendLock, ownershipWaitMillis, null);
     }
 
     private RedshiftInterceptingBridge(Socket client, Socket backend, S3Service s3Service, IamService iamService,
@@ -279,6 +296,27 @@ public class RedshiftInterceptingBridge {
         String sql = message.getSql();
         publishActivity(sql);
         if (spectrumInterceptor != null) {
+            boolean usesUdf = spectrumInterceptor.preparation() != null
+                    && spectrumInterceptor.preparation().referencesExternalFunction(sql, spectrumSession());
+            if (udfStateDirty && !usesUdf && spectrumInterceptor.preparation() != null
+                    && coordinator.lastReadyStatus() != 'E') {
+                try {
+                    boolean cleared = runWithBackendOwned(() -> {
+                        spectrumInterceptor.preparation().resetUdfState(new PostgresBackendSession(backend));
+                        return true;
+                    });
+                    if (cleared) {
+                        udfStateDirty = false;
+                    }
+                } catch (RuntimeException exception) {
+                    LOG.debugv(exception, "Could not reset external function state before Simple Query");
+                }
+            }
+            if (usesUdf && coordinator.lastReadyStatus() == 'I' && parseS3Statement(sql) == null
+                    && runExternalFunctionStatementInOneTransaction(sql)) {
+                udfStateDirty = true;
+                return;
+            }
             SpectrumInterceptor.Decision[] decision = new SpectrumInterceptor.Decision[1];
             boolean intercepted;
             try {
@@ -289,6 +327,9 @@ public class RedshiftInterceptingBridge {
             } catch (RuntimeException exception) {
                 writeSimpleSpectrumError(exception);
                 return;
+            }
+            if (intercepted && usesUdf) {
+                udfStateDirty = true;
             }
             if (!intercepted && spectrumInterceptor.preparation() != null
                     && spectrumInterceptor.preparation().referencesExternal(sql, spectrumSession())) {
@@ -316,9 +357,16 @@ public class RedshiftInterceptingBridge {
         if (parsed != null) {
             CopyStatementParser.S3Statement statement = parsed;
             boolean intercepted = runWithBackendOwned(() -> switch (statement) {
-                case CopyStatementParser.S3CopyFrom copy -> S3CopySimulator.runCopyFrom(
+                case CopyStatementParser.S3CopyJobRun run -> CopyEtlLoader.runSimple(
+                        client, backend, run, s3Service, iamService, clusterAccountId, iamRoleArns,
+                        coordinator.lastReadyStatus(), status -> coordinator.onBackendFrame('Z', new byte[]{(byte) status}),
+                        loadErrorSink, parquetWriter);
+                case CopyStatementParser.S3CopyFrom copy -> loadErrorSink != null ? CopyEtlLoader.runSimple(
                         client, backend, copy, s3Service, iamService, clusterAccountId, iamRoleArns, coordinator.lastReadyStatus(),
-                        status -> coordinator.onBackendFrame('Z', new byte[]{(byte) status}));
+                        status -> coordinator.onBackendFrame('Z', new byte[]{(byte) status}), loadErrorSink, parquetWriter)
+                        : S3CopySimulator.runCopyFrom(
+                        client, backend, copy, s3Service, iamService, clusterAccountId, iamRoleArns, coordinator.lastReadyStatus(),
+                        status -> coordinator.onBackendFrame('Z', new byte[]{(byte) status}), parquetWriter);
                 case CopyStatementParser.S3Unload unload -> S3CopySimulator.runUnload(
                         client, backend, unload, s3Service, iamService, clusterAccountId, iamRoleArns, coordinator.lastReadyStatus(),
                         status -> coordinator.onBackendFrame('Z', new byte[]{(byte) status}), parquetWriter);
@@ -352,7 +400,23 @@ public class RedshiftInterceptingBridge {
         if (spectrumInterceptor != null && parse.parameterTypeOids().isEmpty()
                 && !coordinator.isDiscardingUntilSync()) {
             try {
-                SpectrumInterceptor.Plan plan = spectrumInterceptor.plan(parse.sql(), spectrumSession());
+                SpectrumInterceptor.Plan plan;
+                if (spectrumInterceptor.preparation() != null
+                        && spectrumInterceptor.preparation().needsBackendForDdl(parse.sql(), spectrumSession())) {
+                    write(backendOut, new byte[]{'H', 0, 0, 0, 4});
+                    SpectrumInterceptor.Plan[] resolved = new SpectrumInterceptor.Plan[1];
+                    boolean owned = runWithBackendOwned(() -> {
+                        resolved[0] = spectrumInterceptor.plan(parse.sql(), spectrumSession(), relationalBackend);
+                        return true;
+                    });
+                    if (!owned) {
+                        // Forwarding would let PostgreSQL drop the stub and leave its binding behind.
+                        throw new SpectrumReadException("58030", "Unable to prepare external function DDL");
+                    }
+                    plan = resolved[0];
+                } else {
+                    plan = spectrumInterceptor.plan(parse.sql(), spectrumSession());
+                }
                 if (plan instanceof SpectrumInterceptor.Plan.Ddl || plan instanceof SpectrumInterceptor.Plan.Query
                         || plan instanceof SpectrumInterceptor.Plan.ExternalDdl) {
                     awaitPriorBackendResponses();
@@ -374,13 +438,14 @@ public class RedshiftInterceptingBridge {
             try {
                 write(backendOut, new byte[]{'H', 0, 0, 0, 4});
                 boolean prepared = runWithBackendOwned(() -> {
-                    spectrumInterceptor.preparation().prepare(parse.sql(), spectrumSession(), relationalBackend);
+                    // no values yet: a parameterized statement is only planned here, the Bind loads its partitions
+                    spectrumInterceptor.preparation().prepare(parse.sql(), spectrumSession(), relationalBackend, null);
                     return true;
                 });
                 if (!prepared) {
                     throw new SpectrumReadException("58030", "Unable to prepare external query");
                 }
-                relationalStatements.put(parse.statementName(), parse);
+                relationalStatements.put(parse.statementName(), new RelationalStatement(parse));
             } catch (RuntimeException exception) {
                 spectrumInterceptor.preparation().finishCycle(relationalBackend);
                 writeParseSpectrumError(exception);
@@ -393,7 +458,7 @@ public class RedshiftInterceptingBridge {
         coordinator.register(BackendResponseCoordinator.Operation.PARSE, mutation);
 
         String rewritten = parse.sql();
-        if (statement instanceof CopyStatementParser.S3CopyFrom copy) {
+        if (statement instanceof CopyStatementParser.S3CopyFrom || statement instanceof CopyStatementParser.S3CopyJobRun) {
             rewritten = "DO $$BEGIN NULL; END$$";
         } else if (statement instanceof CopyStatementParser.S3Unload unload) {
             rewritten = S3CopySimulator.unloadBackendSql(unload);
@@ -412,17 +477,34 @@ public class RedshiftInterceptingBridge {
     private void handleBind(PostgresWireDecoder decoder, PostgresWireDecoder.FrontendMessage message,
             OutputStream backendOut) throws IOException {
         PostgresWireDecoder.BindMessage bind = decoder.decodeBind(message);
-        PostgresWireDecoder.ParseMessage relational = relationalStatements.get(bind.statementName());
+        relationalPortals.remove(bind.portalName());
+        RelationalStatement relational = relationalStatements.get(bind.statementName());
         if (relational != null && !coordinator.isDiscardingUntilSync()) {
             try {
                 // Parse/Describe responses may be buffered until Flush or Sync; drain them before taking ownership.
                 write(backendOut, new byte[]{'H', 0, 0, 0, 4});
+                BoundPortal[] bound = new BoundPortal[1];
                 boolean prepared = runWithBackendOwned(() -> {
-                    spectrumInterceptor.preparation().prepare(relational.sql(), spectrumSession(), relationalBackend);
+                    List<String> parameterValues = decoder.decodeBindParameters(message, relational.parameterTypeOids);
+                    SpectrumSession currentSession = spectrumSession();
+                    if (spectrumInterceptor.preparation().referencesExternalFunction(
+                            relational.parse.sql(), currentSession)) {
+                        BackendSql.RawParameters rawParameters = decoder.extractBindParameters(
+                                message, relational.parameterTypeOids);
+                        spectrumInterceptor.preparation().prepareTables(
+                                relational.parse.sql(), currentSession, relationalBackend, parameterValues);
+                        bound[0] = new BoundPortal(relational, parameterValues, rawParameters);
+                    } else {
+                        spectrumInterceptor.preparation().prepare(
+                                relational.parse.sql(), currentSession, relationalBackend, parameterValues);
+                    }
                     return true;
                 });
                 if (!prepared) {
                     throw new SpectrumReadException("58030", "Unable to prepare external query");
+                }
+                if (bound[0] != null) {
+                    relationalPortals.put(bind.portalName(), bound[0]);
                 }
             } catch (RuntimeException exception) {
                 spectrumInterceptor.preparation().finishCycle(relationalBackend);
@@ -469,7 +551,17 @@ public class RedshiftInterceptingBridge {
         BackendResponseCoordinator.Operation operation = describe.targetType() == 'S'
                 ? BackendResponseCoordinator.Operation.DESCRIBE_STATEMENT
                 : BackendResponseCoordinator.Operation.DESCRIBE_PORTAL;
-        coordinator.register(operation, null);
+        RelationalStatement relational = describe.targetType() == 'S' ? relationalStatements.get(describe.name()) : null;
+        coordinator.register(operation, null, relational == null ? null : (type, body) -> {
+            if (type == 't') {
+                try {
+                    relational.parameterTypeOids = PostgresWireDecoder.decodeParameterDescription(body);
+                } catch (IOException expected) {
+                    relational.parameterTypeOids = List.of();
+                    LOG.debugv(expected, "Cannot read backend parameter types for statement {0}", describe.name());
+                }
+            }
+        });
         write(backendOut, message.toPacketBytes());
     }
 
@@ -524,6 +616,42 @@ public class RedshiftInterceptingBridge {
             runExtendedSpectrumWithBackendOwned(spectrumPlan, execute.portalName(), execute.maxRows(), ticket);
             return;
         }
+        BoundPortal boundPortal = relationalPortals.get(execute.portalName());
+        if (boundPortal != null && !boundPortal.prepared && !coordinator.isDiscardingUntilSync()) {
+            try {
+                write(backendOut, new byte[]{'H', 0, 0, 0, 4});
+                boolean prepared = runWithBackendOwned(() -> {
+                    spectrumInterceptor.preparation().prepareExternalFunctions(
+                            boundPortal.statement.parse.sql(), spectrumSession(), relationalBackend,
+                            boundPortal.parameterValues, boundPortal.rawParameters);
+                    return true;
+                });
+                if (!prepared) {
+                    throw new SpectrumReadException("58030", "Unable to prepare external function call");
+                }
+                boundPortal.prepared = true;
+                udfStateDirty = true;
+            } catch (RuntimeException exception) {
+                spectrumInterceptor.preparation().finishCycle(relationalBackend);
+                writeParseSpectrumError(exception);
+                return;
+            }
+        } else if (boundPortal == null && udfStateDirty && spectrumInterceptor != null
+                && spectrumInterceptor.preparation() != null && !coordinator.isDiscardingUntilSync()
+                && coordinator.lastReadyStatus() != 'E') {
+            try {
+                write(backendOut, new byte[]{'H', 0, 0, 0, 4});
+                boolean cleared = runWithBackendOwned(() -> {
+                    spectrumInterceptor.preparation().resetUdfState(relationalBackend);
+                    return true;
+                });
+                if (cleared) {
+                    udfStateDirty = false;
+                }
+            } catch (RuntimeException exception) {
+                LOG.debugv(exception, "Could not reset external function state before Execute");
+            }
+        }
         BackendResponseCoordinator.Ticket ticket = coordinator.register(
                 BackendResponseCoordinator.Operation.EXECUTE, null,
                 auditSql == null ? null : auditResponses(auditSql));
@@ -537,6 +665,9 @@ public class RedshiftInterceptingBridge {
 
     private void runExtendedSpectrumWithBackendOwned(SpectrumInterceptor.Plan plan, String portalName, int maxRows,
             BackendResponseCoordinator.Ticket ticket) throws IOException {
+        if (!coordinator.canOwnExtendedExecute(ticket)) {
+            write(backend.getOutputStream(), backendFrame('H', EMPTY_BODY));
+        }
         BackendResponseCoordinator.GateResult gate;
         try {
             gate = coordinator.awaitExtendedExecuteTurn(ticket);
@@ -595,13 +726,17 @@ public class RedshiftInterceptingBridge {
         PostgresWireDecoder.TargetMessage close = decoder.decodeClose(message);
         boolean spectrumOwned;
         if (close.targetType() == 'S') {
-            relationalStatements.remove(close.name());
+            RelationalStatement closedRelational = relationalStatements.remove(close.name());
+            if (closedRelational != null) {
+                relationalPortals.values().removeIf(portal -> portal.statement == closedRelational);
+            }
             SpectrumInterceptor.Plan closedPlan = spectrumStatements.remove(close.name());
             spectrumOwned = closedPlan != null;
             if (closedPlan != null) {
                 abandonStatementPortals(closedPlan);
             }
         } else {
+            relationalPortals.remove(close.name());
             spectrumOwned = spectrumPortals.remove(close.name()) != null;
             ExtendedSpectrumExchange.PortalCursor cursor = spectrumCursors.remove(close.name());
             if (cursor != null) {
@@ -657,7 +792,7 @@ public class RedshiftInterceptingBridge {
     }
 
     private CopyStatementParser.S3Statement parseS3Statement(String sql) {
-        if (CopyJobSql.matches(sql)) {
+        if (CopyJobSql.matches(sql) && CopyJobSql.runName(sql) == null) {
             return null;
         }
         try {
@@ -751,7 +886,7 @@ public class RedshiftInterceptingBridge {
         }
         try {
             backend.setSoTimeout(EXCHANGE_READ_TIMEOUT_MS);
-            boolean failed = coordinator.isDiscardingUntilSync();
+            boolean failed = coordinator.extendedCycleFailed();
             try {
                 copyBackend.finish(failed);
             } catch (S3TransferException e) {
@@ -819,6 +954,109 @@ public class RedshiftInterceptingBridge {
         out.write(0);
     }
 
+    /**
+     * Runs an autocommit Simple Query statement that calls an external function inside one transaction together
+     * with its collect passes, so {@code now()} and the other transaction-time values the calls are keyed on stay
+     * the same from the first pass to the statement itself. The bridge owns the backend for the whole exchange,
+     * relays the statement's response, and reports the transaction closed once it has committed or rolled back.
+     *
+     * @return {@code false} when the statement is not a plain forwarded one or the backend could not be owned, so
+     *         the caller handles it the usual way
+     */
+    private boolean runExternalFunctionStatementInOneTransaction(String sql) throws IOException {
+        return runWithBackendOwned(() -> {
+            PostgresBackendSession backendSql = new PostgresBackendSession(backend);
+            SpectrumSession autocommit = spectrumSession();
+            try {
+                if (!(spectrumInterceptor.plan(sql, autocommit, backendSql) instanceof SpectrumInterceptor.Plan.Forward)) {
+                    return false;
+                }
+                spectrumInterceptor.preparation().prepareTables(sql, autocommit, backendSql, List.of());
+                backendSql.execute("BEGIN");
+            } catch (RuntimeException exception) {
+                writeSimpleSpectrumError(exception);
+                return true;
+            }
+            try {
+                spectrumInterceptor.preparation().prepareExternalFunctions(sql, new SpectrumSession(clusterAccountId,
+                        clusterKey, databaseName, iamRoleArns, true), backendSql, List.of(), null);
+            } catch (RuntimeException exception) {
+                endOwnedTransaction(backendSql, true);
+                writeSimpleSpectrumError(exception);
+                return true;
+            }
+            String statement = sql;
+            try {
+                statement = rewriteSql(sql);
+            } catch (RuntimeException e) {
+                LOG.warnv("RedshiftSqlInterceptor failed, forwarding original query: {0}", e.getMessage());
+            }
+            write(backend.getOutputStream(), PostgresWireDecoder.encodeQuery(statement));
+            boolean failed = relayUntilReady(auditResponses(sql));
+            RuntimeException commitFailure = endOwnedTransaction(backendSql, failed);
+            if (commitFailure != null) {
+                write(client.getOutputStream(),
+                        errorResponse(spectrumSqlState(commitFailure), commitFailure.getMessage()));
+            }
+            byte[] idle = new byte[]{'I'};
+            write(client.getOutputStream(), readyForQuery('I'));
+            coordinator.onBackendFrame('Z', idle);
+            completeUserChanges(idle);
+            return true;
+        });
+    }
+
+    /**
+     * Relays the backend's response to one Simple Query to the client, holding back its ReadyForQuery because the
+     * transaction the bridge opened around it is still to be ended.
+     *
+     * @return whether the statement failed
+     */
+    private boolean relayUntilReady(BiConsumer<Character, byte[]> audit) throws IOException {
+        PostgresWireDecoder decoder = new PostgresWireDecoder(backend.getInputStream());
+        OutputStream out = client.getOutputStream();
+        boolean failed = false;
+        PostgresWireDecoder.FrontendMessage message = decoder.nextMessage();
+        while (message != null) {
+            if (message.type() == 'Z') {
+                out.flush();
+                return failed;
+            }
+            if (message.type() == 'E') {
+                failed = true;
+            }
+            audit.accept(message.type(), message.body());
+            out.write(message.toPacketBytes());
+            message = decoder.nextMessage();
+        }
+        throw new IOException("PostgreSQL closed before ReadyForQuery");
+    }
+
+    /**
+     * Commits, or rolls back after a failure, the transaction the bridge opened around a statement, and publishes
+     * or drops the external table state it staged.
+     *
+     * @return the failure of a COMMIT, which the client has not been told about yet; null otherwise
+     */
+    private RuntimeException endOwnedTransaction(PostgresBackendSession backendSql, boolean failed) {
+        RuntimeException commitFailure = null;
+        try {
+            backendSql.execute(failed ? "ROLLBACK" : "COMMIT");
+        } catch (RuntimeException exception) {
+            if (failed) {
+                LOG.warnv(exception, "Could not roll back the transaction around an external function statement");
+            } else {
+                commitFailure = exception;
+            }
+        }
+        if (failed || commitFailure != null) {
+            spectrumInterceptor.preparation().finishCycle(relationalBackend);
+        } else {
+            spectrumInterceptor.preparation().finishCycle(relationalBackend, true);
+        }
+        return commitFailure;
+    }
+
     private void writeSimpleSpectrumError(RuntimeException exception) throws IOException {
         coordinator.register(BackendResponseCoordinator.Operation.SIMPLE_QUERY, null);
         write(client.getOutputStream(), errorResponse(spectrumSqlState(exception), exception.getMessage()));
@@ -834,6 +1072,7 @@ public class RedshiftInterceptingBridge {
 
     private void writeParseSpectrumError(RuntimeException exception) throws IOException {
         session.clear();
+        relationalPortals.clear();
         extendedSpectrumError = true;
         awaitPriorBackendResponses();
         write(client.getOutputStream(), errorResponse(spectrumSqlState(exception), exception.getMessage()));
@@ -1023,8 +1262,8 @@ public class RedshiftInterceptingBridge {
         if (auditLogPublisher == null) {
             return;
         }
-        auditLogPublisher.publishRegisteredActivity(clusterAccountId, clusterIdentifier(), databaseName,
-                databaseUser, sql);
+        auditLogPublisher.publishRegisteredActivity(clusterAccountId, SpectrumSession.clusterIdentifier(clusterKey),
+                databaseName, databaseUser, sql);
     }
 
     private BiConsumer<Character, byte[]> auditResponses(String sql) {
@@ -1063,14 +1302,10 @@ public class RedshiftInterceptingBridge {
 
     private void publishCompletedUserChanges() {
         for (UserChange change : auditUserChanges.drainCommitted()) {
-            auditLogPublisher.publishRegisteredUserChange(clusterAccountId, clusterIdentifier(), databaseName,
-                    change.username(), change.action(), change.oldUsername());
+            auditLogPublisher.publishRegisteredUserChange(clusterAccountId,
+                    SpectrumSession.clusterIdentifier(clusterKey), databaseName, change.username(), change.action(),
+                    change.oldUsername());
         }
-    }
-
-    private String clusterIdentifier() {
-        int separator = clusterKey.indexOf(':');
-        return separator < 0 ? clusterKey : clusterKey.substring(separator + 1);
     }
 
     private void closeQuietly(Socket socket, String which) {
@@ -1083,13 +1318,33 @@ public class RedshiftInterceptingBridge {
         }
     }
 
-    /**
-     * Tracks PostgreSQL wire-message boundaries in a byte stream without buffering it. Each backend
-     * message is {@code type(1) . length(int32, includes itself) . body}. {@link #betweenMessages()}
-     * is true exactly when the next byte would begin a new message. The callback fires after every
-     * complete frame and retains only the one-byte {@code ReadyForQuery} status payload.
-     */
+    private static final class RelationalStatement {
+        private final PostgresWireDecoder.ParseMessage parse;
+        private volatile List<Integer> parameterTypeOids;
+
+        private RelationalStatement(PostgresWireDecoder.ParseMessage parse) {
+            this.parse = parse;
+            this.parameterTypeOids = parse.parameterTypeOids();
+        }
+    }
+
+    private static final class BoundPortal {
+        private final RelationalStatement statement;
+        private final List<String> parameterValues;
+        private final BackendSql.RawParameters rawParameters;
+        private boolean prepared;
+
+        private BoundPortal(RelationalStatement statement, List<String> parameterValues,
+                            BackendSql.RawParameters rawParameters) {
+            this.statement = statement;
+            this.parameterValues = parameterValues;
+            this.rawParameters = rawParameters;
+        }
+    }
+
+    /** Tracks frames while retaining bounded command tags, parameter types and ReadyForQuery status. */
     static final class WireFrameTracker {
+        private static final int MAX_PARAMETER_DESCRIPTION_BYTES = 2 + 4 * 0xFFFF;
         private final FrameCompletion onFrame;
         private int headerBytesSeen = 0;
         private final byte[] header = new byte[5];
@@ -1097,7 +1352,7 @@ public class RedshiftInterceptingBridge {
         private long declaredBodyLength = 0;
         private char pendingType = 0;
         private byte readyStatus;
-        private byte[] commandTag = EMPTY_BODY;
+        private byte[] retainedBody = EMPTY_BODY;
 
         WireFrameTracker(FrameCompletion onFrame) {
             this.onFrame = onFrame;
@@ -1114,8 +1369,8 @@ public class RedshiftInterceptingBridge {
                     if (pendingType == 'Z' && declaredBodyLength == 1) {
                         readyStatus = (byte) current;
                     }
-                    if (pendingType == 'C' && commandTag.length > 0) {
-                        commandTag[(int) (declaredBodyLength - bodyRemaining)] = (byte) current;
+                    if (retainedBody.length > 0) {
+                        retainedBody[(int) (declaredBodyLength - bodyRemaining)] = (byte) current;
                     }
                     bodyRemaining--;
                     if (bodyRemaining == 0) {
@@ -1130,7 +1385,9 @@ public class RedshiftInterceptingBridge {
                     pendingType = (char) (header[0] & 0xFF);
                     bodyRemaining = Math.max(0, msgLen - 4);
                     declaredBodyLength = bodyRemaining;
-                    commandTag = pendingType == 'C' && bodyRemaining <= 128 ? new byte[(int) bodyRemaining] : EMPTY_BODY;
+                    boolean retain = pendingType == 'C' && bodyRemaining <= 128
+                            || pendingType == 't' && bodyRemaining <= MAX_PARAMETER_DESCRIPTION_BYTES;
+                    retainedBody = retain ? new byte[(int) bodyRemaining] : EMPTY_BODY;
                     headerBytesSeen = 0;
                     if (bodyRemaining == 0) {
                         publishCompletion();
@@ -1141,7 +1398,7 @@ public class RedshiftInterceptingBridge {
 
         private void publishCompletion() {
             byte[] body = pendingType == 'Z' && declaredBodyLength == 1
-                    ? new byte[]{readyStatus} : pendingType == 'C' ? commandTag : EMPTY_BODY;
+                    ? new byte[]{readyStatus} : retainedBody;
             onFrame.accept(pendingType, body);
         }
     }

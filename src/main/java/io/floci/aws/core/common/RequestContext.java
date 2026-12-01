@@ -16,6 +16,13 @@ public class RequestContext {
     private String accessKeyId;
     private String sessionToken;
     private Boolean iamGovernanceBypass;
+    private String s3VirtualHostBucket;
+    /**
+     * What this request's MFA members amounted to, or null until something asks. Held here because
+     * the enforcement filter and the STS operation both read it and a code is spent when it
+     * authenticates, so the two have to read one answer rather than each take their own.
+     */
+    private RequestMfaClaim mfaClaim;
 
     public String getAccountId() {
         return accountId;
@@ -68,11 +75,32 @@ public class RequestContext {
      * may bypass it, false when it overrides none, so no bypass permission was checked, and null when
      * IAM did not decide. S3Controller lets the operation bypass a lock only as far as this allows.
      */
+    public RequestMfaClaim getMfaClaim() {
+        return mfaClaim;
+    }
+
+    public void setMfaClaim(RequestMfaClaim mfaClaim) {
+        this.mfaClaim = mfaClaim;
+    }
+
     public Boolean getIamGovernanceBypass() {
         return iamGovernanceBypass;
     }
 
     public void setIamGovernanceBypass(Boolean iamGovernanceBypass) {
         this.iamGovernanceBypass = iamGovernanceBypass;
+    }
+
+    /**
+     * The bucket S3VirtualHostFilter routed this request to, or null for a path-style request.
+     * Held here because the controller derives response URLs from the routing decision, which
+     * can come from an existing-bucket lookup that is not reproducible from the host alone.
+     */
+    public String getS3VirtualHostBucket() {
+        return s3VirtualHostBucket;
+    }
+
+    public void setS3VirtualHostBucket(String s3VirtualHostBucket) {
+        this.s3VirtualHostBucket = s3VirtualHostBucket;
     }
 }
