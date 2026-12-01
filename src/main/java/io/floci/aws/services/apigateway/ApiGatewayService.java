@@ -4059,7 +4059,9 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                     method.setAuthorizationScopes(parseAuthorizationScopes(value));
                 }
                 else if ("/apiKeyRequired".equals(path)) method.setApiKeyRequired(Boolean.parseBoolean(value));
-                else if ("/operationName".equals(path)) method.setOperationName(value == null || value.isEmpty() ? null : value);
+                else if ("/operationName".equals(path)) {
+                    method.setOperationName(value == null || value.isEmpty() ? null : value);
+                }
                 else if ("/requestValidatorId".equals(path)) {
                     method.setRequestValidatorId(value == null || value.isEmpty() ? null : value);
                 }
