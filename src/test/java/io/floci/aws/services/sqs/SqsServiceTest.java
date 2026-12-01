@@ -1058,6 +1058,20 @@ class SqsServiceTest {
         assertEquals(1, service.receiveMessage(queue.getQueueUrl(), 1, 30, 0, "us-east-1").size());
     }
 
+    @Test
+    void getQueueAttributes_callerInAnotherAccount_returnsTheQueueOwnersAttributes() {
+        RequestContext caller = new RequestContext();
+        SqsService service = accountScopedService(caller);
+        caller.setAccountId("111111111111");
+        Queue queue = service.createQueue("shared-attributes", Map.of("VisibilityTimeout", "45"), "us-east-1");
+        caller.setAccountId("222222222222");
+
+        Map<String, String> attributes = service.getQueueAttributes(
+                queue.getQueueUrl(), List.of("VisibilityTimeout"), "us-east-1");
+
+        assertEquals("45", attributes.get("VisibilityTimeout"));
+    }
+
     /**
      * A service whose storage is scoped to {@code caller}'s account, which a test can switch between calls. Queue
      * URLs name account 111111111111, which creates the queues.

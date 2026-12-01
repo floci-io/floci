@@ -1452,6 +1452,50 @@ class SqsIntegrationTest {
         }
     }
 
+    @Test
+    void getQueueAttributes_callerInAnotherAccount_returnsTheQueueOwnersAttributes() {
+        String owner = "AWS4-HMAC-SHA256 Credential=111122223333/20260215/us-east-1/sqs/aws4_request, "
+                + "SignedHeaders=host, Signature=abc";
+        String caller = "AWS4-HMAC-SHA256 Credential=444455556666/20260215/us-east-1/sqs/aws4_request, "
+                + "SignedHeaders=host, Signature=abc";
+        String queueUrl = given()
+            .header("Authorization", owner)
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "CreateQueue")
+            .formParam("QueueName", "cross-account-attributes-queue")
+            .formParam("Attribute.1.Name", "VisibilityTimeout")
+            .formParam("Attribute.1.Value", "45")
+        .when().post("/").then().statusCode(200)
+            .extract().xmlPath().getString("CreateQueueResponse.CreateQueueResult.QueueUrl");
+
+        try {
+            XmlPath xml = given()
+                .header("Authorization", caller)
+                .contentType("application/x-www-form-urlencoded")
+                .formParam("Action", "GetQueueAttributes")
+                .formParam("QueueUrl", queueUrl)
+                .formParam("AttributeName.1", "VisibilityTimeout")
+                .formParam("AttributeName.2", "QueueArn")
+            .when().post("/").then().statusCode(200)
+                .extract().xmlPath();
+
+            List<String> names = xml.getList(
+                    "GetQueueAttributesResponse.GetQueueAttributesResult.Attribute.Name", String.class);
+            List<String> values = xml.getList(
+                    "GetQueueAttributesResponse.GetQueueAttributesResult.Attribute.Value", String.class);
+            assertEquals("45", values.get(names.indexOf("VisibilityTimeout")));
+            assertEquals("arn:aws:sqs:us-east-1:111122223333:cross-account-attributes-queue",
+                    values.get(names.indexOf("QueueArn")));
+        } finally {
+            given()
+                .header("Authorization", owner)
+                .contentType("application/x-www-form-urlencoded")
+                .formParam("Action", "DeleteQueue")
+                .formParam("QueueUrl", queueUrl)
+            .when().post("/");
+        }
+    }
+
     private static Map<String, String> allQueueAttributes(String url) {
         XmlPath xml = given()
             .contentType("application/x-www-form-urlencoded")
