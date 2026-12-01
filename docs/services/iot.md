@@ -370,6 +370,7 @@ that every subscription with the same share name and topic filter belongs to. As
 - The share name is required, holds no `/`, `+` or `#`, and is at most 128 characters. The topic
   filter follows the ordinary filter rules and is at most 256 characters. Any other `$share/` filter
   is refused in the `SUBACK`.
+- A shared subscription gets no retained message on subscribe.
 
 A client unsubscribes with the same `$share/...` filter, and `ListSubscriptions` reports it in that
 form. The AWS documentation describes neither.
@@ -378,8 +379,6 @@ Differences from AWS and limits:
 
 - A group with no connected member gets nothing. AWS queues a QoS 1 message for the group when one of
   its members has a persistent session.
-- A shared subscription gets no retained message on subscribe. The AWS documentation does not say
-  whether it should.
 - AWS does not document the resource it checks `iot:Subscribe` against for a shared subscription.
   Floci requires both `topicfilter/$share/<share name>/<topic filter>` and `topicfilter/<topic filter>`
   to be allowed, so a deny on either refuses it, and a policy that allows only one is refused too.

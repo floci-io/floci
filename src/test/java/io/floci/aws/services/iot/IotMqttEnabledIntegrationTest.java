@@ -216,6 +216,7 @@ class IotMqttEnabledIntegrationTest {
     void sharedSubscriptionGroupGetsEachPublishOnceWhileAPlainSubscriberGetsEveryOne() throws Exception {
         String topic = "shared/" + uniqueClientId("group") + "/events";
         String sharedFilter = "$share/workers/" + topic;
+        String markerTopic = topic + "/done";
         List<String> sent = new ArrayList<>();
         for (int i = 0; i < 20; i++) {
             sent.add(Integer.toString(i));
@@ -224,22 +225,26 @@ class IotMqttEnabledIntegrationTest {
         try (MqttTestClient first = connectMqtt("shared-first");
              MqttTestClient second = connectMqtt("shared-second");
              MqttTestClient plain = connectMqtt("shared-plain")) {
-            first.subscribe(sharedFilter);
-            second.subscribe(sharedFilter);
+            for (MqttTestClient member : List.of(first, second)) {
+                member.subscribe(sharedFilter);
+                member.subscribe(markerTopic);
+            }
             plain.subscribe(topic);
 
             try (MqttTestClient publisher = connectMqtt("shared-pub")) {
                 for (String message : sent) {
                     publisher.publish(topic, json(message));
                 }
+                publisher.publish(markerTopic, json("done"));
             }
 
             for (String message : sent) {
                 plain.assertNextPublish(topic, json(message));
             }
+            // Each member's copies arrive in publish order, so its marker comes after its share.
             List<String> shared = new ArrayList<>();
             for (MqttTestClient member : List.of(first, second)) {
-                for (MqttPublish publish : member.drainPublishes(Duration.ofMillis(500))) {
+                for (MqttPublish publish : member.takePublishesUntil(markerTopic)) {
                     assertEquals(topic, publish.topic());
                     shared.add(new String(publish.payload(), StandardCharsets.UTF_8));
                 }
@@ -1270,14 +1275,14 @@ class IotMqttEnabledIntegrationTest {
                     .orElseThrow(() -> new AssertionError("No MQTT publish received"));
         }
 
-        /** Every publish that arrives before {@code quiet} passes without one. */
-        List<MqttPublish> drainPublishes(Duration quiet) throws InterruptedException {
-            List<MqttPublish> drained = new ArrayList<>();
+        /** Every publish before the first one on {@code markerTopic}, which is consumed. */
+        List<MqttPublish> takePublishesUntil(String markerTopic) throws InterruptedException {
+            List<MqttPublish> taken = new ArrayList<>();
             MqttPublish next;
-            while ((next = publishes.poll(quiet.toMillis(), TimeUnit.MILLISECONDS)) != null) {
-                drained.add(next);
+            while (!(next = takePublish()).topic().equals(markerTopic)) {
+                taken.add(next);
             }
-            return drained;
+            return taken;
         }
 
         void assertNextPublish(String topic, byte[] payload) throws InterruptedException {

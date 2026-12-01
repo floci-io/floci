@@ -971,7 +971,9 @@ public class IotMqttBrokerService implements Resettable {
      * {@code qos} and the highest QoS among its matching subscriptions. Netty encodes
      * {@code properties} only for an MQTT 5 subscriber. A QoS 1 publish matching a QoS 1
      * subscription of a disconnected persistent session is stored for it instead, and its
-     * {@code iot:Receive} is checked when it is delivered on the reconnect.
+     * {@code iot:Receive} is checked when it is delivered on the reconnect. Each shared subscription
+     * group with a matching filter gets one copy, sent to a connected member chosen at random as
+     * AWS IoT chooses; a group with no connected member gets nothing.
      */
     private void fanOut(String topic, byte[] payload, int qos, MqttProperties properties) {
         fanOut(topic, payload, qos, properties, session -> true);
@@ -992,45 +994,30 @@ public class IotMqttBrokerService implements Resettable {
                 }
             });
         }
-        for (ClientSession session : sessionsByClient.values()) {
-            Map<String, Subscription> subscriptions = subscriptionsByClient.get(session.clientId());
-            int granted = subscriptions == null ? -1 : grantedQos(subscriptions.values(), topic);
-            if (!session.endpoint().isConnected() || granted < 0 || !audience.test(session)
-                    || !isAllowed(session, "iot:Receive", "topic/" + topic)) {
-                continue;
-            }
-            publishLive(session, topic, safePayload, MqttQoS.valueOf(Math.min(qos, granted)), properties);
-        }
-        fanOutToSharedGroups(topic, safePayload, qos, properties, audience);
-    }
-
-    /**
-     * Delivers a live copy to one connected member of each shared subscription group whose topic
-     * filter matches {@code topic}, chosen at random as AWS IoT chooses, at the lower of {@code qos}
-     * and that member's subscription QoS. A group with no connected member gets nothing.
-     */
-    private void fanOutToSharedGroups(String topic, byte[] payload, int qos, MqttProperties properties,
-                                      Predicate<ClientSession> audience) {
-        Map<String, List<SharedMember>> groups = new HashMap<>();
+        Map<String, List<SharedMember>> sharedGroups = new HashMap<>();
         for (ClientSession session : sessionsByClient.values()) {
             Map<String, Subscription> subscriptions = subscriptionsByClient.get(session.clientId());
             if (subscriptions == null || !session.endpoint().isConnected() || !audience.test(session)) {
                 continue;
             }
-            List<Subscription> matching = subscriptions.values().stream()
+            int granted = grantedQos(subscriptions.values(), topic);
+            List<Subscription> shared = subscriptions.values().stream()
                     .filter(subscription -> subscription.isShared() && topicMatches(subscription.sharedTopicFilter(), topic))
                     .toList();
-            if (matching.isEmpty() || !isAllowed(session, "iot:Receive", "topic/" + topic)) {
+            if ((granted < 0 && shared.isEmpty()) || !isAllowed(session, "iot:Receive", "topic/" + topic)) {
                 continue;
             }
-            for (Subscription subscription : matching) {
-                groups.computeIfAbsent(subscription.sharedGroup(), ignored -> new ArrayList<>())
+            if (granted >= 0) {
+                publishLive(session, topic, safePayload, MqttQoS.valueOf(Math.min(qos, granted)), properties);
+            }
+            for (Subscription subscription : shared) {
+                sharedGroups.computeIfAbsent(subscription.sharedGroup(), ignored -> new ArrayList<>())
                         .add(new SharedMember(session, subscription.qos()));
             }
         }
-        for (List<SharedMember> members : groups.values()) {
+        for (List<SharedMember> members : sharedGroups.values()) {
             SharedMember chosen = members.get(ThreadLocalRandom.current().nextInt(members.size()));
-            publishLive(chosen.session(), topic, payload, MqttQoS.valueOf(Math.min(qos, chosen.qos())), properties);
+            publishLive(chosen.session(), topic, safePayload, MqttQoS.valueOf(Math.min(qos, chosen.qos())), properties);
         }
     }
 
