@@ -18,8 +18,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 /**
  * A v2 SendBulkEmail in which no entry names a recipient answers every entry on its own, ahead of
  * the configuration set lookup, the sending-paused gate of the set and the stored template lookup
- * (probe-confirmed). With one addressed entry the request-level checks run as usual. The v1
- * SendBulkTemplatedEmail has not been probed for this and keeps the configuration set first.
+ * (probe-confirmed). With one addressed entry the request-level checks run as usual: the set is
+ * looked up first and its pause is refused after the sender check (probe-confirmed). The v1
+ * SendBulkTemplatedEmail has not been probed with no recipient and keeps the configuration set first.
  */
 class SesServiceBulkEmptyDestinationTest {
 
@@ -34,11 +35,12 @@ class SesServiceBulkEmptyDestinationTest {
     private static final BulkEmailEntry ADDRESSED =
             new BulkEmailEntry(List.of("to@example.com"), null, null, null, null, null);
 
+    private SesServiceTestBuilder builder;
     private SesService service;
 
     @BeforeEach
     void setUp() {
-        SesServiceTestBuilder builder = SesServiceTestBuilder.create();
+        builder = SesServiceTestBuilder.create();
         service = builder.build();
         service.createConfigurationSet(new ConfigurationSet(ENABLED_SET), REGION);
         service.createConfigurationSet(new ConfigurationSet(PAUSED_SET), REGION);
@@ -71,7 +73,28 @@ class SesServiceBulkEmptyDestinationTest {
     }
 
     @Test
-    void oneAddressedEntry_pausedConfigurationSet_isRefused() {
+    void oneAddressedEntry_pausedConfigurationSetAndUnverifiedSender_isRejectedForTheSender() {
+        AwsException e = assertThrows(AwsException.class,
+                () -> service.sendBulkEmail(request(PAUSED_SET, INLINE, EMPTY, ADDRESSED).build()));
+
+        assertEquals("MessageRejected", e.getErrorCode());
+    }
+
+    @Test
+    void oneAddressedEntry_pausedConfigurationSetAndVerifiedSender_isRefusedByThePause() {
+        builder.identityService().verifyEmailIdentity(SENDER, REGION);
+
+        AwsException e = assertThrows(AwsException.class,
+                () -> service.sendBulkEmail(request(PAUSED_SET, INLINE, EMPTY, ADDRESSED).build()));
+
+        assertEquals("ConfigurationSetSendingPausedException", e.getErrorCode());
+    }
+
+    @Test
+    void oneAddressedEntry_pausedConfigurationSetAndPausedAccount_isRefusedByTheSet() {
+        builder.identityService().verifyEmailIdentity(SENDER, REGION);
+        builder.accountService().setAccountSendingEnabled(REGION, false);
+
         AwsException e = assertThrows(AwsException.class,
                 () -> service.sendBulkEmail(request(PAUSED_SET, INLINE, EMPTY, ADDRESSED).build()));
 
@@ -84,6 +107,14 @@ class SesServiceBulkEmptyDestinationTest {
                 request(GHOST_SET, INLINE, EMPTY).configurationSetBeforeEmptyDestinations(true).build()));
 
         assertEquals("ConfigurationSetDoesNotExist", e.getErrorCode());
+    }
+
+    @Test
+    void v1Order_noRecipient_pausedConfigurationSet_isRefused() {
+        AwsException e = assertThrows(AwsException.class, () -> service.sendBulkEmail(
+                request(PAUSED_SET, INLINE, EMPTY).configurationSetBeforeEmptyDestinations(true).build()));
+
+        assertEquals("ConfigurationSetSendingPausedException", e.getErrorCode());
     }
 
     @Test

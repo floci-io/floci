@@ -1786,7 +1786,9 @@ public class SesService {
         if (!request.configurationSetBeforeEmptyDestinations() && !anyBulkRecipient(request.entries())) {
             return emptyDestinationResults(request);
         }
-        configSetService.validateForSending(request.configurationSetName(), request.region());
+        // A bulk send looks the configuration set up here and refuses a paused one only after the
+        // sender check, unlike a single send (probe-confirmed).
+        configSetService.requireExistsForSending(request.configurationSetName(), request.region());
         if (!request.recipientLimitPerEntry()) {
             for (BulkEmailEntry entry : request.entries()) {
                 int recipientCount = recipientCount(entry);
@@ -1798,7 +1800,10 @@ public class SesService {
             }
         }
 
+        // SendBulkTemplatedEmail with no recipient checks no sender, so its paused configuration
+        // set is still refused (unprobed).
         if (!anyBulkRecipient(request.entries())) {
+            configSetService.requireSendingNotPaused(request.configurationSetName(), request.region());
             return emptyDestinationResults(request);
         }
         if (request.templateName() != null) {
@@ -1807,10 +1812,13 @@ public class SesService {
         // The sender and return path are checked once for the whole call, then a stored template is
         // looked up, then the tenant associations, as on a single send (probe-confirmed). A paused
         // account is refused after the sender check (probe-confirmed); placing it ahead of the
-        // template lookup is a choice.
+        // template lookup is a choice. A paused configuration set is refused after the sender check
+        // too (probe-confirmed); placing it ahead of the paused account, as on a single send, is a
+        // choice.
         requireVerifiedSenders(List.of(
                 new SendingAddress(request.source(), request.sourceArn()),
                 new SendingAddress(request.returnPath(), request.returnPathArn())), request.region());
+        configSetService.requireSendingNotPaused(request.configurationSetName(), request.region());
         accountService.requireAccountSendingEnabled(request.region());
         EmailContent.InlineTemplate template = switch (request.defaultContent()) {
             case EmailContent.Template stored -> templateService.inline(stored, request.region());
