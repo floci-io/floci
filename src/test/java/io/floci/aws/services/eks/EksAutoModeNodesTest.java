@@ -267,6 +267,22 @@ class EksAutoModeNodesTest {
         assertEquals(List.of("eu-a"), launches.stream().map(Launch::zone).toList());
     }
 
+    /**
+     * The zones a spread counts are those the pool can launch in: a pool kept to zone a, whose NodeClass also has
+     * subnets in zone b, gets its spreading pod a node in zone a, as zone b is no domain the pod could land in.
+     */
+    @Test
+    void aSpreadCountsOnlyTheZonesThePoolAllows() throws Exception {
+        NodePool zoneA = new NodePool("general-purpose", "default",
+                List.of(new Requirement("topology.kubernetes.io/zone", "In", List.of("eu-a"))), List.of(), Map.of(),
+                0, null, List.of());
+
+        List<Launch> launches = EksAutoModeNodes.plan(List.of(zoneA), List.of(spreadingPod("web-2")), TYPES,
+                Map.of("default", List.of("eu-a", "eu-b")), List.of(), null, Map.of(), webPodInZoneA());
+
+        assertEquals(List.of("eu-a"), launches.stream().map(Launch::zone).toList());
+    }
+
     /** A pod its own spread's selector doesn't name doesn't count in a zone, as Kubernetes counts it: zone a has room. */
     @Test
     void aPodItsSpreadDoesntNameMayUseRoomInTheFullerZone() throws Exception {

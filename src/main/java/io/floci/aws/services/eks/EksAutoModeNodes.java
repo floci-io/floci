@@ -709,9 +709,19 @@ final class EksAutoModeNodes {
         return new Room(left, counted);
     }
 
+    /**
+     * The zones {@code pool} can launch a node in: those of its NodeClass's subnets that its zone requirements allow,
+     * so a zone spread counts only zones a node can go to; a single null when the NodeClass's zones aren't known.
+     */
     private static List<String> zonesOf(NodePool pool, Map<String, List<String>> zonesByNodeClass) {
         List<String> zones = zonesByNodeClass.getOrDefault(pool.nodeClass(), List.of());
-        return zones.isEmpty() ? Collections.singletonList(null) : zones;
+        if (zones.isEmpty()) {
+            return Collections.singletonList(null);
+        }
+        List<Requirement> zoneRequirements = pool.requirements().stream()
+                .filter(r -> ZONE_LABEL.equals(r.key())).toList();
+        return zones.stream().filter(zone -> zoneRequirements.stream()
+                .allMatch(r -> r.matches(Map.of(ZONE_LABEL, zone)))).toList();
     }
 
     private static Optional<Placement> candidate(NodePool pool, List<CatalogInstanceType> sized, List<String> zones,
