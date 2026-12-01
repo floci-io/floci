@@ -465,8 +465,11 @@ final class RequestResourceMembers {
                     }
                     Set<String> integers = names(document.path("integerVariables").path(namespace.getKey())
                             .path(type.getKey()));
-                    types.put(type.getKey(), new ArnFormat(format, pattern(format), unqualified.contains(type.getKey()),
-                            minted.contains(type.getKey()), integers.isEmpty() ? null : pattern(format, integers),
+                    List<String> alternates = document.path("alternateFormats").path(namespace.getKey())
+                            .path(type.getKey()).valueStream().map(JsonNode::asText).toList();
+                    types.put(type.getKey(), new ArnFormat(format, pattern(format, alternates),
+                            unqualified.contains(type.getKey()), minted.contains(type.getKey()),
+                            integers.isEmpty() ? null : pattern(format, integers),
                             suffixes.path(type.getKey()).asText(null),
                             names(document.path("narrowerFormats").path(namespace.getKey()).path(type.getKey()))));
                 });
@@ -479,6 +482,18 @@ final class RequestResourceMembers {
                 throw new IllegalStateException(RESOURCE_NAME + " checks " + namespace.getKey() + "'s "
                         + namespace.getValue() + " without a qualifier, no types with an ARN format");
             }
+        });
+        document.path("alternateFormats").properties().forEach(namespace -> {
+            Set<String> types = formats.getOrDefault(namespace.getKey(), Map.of()).keySet();
+            namespace.getValue().properties().forEach(type -> {
+                if (!types.contains(type.getKey()) || !type.getValue().isArray() || type.getValue().isEmpty()
+                        || !type.getValue().valueStream().allMatch(alternate -> alternate.isTextual()
+                        && alternate.asText().startsWith("arn:${Partition}:"))) {
+                    throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + "'s "
+                            + type.getKey() + " the alternate formats " + type.getValue()
+                            + ", no type of its namespace with an ARN format or no ARN formats");
+                }
+            });
         });
         document.path("narrowerFormats").properties().forEach(namespace -> {
             Set<String> types = formats.getOrDefault(namespace.getKey(), Map.of()).keySet();
@@ -1199,6 +1214,22 @@ final class RequestResourceMembers {
 
     static Pattern pattern(String format) {
         return pattern(format, Set.of());
+    }
+
+    /**
+     * The pattern an ARN of a type matches: its format's, or one of the alternate formats the table gives it
+     * ({@code alternateFormats}: an AWS Backup recovery point that is an EBS snapshot,
+     * {@code arn:${Partition}:ec2:${Region}::snapshot/${RecoveryPointId}}).
+     */
+    static Pattern pattern(String format, List<String> alternates) {
+        if (alternates.isEmpty()) {
+            return pattern(format);
+        }
+        StringBuilder regex = new StringBuilder("(?:").append(pattern(format).pattern()).append(')');
+        for (String alternate : alternates) {
+            regex.append("|(?:").append(pattern(alternate).pattern()).append(')');
+        }
+        return Pattern.compile(regex.toString());
     }
 
     private static Pattern pattern(String format, Set<String> integers) {
