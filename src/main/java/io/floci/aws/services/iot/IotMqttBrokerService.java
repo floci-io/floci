@@ -995,15 +995,18 @@ public class IotMqttBrokerService implements Resettable {
         Map<String, List<SharedMember>> groups = new HashMap<>();
         for (ClientSession session : sessionsByClient.values()) {
             Map<String, Subscription> subscriptions = subscriptionsByClient.get(session.clientId());
-            if (subscriptions == null || !session.endpoint().isConnected() || !audience.test(session)
-                    || !isAllowed(session, "iot:Receive", "topic/" + topic)) {
+            if (subscriptions == null || !session.endpoint().isConnected() || !audience.test(session)) {
                 continue;
             }
-            for (Subscription subscription : subscriptions.values()) {
-                if (subscription.isShared() && topicMatches(subscription.sharedTopicFilter(), topic)) {
-                    groups.computeIfAbsent(subscription.sharedGroup(), ignored -> new ArrayList<>())
-                            .add(new SharedMember(session, subscription.qos()));
-                }
+            List<Subscription> matching = subscriptions.values().stream()
+                    .filter(subscription -> subscription.isShared() && topicMatches(subscription.sharedTopicFilter(), topic))
+                    .toList();
+            if (matching.isEmpty() || !isAllowed(session, "iot:Receive", "topic/" + topic)) {
+                continue;
+            }
+            for (Subscription subscription : matching) {
+                groups.computeIfAbsent(subscription.sharedGroup(), ignored -> new ArrayList<>())
+                        .add(new SharedMember(session, subscription.qos()));
             }
         }
         for (List<SharedMember> members : groups.values()) {
