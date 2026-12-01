@@ -3962,8 +3962,15 @@ floci populates:
   IAM's stored lookup answers the same tags for the user or role ARN a request is checked on,
   in the account the ARN names, so `sts:AssumeRole`, which this table does not cover, sees the
   role's tags too; on an IAM action both routes give the same values.
-  Creation of the target, unsupported target types, and ARN/task-ID-based lookups are
-  recorded in `notRead`. `PassRole` is a reasoned generator exception: the
+  A resource-tag pair no `RoleName` or `UserName` names is in the table's `fromResourceTags`
+  when `iam-request-resources.json` resolves the action's request to a resource of one of the
+  pair's types it gives the key's prefix (`resourceTagKeys`): the condition resolver reads the key
+  from the tags IAM holds on the resource that request names, a customer managed policy's,
+  an instance profile's, an OpenID Connect or SAML provider's, a server certificate's or a
+  virtual MFA device's as a role's or a user's, read in place in the ARN's account. A create the
+  generated tag-on-create table lists (`iam-tag-on-create.json`) acts on a resource that does not
+  exist yet and stays in `notRead`, as a role's or a user's create does; so does a pair the
+  request-resources table resolves to no such resource. `PassRole` is a reasoned generator exception: the
   [IAM guide](https://docs.aws.amazon.com/IAM/latest/UserGuide/access_tags.html) warns that
   ResourceTag conditions with this action do not have reliable results. Caller principal
   tags are not read here.

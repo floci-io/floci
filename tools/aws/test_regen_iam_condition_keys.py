@@ -48,7 +48,7 @@ def test_resource_and_action_keys_are_combined_and_unrelated_global_keys_dropped
 
 
 def test_member_is_matched_ignoring_case_only_on_actions_listing_the_key():
-    read, from_target, _, not_read = classify([("iam:AttachRolePolicy", "iam:PolicyARN")],
+    read, from_target, _, _, not_read = classify([("iam:AttachRolePolicy", "iam:PolicyARN")],
                                            {"iam:PolicyARN": ["ARN"]}, MODEL)
     assert read == [{"action": "iam:AttachRolePolicy", "key": "iam:PolicyARN", "member": "PolicyArn"}]
     assert from_target == not_read == []
@@ -56,7 +56,7 @@ def test_member_is_matched_ignoring_case_only_on_actions_listing_the_key():
 
 def test_permissions_boundary_without_a_request_member_is_read_from_the_named_role_or_user():
     pairs = [("iam:GetRole", "iam:PermissionsBoundary"), ("iam:DeleteUserPolicy", "iam:PermissionsBoundary")]
-    read, from_target, _, not_read = classify(pairs, {"iam:PermissionsBoundary": ["ARN"]}, MODEL)
+    read, from_target, _, _, not_read = classify(pairs, {"iam:PermissionsBoundary": ["ARN"]}, MODEL)
     assert read == not_read == []
     assert from_target == [
         {"action": "iam:DeleteUserPolicy", "key": "iam:PermissionsBoundary", "target": "UserName"},
@@ -73,7 +73,7 @@ def test_unread_pairs_name_their_reason():
              ("iam:CreateServiceSpecificCredential", "iam:CredentialAgeDays")]
     types = {"iam:RoleTemplateARN": ["ARN"],
              "iam:PassedToService": ["String"], "iam:CredentialAgeDays": ["Numeric"]}
-    read, from_target, _, not_read = classify(pairs, types, MODEL)
+    read, from_target, _, _, not_read = classify(pairs, types, MODEL)
     assert read == from_target == []
     assert {(e["action"], e["key"]): e["reason"] for e in not_read} == {
         ("iam:CreateServiceSpecificCredential", "iam:CredentialAgeDays"): "the key's type is Numeric",
@@ -88,7 +88,7 @@ BY_HAND_TYPES = {"iam:DelegationDuration": ["String"], "iam:TemplateArn": ["ARN"
 
 
 def test_by_hand_pairs_read_their_member_including_a_nested_one():
-    read, from_target, _, not_read = classify(sorted(regen_iam_condition_keys.BY_HAND), BY_HAND_TYPES, MODEL)
+    read, from_target, _, _, not_read = classify(sorted(regen_iam_condition_keys.BY_HAND), BY_HAND_TYPES, MODEL)
     assert from_target == not_read == []
     assert {(e["action"], e["key"]): e["member"] for e in read} == regen_iam_condition_keys.BY_HAND
 
@@ -165,7 +165,8 @@ def reference_from_document(document):
         action = actions.setdefault(name, {"Name": name, "ActionConditionKeys": [], "Resources": []})
         action["Resources"].append({"Name": entry["type"], "ConditionKeys": [entry["key"]]})
         formats[entry["type"]] = entry["arn"]
-    for entry in document["read"] + document["fromTarget"] + document["fromMapKeys"] + document["notRead"]:
+    for entry in (document["read"] + document["fromTarget"] + document["fromResourceTags"] + document["fromMapKeys"]
+                  + document["notRead"]):
         name = entry["action"].removeprefix("iam:")
         action = actions.setdefault(name, {"Name": name, "ActionConditionKeys": [], "Resources": []})
         if entry.get("resources"):
@@ -209,6 +210,8 @@ def test_verify_fails_when_resource_type_changes_but_condition_keys_do_not(tmp_p
 
 @pytest.mark.parametrize("changed", [
     "src/main/resources/aws/iam-condition-keys.json",
+    "src/main/resources/aws/iam-request-resources.json",
+    "src/main/resources/aws/iam-tag-on-create.json",
     "tools/aws/regen_iam_condition_keys.py",
     "tools/aws/test_regen_iam_condition_keys.py",
     "tools/aws/fetch_iam_account_property_namespaces.py",
@@ -268,7 +271,7 @@ def test_resource_tags_use_the_same_target_route_and_keep_reasoned_exceptions():
                 ("GetUser", "user"), ("CreateUser", "user"), ("CreateAccessKey", "user"),
                 ("AddRoleToInstanceProfile", "instance-profile"))]}
     pairs, types = action_keys(reference)
-    read, targets, _, not_read = classify(pairs, types, model, regen_iam_condition_keys.resource_tag_types(reference))
+    read, targets, _, _, not_read = classify(pairs, types, model, regen_iam_condition_keys.resource_tag_types(reference))
     assert read == []
     assert {(e["action"], e["target"]) for e in targets} == {
         ("iam:GetRole", "RoleName"), ("iam:GetUser", "UserName"), ("iam:CreateAccessKey", "UserName")}
@@ -277,6 +280,45 @@ def test_resource_tags_use_the_same_target_route_and_keep_reasoned_exceptions():
     assert all("reliable results" in e["reason"] for e in not_read if e["action"] == "iam:PassRole")
     reference["Actions"][0]["Resources"][0]["ConditionKeys"] = []
     assert not [pair for pair in action_keys(reference)[0] if pair[0] == "iam:GetRole"]
+
+
+def test_a_resource_tag_key_on_a_resource_the_request_resources_table_resolves_is_read_from_its_tags():
+    # GetPolicy names its policy by PolicyArn, no role or user: the request-resources table resolves it to a policy,
+    # which it gives aws:ResourceTag/, so the key is read from the tags IAM holds on it. CreatePolicy makes one, which
+    # the tag-on-create table lists; ListPolicies' resource the table does not resolve.
+    model = json.loads(json.dumps(MODEL))
+    for name in ("GetPolicy", "CreatePolicy", "ListPolicies"):
+        model["operations"][name] = {"input": {"shape": "GetInput"}}
+    reference = {"ConditionKeys": [], "Resources": [
+        {"Name": "policy", "ConditionKeys": ["aws:ResourceTag/${TagKey}"]}], "Actions": [
+            {"Name": name, "Resources": [{"Name": "policy"}]} for name in ("GetPolicy", "CreatePolicy", "ListPolicies")]}
+    pairs, types = action_keys(reference)
+    tagged = regen_iam_condition_keys.tagged_resources({
+        "resourceTagKeys": {"iam": {"policy": ["aws:ResourceTag/"], "group": []}},
+        "operations": {name: {"action": name, "resources": [{"types": ["policy"], "arn": "PolicyArn"}]}
+                       for name in ("iam:GetPolicy", "iam:CreatePolicy")}})
+    creates = regen_iam_condition_keys.tag_on_create_actions({"operations": {"iam:CreatePolicy": {}, "s3:X": {}}})
+    _, targets, _, from_tags, not_read = classify(pairs, types, model, regen_iam_condition_keys.resource_tag_types(
+        reference), tagged=tagged, creates=creates)
+    assert targets == []
+    assert from_tags == [{"action": "iam:GetPolicy", "key": "aws:ResourceTag/${TagKey}", "resources": ["policy"]}]
+    assert {(e["action"], e["reason"].split(";")[0]) for e in not_read} == {
+        ("iam:CreatePolicy", "the target does not exist before creation"),
+        ("iam:ListPolicies", "no member names a stored role or user whose resource tags can be read")}
+
+
+def test_a_tagging_action_botocore_does_not_model_carries_no_request_tags():
+    model = {"operations": {"ApplyLabels": {"input": {"shape": "Input"}}}, "shapes": {
+        "Input": {"members": {"Labels": {"shape": "List"}}},
+        "List": {"type": "list", "member": {"shape": "Tag"}},
+        "Tag": {"type": "structure", "members": {"Key": {"shape": "S"}, "Value": {"shape": "S"}}},
+        "S": {"type": "string"}}}
+    tagging = {"Annotations": {"Properties": {"IsTaggingOnly": True}}, "ActionConditionKeys": ["aws:TagKeys"]}
+    reference = {"Actions": [dict(tagging, Name="ApplyLabels", ActionConditionKeys=["aws:RequestTag/${TagKey}"]),
+                             dict(tagging, Name="TagNewThing")]}
+    assert regen_iam_condition_keys.request_tag_context(reference, model) == [
+        {"action": "iam:ApplyLabels", "key": "aws:RequestTag/${TagKey}", "member": "Labels", "keyMember": "Key",
+         "valueMember": "Value"}]
 
 
 def tag_model():
@@ -410,7 +452,7 @@ def test_a_key_the_vendored_pages_place_in_a_map_keys_part_is_read_from_that_par
     # The operation whose request names no properties keeps the key unread.
     rest = regen_iam_condition_keys.unclaimed(PAIRS, map_keys)
     assert rest == [("iam:GetAccountProperties", "iam:AccountPropertyNamespaces")]
-    assert classify(rest, NAMESPACES, ACCOUNT_PROPERTIES)[3][0]["action"] == "iam:GetAccountProperties"
+    assert classify(rest, NAMESPACES, ACCOUNT_PROPERTIES)[-1][0]["action"] == "iam:GetAccountProperties"
 
 
 def test_a_pair_the_reference_does_not_list_is_refused():
