@@ -54,6 +54,7 @@ import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -61,6 +62,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -117,6 +119,13 @@ public class IotMqttBrokerService implements Resettable {
 
     /** AWS IoT Core's MQTT payload quota; a larger PUBLISH disconnects the client unacknowledged. */
     private static final int MAX_PAYLOAD_SIZE = 128 * 1024;
+
+    /** A shared subscription is {@code $share/<share name>/<topic filter>}. */
+    private static final String SHARED_SUBSCRIPTION_PREFIX = "$share/";
+
+    /** AWS IoT Core's limits on a shared subscription's share name and topic filter, in characters. */
+    private static final int MAX_SHARE_NAME_LENGTH = 128;
+    private static final int MAX_SHARED_TOPIC_FILTER_LENGTH = 256;
 
     /** AWS IoT Core's MQTT packet quota, counted as Netty's decoder counts: variable header plus payload. */
     private static final int MAX_PACKET_SIZE = 146 * 1024;
@@ -971,20 +980,55 @@ public class IotMqttBrokerService implements Resettable {
                     || !isAllowed(session, "iot:Receive", "topic/" + topic)) {
                 continue;
             }
-            MqttQoS delivered = MqttQoS.valueOf(Math.min(qos, granted));
-            try {
-                session.endpoint().publish(topic, Buffer.buffer(safePayload), delivered, false, false, session.packetId(delivered),
-                        properties);
-            } catch (IllegalStateException e) {
-                LOG.debugv("IoT MQTT client {0} closed before the publish on {1} reached it", session.clientId(), topic);
+            publishLive(session, topic, safePayload, MqttQoS.valueOf(Math.min(qos, granted)), properties);
+        }
+        fanOutToSharedGroups(topic, safePayload, qos, properties, audience);
+    }
+
+    /**
+     * Delivers a live copy to one connected member of each shared subscription group whose topic
+     * filter matches {@code topic}, chosen at random as AWS IoT chooses, at the lower of {@code qos}
+     * and that member's subscription QoS. A group with no connected member gets nothing.
+     */
+    private void fanOutToSharedGroups(String topic, byte[] payload, int qos, MqttProperties properties,
+                                      Predicate<ClientSession> audience) {
+        Map<String, List<SharedMember>> groups = new HashMap<>();
+        for (ClientSession session : sessionsByClient.values()) {
+            Map<String, Subscription> subscriptions = subscriptionsByClient.get(session.clientId());
+            if (subscriptions == null || !session.endpoint().isConnected() || !audience.test(session)
+                    || !isAllowed(session, "iot:Receive", "topic/" + topic)) {
+                continue;
             }
+            for (Subscription subscription : subscriptions.values()) {
+                if (subscription.isShared() && topicMatches(subscription.sharedTopicFilter(), topic)) {
+                    groups.computeIfAbsent(subscription.sharedGroup(), ignored -> new ArrayList<>())
+                            .add(new SharedMember(session, subscription.qos()));
+                }
+            }
+        }
+        for (List<SharedMember> members : groups.values()) {
+            SharedMember chosen = members.get(ThreadLocalRandom.current().nextInt(members.size()));
+            publishLive(chosen.session(), topic, payload, MqttQoS.valueOf(Math.min(qos, chosen.qos())), properties);
         }
     }
 
-    /** The highest QoS among the subscriptions matching {@code topic}, or -1 when none does. */
+    private void publishLive(ClientSession session, String topic, byte[] payload, MqttQoS delivered,
+                             MqttProperties properties) {
+        try {
+            session.endpoint().publish(topic, Buffer.buffer(payload), delivered, false, false, session.packetId(delivered),
+                    properties);
+        } catch (IllegalStateException e) {
+            LOG.debugv("IoT MQTT client {0} closed before the publish on {1} reached it", session.clientId(), topic);
+        }
+    }
+
+    /**
+     * The highest QoS among the non-shared subscriptions matching {@code topic}, or -1 when none
+     * does. Shared subscriptions are left out: they get no retained messages and no stored copies.
+     */
     private int grantedQos(Collection<Subscription> subscriptions, String topic) {
         return subscriptions.stream()
-                .filter(subscription -> topicMatches(subscription.topicFilter(), topic))
+                .filter(subscription -> !subscription.isShared() && topicMatches(subscription.topicFilter(), topic))
                 .mapToInt(Subscription::qos)
                 .max()
                 .orElse(-1);
@@ -1112,6 +1156,9 @@ public class IotMqttBrokerService implements Resettable {
         if (topicFilter == null || topicFilter.isBlank()) {
             return false;
         }
+        if (topicFilter.startsWith(SHARED_SUBSCRIPTION_PREFIX)) {
+            return isValidSharedTopicFilter(topicFilter.substring(SHARED_SUBSCRIPTION_PREFIX.length()));
+        }
         String[] levels = topicFilter.split("/", -1);
         for (int i = 0; i < levels.length; i++) {
             String level = levels[i];
@@ -1123,6 +1170,22 @@ public class IotMqttBrokerService implements Resettable {
             }
         }
         return true;
+    }
+
+    /** {@code group} is a shared subscription after {@code $share/}: its share name, a slash, and its topic filter. */
+    private boolean isValidSharedTopicFilter(String group) {
+        int slash = group.indexOf('/');
+        if (slash <= 0) {
+            return false;
+        }
+        String shareName = group.substring(0, slash);
+        String topicFilter = group.substring(slash + 1);
+        if (shareName.contains("+") || shareName.contains("#")
+                || shareName.codePointCount(0, shareName.length()) > MAX_SHARE_NAME_LENGTH
+                || topicFilter.codePointCount(0, topicFilter.length()) > MAX_SHARED_TOPIC_FILTER_LENGTH) {
+            return false;
+        }
+        return isValidTopicFilter(topicFilter);
     }
 
     private boolean topicMatches(String topicFilter, String topic) {
@@ -1209,6 +1272,23 @@ public class IotMqttBrokerService implements Resettable {
     }
 
     private record Subscription(String topicFilter, int qos) {
+
+        boolean isShared() {
+            return topicFilter.startsWith(SHARED_SUBSCRIPTION_PREFIX);
+        }
+
+        /** The share name and topic filter, which together name the group the subscription joins. */
+        String sharedGroup() {
+            return topicFilter.substring(SHARED_SUBSCRIPTION_PREFIX.length());
+        }
+
+        String sharedTopicFilter() {
+            String group = sharedGroup();
+            return group.substring(group.indexOf('/') + 1);
+        }
+    }
+
+    private record SharedMember(ClientSession session, int qos) {
     }
 
     /** A disconnected persistent session; its queue is only touched under the session lock. */
