@@ -76,6 +76,29 @@ class RedshiftSqlInterceptorTest {
     }
 
     @Test
+    void anAdsrcReadThroughAQuotedOrCommentedAliasIsReplaced() {
+        assertEquals("SELECT pg_catalog.pg_get_expr(d.adbin, d.adrelid) AS adsrc FROM pg_attrdef AS \"d\"",
+                RedshiftSqlInterceptor.rewrite("SELECT d.adsrc FROM pg_attrdef AS \"d\""));
+        assertEquals("SELECT pg_catalog.pg_get_expr(\"Def\".adbin, \"Def\".adrelid) AS adsrc FROM pg_attrdef \"Def\"",
+                RedshiftSqlInterceptor.rewrite("SELECT \"Def\".adsrc FROM pg_attrdef \"Def\""));
+        assertEquals("SELECT pg_catalog.pg_get_expr(d.adbin, d.adrelid) AS adsrc "
+                        + "FROM pg_catalog.pg_attrdef /* defaults */ AS -- alias\n d",
+                RedshiftSqlInterceptor.rewrite(
+                        "SELECT d.adsrc FROM pg_catalog.pg_attrdef /* defaults */ AS -- alias\n d"));
+        assertEquals("SELECT /* c */ pg_catalog.pg_get_expr(d.adbin, d.adrelid) AS adsrc /* c */ FROM pg_attrdef d",
+                RedshiftSqlInterceptor.rewrite("SELECT /* c */ d.adsrc /* c */ FROM pg_attrdef d"));
+    }
+
+    @Test
+    void aQuotedAliasKeepsItsCase() {
+        String sql = "SELECT d.adsrc FROM pg_attrdef \"D\"";
+        assertSame(sql, RedshiftSqlInterceptor.rewrite(sql));
+
+        String commentedAlias = "SELECT pg_get_expr(adbin, adrelid) AS /* name */ adsrc FROM pg_attrdef";
+        assertSame(commentedAlias, RedshiftSqlInterceptor.rewrite(commentedAlias));
+    }
+
+    @Test
     void anAdsrcColumnOfAnotherTableIsLeftAlone() {
         for (String sql : new String[] {
                 "SELECT t.adsrc FROM my_table t JOIN pg_attrdef d ON d.adrelid = t.relid",

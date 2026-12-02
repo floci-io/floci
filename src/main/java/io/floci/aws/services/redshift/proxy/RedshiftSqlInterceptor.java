@@ -7,6 +7,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.StringJoiner;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -93,24 +94,32 @@ public final class RedshiftSqlInterceptor {
      * {@code pg_attrdef.adsrc}, qualified or bare. PostgreSQL 12 removed the column, and
      * {@code pg_get_expr(adbin, adrelid)} returns the same text.
      */
+    /** An identifier, quoted (with {@code ""} for a quote inside it) or not. */
+    private static final String IDENT = "(?:\"(?:[^\"]|\"\")+\"|[A-Za-z_][\\w$]*)";
+    private static final Pattern IDENT_PATTERN = Pattern.compile(IDENT);
     private static final Pattern ADSRC_PATTERN = Pattern.compile(
-            "(?i)(?<![\\w$.\"])((?:[A-Za-z_][\\w$]*\\.){1,2})?adsrc\\b(?![\\w$\"])");
+            "(?i)(?<![\\w$.\"])((?:" + IDENT + "\\.){1,2})?adsrc\\b(?![\\w$\"])");
     /** A use of {@code pg_attrdef} as a table, with the alias it is given, if any, in group 1. */
     private static final Pattern ATTRDEF_TABLE_PATTERN = Pattern.compile(
-            "(?i)(?<![\\w$.\"])(?:pg_catalog\\.)?pg_attrdef(?![\\w$\".])(?:\\s+(?:AS\\s+)?([A-Za-z_][\\w$]*))?");
+            "(?is)(?<![\\w$.\"])(?:(?:pg_catalog|(?-i:\"pg_catalog\"))\\.)?(?:pg_attrdef|(?-i:\"pg_attrdef\"))"
+                    + "(?![\\w$\".])(?:" + GAP + "+(?:AS(?![\\w$])" + GAP + "*)?(" + IDENT + "))?");
     /** Words that may follow a table in a {@code FROM} list and are not its alias. */
     private static final Set<String> NOT_AN_ALIAS = Set.of(
             "WHERE", "JOIN", "LEFT", "RIGHT", "INNER", "OUTER", "FULL", "CROSS", "NATURAL", "ON", "USING",
             "GROUP", "ORDER", "HAVING", "WINDOW", "LIMIT", "OFFSET", "FETCH", "FOR", "UNION", "INTERSECT",
             "EXCEPT", "RETURNING", "SET", "TABLESAMPLE");
     /** What precedes a bare {@code adsrc} that names an output column instead of reading one. */
-    private static final Pattern ALIAS_LEAD_PATTERN = Pattern.compile("(?is)(?:(?<![\\w$\"])AS|\\))\\s*$");
+    private static final Pattern ALIAS_LEAD_PATTERN = Pattern.compile(
+            "(?is)(?:(?<![\\w$\"])AS|\\))" + GAP + "*$");
     /** What precedes a whole select-list item: the list's start or the comma before it. */
     private static final Pattern SELECT_ITEM_LEAD_PATTERN = Pattern.compile(
-            "(?is)(?:,|(?<![\\w$\"])(?:SELECT|DISTINCT|ALL))\\s*$");
+            "(?is)(?:,|(?<![\\w$\"])(?:SELECT|DISTINCT|ALL))" + GAP + "*$");
     /** What follows a whole select-list item: the next item, the list's end, or the statement's end. */
-    private static final Pattern SELECT_ITEM_TAIL_PATTERN = Pattern.compile("(?is)^\\s*(?:[,)]|FROM(?![\\w$])|$)");
-    private static final Pattern CLAUSE_TOKEN_PATTERN = Pattern.compile("\"[^\"]*\"|[()]|[A-Za-z_][\\w$]*");
+    private static final Pattern SELECT_ITEM_TAIL_PATTERN = Pattern.compile(
+            "(?is)^" + GAP + "*(?:[,)]|FROM(?![\\w$])|$)");
+    /** Comments, which are skipped, then quoted identifiers, parentheses and words. */
+    private static final Pattern CLAUSE_TOKEN_PATTERN = Pattern.compile(
+            "(?s)/\\*.*?\\*/|--[^\\n]*|\"[^\"]*\"|[()]|[A-Za-z_][\\w$]*");
     private static final Set<String> CLAUSE_KEYWORDS = Set.of(
             "SELECT", "FROM", "WHERE", "GROUP", "ORDER", "HAVING", "ON", "JOIN", "USING", "VALUES",
             "RETURNING", "WINDOW", "PARTITION", "LIMIT", "OFFSET", "SET", "INTO", "UNION", "INTERSECT", "EXCEPT");
@@ -177,7 +186,7 @@ public final class RedshiftSqlInterceptor {
             if (m.group(1) == null && ALIAS_LEAD_PATTERN.matcher(before).find()) {
                 continue;
             }
-            if (m.group(1) != null && !attrdefNames.contains(m.group(1).toLowerCase(Locale.ROOT))) {
+            if (m.group(1) != null && !attrdefNames.contains(normalizeName(m.group(1)))) {
                 continue;
             }
             String qualifier = m.group(1) == null ? "" : m.group(1);
@@ -192,22 +201,38 @@ public final class RedshiftSqlInterceptor {
     }
 
     /**
-     * The qualifiers, each with its trailing dot and lower-cased, that a column of {@code pg_attrdef} can be read
-     * through in this statement: the alias a use of the table gives it, or its own names where a use has none.
+     * The qualifiers, as {@link #normalizeName} gives them, that a column of {@code pg_attrdef} can be read through
+     * in this statement: the alias a use of the table gives it, or its own names where a use has none.
      */
     private static Set<String> attrdefQualifiers(String masked) {
         Set<String> names = new HashSet<>();
         Matcher m = ATTRDEF_TABLE_PATTERN.matcher(masked);
         while (m.find()) {
             String alias = m.group(1);
-            if (alias != null && !NOT_AN_ALIAS.contains(alias.toUpperCase(Locale.ROOT))) {
-                names.add(alias.toLowerCase(Locale.ROOT) + ".");
+            if (alias != null && (alias.startsWith("\"") || !NOT_AN_ALIAS.contains(alias.toUpperCase(Locale.ROOT)))) {
+                names.add(normalizeName(alias));
             } else {
-                names.add("pg_attrdef.");
-                names.add("pg_catalog.pg_attrdef.");
+                names.add("pg_attrdef");
+                names.add("pg_catalog.pg_attrdef");
             }
         }
         return names;
+    }
+
+    /**
+     * A dotted name as PostgreSQL resolves it: a quoted part keeps its case without the quotes, an unquoted part
+     * folds to lower case.
+     */
+    private static String normalizeName(String name) {
+        Matcher part = IDENT_PATTERN.matcher(name);
+        StringJoiner joined = new StringJoiner(".");
+        while (part.find()) {
+            String text = part.group();
+            joined.add(text.startsWith("\"")
+                    ? text.substring(1, text.length() - 1).replace("\"\"", "\"")
+                    : text.toLowerCase(Locale.ROOT));
+        }
+        return joined.toString();
     }
 
     /**
@@ -221,7 +246,9 @@ public final class RedshiftSqlInterceptor {
         Matcher tokens = CLAUSE_TOKEN_PATTERN.matcher(before);
         List<String> found = new ArrayList<>();
         while (tokens.find()) {
-            found.add(tokens.group());
+            if (!tokens.group().startsWith("/*") && !tokens.group().startsWith("--")) {
+                found.add(tokens.group());
+            }
         }
         int depth = 0;
         for (int i = found.size() - 1; i >= 0; i--) {
