@@ -16,6 +16,7 @@ import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.SsrfProtection;
@@ -75,8 +76,10 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedDeque;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -190,6 +193,7 @@ public class SnsService implements Resettable, ResourceProvider {
     private final HttpClient httpClient;
     private final SnsMessageSigner messageSigner;
     private final Map<String, Instant> fifoDeduplicationCache = new ConcurrentHashMap<>();
+    private volatile RetryScheduler retryScheduler = SnsService::scheduleAfter;
     private static final HexFormat HEX = HexFormat.of();
     
     @Inject
@@ -2690,10 +2694,18 @@ public class SnsService implements Resettable, ResourceProvider {
                     HttpRequest request = requestBuilder
                             .POST(HttpRequest.BodyPublishers.ofString(body))
                             .build();
-                    String endpoint = sub.getEndpoint();
-                    // Screened off this thread: Publish fans out to every subscriber here, and a
+                    String region = extractRegionFromArn(topicArn);
+                    Map<String, MessageAttributeValue> sqsAttributes = rawDelivery
+                            ? toSqsMessageAttributes(messageAttributes)
+                            : Collections.emptyMap();
+                    HttpDelivery delivery = new HttpDelivery(sub, request, httpDeliveryPolicy(sub, topicArn, region),
+                            body, messageId, messageGroupId, messageDeduplicationId, sqsAttributes,
+                            AwsArnUtils.parse(topicArn).accountId(), region);
+                    // Posted off this thread: Publish fans out to every subscriber here, and a
                     // slow DNS answer for one endpoint must not hold up the others or the caller.
-                    postScreenedAsync(request, endpoint, "Delivered SNS notification");
+                    if (deliverable(sub.getEndpoint())) {
+                        postNotification(delivery, 0);
+                    }
                 }
                 case "application" -> {
                     String region = extractRegionFromArn(sub.getEndpoint());
@@ -2792,39 +2804,54 @@ public class SnsService implements Resettable, ResourceProvider {
             }
         }
 
-        String deadLetterTargetArn = subscriptionDeadLetterTargetArn(sub);
-        if (deadLetterTargetArn != null) {
-            try {
-                String deadLetterRegion = extractRegionFromArn(deadLetterTargetArn);
-                if (deadLetterRegion == null) {
-                    deadLetterRegion = region;
-                }
-                boolean fifoDeadLetterQueue = AwsArnUtils.parse(deadLetterTargetArn)
-                        .resource().endsWith(".fifo");
-                String deadLetterGroupId = messageGroupId;
-                String deadLetterDeduplicationId = messageDeduplicationId;
-                if (fifoDeadLetterQueue) {
-                    if (deadLetterGroupId == null || deadLetterGroupId.isBlank()) {
-                        deadLetterGroupId = messageId;
-                    }
-                    // Each failed subscription is a distinct DLQ delivery, even when
-                    // several subscriptions share this queue for the same publish.
-                    deadLetterDeduplicationId = Digests.sha256Hex(messageId + "\0" + sub.getSubscriptionArn());
-                }
-                sqsService.sendMessage(sqsArnToUrl(deadLetterTargetArn), body, null,
-                        deadLetterGroupId, deadLetterDeduplicationId, sqsAttributes, null,
-                        ServicePrincipals.of("sns"), deadLetterRegion);
-                LOG.warnv("SNS delivery to {0} failed after {1} attempts; sent notification to subscription DLQ {2}",
-                        sub.getEndpoint(), SQS_SUBSCRIPTION_DELIVERY_ATTEMPTS, deadLetterTargetArn);
-                return;
-            } catch (RuntimeException deadLetterFailure) {
-                LOG.warnv("SNS delivery to {0} and subscription DLQ {1} failed: {2}",
-                        sub.getEndpoint(), deadLetterTargetArn, deadLetterFailure.getMessage());
-            }
+        String failure = deliveryFailure == null ? "unknown failure" : deliveryFailure.getMessage();
+        String what = SQS_SUBSCRIPTION_DELIVERY_ATTEMPTS + " attempts";
+        if (!sendToSubscriptionDeadLetterQueue(sub, body, messageId, messageGroupId, messageDeduplicationId,
+                sqsAttributes, region, what)) {
+            LOG.warnv("SNS delivery to {0} failed after {1}: {2}", sub.getEndpoint(), what, failure);
         }
-        LOG.warnv("SNS delivery to {0} failed after {1} attempts: {2}",
-                sub.getEndpoint(), SQS_SUBSCRIPTION_DELIVERY_ATTEMPTS,
-                deliveryFailure == null ? "unknown failure" : deliveryFailure.getMessage());
+    }
+
+    /**
+     * Sends a notification SNS gave up delivering to the subscription's RedrivePolicy dead-letter queue.
+     * False when the subscription has none or the queue refused it too, both of which are logged.
+     */
+    private boolean sendToSubscriptionDeadLetterQueue(Subscription sub, String body, String messageId,
+                                                      String messageGroupId, String messageDeduplicationId,
+                                                      Map<String, MessageAttributeValue> sqsAttributes,
+                                                      String region, String what) {
+        String deadLetterTargetArn = subscriptionDeadLetterTargetArn(sub);
+        if (deadLetterTargetArn == null || sqsService == null) {
+            return false;
+        }
+        try {
+            String deadLetterRegion = extractRegionFromArn(deadLetterTargetArn);
+            if (deadLetterRegion == null) {
+                deadLetterRegion = region;
+            }
+            boolean fifoDeadLetterQueue = AwsArnUtils.parse(deadLetterTargetArn)
+                    .resource().endsWith(".fifo");
+            String deadLetterGroupId = messageGroupId;
+            String deadLetterDeduplicationId = messageDeduplicationId;
+            if (fifoDeadLetterQueue) {
+                if (deadLetterGroupId == null || deadLetterGroupId.isBlank()) {
+                    deadLetterGroupId = messageId;
+                }
+                // Each failed subscription is a distinct DLQ delivery, even when
+                // several subscriptions share this queue for the same publish.
+                deadLetterDeduplicationId = Digests.sha256Hex(messageId + "\0" + sub.getSubscriptionArn());
+            }
+            sqsService.sendMessage(sqsArnToUrl(deadLetterTargetArn), body, null,
+                    deadLetterGroupId, deadLetterDeduplicationId, sqsAttributes, null,
+                    ServicePrincipals.of("sns"), deadLetterRegion);
+            LOG.warnv("SNS delivery to {0} failed after {1}; sent notification to subscription DLQ {2}",
+                    sub.getEndpoint(), what, deadLetterTargetArn);
+            return true;
+        } catch (RuntimeException deadLetterFailure) {
+            LOG.warnv("SNS delivery to {0} and subscription DLQ {1} failed: {2}",
+                    sub.getEndpoint(), deadLetterTargetArn, deadLetterFailure.getMessage());
+            return false;
+        }
     }
 
     private String subscriptionDeadLetterTargetArn(Subscription sub) {
@@ -3057,6 +3084,75 @@ public class SnsService implements Resettable, ResourceProvider {
             throw new AwsException("InvalidParameter",
                     "Invalid parameter: Endpoint " + endpoint + " is not a permitted address.", 400);
         }
+    }
+
+    /** Schedules a task after a delay without holding a thread while it waits. */
+    @FunctionalInterface
+    interface RetryScheduler {
+        void schedule(Duration delay, Runnable task);
+    }
+
+    private static void scheduleAfter(Duration delay, Runnable task) {
+        CompletableFuture.delayedExecutor(delay.toMillis(), TimeUnit.MILLISECONDS).execute(task);
+    }
+
+    /** Replaces the scheduler HTTP and HTTPS retries wait on, so a test need not wait out real delays. */
+    void retryScheduler(RetryScheduler scheduler) {
+        this.retryScheduler = scheduler;
+    }
+
+    /** One notification on its way to an HTTP or HTTPS subscription, with what a retry or the DLQ needs. */
+    private record HttpDelivery(Subscription subscription, HttpRequest request, SnsHttpDeliveryPolicy policy,
+                                String body, String messageId, String messageGroupId,
+                                String messageDeduplicationId, Map<String, MessageAttributeValue> sqsAttributes,
+                                String accountId, String region) { }
+
+    private SnsHttpDeliveryPolicy httpDeliveryPolicy(Subscription sub, String topicArn, String region) {
+        String topicPolicy = region == null ? null : topicStore.get(topicKey(region, topicArn))
+                .map(topic -> topic.getAttributes().get("DeliveryPolicy"))
+                .orElse(null);
+        return SnsHttpDeliveryPolicy.effective(topicPolicy, sub.getAttributes().get("DeliveryPolicy"), objectMapper);
+    }
+
+    /**
+     * Posts a notification and, as AWS does, retries a 5xx or 429 answer or a failure to reach the endpoint
+     * by the subscription's delivery policy. Any other answer is a permanent failure. A notification SNS
+     * gives up on goes to the subscription's dead-letter queue when it has one.
+     */
+    private void postNotification(HttpDelivery delivery, int retriesDone) {
+        String endpoint = delivery.subscription().getEndpoint();
+        httpClient.sendAsync(delivery.request(), HttpResponse.BodyHandlers.discarding())
+                .whenComplete((response, failure) -> {
+                    try {
+                        int status = failure == null ? response.statusCode() : 0;
+                        if (failure == null && status >= 200 && status < 300) {
+                            LOG.debugv("Delivered SNS notification to {0}, status={1}", endpoint, status);
+                            return;
+                        }
+                        String reason = failure == null ? "status " + status : failure.getMessage();
+                        boolean retryable = failure != null || status >= 500 || status == 429;
+                        if (retryable && retriesDone < delivery.policy().numRetries()) {
+                            Duration delay = delivery.policy().delayBeforeRetry(retriesDone + 1);
+                            LOG.debugv("SNS delivery to {0} failed ({1}); retry {2} of {3} in {4}",
+                                    endpoint, reason, retriesDone + 1, delivery.policy().numRetries(), delay);
+                            retryScheduler.schedule(delay, () -> postNotification(delivery, retriesDone + 1));
+                            return;
+                        }
+                        String what = (retriesDone + 1) + (retriesDone == 0 ? " attempt" : " attempts")
+                                + " (" + reason + ")";
+                        // A response arrives on a client thread, outside the publishing account's request.
+                        boolean deadLettered = RequestScopes.callAs(delivery.accountId(), delivery.region(),
+                                () -> sendToSubscriptionDeadLetterQueue(delivery.subscription(), delivery.body(),
+                                        delivery.messageId(), delivery.messageGroupId(),
+                                        delivery.messageDeduplicationId(), delivery.sqsAttributes(),
+                                        delivery.region(), what));
+                        if (!deadLettered) {
+                            LOG.warnv("SNS delivery to {0} failed after {1}", endpoint, what);
+                        }
+                    } catch (RuntimeException e) {
+                        LOG.warnv("SNS delivery to {0} failed: {1}", endpoint, e.getMessage());
+                    }
+                });
     }
 
     /** Screens the endpoint, then posts. Nothing here resolves a name, so nothing here blocks. */
