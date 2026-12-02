@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.services.apigateway.ApiGatewayController;
 import io.floci.aws.services.cloudtrail.CloudTrailService;
+import io.floci.aws.services.cloudwatch.metrics.PromQlController;
 import io.floci.aws.services.iam.IamActionRegistry;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamPolicyEvaluator.DecisionRecord;
@@ -469,6 +470,61 @@ class IamEnforcementFilterTest {
         verify(arnBuilder).buildResources("apigateway", "apigateway:POST", containerRequest, "us-east-1",
                 "000000000000", "aws");
         verify(conditionContextResolver).resolve("apigateway", "apigateway:POST", containerRequest);
+    }
+
+    /**
+     * The user guide's PromQL permissions give a query {@code cloudwatch:ListMetrics} beside
+     * {@code cloudwatch:GetMetricData} on every request ("you need both"), which the generated table gives
+     * {@code cloudwatch:QueryMetrics} as a companion with {@code always}: a caller allowed the query's own action alone
+     * is refused, as the companion's action.
+     */
+    @Test
+    void aCompanionEveryRequestNeedsIsCheckedWhateverTheRequestSets() {
+        ContainerRequestContext containerRequest = promQlQuery();
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), eq("cloudwatch:GetMetricData"), any(),
+                any())).thenReturn(IamPolicyEvaluator.Decision.ALLOW);
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), eq("cloudwatch:ListMetrics"), any(),
+                any())).thenReturn(IamPolicyEvaluator.Decision.DENY);
+
+        newFilter(resourceInfo(PromQlController.class)).filter(containerRequest);
+
+        ArgumentCaptor<Response> refusal = ArgumentCaptor.forClass(Response.class);
+        verify(containerRequest).abortWith(refusal.capture());
+        assertEquals(403, refusal.getValue().getStatus());
+        assertTrue(String.valueOf(refusal.getValue().getEntity()).contains("cloudwatch:ListMetrics"),
+                String.valueOf(refusal.getValue().getEntity()));
+    }
+
+    @Test
+    void aCallerAllowedTheCompanionEveryRequestNeedsIsServed() {
+        ContainerRequestContext containerRequest = promQlQuery();
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), any(), any(), any()))
+                .thenReturn(IamPolicyEvaluator.Decision.ALLOW);
+
+        newFilter(resourceInfo(PromQlController.class)).filter(containerRequest);
+
+        verify(containerRequest, never()).abortWith(any());
+        verify(evaluator).evaluateResolvedResourcePolicy(any(), any(), any(), eq("cloudwatch:ListMetrics"), any(),
+                any());
+    }
+
+    /** A signed REST request on a route naming {@code cloudwatch:QueryMetrics} as its generated IAM operation. */
+    private ContainerRequestContext promQlQuery() {
+        ContainerRequestContext containerRequest = mock(ContainerRequestContext.class);
+        String auth = "AWS4-HMAC-SHA256 Credential=AKIAUSER/20260924/us-east-1/monitoring/aws4_request, "
+                + "SignedHeaders=host, Signature=abc";
+        requestContext.setAccountId("000000000000");
+        requestContext.setRegion("us-east-1");
+        requestContext.setPartition("aws");
+        when(accountResolver.extractAccessKeyId(auth)).thenReturn("AKIAUSER");
+        when(containerRequest.getHeaderString("Authorization")).thenReturn(auth);
+        when(containerRequest.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY)).thenReturn(ProtocolClaim.rest());
+        when(catalog.byResourceClass(PromQlController.class)).thenReturn(Optional.of(descriptor("cloudwatch",
+                ServiceProtocol.QUERY, Set.of("cloudwatch"), PromQlController.class)));
+        when(actionRegistry.resolveMatchedRoute(eq("cloudwatch"), any())).thenReturn("cloudwatch:GetMetricData");
+        when(actionRegistry.matchedRouteOperation(eq("cloudwatch"), any())).thenReturn("cloudwatch:QueryMetrics");
+        when(iamService.resolveCallerContext(eq("AKIAUSER"), any())).thenReturn(CallerContext.of(List.of()));
+        return containerRequest;
     }
 
     @Test

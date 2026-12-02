@@ -430,7 +430,7 @@ aws logs put-retention-policy \
 
 ## CloudWatch Metrics {#metrics}
 
-**Protocol:** Query (XML), JSON 1.0, and OTLP/HTTP.
+**Protocol:** Query (XML), JSON 1.0, OTLP/HTTP, and the Prometheus HTTP API ([PromQL](#promql)).
 
 `GetMetricStatistics` and `GetMetricData` exclude samples exactly at `EndTime`, so
 adjacent query windows do not count their shared boundary twice. A whole-second sample
@@ -441,9 +441,10 @@ The OTLP HTTP metrics endpoint accepts `POST /v1/metrics` with `application/json
 CloudWatch metrics, retaining their OTLP resource, scope and metric data. The uncompressed request
 limit is 5 MiB and a request may contain at most 1,000 data points. Floci checks each datapoint's
 timestamp, the limit of 150 resource, scope and datapoint attributes combined, and the 40,000-byte
-metadata limit. Attribute strings are limited to 1,024 UTF-16 code units. Storage follows the
-`cloudwatchmetrics` storage configuration. Metric querying through PromQL is not yet supported, and
-the endpoint does not yet implement every CloudWatch OTLP validation rule. Invalid requests return OTLP `google.rpc.Status`
+metadata limit, which counts the resource and scope schema URLs as well, since PromQL reads them as
+labels of the series. Attribute strings are limited to 1,024 UTF-16 code units. Storage follows the
+`cloudwatchmetrics` storage configuration. The ingested metrics can be discovered through
+[PromQL](#promql), and the endpoint does not yet implement every CloudWatch OTLP validation rule. Invalid requests return OTLP `google.rpc.Status`
 bodies. When only part of a request is invalid, Floci returns an OTLP partial-success response and
 stores only the accepted datapoints. Empty or untyped metrics produce a partial-success message
 without increasing the rejected datapoint count.
@@ -584,6 +585,72 @@ keep them all.
 
 Datapoints in any other namespace are never dropped for the ceiling, so what a client writes with
 `PutMetricData` under its own namespace stays.
+
+### PromQL {#promql}
+
+CloudWatch serves PromQL through Prometheus-compatible HTTP endpoints on the monitoring host, over the
+metrics the OTLP endpoint ingested. Floci serves the two discovery operations so far; `QueryMetrics`
+(`/api/v1/query` and `/api/v1/query_range`) is not served yet.
+
+| Operation | Path | Methods | IAM action |
+|---|---|---|---|
+| `GetSeries` | `/api/v1/series` | GET, POST | `cloudwatch:ListMetrics` |
+| `GetLabels` | `/api/v1/labels` | GET, POST | `cloudwatch:ListMetrics` |
+| `GetLabels` | `/api/v1/label/<label_name>/values` | GET | `cloudwatch:ListMetrics` |
+
+Requests are signed with Signature Version 4 under the `monitoring` service name and read the metrics
+of the account and Region in their credential scope. With IAM enforcement on, an unsigned request
+returns HTTP 403 `MissingAuthenticationTokenException`, as on the OTLP endpoint. The parameters
+`match[]`, `start`, `end` and `limit` go in the URL query string of a GET or as form fields in the
+body of a POST; where a POST gives one in both, its body's comes first, as Prometheus reads them. As
+Go's form parser, which Prometheus reads them with, a POST body is read only with the
+`application/x-www-form-urlencoded` content type, and one longer than 10 MiB returns HTTP 400
+`bad_data` (`error parsing form values: http: POST too large`). A
+time is a Unix timestamp in seconds, which may have a fraction, or an RFC 3339 timestamp.
+`GetSeries` needs `match[]`, `start` and `end`, and each of its selectors an exact match (`=`) on the
+metric name. `GetLabels` takes all four as optional, and without `start` and `end` reads every
+stored batch. Every answer uses the Prometheus JSON envelope, `{"status":"success","data":...}`.
+
+A series carries the labels the user guide's "PromQL querying" page gives an OTLP data point:
+`__name__` for the metric name; `@resource.<attribute>` and `@resource.@schema_url`;
+`@instrumentation.@name`, `@instrumentation.@version`, `@instrumentation.@schema_url` and
+`@instrumentation.<attribute>`; each data point attribute under its bare key; and `@aws.account` and
+`@aws.region`, the account and Region it was ingested in. A selector can also name a data point
+attribute as `@datapoint.<attribute>` and the metric name as `@datapoint.@name`. A label with an
+empty value is no label. A data point attribute whose key starts with `@` or `__` is not kept, as
+it would read as a scoped or reserved label. An attribute value that is not a string is rendered as
+the OpenTelemetry Collector renders one: `true` or `false`, a decimal integer, a double as
+JavaScript prints a number, bytes in base64, and an array or a key-value list as JSON. Only gauge and
+sum data points become series so far; histograms, exponential histograms and summaries are not
+queryable yet, and a data point flagged as having no recorded value carries no sample.
+
+Selectors follow Prometheus 3: a metric name or label name may be quoted, which a name with a dot has
+to be (`{"http.server.active_requests", "@resource.service.name"="myservice"}`), and a matcher is
+`=`, `!=`, `=~` or `!~`. A regular expression is RE2's, as in Prometheus, and matches the whole
+value: a backreference or a lookaround returns HTTP 400 `bad_data`, and matching takes time linear
+in the value. Series,
+label names and label values come back sorted, as Prometheus sorts them.
+
+These limits from the user guide's "PromQL limits and restrictions" apply:
+
+- A discovery answer holds at most 10,000 series, label names or values, or `limit` (1 to 10,000)
+  of them. A longer result is truncated and the envelope carries the warning
+  `results truncated due to limit`, which Prometheus gives a result its limit truncated; the guide
+  gives no wording for it. The status stays 200.
+- A matcher whose value or label name is longer than 5,000 bytes returns HTTP 400 `bad_data`, as does
+  a `label_name` in the path of `/api/v1/label/<label_name>/values` that is.
+- A `start` and `end` more than 30 days apart return HTTP 422 `execution`.
+- A request that would scan more than 100,000 series, or 300,000,000 samples, in one 24-hour window
+  returns HTTP 422 `execution`. A series or sample is scanned when the request's selectors select it
+  within its time range, and the windows are UTC days.
+- A request still running after 20 seconds, the guide's execution timeout, returns HTTP 422
+  `execution`, whatever its selectors select.
+
+The per-account TPS and concurrency limits are not enforced. Errors use the Prometheus
+error envelope, `{"status":"error","errorType":"bad_data","error":"..."}`. Where Prometheus has a
+message for a failure (`no match[] parameter provided`, `end timestamp must not be before start
+time`, a timestamp it `cannot parse`, a selector's parse errors), Floci answers with it; the guide
+gives no messages, so the others are Floci's own.
 
 ### Metric alarm updates
 

@@ -106,6 +106,21 @@ class ServiceEnablementIntegrationTest {
             .body("message", equalTo("Service sqs is not enabled."));
     }
 
+    /**
+     * CloudWatch's Prometheus-compatible PromQL routes are in the {@code monitoring} descriptor's resource-class set, so
+     * a disabled metrics service refuses them before they read any stored metrics.
+     */
+    @Test
+    void promQlRequestsAreRejectedWhenMetricsAreDisabled() {
+        given().header("Authorization", authorization("monitoring"))
+                .queryParam("match[]", "{\"m\"}").queryParam("start", 0).queryParam("end", 60)
+                .get("/api/v1/series").then().statusCode(400)
+                .body(containsString("ServiceNotAvailableException"));
+        given().header("Authorization", authorization("monitoring"))
+                .get("/api/v1/label/__name__/values").then().statusCode(400)
+                .body(containsString("ServiceNotAvailableException"));
+    }
+
     @Test
     void sqsQueryRequestsReturnXmlWhenServiceDisabled() {
         given()

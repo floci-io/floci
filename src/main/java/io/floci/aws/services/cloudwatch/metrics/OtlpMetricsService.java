@@ -10,6 +10,7 @@ import jakarta.inject.Inject;
 
 import java.time.Clock;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
@@ -84,8 +85,14 @@ public class OtlpMetricsService {
     }
 
     List<byte[]> requests(String region) {
-        return store.scan(key -> key.startsWith(region + "::")).stream()
-                .map(encoded -> Base64.getDecoder().decode(encoded))
-                .toList();
+        List<byte[]> decoded = new ArrayList<>();
+        eachRequest(region).forEach(decoded::add);
+        return decoded;
+    }
+
+    /** The stored requests of the caller's account in a Region, each decoded only as it is iterated to. */
+    Iterable<byte[]> eachRequest(String region) {
+        List<String> encoded = store.scan(key -> key.startsWith(region + "::"));
+        return () -> encoded.stream().map(Base64.getDecoder()::decode).iterator();
     }
 }
