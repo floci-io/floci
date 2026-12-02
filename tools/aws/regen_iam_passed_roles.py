@@ -101,7 +101,7 @@ NAMESPACES = (
     "cloudwatch", "codebuild", "codedeploy", "codepipeline", "cognito-identity", "cognito-idp",
     "comprehend", "config", "datasync", "dms", "dsql", "ec2", "ecr", "ecs", "eks",
     "elasticfilesystem", "elasticloadbalancing", "elasticmapreduce",
-    "emr-containers", "emr-serverless", "events", "firehose", "fis", "glue", "guardduty", "iam", "kinesis",
+    "emr-containers", "emr-serverless", "events", "firehose", "fis", "glue", "guardduty", "iam", "kafka", "kinesis",
     "kinesisanalytics", "lambda", "macie2",
     "logs", "pipes",
     "rds", "redshift", "redshift-serverless", "rekognition", "resource-groups", "s3", "s3tables", "sagemaker",
@@ -122,7 +122,6 @@ NOT_COVERED = {
           "KeyAccessRoleArn, while the Service Reference lists only the es client for it, and this file reads an "
           "operation's members from the clients the reference lists for the namespace's role-passing operations",
     "iot": "REST routes no rule maps yet",
-    "kafka": "REST routes no rule maps yet",
     "mq": "REST routes no rule maps yet",
     "quicksight": "metadata-only REST subset; role passing and iam:PassRole checks are not implemented",
     "rum": "REST routes no rule maps yet",

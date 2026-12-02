@@ -1081,6 +1081,18 @@
       "UpdateOrgEc2DeepInspectionConfiguration",
       "UpdateOrganizationConfiguration"
     ],
+    "kafka": [
+      "DescribeClusterOperation",
+      "DescribeClusterOperationV2",
+      "GetBootstrapBrokers",
+      "GetCompatibleKafkaVersions",
+      "ListClusters",
+      "ListClustersV2",
+      "ListConfigurations",
+      "ListKafkaVersions",
+      "ListReplicators",
+      "ListVpcConnections"
+    ],
     "kinesisvideo": [
       "ListEdgeAgentConfigurations",
       "ListSignalingChannels",

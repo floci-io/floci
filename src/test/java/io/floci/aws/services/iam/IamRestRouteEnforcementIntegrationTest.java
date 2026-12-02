@@ -25,6 +25,7 @@ import software.amazon.awssdk.services.eks.model.ResourceNotFoundException;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -2379,6 +2380,98 @@ class IamRestRouteEnforcementIntegrationTest {
                 .post("/Execute").then(), "rds-data:ExecuteStatement");
         as(user, "rds-data").body(statement.formatted(allowed)).post("/Execute").then()
                 .body(not(containsString("rds-data:ExecuteStatement")));
+    }
+
+    /**
+     * An MSK route is checked on the resource its path names by its ARN, read by the generated table: with no grant a
+     * configuration's read is refused, a grant on one configuration reads it and refuses another, and an
+     * {@code aws:ResourceTag} condition reads the tags MSK holds on a cluster, the type the Service Reference gives the
+     * key.
+     */
+    @Test
+    void anMskRouteIsCheckedOnTheResourceItsPathNames() {
+        String user = user("route-msk");
+        String mine = mskConfiguration("route-msk-" + suffix());
+        String other = mskConfiguration("route-msk-other-" + suffix());
+
+        refused(as(user, "kafka").get("/v1/configurations/{arn}", mine).then(), "kafka:DescribeConfiguration");
+        policy(user, allow("kafka:DescribeConfiguration", mine));
+        as(user, "kafka").get("/v1/configurations/{arn}", mine).then().statusCode(200);
+        refused(as(user, "kafka").get("/v1/configurations/{arn}", other).then(), "kafka:DescribeConfiguration");
+
+        String data = mskCluster("route-msk-data-" + suffix(), "data");
+        String web = mskCluster("route-msk-web-" + suffix(), "web");
+        policy(user, "{\"Effect\":\"Allow\",\"Action\":\"kafka:DescribeCluster\",\"Resource\":\"*\","
+                + "\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/team\":\"data\"}}}");
+        as(user, "kafka").get("/v1/clusters/{arn}", data).then().statusCode(200);
+        refused(as(user, "kafka").get("/v1/clusters/{arn}", web).then(), "kafka:DescribeCluster");
+
+        // A tag with no value, which MSK keeps as given, is read as an empty one rather than failing the check.
+        String blank = adminOf("kafka").body("{\"clusterName\":\"route-msk-blank-" + suffix() + "\","
+                        + "\"kafkaVersion\":\"3.6.0\",\"tags\":{\"team\":null}}")
+                .post("/v1/clusters").then().statusCode(200).extract().path("clusterArn");
+        cleanup.register(() -> adminOf("kafka").delete("/v1/clusters/{arn}", blank));
+        refused(as(user, "kafka").get("/v1/clusters/{arn}", blank).then(), "kafka:DescribeCluster");
+
+        // A create is checked on the configuration of the name MSK reads from its body, `name`, so a body giving
+        // another under the botocore spelling too is checked on the one MSK makes.
+        String allowed = "route-msk-made-" + suffix();
+        String blocked = "route-msk-blocked-" + suffix();
+        policy(user, allow("kafka:CreateConfiguration", "arn:aws:kafka:us-east-1:" + ACCOUNT + ":configuration/"
+                + allowed + "/*"));
+        refused(as(user, "kafka").body(mskConfigurationBody("\"name\":\"" + blocked + "\""))
+                .post("/v1/configurations").then(), "kafka:CreateConfiguration");
+        String both = "\"Name\":\"" + allowed + "\",\"name\":\"" + blocked + "\"";
+        refused(as(user, "kafka").body(mskConfigurationBody(both)).post("/v1/configurations").then(),
+                "kafka:CreateConfiguration");
+        String made = as(user, "kafka").body(mskConfigurationBody("\"name\":\"" + allowed + "\""))
+                .post("/v1/configurations").then().statusCode(200).extract().path("arn");
+        cleanup.register(() -> adminOf("kafka").delete("/v1/configurations/{arn}", made));
+
+        // CreateClusterV2 names the configuration its brokers start from two structures deep, at
+        // provisioned.configurationInfo.arn, and is checked on it too: a deny on that configuration refuses the create.
+        String v2 = "{\"clusterName\":\"route-msk-v2-" + suffix() + "\",\"provisioned\":{\"kafkaVersion\":\"3.6.0\","
+                + "\"configurationInfo\":{\"arn\":\"" + mine + "\",\"revision\":1}}}";
+        policy(user, allow("kafka:CreateClusterV2", "*") + "," + deny("kafka:CreateClusterV2", mine));
+        refused(as(user, "kafka").body(v2).post("/api/v2/clusters").then(), "kafka:CreateClusterV2");
+        policy(user, allow("kafka:CreateClusterV2", "*") + "," + deny("kafka:CreateClusterV2", other));
+        String cluster = as(user, "kafka").body(v2).post("/api/v2/clusters").then().statusCode(200)
+                .extract().path("clusterArn");
+        cleanup.register(() -> adminOf("kafka").delete("/v1/clusters/{arn}", cluster));
+
+        // Tagged, it needs kafka:TagResource on the cluster it makes alone, not on the configuration it starts from.
+        String tagged = "route-msk-v2-tagged-" + suffix();
+        String taggedV2 = "{\"clusterName\":\"" + tagged + "\",\"tags\":{\"team\":\"data\"},\"provisioned\":{"
+                + "\"kafkaVersion\":\"3.6.0\",\"configurationInfo\":{\"arn\":\"" + mine + "\",\"revision\":1}}}";
+        policy(user, allow("kafka:CreateClusterV2", "*") + "," + allow("kafka:TagResource",
+                "arn:aws:kafka:us-east-1:" + ACCOUNT + ":cluster/" + tagged + "/*"));
+        String taggedCluster = as(user, "kafka").body(taggedV2).post("/api/v2/clusters").then().statusCode(200)
+                .extract().path("clusterArn");
+        cleanup.register(() -> adminOf("kafka").delete("/v1/clusters/{arn}", taggedCluster));
+    }
+
+    /** Creates an MSK configuration as the admin, removed afterwards, and returns its ARN. */
+    private String mskConfiguration(String name) {
+        String arn = adminOf("kafka").body(mskConfigurationBody("\"name\":\"" + name + "\""))
+                .post("/v1/configurations").then().statusCode(200).extract().path("arn");
+        cleanup.register(() -> adminOf("kafka").delete("/v1/configurations/{arn}", arn));
+        return arn;
+    }
+
+    /** An MSK CreateConfiguration body with the members naming it given, for Kafka 3.6.0. */
+    private static String mskConfigurationBody(String naming) {
+        String properties = Base64.getEncoder().encodeToString("auto.create.topics.enable=true".getBytes(
+                StandardCharsets.UTF_8));
+        return "{" + naming + ",\"kafkaVersions\":[\"3.6.0\"],\"serverProperties\":\"" + properties + "\"}";
+    }
+
+    /** Creates an MSK cluster tagged with the team as the admin, removed afterwards, and returns its ARN. */
+    private String mskCluster(String name, String team) {
+        String arn = adminOf("kafka").body("{\"clusterName\":\"" + name + "\",\"kafkaVersion\":\"3.6.0\","
+                        + "\"tags\":{\"team\":\"" + team + "\"}}")
+                .post("/v1/clusters").then().statusCode(200).extract().path("clusterArn");
+        cleanup.register(() -> adminOf("kafka").delete("/v1/clusters/{arn}", arn));
+        return arn;
     }
 
     /**
