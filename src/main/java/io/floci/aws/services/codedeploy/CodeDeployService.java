@@ -553,11 +553,11 @@ public class CodeDeployService {
 
     // ---- Deployment Configs ----
 
-    public DeploymentConfig createDeploymentConfig(String region, String name,
-                                                    Map<String, Object> minimumHealthyHosts,
-                                                    String computePlatform,
-                                                    Map<String, Object> trafficRoutingConfig,
-                                                    Map<String, Object> zonalConfig) {
+    public synchronized DeploymentConfig createDeploymentConfig(String region, String name,
+                                                                Map<String, Object> minimumHealthyHosts,
+                                                                String computePlatform,
+                                                                Map<String, Object> trafficRoutingConfig,
+                                                                Map<String, Object> zonalConfig) {
         Map<String, DeploymentConfig> store = deploymentConfigsFor(region);
         if (store.containsKey(name)) {
             throw new AwsException("DeploymentConfigAlreadyExistsException",
@@ -566,6 +566,10 @@ public class CodeDeployService {
         if (name.startsWith("CodeDeployDefault.")) {
             throw new AwsException("InvalidDeploymentConfigNameException",
                     "Cannot create a deployment configuration starting with 'CodeDeployDefault.'", 400);
+        }
+        if (trafficRoutingConfig != null) {
+            validateTrafficStep(trafficRoutingConfig.get("timeBasedCanary"), "canaryPercentage", "canaryInterval");
+            validateTrafficStep(trafficRoutingConfig.get("timeBasedLinear"), "linearPercentage", "linearInterval");
         }
         DeploymentConfig cfg = new DeploymentConfig();
         cfg.setDeploymentConfigId(UUID.randomUUID().toString());
@@ -580,6 +584,27 @@ public class CodeDeployService {
         return cfg;
     }
 
+    private static void validateTrafficStep(Object step, String percentageField, String intervalField) {
+        if (step == null) {
+            return;
+        }
+        if (!(step instanceof Map<?, ?> fields)) {
+            throw invalidTrafficRouting("A traffic shift must be an object");
+        }
+        Object percentage = fields.get(percentageField);
+        if (percentage != null && (!(percentage instanceof Integer value) || value < 1 || value > 99)) {
+            throw invalidTrafficRouting(percentageField + " must be between 1 and 99");
+        }
+        Object interval = fields.get(intervalField);
+        if (interval != null && (!(interval instanceof Integer value) || value < 0)) {
+            throw invalidTrafficRouting(intervalField + " must be a nonnegative integer");
+        }
+    }
+
+    private static AwsException invalidTrafficRouting(String message) {
+        return new AwsException("InvalidTrafficRoutingConfigurationException", message, 400);
+    }
+
     public DeploymentConfig getDeploymentConfig(String region, String name) {
         DeploymentConfig cfg = deploymentConfigsFor(region).get(name);
         if (cfg == null) {
@@ -589,7 +614,7 @@ public class CodeDeployService {
         return cfg;
     }
 
-    public void deleteDeploymentConfig(String region, String name) {
+    public synchronized void deleteDeploymentConfig(String region, String name) {
         if (name.startsWith("CodeDeployDefault.")) {
             throw new AwsException("InvalidDeploymentConfigNameException",
                     "Cannot delete a built-in deployment configuration.", 400);
