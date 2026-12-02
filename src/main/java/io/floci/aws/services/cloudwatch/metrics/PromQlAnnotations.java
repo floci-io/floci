@@ -7,19 +7,20 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * The informational annotations a query's evaluation gives, as Prometheus's {@code util/annotations} keeps and
- * renders them: one for each message, the last place it was given at kept, each written {@code PromQL info: <message>
- * (<line>:<column>)} with the place of the expression it is about, and at most 10 in a response, then how many more
- * there were.
+ * The warnings and informational annotations a query's evaluation gives, as Prometheus's {@code util/annotations} keeps
+ * and renders them: one for each message, the last place it was given at kept, each written {@code PromQL warning:
+ * <message> (<line>:<column>)} or {@code PromQL info: ...} with the place of the expression it is about, and at most
+ * 10 of each in a response, then how many more there were.
  */
 final class PromQlAnnotations {
 
-    /** The infos a response carries at most, as Prometheus's API passes {@code maxInfos}. */
+    /** The warnings, and the infos, a response carries at most, as Prometheus's API passes them. */
     static final int MAX_INFOS = 10;
 
     private final String query;
     private final Map<PromQlExpr, Integer> starts;
     private final Map<String, Integer> infos = new LinkedHashMap<>();
+    private final Map<String, Integer> warnings = new LinkedHashMap<>();
     /** The scan whose budget each message kept is counted against, once the query has one. */
     private PromQlScan scan;
 
@@ -40,26 +41,44 @@ final class PromQlAnnotations {
 
     /** An informational annotation, {@code message} about the expression {@code at}. */
     void info(String message, PromQlExpr at) {
+        add(infos, message, at);
+    }
+
+    /** A warning, {@code message} about the expression {@code at}. */
+    void warning(String message, PromQlExpr at) {
+        add(warnings, message, at);
+    }
+
+    private void add(Map<String, Integer> annotations, String message, PromQlExpr at) {
         // Prometheus keys an annotation by its message, so the same message again keeps only its last place.
-        if (infos.remove(message) == null && scan != null) {
+        if (annotations.remove(message) == null && scan != null) {
             scan.hold(0, PromQlScan.ENTRY_BYTES + 2L * message.length());
         }
-        infos.put(message, starts.getOrDefault(at, -1));
+        annotations.put(message, starts.getOrDefault(at, -1));
     }
 
     /** The infos as a response gives them. */
     List<String> infos() {
+        return rendered(infos, "PromQL info: ", " more info annotations omitted");
+    }
+
+    /** The warnings as a response gives them. */
+    List<String> warnings() {
+        return rendered(warnings, "PromQL warning: ", " more warning annotations omitted");
+    }
+
+    private List<String> rendered(Map<String, Integer> annotations, String prefix, String omitted) {
         List<String> rendered = new ArrayList<>();
         int skipped = 0;
-        for (Map.Entry<String, Integer> info : infos.entrySet()) {
+        for (Map.Entry<String, Integer> annotation : annotations.entrySet()) {
             if (rendered.size() < MAX_INFOS) {
-                rendered.add("PromQL info: " + info.getKey() + place(info.getValue()));
+                rendered.add(prefix + annotation.getKey() + place(annotation.getValue()));
             } else {
                 skipped++;
             }
         }
         if (skipped > 0) {
-            rendered.add(skipped + " more info annotations omitted");
+            rendered.add(skipped + omitted);
         }
         return rendered;
     }

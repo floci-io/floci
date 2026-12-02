@@ -666,7 +666,8 @@ value carries no sample.
 
 An exponential histogram becomes a native histogram as Prometheus's OTLP translator converts one: a
 scale above 8 is lowered to 8, merging the buckets it joins, a scale below -4 carries no sample, as
-does a data point whose buckets lie past the indexes a native histogram has, and the zero bucket's
+does a data point whose buckets lie past the bucket of infinite observations, which no double can
+bound, and the zero bucket's
 threshold is Prometheus's `1e-128`, a bucket wholly within it counted in the zero bucket. Its series is labelled `__type__="histogram"`
 and `__temporality__` `cumulative` or `delta`, the labels the guide's "Querying histogram metrics"
 reads; float series carry neither. `__type__` is dropped with the metric name, as Prometheus drops
@@ -679,10 +680,21 @@ samples: `count`, `group`, `count_values`, `count_over_time`, `present_over_time
 `histogram_avg` read them, and `min`, `max`, `stddev`, `stdvar`, `quantile`, `topk` and `bottomk` skip
 them with Prometheus's informational annotation (`PromQL info: ignored histogram in min aggregation
 (1:5)`) in the response's `infos`, as do the float-only range functions for a range holding both
-kinds. Histogram arithmetic, `sum` and `avg` of histograms, `rate` and the other functions over a
-histogram's range, and `histogram_quantile` come in a later part; until then they leave histogram
-samples out. Where Prometheus 3.0 has no behavior for histograms that the guide describes, such as
-the `ignored histogram` annotation, Floci follows Prometheus's latest release, 3.16.
+kinds.
+
+Histograms are added and subtracted, multiplied by a float and divided by one, negated, and
+compared with `==` and `!=`, as Prometheus does it: two histograms are first brought to the coarser
+schema, merging the finer one's buckets, and to the larger zero threshold, the zero bucket taking the
+buckets it then covers. Any other pairing of a histogram with a float or a histogram keeps nothing,
+with `bool` too, and Prometheus's `incompatible sample types encountered for binary operator` info
+says so. `sum` and `avg` add histograms with Kahan compensation, `avg` falling back to a running mean
+when the sum overflows, and so do `sum_over_time` and `avg_over_time`; a group or a range of both
+floats and histograms has no result, with Prometheus's warning (`PromQL warning: encountered a mix of
+histograms and floats for aggregation`) in the response's `warnings`. `rate` and the other functions
+over a histogram's range, and `histogram_quantile`, come in a later part; until then they leave
+histogram samples out. Histogram behavior follows Prometheus's latest release, 3.16, whose histogram
+behavior the guide describes, such as the `ignored histogram` annotation that 3.0 does not have; a
+histogram's counter reset hint, which only that release's warnings read, is not kept.
 
 Selectors follow Prometheus 3: a metric name or label name may be quoted, which a name with a dot has
 to be (`{"http.server.active_requests", "@resource.service.name"="myservice"}`), and a matcher is
@@ -729,7 +741,9 @@ keeps two five-minute windows, not the day between them. What a request holds is
   `quantile_over_time` sorts while it sorts it;
 - a stored histogram as about 32 bytes a bucket while it is converted, which happens only once a
   query keeps it, and its buckets as 8 bytes each after, each histogram counted once in a result
-  however many samples share it; the text `count_values` labels a histogram with, before it is
+  however many samples share it; a histogram the engine builds as it is built, and the sum of
+  histograms as its buckets and their compensation grow, every bucket between two histograms'
+  included; the text `count_values` labels a histogram with, before it is
   written; and each informational annotation kept.
 
 A range's samples are given back once the function reading them has reduced them. Once a query is

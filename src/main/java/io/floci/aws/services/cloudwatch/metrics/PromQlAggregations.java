@@ -24,8 +24,8 @@ final class PromQlAggregations {
     private PromQlAggregations() {
     }
 
-    /** The aggregations that count a histogram sample as they count a float one. */
-    private static final Set<String> COUNTING = Set.of("count", "group", "count_values");
+    /** The aggregations that take a histogram sample: counting it, or adding it up. */
+    private static final Set<String> COUNTING = Set.of("count", "group", "count_values", "sum", "avg");
     /** The aggregations that ignore a histogram sample with an informational annotation, as Prometheus does. */
     private static final Set<String> IGNORING_HISTOGRAMS =
             Set.of("min", "max", "stddev", "stdvar", "quantile", "topk", "bottomk");
@@ -75,10 +75,91 @@ final class PromQlAggregations {
             List<Sample> members = group.getValue();
             switch (op) {
                 case "topk", "bottomk" -> result.addAll(top(members, param, "topk".equals(op)));
+                case "sum", "avg" -> {
+                    Sample added = added(engine, aggregate, op, group.getKey(), members, t);
+                    if (added != null) {
+                        result.add(added);
+                    }
+                }
                 default -> result.add(new Sample(group.getKey(), t, value(op, members, param)));
             }
         }
         return result;
+    }
+
+    /**
+     * A group's {@code sum} or {@code avg}: of its floats, or of its histograms; a group of both has none, with
+     * Prometheus's warning, about the aggregated expression.
+     */
+    private static Sample added(PromQlEngine engine, Aggregate aggregate, String op,
+                                SortedMap<String, String> labels, List<Sample> members, long t) {
+        List<PromQlHistogram> histograms = new ArrayList<>();
+        for (Sample member : members) {
+            if (member.histogram() != null) {
+                histograms.add(member.histogram());
+            }
+        }
+        if (histograms.isEmpty()) {
+            return new Sample(labels, t, value(op, members, 0));
+        }
+        if (histograms.size() < members.size()) {
+            engine.annotations().warning("encountered a mix of histograms and floats for aggregation",
+                    aggregate.expr());
+            return null;
+        }
+        return new Sample(labels, t, 0, "sum".equals(op) ? histogramSum(histograms, engine.scan())
+                : histogramMean(histograms, engine.scan()));
+    }
+
+    /**
+     * The sum of histograms with Kahan compensation, as Prometheus's {@code sum} and {@code sum_over_time} add them.
+     */
+    static PromQlHistogram histogramSum(List<PromQlHistogram> histograms, PromQlScan scan) {
+        PromQlHistogramSum sum = PromQlHistogramSum.of(histograms.getFirst(), scan);
+        for (int i = 1; i < histograms.size(); i++) {
+            sum.add(histograms.get(i));
+        }
+        return held(sum.total(), scan);
+    }
+
+    /** A histogram a function built, counted against the query as it is, before the next is built. */
+    static PromQlHistogram held(PromQlHistogram histogram, PromQlScan scan) {
+        if (scan != null) {
+            scan.histogram(histogram);
+        }
+        return histogram;
+    }
+
+    /**
+     * The mean of histograms, as Prometheus's {@code avg} and {@code avg_over_time} take it (v3.16): the Kahan sum
+     * over the count while no component of the sum overflows, then a running mean.
+     */
+    static PromQlHistogram histogramMean(List<PromQlHistogram> histograms, PromQlScan scan) {
+        PromQlHistogramSum sum = PromQlHistogramSum.of(histograms.getFirst(), scan);
+        PromQlHistogramSum mean = null;
+        for (int i = 1; i < histograms.size(); i++) {
+            double count = i + 1;
+            if (mean == null) {
+                PromQlHistogramSum next = sum.copy();
+                next.add(histograms.get(i));
+                if (!next.overflows()) {
+                    sum.discard();
+                    sum = next;
+                    continue;
+                }
+                next.discard();
+                mean = sum.copy();
+                mean.divide(count - 1);
+            }
+            mean.scale((count - 1) / count);
+            mean.add(histograms.get(i).divided(count));
+        }
+        if (mean != null) {
+            sum.discard();
+            return held(mean.total(), scan);
+        }
+        sum.divide(histograms.size());
+        return held(sum.total(), scan);
     }
 
     /** The labels of a sample's group; {@code count_values}'s value label, when not null, is grouped by too. */
@@ -119,6 +200,19 @@ final class PromQlAggregations {
             case "quantile" -> quantile(param, values);
             default -> throw new IllegalStateException("not an aggregation: " + op);
         };
+    }
+
+    /**
+     * One step of a Kahan sum with Neumaier's improvement, as Prometheus's {@code kahansum.Inc} takes it: the new sum
+     * and compensation, the compensation dropped once the sum is infinite.
+     */
+    static double[] kahanInc(double increment, double sum, double compensation) {
+        double next = sum + increment;
+        if (Double.isInfinite(next)) {
+            return new double[] {next, 0};
+        }
+        double added = Math.abs(sum) >= Math.abs(increment) ? (sum - next) + increment : (increment - next) + sum;
+        return new double[] {next, compensation + added};
     }
 
     /** The sum with Kahan compensation, as Prometheus sums. */

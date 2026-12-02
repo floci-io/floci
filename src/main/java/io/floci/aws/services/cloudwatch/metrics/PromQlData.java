@@ -66,7 +66,7 @@ final class PromQlData {
                         scan.gather();
                         if (converted != null) {
                             // A histogram's buckets beside its sample, held as the query's own.
-                            scan.hold(0, converted.bytes());
+                            scan.histogram(converted);
                         }
                     });
         }
