@@ -58,8 +58,10 @@ APIs. `Ref` returns the configuration name. The resource supports
 `ComputePlatform`, `MinimumHealthyHosts`, `TrafficRoutingConfig`, and
 `ZonalConfig`, including per-zone host counts and monitoring durations.
 
-Configuration properties are immutable. An unchanged resource keeps its name
-and identity. Changes replace an unnamed configuration, while a configuration
+CodeDeploy accepts canary and linear steps from 1 through 99 percent.
+CloudFormation uses the same replacement decision in the change set and the
+stack update. An unchanged resource keeps its name and identity. A change
+to a create-only property replaces an unnamed configuration, while a configuration
 with an explicit `DeploymentConfigName` requires a new name. Stack rollback
 restores the previous configuration and removes the attempted replacement.
 Stack deletion removes the owned configuration.

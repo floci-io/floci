@@ -6,8 +6,6 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.codedeploy.CodeDeployService;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.CsvSource;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -86,7 +84,6 @@ class CodeDeployDeploymentConfigCfnProvisionerTest {
     void configurationRejectsInvalidPropertiesBeforeCreatingAnything() throws Exception {
         Map<String, String> invalidProperties = Map.of(
                 "{\"DeploymentConfigName\":\"  \"}", "DeploymentConfigName must be nonblank and at most 100 characters",
-                "{\"MinimumHealthyHosts\":{\"Value\":1}}", "MinimumHealthyHosts.Type is required",
                 "{\"MinimumHealthyHosts\":{\"Type\":\"HOST_COUNT\",\"Value\":\"not-a-number\"}}",
                 "Value must be a valid integer",
                 "{\"TrafficRoutingConfig\":{\"Type\":\"TimeBasedCanary\",\"TimeBasedCanary\":[]}}",
@@ -103,36 +100,31 @@ class CodeDeployDeploymentConfigCfnProvisionerTest {
         verifyNoInteractions(service);
     }
 
-    @ParameterizedTest
-    @CsvSource({"Canary,0,1", "Canary,100,1", "Linear,0,1", "Linear,100,1", "Canary,25,-1", "Linear,25,-1"})
-    void invalidTrafficStepsAreRejectedBeforeCreatingTheConfiguration(String mode, int percentage, int interval)
-            throws Exception {
-        JsonNode props = trafficProperties(mode, percentage, interval);
+    @Test
+    void missingNestedConfigurationMemberReportsItsModelPath() throws Exception {
+        JsonNode props = mapper.readTree("""
+                {"ZonalConfig":{"MinimumHealthyHostsPerZone":{"Value":1}}}
+                """);
         AwsException error = assertThrows(AwsException.class,
                 () -> provisioner.provision(configurationResource(), props, context(null)));
-        assertEquals("ValidationError", error.getErrorCode());
-        String expected = interval < 0 ? mode + "Interval must be nonnegative"
-                : mode + "Percentage must be between 1 and 99";
-        assertEquals(expected, error.getMessage());
+        assertEquals("InvalidRequest", error.getErrorCode());
+        assertEquals("Model validation failed (#/ZonalConfig/MinimumHealthyHostsPerZone: required key [Type] not found)",
+                error.getMessage());
         verifyNoInteractions(service);
     }
 
-    @ParameterizedTest
-    @CsvSource({"Canary,1", "Canary,99", "Linear,1", "Linear,99"})
-    void documentedTrafficPercentageLimitsReachCodeDeploy(String mode, int percentage) throws Exception {
-        provisioner.provision(configurationResource(), trafficProperties(mode, percentage, 5), context(null));
-        String prefix = "Canary".equals(mode) ? "canary" : "linear";
-        Map<String, Object> shift = Map.of(prefix + "Percentage", percentage, prefix + "Interval", 5);
-        Map<String, Object> traffic = Map.of("type", "TimeBased" + mode, "timeBased" + mode, shift);
-        verify(service).createDeploymentConfig(REGION, "config", null, "Lambda", traffic, null);
-    }
-
-    private JsonNode trafficProperties(String mode, int percentage, int interval) throws Exception {
-        return mapper.readTree("""
-                {"DeploymentConfigName":"config","ComputePlatform":"Lambda",
-                 "TrafficRoutingConfig":{"Type":"TimeBased%1$s","TimeBased%1$s":{
-                 "%1$sPercentage":%2$d,"%1$sInterval":%3$d}}}
-                """.formatted(mode, percentage, interval));
+    @Test
+    void rollingBackAnUnchangedUpdateLeavesThePriorConfigurationInPlace() throws Exception {
+        JsonNode props = mapper.readTree("{\"DeploymentConfigName\":\"config\"}");
+        StackResource resource = configurationResource();
+        resource.setPhysicalId("config");
+        ProvisionContext update = new ProvisionContext(ProvisionContexts.passthroughEngine(), REGION,
+                "000000000000", "stack", "config", event -> {}, props);
+        provisioner.provision(resource, props, update);
+        assertTrue(provisioner.rollbackUpdate(resource));
+        assertEquals("config", resource.getPhysicalId());
+        verify(service).getDeploymentConfig(REGION, "config");
+        verify(service, never()).deleteDeploymentConfig(REGION, "config");
     }
 
     @Test

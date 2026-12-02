@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.CfnStackWaits;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -8,6 +9,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.ResourceChange;
+import software.amazon.awssdk.services.cloudformation.model.Stack;
 import software.amazon.awssdk.services.codedeploy.CodeDeployClient;
 import software.amazon.awssdk.services.codedeploy.model.DeploymentConfigDoesNotExistException;
 import software.amazon.awssdk.services.codedeploy.model.DeploymentConfigInfo;
@@ -19,7 +21,6 @@ import java.util.UUID;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -32,19 +33,21 @@ class CloudFormationCodeDeployDeploymentConfigLifecycleIntegrationTest {
     void generatedNamesStayStableUntilReplacementAndRollbackRemovesOnlyTheReplacement(String region) {
         try (Fixture fixture = new Fixture("000000000000", region)) {
             DeploymentConfigInfo original = fixture.create(canary(25));
-            fixture.assertReplacementPreview(canary(50));
-            DeploymentConfigInfo unchanged = fixture.update(canary(25)
-                    .replace("\"CanaryPercentage\":25", "\"CanaryPercentage\":\"25\""), false, "UPDATE_COMPLETE");
-            assertEquals(original.deploymentConfigName(), unchanged.deploymentConfigName());
-            assertEquals(original.deploymentConfigId(), unchanged.deploymentConfigId());
+            String quotedPercentage = canary(25).replace("\"CanaryPercentage\":25", "\"CanaryPercentage\":\"25\"");
+            fixture.assertReplacementPreview(quotedPercentage);
+            DeploymentConfigInfo quoted = fixture.update(quotedPercentage, false, "UPDATE_COMPLETE");
+            assertNotEquals(original.deploymentConfigName(), quoted.deploymentConfigName());
+            assertNotEquals(original.deploymentConfigId(), quoted.deploymentConfigId());
+            assertEquals(25, quoted.trafficRoutingConfig().timeBasedCanary().canaryPercentage());
+            fixture.assertGone(original.deploymentConfigName());
 
             DeploymentConfigInfo replacement = fixture.update("""
                     {"ComputePlatform":"Lambda","TrafficRoutingConfig":{"Type":"TimeBasedLinear",
                      "TimeBasedLinear":{"LinearPercentage":50,"LinearInterval":2}}}
                     """, false, "UPDATE_COMPLETE");
-            assertNotEquals(original.deploymentConfigName(), replacement.deploymentConfigName());
+            assertNotEquals(quoted.deploymentConfigName(), replacement.deploymentConfigName());
             assertEquals(50, replacement.trafficRoutingConfig().timeBasedLinear().linearPercentage());
-            fixture.assertGone(original.deploymentConfigName());
+            fixture.assertGone(quoted.deploymentConfigName());
 
             DeploymentConfigInfo restored = fixture.update(canary(75), true, "UPDATE_ROLLBACK_COMPLETE");
             assertEquals(replacement.deploymentConfigName(), restored.deploymentConfigName());
@@ -58,8 +61,7 @@ class CloudFormationCodeDeployDeploymentConfigLifecycleIntegrationTest {
         try (Fixture fixture = new Fixture("000000000000", "us-east-1")) {
             String originalSettings = canary(25);
             DeploymentConfigInfo original = fixture.create(originalSettings);
-            String quotedPercentage = originalSettings.replace("\"CanaryPercentage\":25", "\"CanaryPercentage\":\"25\"");
-            DeploymentConfigInfo restored = fixture.update(quotedPercentage, true, "UPDATE_ROLLBACK_COMPLETE");
+            DeploymentConfigInfo restored = fixture.update(originalSettings, true, "UPDATE_ROLLBACK_COMPLETE");
 
             assertEquals(original.deploymentConfigId(), restored.deploymentConfigId());
             assertEquals(Set.of(original.deploymentConfigName()), fixture.generatedConfigurations());
@@ -132,6 +134,7 @@ class CloudFormationCodeDeployDeploymentConfigLifecycleIntegrationTest {
         private final CodeDeployClient deployments;
         private final Set<String> names = new LinkedHashSet<>();
         private int revision;
+        private String cleanupId;
 
         private Fixture(String account, String region) {
             cfn = AwsTestClients.create(CloudFormationClient.builder(), account, Region.of(region));
@@ -139,15 +142,14 @@ class CloudFormationCodeDeployDeploymentConfigLifecycleIntegrationTest {
         }
 
         private DeploymentConfigInfo create(String properties) {
-            cfn.createStack(request -> request.stackName(stack).templateBody(template(properties, false)));
-            awaitStatus("CREATE_COMPLETE");
-            return current();
+            cleanupId = stack;
+            Stack created = CfnStackWaits.createStack(cfn, stack, template(properties, false), "CREATE_COMPLETE");
+            cleanupId = created.stackId();
+            return configuration(created);
         }
 
         private DeploymentConfigInfo update(String properties, boolean failure, String expected) {
-            cfn.updateStack(request -> request.stackName(stack).templateBody(template(properties, failure)));
-            awaitStatus(expected);
-            return current();
+            return configuration(CfnStackWaits.updateStack(cfn, stack, template(properties, failure), expected));
         }
 
         private void assertReplacementPreview(String properties) {
@@ -182,16 +184,8 @@ class CloudFormationCodeDeployDeploymentConfigLifecycleIntegrationTest {
                     """.formatted(++revision, properties, dependent);
         }
 
-        private void awaitStatus(String expected) {
-            await().atMost(Duration.ofSeconds(15)).pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
-                    .untilAsserted(() -> assertEquals(expected, cfn.describeStacks(request -> request.stackName(stack))
-                            .stacks().getFirst().stackStatusAsString(),
-                            () -> cfn.describeStackEvents(request -> request.stackName(stack)).stackEvents().toString()));
-        }
-
-        private DeploymentConfigInfo current() {
-            String name = cfn.describeStacks(request -> request.stackName(stack)).stacks().getFirst()
-                    .outputs().getFirst().outputValue();
+        private DeploymentConfigInfo configuration(Stack state) {
+            String name = CfnStackWaits.output(state, "Config");
             names.add(name);
             return get(name);
         }
@@ -212,11 +206,9 @@ class CloudFormationCodeDeployDeploymentConfigLifecycleIntegrationTest {
         }
 
         private void delete() {
-            if (cfn.describeStacks().stacks().stream().anyMatch(value -> stack.equals(value.stackName()))) {
-                cfn.deleteStack(request -> request.stackName(stack));
-                await().atMost(Duration.ofSeconds(15)).pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
-                        .untilAsserted(() -> assertFalse(cfn.describeStacks().stacks().stream()
-                                .anyMatch(value -> stack.equals(value.stackName()))));
+            if (cleanupId != null) {
+                CfnStackWaits.deleteStack(cfn, cleanupId);
+                cleanupId = null;
             }
         }
 

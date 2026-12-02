@@ -12,10 +12,11 @@ import jakarta.inject.Inject;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.TreeMap;
+import java.util.function.UnaryOperator;
 
 /** Provisions CodeDeploy applications and deployment configurations. Both use the name for Ref. */
 @ApplicationScoped
@@ -24,7 +25,6 @@ public class CodeDeployCfnProvisioner implements CfnResourceProvisioner {
     private static final String TYPE = "AWS::CodeDeploy::Application";
     private static final String CONFIG = "AWS::CodeDeploy::DeploymentConfig";
     private static final int CONFIG_NAME_MAX_LENGTH = 100;
-    private static final String CONFIGURATION_ATTR = CfnRollback.USES_ATTR_PREFIX + "CodeDeployConfiguration";
     private static final String UNCHANGED_CONFIG_ATTR = "__FlociCodeDeployUnchangedConfiguration";
     private static final int APPLICATION_NAME_MAX_LENGTH = 100;
     private static final ObjectMapper MAPPER = new ObjectMapper();
@@ -41,12 +41,12 @@ public class CodeDeployCfnProvisioner implements CfnResourceProvisioner {
             "TimeBasedLinear", Set.of("LinearInterval", "LinearPercentage"),
             "ZonalConfig", Set.of("FirstZoneMonitorDurationInSeconds", "MonitorDurationInSeconds",
                     "MinimumHealthyHostsPerZone"));
-    private static final Map<String, Set<String>> CONFIG_REQUIRED = Map.of(
-            "MinimumHealthyHosts", Set.of("Type", "Value"),
-            "MinimumHealthyHostsPerZone", Set.of("Type", "Value"),
-            "TrafficRoutingConfig", Set.of("Type"),
-            "TimeBasedCanary", Set.of("CanaryInterval", "CanaryPercentage"),
-            "TimeBasedLinear", Set.of("LinearInterval", "LinearPercentage"));
+    private static final Map<String, List<String>> CONFIG_REQUIRED = Map.of(
+            "MinimumHealthyHosts", List.of("Type", "Value"),
+            "MinimumHealthyHostsPerZone", List.of("Type", "Value"),
+            "TrafficRoutingConfig", List.of("Type"),
+            "TimeBasedCanary", List.of("CanaryPercentage", "CanaryInterval"),
+            "TimeBasedLinear", List.of("LinearInterval", "LinearPercentage"));
     private static final Set<String> CONFIG_INTEGER_FIELDS = Set.of(
             "Value", "CanaryInterval", "CanaryPercentage", "LinearInterval", "LinearPercentage");
     private static final Set<String> CONFIG_LONG_FIELDS = Set.of(
@@ -184,33 +184,18 @@ public class CodeDeployCfnProvisioner implements CfnResourceProvisioner {
             throw invalid("DeploymentConfigName must be nonblank and at most 100 characters");
         }
         String platform = ctx.resolveOrDefault(resolved, "ComputePlatform", "Server");
-        Map<String, Object> hosts = configurationObject(resolved.get("MinimumHealthyHosts"), "MinimumHealthyHosts");
-        Map<String, Object> traffic = configurationObject(resolved.get("TrafficRoutingConfig"), "TrafficRoutingConfig");
-        Map<String, Object> zones = configurationObject(resolved.get("ZonalConfig"), "ZonalConfig");
-        // The API receives the same integer for 25 and "25". Keep that effective configuration across updates.
-        ObjectNode desired = MAPPER.createObjectNode().put("computePlatform", platform);
-        desired.set("minimumHealthyHosts", MAPPER.valueToTree(hosts));
-        desired.set("trafficRoutingConfig", MAPPER.valueToTree(traffic));
-        desired.set("zonalConfig", MAPPER.valueToTree(zones));
-        String settings = desired.toString();
+        Map<String, Object> hosts = configurationObject(resolved, "MinimumHealthyHosts", "#");
+        Map<String, Object> traffic = configurationObject(resolved, "TrafficRoutingConfig", "#");
+        Map<String, Object> zones = configurationObject(resolved, "ZonalConfig", "#");
         boolean stub = CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), resource.getAttributes());
-        String name = ctx.stablePhysicalName(explicitName, resource.getLogicalId(), CONFIG_NAME_MAX_LENGTH, false);
-        if (ctx.isUpdate() && !stub && ctx.reusesPriorEntity(name)) {
-            boolean nameRemoved = ctx.changes(CONFIG, props).dropped().contains("DeploymentConfigName");
-            if (!nameRemoved && settings.equals(resource.getAttributes().get(CONFIGURATION_ATTR))) {
-                codeDeployService.getDeploymentConfig(ctx.region(), name);
-                resource.getAttributes().put(UNCHANGED_CONFIG_ATTR, "true");
-                return;
-            }
-            if (explicitName != null) {
-                throw CfnExceptions.customNamedReplacement(explicitName);
-            }
-            name = ctx.generatePhysicalName(resource.getLogicalId(), CONFIG_NAME_MAX_LENGTH, false);
-        } else if (stub && explicitName == null) {
-            name = ctx.generatePhysicalName(resource.getLogicalId(), CONFIG_NAME_MAX_LENGTH, false);
+        String name = ctx.changes(CONFIG, props, explicitName, resource.getLogicalId(), CONFIG_NAME_MAX_LENGTH,
+                false, UnaryOperator.identity(), stub).name();
+        if (ctx.reusesPriorEntity(name) && !stub) {
+            codeDeployService.getDeploymentConfig(ctx.region(), name);
+            resource.getAttributes().put(UNCHANGED_CONFIG_ATTR, "true");
+            return;
         }
         codeDeployService.createDeploymentConfig(ctx.region(), name, hosts, platform, traffic, zones);
-        resource.getAttributes().put(CONFIGURATION_ATTR, settings);
         resource.setPhysicalId(name);
         if (stub) {
             resource.getAttributes().remove("Arn");
@@ -218,19 +203,21 @@ public class CodeDeployCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /** CodeDeploy uses lower-camel member names and 64-bit integers for zone monitoring durations. */
-    private static Map<String, Object> configurationObject(JsonNode value, String property) {
+    private static Map<String, Object> configurationObject(JsonNode parent, String property, String parentPath) {
+        JsonNode value = parent.get(property);
         if (value == null || value.isNull()) {
             return null;
         }
         if (!value.isObject()) {
             throw invalid(property + " must be an object");
         }
-        for (String required : CONFIG_REQUIRED.getOrDefault(property, Set.of())) {
+        String path = parentPath + "/" + property;
+        for (String required : CONFIG_REQUIRED.getOrDefault(property, List.of())) {
             if (!value.hasNonNull(required)) {
-                throw invalid(property + "." + required + " is required");
+                throw CfnPropertyTypes.modelValidation(path + ": required key [" + required + "] not found)");
             }
         }
-        Map<String, Object> result = new TreeMap<>();
+        Map<String, Object> result = new LinkedHashMap<>();
         for (Map.Entry<String, JsonNode> member : value.properties()) {
             String key = member.getKey();
             if (!CONFIG_MEMBERS.get(property).contains(key)) {
@@ -238,22 +225,21 @@ public class CodeDeployCfnProvisioner implements CfnResourceProvisioner {
             }
             if (!member.getValue().isNull()) {
                 String apiName = Character.toLowerCase(key.charAt(0)) + key.substring(1);
-                result.put(apiName, configurationValue(member.getValue(), key));
+                Object apiValue = CONFIG_MEMBERS.containsKey(key)
+                        ? configurationObject(value, key, path) : configurationValue(member.getValue(), key);
+                result.put(apiName, apiValue);
             }
         }
         return result;
     }
 
     private static Object configurationValue(JsonNode value, String property) {
-        if (CONFIG_MEMBERS.containsKey(property)) {
-            return configurationObject(value, property);
-        }
         if (value.isContainerNode() || value.isNull()) {
             throw invalid(property + " must be a scalar");
         }
         try {
             if (CONFIG_INTEGER_FIELDS.contains(property)) {
-                return configurationInteger(property, Integer.parseInt(value.asText()));
+                return Integer.parseInt(value.asText());
             }
             if (CONFIG_LONG_FIELDS.contains(property)) {
                 return Long.parseLong(value.asText());
@@ -262,17 +248,6 @@ public class CodeDeployCfnProvisioner implements CfnResourceProvisioner {
             throw invalid(property + " must be a valid integer");
         }
         return value.asText();
-    }
-
-    private static int configurationInteger(String property, int value) {
-        if (("CanaryPercentage".equals(property) || "LinearPercentage".equals(property))
-                && (value < 1 || value > 99)) {
-            throw invalid(property + " must be between 1 and 99");
-        }
-        if (("CanaryInterval".equals(property) || "LinearInterval".equals(property)) && value < 0) {
-            throw invalid(property + " must be nonnegative");
-        }
-        return value;
     }
 
     private static AwsException invalid(String message) {
