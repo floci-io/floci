@@ -17,6 +17,7 @@ import java.net.URI;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -78,13 +79,42 @@ class QuickSightServiceTest {
     }
 
     @Test
+    void responseBodiesOmitTheStatusAwsSendsInTheHttpLine() throws Exception {
+        assertEquals(List.of("Arn", "CreationStatus", "DashboardId", "RequestId", "VersionArn"),
+                members(service.create(ACCOUNT, "dashboard", "two", mapper.readTree("{\"Name\":\"Two\",\"Definition\":{}}"))));
+        assertEquals(List.of("Dashboard", "RequestId"), members(service.describe(ACCOUNT, "dashboard", "two")));
+        assertEquals(List.of("Arn", "DataSetId", "RequestId"), members(service.create(ACCOUNT, "dataset", "data", mapper.readTree("""
+                {"Name":"Data","ImportMode":"SPICE","PhysicalTableMap":{"table":{"S3Source":{
+                  "DataSourceArn":"arn:aws:quicksight:eu-west-2:000000000000:datasource/s3"}}}}"""))));
+        assertEquals(List.of("DataSet", "RequestId"), members(service.describe(ACCOUNT, "dataset", "data")));
+        assertEquals(List.of("Arn", "IngestionId", "IngestionStatus", "RequestId"),
+                members(service.createIngestion(ACCOUNT, "data", "one", mapper.createObjectNode())));
+        assertEquals(List.of("Ingestion", "RequestId"), members(service.describeIngestion(ACCOUNT, "data", "one")));
+        assertEquals(List.of("Ingestions", "RequestId"), members(service.listIngestions(ACCOUNT, "data", 100, null)));
+        assertEquals(List.of("Arn", "CreationStatus", "DataSourceId", "RequestId"),
+                members(service.create(ACCOUNT, "datasource", "source", mapper.readTree("{\"Name\":\"Source\",\"Type\":\"S3\"}"))));
+        assertEquals(List.of("DataSource", "RequestId"), members(service.describe(ACCOUNT, "datasource", "source")));
+        assertEquals(List.of("RequestId", "User"), members(service.describeUser(ACCOUNT, "default", "reader")));
+        assertEquals(List.of("RequestId", "UserList"), members(service.listUsers(ACCOUNT, "default", 100, null)));
+        ObjectNode search = mapper.createObjectNode();
+        search.putArray("Filters").addObject().put("Name", "QUICKSIGHT_USER")
+                .put("Operator", "StringEquals").put("Value", principal);
+        assertEquals(List.of("DashboardSummaryList", "RequestId"), members(service.searchDashboards(ACCOUNT, search)));
+        assertEquals(List.of("EmbedUrl", "RequestId"), members(service.generateEmbedUrl(ACCOUNT, embedRequest())));
+        assertEquals(List.of("RequestId"), members(service.deleteUser(ACCOUNT, "default", "reader")));
+        assertEquals(List.of("Arn", "DashboardId", "RequestId"), members(service.delete(ACCOUNT, "dashboard", "two")));
+        assertEquals(List.of("Arn", "DataSetId", "RequestId"), members(service.delete(ACCOUNT, "dataset", "data")));
+        assertEquals(List.of("Arn", "DataSourceId", "RequestId"), members(service.delete(ACCOUNT, "datasource", "source")));
+    }
+
+    @Test
     void listUsersIsScopedToItsNamespaceAndDeleteRemovesTheUser() {
         register("beta", "analytics", "AUTHOR");
         register("alpha", "analytics", "READER");
         register("gamma", "default", "ADMIN");
         assertEquals(List.of("alpha", "beta"), names(service.listUsers(ACCOUNT, "analytics", 100, null)));
         assertEquals(List.of("gamma", "reader"), names(service.listUsers(ACCOUNT, "default", 100, null)));
-        assertEquals(200, service.deleteUser(ACCOUNT, "analytics", "alpha").path("Status").asInt());
+        service.deleteUser(ACCOUNT, "analytics", "alpha");
         assertEquals(List.of("beta"), names(service.listUsers(ACCOUNT, "analytics", 100, null)));
         assertEquals("ResourceNotFoundException",
                 assertThrows(AwsException.class, () -> service.deleteUser(ACCOUNT, "analytics", "alpha")).getErrorCode());
@@ -216,6 +246,13 @@ class QuickSightServiceTest {
         List<String> names = new ArrayList<>();
         listUsersResponse.path("UserList").forEach(value -> names.add(JsonNodes.asText(value.path("UserName"))));
         return names;
+    }
+
+    private static List<String> members(ObjectNode response) {
+        List<String> members = new ArrayList<>();
+        response.propertyNames().iterator().forEachRemaining(members::add);
+        members.sort(Comparator.naturalOrder());
+        return members;
     }
 
     private String token(String url) {
