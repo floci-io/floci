@@ -5,7 +5,6 @@ import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
 import java.util.Locale;
-import java.util.Set;
 
 /**
  * Names the derived tables Redshift lets a query leave unnamed. Redshift accepts
@@ -21,12 +20,6 @@ import java.util.Set;
 final class DerivedTableAliases {
 
     private static final String ALIAS_PREFIX = "floci_derived_";
-
-    /** Words that can follow an unnamed derived table, so none of them is its alias. */
-    private static final Set<String> FOLLOWING_KEYWORDS = Set.of(
-            "WHERE", "GROUP", "ORDER", "LIMIT", "OFFSET", "HAVING", "WINDOW", "QUALIFY", "FETCH", "FOR",
-            "UNION", "INTERSECT", "EXCEPT", "MINUS",
-            "JOIN", "INNER", "LEFT", "RIGHT", "FULL", "CROSS", "NATURAL", "ON", "USING");
 
     /** One parenthesis level: whether it opened a derived table, and whether a SELECT has begun in it. */
     private static final class Level {
@@ -132,7 +125,7 @@ final class DerivedTableAliases {
             return true;
         }
         String word = wordAt(sql, i);
-        return !word.isEmpty() && !FOLLOWING_KEYWORDS.contains(word);
+        return !word.isEmpty() && !TableAliasKeywords.isKeyword(word);
     }
 
     private static int skipWhitespace(String sql, int from) {

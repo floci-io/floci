@@ -90,6 +90,22 @@ class RedshiftSqlInterceptorTest {
     }
 
     @Test
+    void aClauseKeywordAfterPgAttrdefIsNotItsAlias() {
+        assertEquals("SELECT pg_catalog.pg_get_expr(pg_attrdef.adbin, pg_attrdef.adrelid) AS adsrc FROM pg_attrdef "
+                        + "MINUS SELECT 'x'",
+                RedshiftSqlInterceptor.rewrite("SELECT pg_attrdef.adsrc FROM pg_attrdef MINUS SELECT 'x'"));
+        assertEquals("SELECT pg_catalog.pg_get_expr(pg_attrdef.adbin, pg_attrdef.adrelid) AS adsrc FROM pg_attrdef "
+                        + "QUALIFY true",
+                RedshiftSqlInterceptor.rewrite("SELECT pg_attrdef.adsrc FROM pg_attrdef QUALIFY true"));
+    }
+
+    @Test
+    void aStringLiteralEndingTheStatementSurvivesTheRewrite() {
+        assertEquals("SELECT adnum FROM pg_attrdef WHERE pg_catalog.pg_get_expr(adbin, adrelid) LIKE '%identity%'",
+                RedshiftSqlInterceptor.rewrite("SELECT adnum FROM pg_attrdef WHERE adsrc LIKE '%identity%'"));
+    }
+
+    @Test
     void aQuotedAliasKeepsItsCase() {
         String sql = "SELECT d.adsrc FROM pg_attrdef \"D\"";
         assertSame(sql, RedshiftSqlInterceptor.rewrite(sql));

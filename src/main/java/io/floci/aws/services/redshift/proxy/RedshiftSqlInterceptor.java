@@ -90,24 +90,19 @@ public final class RedshiftSqlInterceptor {
     private static final Pattern COMMA_CLOSE_PAREN_PATTERN = Pattern.compile(",\\s*\\)");
     /** A query of the default-value catalog, which still has {@code adsrc} on Redshift. */
     private static final Pattern PG_ATTRDEF_PROBE = Pattern.compile("(?i)\\bpg_attrdef\\b");
+    /** An identifier, quoted (with {@code ""} for a quote inside it) or not. */
+    private static final String IDENT = "(?:\"(?:[^\"]|\"\")+\"|[A-Za-z_][\\w$]*)";
+    private static final Pattern IDENT_PATTERN = Pattern.compile(IDENT);
     /**
      * {@code pg_attrdef.adsrc}, qualified or bare. PostgreSQL 12 removed the column, and
      * {@code pg_get_expr(adbin, adrelid)} returns the same text.
      */
-    /** An identifier, quoted (with {@code ""} for a quote inside it) or not. */
-    private static final String IDENT = "(?:\"(?:[^\"]|\"\")+\"|[A-Za-z_][\\w$]*)";
-    private static final Pattern IDENT_PATTERN = Pattern.compile(IDENT);
     private static final Pattern ADSRC_PATTERN = Pattern.compile(
             "(?i)(?<![\\w$.\"])((?:" + IDENT + "\\.){1,2})?adsrc\\b(?![\\w$\"])");
     /** A use of {@code pg_attrdef} as a table, with the alias it is given, if any, in group 1. */
     private static final Pattern ATTRDEF_TABLE_PATTERN = Pattern.compile(
             "(?is)(?<![\\w$.\"])(?:(?:pg_catalog|(?-i:\"pg_catalog\"))\\.)?(?:pg_attrdef|(?-i:\"pg_attrdef\"))"
                     + "(?![\\w$\".])(?:" + GAP + "+(?:AS(?![\\w$])" + GAP + "*)?(" + IDENT + "))?");
-    /** Words that may follow a table in a {@code FROM} list and are not its alias. */
-    private static final Set<String> NOT_AN_ALIAS = Set.of(
-            "WHERE", "JOIN", "LEFT", "RIGHT", "INNER", "OUTER", "FULL", "CROSS", "NATURAL", "ON", "USING",
-            "GROUP", "ORDER", "HAVING", "WINDOW", "LIMIT", "OFFSET", "FETCH", "FOR", "UNION", "INTERSECT",
-            "EXCEPT", "RETURNING", "SET", "TABLESAMPLE");
     /** What precedes a bare {@code adsrc} that names an output column instead of reading one. */
     private static final Pattern ALIAS_LEAD_PATTERN = Pattern.compile(
             "(?is)(?:(?<![\\w$\"])AS|\\))" + GAP + "*$");
@@ -159,7 +154,7 @@ public final class RedshiftSqlInterceptor {
             return sql; // nothing matched: hand back the original instance
         }
         String joined = String.join(";", statements);
-        return unmaskStringLiterals(joined.trim(), literals);
+        return unmaskStringLiterals(joined, literals).trim();
     }
 
     private static String rewriteTableDdl(String maskedDdl) {
@@ -209,7 +204,7 @@ public final class RedshiftSqlInterceptor {
         Matcher m = ATTRDEF_TABLE_PATTERN.matcher(masked);
         while (m.find()) {
             String alias = m.group(1);
-            if (alias != null && (alias.startsWith("\"") || !NOT_AN_ALIAS.contains(alias.toUpperCase(Locale.ROOT)))) {
+            if (alias != null && (alias.startsWith("\"") || !TableAliasKeywords.isKeyword(alias))) {
                 names.add(normalizeName(alias));
             } else {
                 names.add("pg_attrdef");
