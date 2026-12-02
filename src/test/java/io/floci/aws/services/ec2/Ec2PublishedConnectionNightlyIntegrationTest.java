@@ -115,7 +115,11 @@ class Ec2PublishedConnectionNightlyIntegrationTest {
                     try {
                         socket.connect(new InetSocketAddress("127.0.0.1", port), 3000);
                         socket.setSoTimeout(3000);
-                        assertEquals(1, echoByte(socket, 1));
+                        int echo = echoByte(socket, 1);
+                        if (echo == -1) {
+                            return null;
+                        }
+                        assertEquals(1, echo);
                         retained = true;
                         return socket;
                     } finally {
