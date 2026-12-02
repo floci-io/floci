@@ -208,6 +208,12 @@ public class Ec2FlowLogCfnProvisioner implements CfnResourceProvisioner {
         rejectIfChanged("DeliverLogsPermissionArn", existing.getDeliverLogsPermissionArn(),
                 ctx.resolveOptional(props, "DeliverLogsPermissionArn"));
         rejectIfChanged("LogFormat", existing.getLogFormat(), ctx.resolveOptional(props, "LogFormat"));
+        JsonNode options = props == null ? null : props.get("DestinationOptions");
+        rejectIfChanged("DestinationOptions", destinationOptions(existing.getDestinationFileFormat(),
+                        existing.getHiveCompatiblePartitions(), existing.getPerHourPartition()),
+                destinationOptions(ctx.resolveOptional(options, "FileFormat"),
+                        booleanOrNull(ctx.resolveOptional(options, "HiveCompatiblePartitions")),
+                        booleanOrNull(ctx.resolveOptional(options, "PerHourPartition"))));
         int requestedInterval = props != null && props.hasNonNull("MaxAggregationInterval")
                 ? props.get("MaxAggregationInterval").asInt()
                 : DEFAULT_MAX_AGGREGATION_INTERVAL;
@@ -215,6 +221,12 @@ public class Ec2FlowLogCfnProvisioner implements CfnResourceProvisioner {
             throw new AwsException("ValidationError",
                     "Updating MaxAggregationInterval requires resource replacement, which is not supported.", 400);
         }
+    }
+
+    /** The three options with createFlowLog's defaults applied, so omitted and default compare equal. */
+    private static String destinationOptions(String fileFormat, Boolean hive, Boolean perHour) {
+        return FlowLogService.effectiveFileFormat(fileFormat) + "/" + Boolean.TRUE.equals(hive) + "/"
+                + Boolean.TRUE.equals(perHour);
     }
 
     private static Boolean booleanOrNull(String value) {

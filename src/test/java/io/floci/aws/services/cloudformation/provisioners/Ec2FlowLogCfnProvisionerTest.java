@@ -165,6 +165,74 @@ class Ec2FlowLogCfnProvisionerTest {
                 any(), anyInt(), any(), any(), any());
     }
 
+    private FlowLog parquetLog() {
+        FlowLog existing = flowLog("fl-0abc");
+        existing.setResourceId("vpc-123");
+        existing.setDestinationFileFormat("parquet");
+        existing.setHiveCompatiblePartitions(false);
+        existing.setPerHourPartition(false);
+        when(flowLogs.describeFlowLogs("us-east-1", List.of("fl-0abc"))).thenReturn(List.of(existing));
+        return existing;
+    }
+
+    private ObjectNode withOptions(String fileFormat, Boolean hive, Boolean perHour) {
+        ObjectNode props = mapper.createObjectNode().put("ResourceId", "vpc-123");
+        ObjectNode options = props.putObject("DestinationOptions");
+        options.put("FileFormat", fileFormat);
+        options.put("HiveCompatiblePartitions", hive);
+        options.put("PerHourPartition", perHour);
+        return props;
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"FileFormat", "HiveCompatiblePartitions", "PerHourPartition"})
+    void changingDestinationOptionsReportsAnUnsupportedReplacement(String changed) {
+        StackResource r = resource();
+        r.setPhysicalId("fl-0abc");
+        parquetLog();
+        ObjectNode props = withOptions("parquet", false, false);
+        ObjectNode options = (ObjectNode) props.get("DestinationOptions");
+        if ("FileFormat".equals(changed)) {
+            options.put(changed, "plain-text");
+        } else {
+            options.put(changed, true);
+        }
+
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx()));
+        assertEquals("ValidationError", e.getErrorCode());
+        assertEquals("Updating DestinationOptions requires resource replacement, which is not supported.",
+                e.getMessage());
+    }
+
+    @Test
+    void droppingDestinationOptionsFromAParquetLogReportsAnUnsupportedReplacement() {
+        StackResource r = resource();
+        r.setPhysicalId("fl-0abc");
+        parquetLog();
+
+        assertThrows(AwsException.class, () -> provisioner.provision(r,
+                mapper.createObjectNode().put("ResourceId", "vpc-123"), ctx()));
+    }
+
+    @Test
+    void omittedOrDefaultDestinationOptionsOnALogCreatedWithoutThemIsANoOp() {
+        StackResource r = resource();
+        r.setPhysicalId("fl-0abc");
+        FlowLog existing = flowLog("fl-0abc");
+        existing.setResourceId("vpc-123");
+        existing.setDestinationFileFormat("plain-text");
+        existing.setHiveCompatiblePartitions(false);
+        existing.setPerHourPartition(false);
+        when(flowLogs.describeFlowLogs("us-east-1", List.of("fl-0abc"))).thenReturn(List.of(existing));
+
+        provisioner.provision(r, mapper.createObjectNode().put("ResourceId", "vpc-123"), ctx());
+        provisioner.provision(r, withOptions("plain-text", false, false), ctx());
+
+        assertEquals("fl-0abc", r.getPhysicalId());
+        verify(flowLogs, never()).createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(),
+                any(), anyInt(), any(), any(), any());
+    }
+
     @Test
     void changingTheDeliverLogsPermissionArnReportsAnUnsupportedReplacement() {
         StackResource r = resource();

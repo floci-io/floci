@@ -162,6 +162,11 @@ public class FlowLogService {
                 null, null, null);
     }
 
+    /** The file format a flow log reports when none was sent. */
+    public static String effectiveFileFormat(String fileFormat) {
+        return fileFormat != null && !fileFormat.isBlank() ? fileFormat : "plain-text";
+    }
+
     public FlowLog createFlowLog(String region, String resourceId, String resourceType,
                                  String trafficType, String logDestinationType,
                                  String logDestination, String logGroupName,
@@ -185,7 +190,7 @@ public class FlowLogService {
         // AWS reports options only for an s3 destination, with plain-text/false/false when none were sent.
         boolean s3 = "s3".equals(fl.getLogDestinationType());
         if (s3 || fileFormat != null || hiveCompatiblePartitions != null || perHourPartition != null) {
-            fl.setDestinationFileFormat(fileFormat != null ? fileFormat : "plain-text");
+            fl.setDestinationFileFormat(effectiveFileFormat(fileFormat));
             fl.setHiveCompatiblePartitions(Boolean.TRUE.equals(hiveCompatiblePartitions));
             fl.setPerHourPartition(Boolean.TRUE.equals(perHourPartition));
         }
