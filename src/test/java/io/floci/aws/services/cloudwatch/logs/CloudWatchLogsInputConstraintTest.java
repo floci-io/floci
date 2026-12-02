@@ -19,11 +19,11 @@ import static org.mockito.Mockito.mock;
 
 /**
  * Enforcement of the input constraints the 2014-03-28 model pins on the
- * pre-existing operations: logEvents list 1-10000 on PutLogEvents,
- * logStreamNames list 1-100 on FilterLogEvents, and the Random/ByLogStream
- * distribution enum on PutSubscriptionFilter. All were previously accepted
- * verbatim. Also FilterLogEvents' rule that a request names its log group,
- * by logGroupName or by logGroupIdentifier.
+ * pre-existing operations: logEvents list 1-10000 and chronological order by
+ * timestamp on PutLogEvents, logStreamNames list 1-100 on FilterLogEvents, and
+ * the Random/ByLogStream distribution enum on PutSubscriptionFilter. All were
+ * previously accepted verbatim. Also FilterLogEvents' rule that a request names
+ * its log group, by logGroupName or by logGroupIdentifier.
  */
 class CloudWatchLogsInputConstraintTest {
 
@@ -70,6 +70,38 @@ class CloudWatchLogsInputConstraintTest {
         request.put("logGroupName", GROUP).put("logStreamName", "s1");
         request.putArray("logEvents");
         expect400(() -> handler.handle("PutLogEvents", request, REGION));
+    }
+
+    @Test
+    void putLogEvents_ascendingTimestamps_areAccepted() {
+        long now = System.currentTimeMillis();
+        assertEquals(200, handler.handle("PutLogEvents", putLogEvents(now, now + 1_000), REGION).getStatus());
+    }
+
+    @Test
+    void putLogEvents_equalTimestamps_areAccepted() {
+        // A repeated timestamp is what the reference sample batch posts, not a failure.
+        long now = System.currentTimeMillis();
+        assertEquals(200, handler.handle("PutLogEvents", putLogEvents(now, now, now + 1_000), REGION).getStatus());
+    }
+
+    @Test
+    void putLogEvents_outOfOrderTimestamps_isRejected() {
+        long now = System.currentTimeMillis();
+        AwsException e = expect400(() -> handler.handle("PutLogEvents", putLogEvents(now + 1_000, now), REGION));
+        assertEquals("Log events in a single PutLogEvents request must be in chronological order.",
+                e.getMessage());
+    }
+
+    /** A PutLogEvents request for the test stream, one event per timestamp given. */
+    private static ObjectNode putLogEvents(long... timestamps) {
+        ObjectNode request = MAPPER.createObjectNode();
+        request.put("logGroupName", GROUP).put("logStreamName", "s1");
+        ArrayNode events = request.putArray("logEvents");
+        for (long timestamp : timestamps) {
+            events.addObject().put("timestamp", timestamp).put("message", "x");
+        }
+        return request;
     }
 
     @Test
