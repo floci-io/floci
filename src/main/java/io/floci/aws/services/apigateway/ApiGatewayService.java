@@ -614,7 +614,21 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
             throw new AwsException("BadRequestException",
                     "Invalid resource identifier specified: the root resource cannot be deleted", 400);
         }
-        resourceStore.delete(resourceKey(region, apiId, resourceId));
+        Set<String> subtree = new HashSet<>();
+        subtree.add(resourceId);
+        boolean grew = true;
+        while (grew) {
+            grew = false;
+            for (ApiGatewayResource candidate : getResources(region, apiId)) {
+                if (candidate.getParentId() != null && subtree.contains(candidate.getParentId())
+                        && subtree.add(candidate.getId())) {
+                    grew = true;
+                }
+            }
+        }
+        for (String id : subtree) {
+            resourceStore.delete(resourceKey(region, apiId, id));
+        }
     }
 
     // ──────────────────────────── Method CRUD ────────────────────────────
