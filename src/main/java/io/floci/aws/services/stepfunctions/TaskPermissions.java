@@ -588,6 +588,22 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
     }
 
     /**
+     * The checks the same request made directly needs, in the state machine's partition, Region and account
+     * ({@link RequestChecks#of}): the operation's action on each resource the request names, {@code stored} finding the
+     * ones only its service knows, or on any resource when it names none; {@code iam:PassRole} on each role it passes;
+     * and the service's tagging action on what it creates, for the tags it carries, which the operation's own action
+     * is checked with too where it takes them. An operation the table does not read needs nothing here.
+     */
+    private static List<Permission> requestChecks(String operation, JsonNode request, StateMachine machine,
+                                                  StoredResourceArns stored, RequestLookups lookups) {
+        AwsArnUtils.Arn owner = AwsArnUtils.parse(machine.getStateMachineArn());
+        return RequestChecks.of(operation, request, owner.partition(), owner.region(), owner.accountId(), stored,
+                        lookups.roles()).stream()
+                .map(check -> new Permission(check.action(), check.resource(), check.context()))
+                .toList();
+    }
+
+    /**
      * The check the vendored request resources give the same call made directly, in the state machine's partition,
      * Region and account: the operation's action on each resource the request names, {@code stored} finding the ones
      * only its service knows, or on any resource for an operation that acts on no resource type. A request that is no
@@ -674,30 +690,23 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
                 || "cancelJobRun".equals(api) && !request.has("jobRunId")) {
             return accessDenied(EMR_SERVERLESS_PREFIX, List.of());
         }
-        AwsArnUtils.Arn owner = AwsArnUtils.parse(machine.getStateMachineArn());
-        return accessDenied(EMR_SERVERLESS_PREFIX, RequestChecks.of("emr-serverless:" + AslExecutor.capitalizeFirst(api),
-                        request, owner.partition(), owner.region(), owner.accountId(), null, lookups.roles()).stream()
-                .map(check -> new Permission(check.action(), check.resource(), check.context())).toList());
+        return accessDenied(EMR_SERVERLESS_PREFIX, requestChecks("emr-serverless:" + AslExecutor.capitalizeFirst(api),
+                request, machine, null, lookups));
     }
 
     /**
-     * The action on the schedule the request names, as the request-resources table reads it for a direct Scheduler
-     * request: its name and group, a group left out being the one {@code stored} gives as Scheduler's default, and
-     * {@code iam:PassRole} on the role its target runs as, which the CDK grants. A request naming no schedule is
-     * refused by Scheduler.
+     * The check the same Scheduler request made directly gets ({@link #requestChecks}): its action on the schedule it
+     * names, by its name and group, a group left out being the one {@code stored} gives as Scheduler's default, and
+     * {@code iam:PassRole} on the role its target runs as, which the CDK grants. A schedule takes no tags. A request
+     * naming no schedule is refused by Scheduler.
      */
     private static TaskPermissions scheduler(String api, JsonNode input, StateMachine machine,
                                              StoredResourceArns stored, RequestLookups lookups) {
         if (text(input.path("Name")) == null) {
             return accessDenied(SCHEDULER_PREFIX, List.of());
         }
-        String operation = AslExecutor.capitalizeFirst(api);
-        String action = IamAuthorizedActions.actionFor("scheduler", operation);
-        AwsArnUtils.Arn owner = AwsArnUtils.parse(machine.getStateMachineArn());
-        return accessDenied(SCHEDULER_PREFIX, withPassedRoles(RequestResources.ofBody("scheduler:" + operation, input,
-                        owner.partition(), owner.region(), owner.accountId(), stored).stream()
-                .map(resource -> new Permission(action, resource))
-                .toList(), "scheduler", operation, input, machine, lookups));
+        return accessDenied(SCHEDULER_PREFIX, requestChecks("scheduler:" + AslExecutor.capitalizeFirst(api), input,
+                machine, stored, lookups));
     }
 
     /**
