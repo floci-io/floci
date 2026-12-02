@@ -3366,8 +3366,11 @@ when the caller may not pass the role.
   models Floci is pinned to do not have yet (SSM `RegisterDefaultHostManagementConfiguration`,
   Kinesis Analytics `ImportSnapshot`, Secrets Manager `AssociateCrossAccountReplica`), whose role
   the generator reads as soon as a release that has it is pinned. EC2's `RequestSpotFleet` names
-  its roles in EC2's own protocol, one of them as an instance profile. The REST services whose
-  routes no rule maps yet are not read either.
+  its roles in EC2's own protocol, one of them as an instance profile. A REST service is read once
+  Floci routes its requests by operation, as Access Analyzer, Bedrock, CloudFront (its XML body,
+  the `RoleARN` of each realtime log endpoint), FIS, GuardDuty and Macie are; one it does not route
+  yet is not read, nor OpenSearch's `AssociatePackage`, whose role is in the `opensearch` client's
+  request while the Service Reference lists only the `es` client for it.
 
 A request that names a Lambda network connector also needs `lambda:PassNetworkConnector` on it. The
 Lambda developer guide has "The caller must have `lambda:PassNetworkConnector` on the referenced
@@ -3478,7 +3481,8 @@ As with passed roles, an operation Floci does not serve is in the table too.
   serve and the botocore it is pinned to does not have yet. A session's tags also need
   `sts:TagSession` in the role's trust policy, which is not checked, and service-specific request tag
   keys such as `rds:req-tag/<key>` are not set. S3 checks `s3:PutObjectTagging` for an object it
-  creates with tags itself, and the REST services whose routes no rule maps yet are not read.
+  creates with tags itself. A REST service is read once Floci routes its requests by operation, as
+  Inspector2 is; one it does not route yet is not read.
 
 A request that names its operation, in a Query `Action`, an `X-Amz-Target` header or a Smithy RPC v2
 path (`/service/<service>/operation/<operation>`), is authorized as the action AWS checks for that
