@@ -287,7 +287,7 @@ final class CognitoSamlProtocol {
                 }
             } catch (SamlSignatures.Rejected e) {
                 throw invalid(invalidSignature);
-            } catch (XMLSignatureException e) {
+            } catch (XMLSignatureException ignored) {
                 // A key of another algorithm or size throws rather than failing; the next one may be the signer's.
             }
         }
