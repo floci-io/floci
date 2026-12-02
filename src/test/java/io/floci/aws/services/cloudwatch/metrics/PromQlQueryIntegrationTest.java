@@ -22,8 +22,8 @@ import static org.hamcrest.Matchers.nullValue;
 import static org.hamcrest.Matchers.startsWith;
 
 /**
- * CloudWatch's QueryMetrics, {@code /api/v1/query}, over metrics ingested at the OTLP endpoint, answered in the
- * Prometheus envelope as the user guide's sample response writes it.
+ * CloudWatch's QueryMetrics, {@code /api/v1/query} and {@code /api/v1/query_range}, over metrics ingested at the
+ * OTLP endpoint, answered in the Prometheus envelope as the user guide's sample response writes it.
  */
 @QuarkusTest
 class PromQlQueryIntegrationTest {
@@ -118,7 +118,7 @@ class PromQlQueryIntegrationTest {
                 .then().statusCode(400).contentType("application/json")
                 .body("status", equalTo("error"))
                 .body("errorType", equalTo("bad_data"))
-                .body("error", equalTo("1:1: parse error: no expression found in input"));
+                .body("error", equalTo("invalid parameter \"query\": 1:1: parse error: no expression found in input"));
         signed().queryParam("query", "rate({\"" + name + "\"})")
                 .get("/api/v1/query")
                 .then().statusCode(400)
@@ -136,6 +136,77 @@ class PromQlQueryIntegrationTest {
                 .get("/api/v1/query")
                 .then().statusCode(400)
                 .body("error", equalTo("invalid parameter \"limit\": must be from 1 to 500"));
+    }
+
+    @Test
+    void aRangeQueryAnswersAMatrixOfEachSeriesValuesAtItsSteps() {
+        long start = seconds - 60;
+        signed().contentType("application/x-www-form-urlencoded")
+                .body(form("query", "{\"" + name + "\"}", "start", start, "end", seconds + 60, "step", "1m"))
+                .post("/api/v1/query_range")
+                .then().statusCode(200).contentType("application/json")
+                .body("status", equalTo("success"))
+                .body("data.resultType", equalTo("matrix"))
+                .body("data.result", hasSize(2))
+                .body("data.result[0].metric.host", equalTo("a"))
+                .body("data.result[1].metric.host", equalTo("b"))
+                // Nothing was stored a minute before, so each series starts at the step its sample is in.
+                .body(containsString("\"values\":[[" + seconds + ".000,\"40\"],[" + (seconds + 60) + ".000,\"40\"]]"));
+        signed().queryParam("query", "sum({\"" + name + "\"})").queryParam("start", seconds)
+                .queryParam("end", seconds + 30).queryParam("step", 15).queryParam("limit", 1)
+                .get("/api/v1/query_range")
+                .then().statusCode(200)
+                .body("data.result[0].metric", equalTo(Map.of()))
+                .body("data.result[0].values", hasSize(3))
+                .body("warnings", nullValue());
+    }
+
+    @Test
+    void aRangeQueryIsCheckedAsPrometheusChecksItThenAgainstTheGuidesRange() {
+        String query = "{\"" + name + "\"}";
+        signed().queryParam("query", query).queryParam("end", seconds).queryParam("step", 60)
+                .get("/api/v1/query_range")
+                .then().statusCode(400).body("errorType", equalTo("bad_data"))
+                .body("error", equalTo("invalid parameter \"start\": cannot parse \"\" to a valid timestamp"));
+        signed().queryParam("query", query).queryParam("start", seconds).queryParam("end", seconds - 1)
+                .queryParam("step", 60)
+                .get("/api/v1/query_range")
+                .then().statusCode(400)
+                .body("error", equalTo("invalid parameter \"end\": end timestamp must not be before start time"));
+        signed().queryParam("query", query).queryParam("start", seconds).queryParam("end", seconds)
+                .queryParam("step", "0s")
+                .get("/api/v1/query_range")
+                .then().statusCode(400)
+                .body("error", equalTo("invalid parameter \"step\": zero or negative query resolution step widths "
+                        + "are not accepted. Try a positive integer"));
+        signed().queryParam("query", query).queryParam("start", seconds - 11_001).queryParam("end", seconds)
+                .queryParam("step", 1)
+                .get("/api/v1/query_range")
+                .then().statusCode(400)
+                .body("error", startsWith("exceeded maximum resolution of 11,000 points per timeseries"));
+        signed().queryParam("query", query).queryParam("start", seconds - 31L * 86_400).queryParam("end", seconds)
+                .queryParam("step", "1h")
+                .get("/api/v1/query_range")
+                .then().statusCode(422).body("errorType", equalTo("execution"))
+                .body("error", equalTo("the time range between start and end exceeds the maximum of 30 days"));
+        signed().queryParam("query", query + "[5m]").queryParam("start", seconds).queryParam("end", seconds)
+                .queryParam("step", 60)
+                .get("/api/v1/query_range")
+                .then().statusCode(400)
+                .body("error", equalTo("invalid parameter \"query\": invalid expression type \"range vector\" for "
+                        + "range query, must be Scalar or instant Vector"));
+    }
+
+    @Test
+    void eachRequestGivesItsPlaceBackWhetherItIsAnsweredOrRefused() {
+        // More requests one after another than the guide's 30 an account may have running at once.
+        for (int i = 0; i < 35; i++) {
+            signed().queryParam("query", i % 2 == 0 ? "{\"" + name + "\"}" : "sum(").queryParam("time", seconds)
+                    .get("/api/v1/query")
+                    .then().statusCode(i % 2 == 0 ? 200 : 400);
+            signed().queryParam("match[]", "{\"" + name + "\"}").get("/api/v1/labels")
+                    .then().statusCode(200);
+        }
     }
 
     private static RequestSpecification signed() {

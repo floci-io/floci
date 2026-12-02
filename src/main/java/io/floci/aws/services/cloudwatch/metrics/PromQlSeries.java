@@ -249,7 +249,7 @@ final class PromQlSeries {
         if (set == OtlpDescriptors.DOUBLE_VALUE) {
             return nodes.numberNode((Double) field);
         }
-        return nodes.textNode(text(value));
+        return nodes.stringNode(text(value));
     }
 
     /**

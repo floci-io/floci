@@ -2,16 +2,19 @@ package io.floci.aws.services.cloudwatch.metrics;
 
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.services.cloudwatch.metrics.PromQlValue.Matrix;
+import io.floci.aws.services.cloudwatch.metrics.PromQlValue.Series;
 import io.floci.aws.services.cloudwatch.metrics.PromQlValue.Vector;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 
 /**
- * CloudWatch's QueryMetrics, {@code /api/v1/query}: a PromQL expression evaluated at one time over the OTLP metrics of
- * the caller's account in the request's Region, which {@link OtlpMetricsService}'s account-aware store holds apart
- * from every other account's.
+ * CloudWatch's QueryMetrics, a PromQL expression evaluated at one time ({@code /api/v1/query}) or at each step of a
+ * range ({@code /api/v1/query_range}) over the OTLP metrics of the caller's account in the request's Region, which
+ * {@link OtlpMetricsService}'s account-aware store holds apart from every other account's.
  *
  * <p>The user guide requires an expression to select a metric by name ("Selecting series only by labels, without a
  * metric name, is not supported"), so each of its series selectors has to match the metric name exactly. A result
@@ -59,26 +62,61 @@ public class PromQlQueries {
     Result instant(String query, long millis, Integer limit) {
         // The selectors' regular expressions and label_replace's share the request's one budget.
         PromQlRegex.Budget regexes = new PromQlRegex.Budget();
-        PromQlExpr expr = parse(query, regexes);
+        PromQlExpr expr = parse(query, regexes, false);
         try (PromQlScan scan = new PromQlScan(limits, regexes)) {
-            String region = requestContext.getRegion();
-            PromQlData data = PromQlData.load(scan, metrics.eachRequest(region), requestContext.getAccountId(), region,
-                    PromQlEngine.reads(expr, millis, millis, millis, millis));
+            PromQlData data = load(scan, PromQlEngine.reads(expr, millis, millis, millis, millis));
             PromQlValue value = new PromQlEngine(data, scan, millis, millis).eval(expr, millis);
             return capped(value, millis, limit == null ? MAX_SERIES : limit, scan);
         }
     }
 
-    /** A query's expression, refused unless each of its series selectors names a metric. */
-    static PromQlExpr parse(String query) {
-        return parse(query, new PromQlRegex.Budget());
+    /**
+     * {@code query} evaluated at each {@code step} from {@code start} to {@code end}, both included, as Prometheus
+     * evaluates a range query: a matrix of each series' values at the steps it has one, a scalar's as a series with no
+     * labels, in order of their labels, as Prometheus sorts a range query's result. The result keeps its charge as an
+     * instant query's does.
+     */
+    Result range(String query, long start, long end, long step, Integer limit) {
+        PromQlRegex.Budget regexes = new PromQlRegex.Budget();
+        PromQlExpr expr = parse(query, regexes, true);
+        try (PromQlScan scan = new PromQlScan(limits, regexes)) {
+            PromQlData data = load(scan, PromQlEngine.reads(expr, start, end, start, end));
+            List<Series> series = new ArrayList<>(new PromQlEngine(data, scan, start, end).steps(expr, start, end,
+                    step));
+            series.sort(Comparator.comparing(Series::labels, PromQlSeries.ORDER));
+            return capped(new Matrix(series), end, limit == null ? MAX_SERIES : limit, scan);
+        }
     }
 
-    private static PromQlExpr parse(String query, PromQlRegex.Budget regexes) {
-        if (query == null || query.isBlank()) {
-            throw PromQlException.badData("1:1: parse error: no expression found in input");
+    private PromQlData load(PromQlScan scan, List<PromQlEngine.Read> reads) {
+        String region = requestContext.getRegion();
+        return PromQlData.load(scan, metrics.eachRequest(region), requestContext.getAccountId(), region, reads);
+    }
+
+    /** A query's expression, refused unless each of its series selectors names a metric. */
+    static PromQlExpr parse(String query) {
+        return parse(query, new PromQlRegex.Budget(), false);
+    }
+
+    /**
+     * A query's expression, a {@code range} query's of a scalar or an instant vector. What Prometheus refuses in it is
+     * refused as Prometheus's API refuses it, as an invalid {@code query} parameter.
+     */
+    private static PromQlExpr parse(String query, PromQlRegex.Budget regexes, boolean range) {
+        PromQlExpr expr;
+        try {
+            if (query == null || query.isBlank()) {
+                throw PromQlException.badData("1:1: parse error: no expression found in input");
+            }
+            expr = PromQlParser.parse(query, regexes);
+            PromQlExpr.Type type = expr.type();
+            if (range && type != PromQlExpr.Type.SCALAR && type != PromQlExpr.Type.INSTANT_VECTOR) {
+                throw PromQlException.badData("invalid expression type " + PromQlParameters.quote(type.text())
+                        + " for range query, must be Scalar or instant Vector");
+            }
+        } catch (PromQlException e) {
+            throw PromQlException.badData("invalid parameter \"query\": " + e.getMessage());
         }
-        PromQlExpr expr = PromQlParser.parse(query, regexes);
         for (PromQlSelector selector : PromQlEngine.selectors(expr)) {
             if (!selector.namesMetric()) {
                 throw PromQlException.badData("the expression must select a metric by name: selecting series only by "

@@ -99,6 +99,26 @@ class PromQlParametersTest {
     }
 
     @Test
+    void aStepIsSecondsOrADurationAsPrometheusReadsIt() {
+        assertEquals(15_000, query("step", "15").step());
+        assertEquals(1_500, query("step", "1.5").step());
+        assertEquals(90_000, query("step", "1m30s").step());
+        assertEquals(86_400_000 + 1, query("step", "1d1ms").step());
+        assertBadData(PromQlParameters::step, "invalid parameter \"step\": cannot parse \"\" to a valid duration",
+                query());
+        assertBadData(PromQlParameters::step, "invalid parameter \"step\": cannot parse \"1s1m\" to a valid "
+                + "duration", query("step", "1s1m"));
+        assertBadData(PromQlParameters::step, "invalid parameter \"step\": cannot parse \"1e300\" to a valid "
+                + "duration. It overflows int64", query("step", "1e300"));
+        assertBadData(PromQlParameters::step, "It overflows int64", query("step", "9223372036.854776"));
+        assertEquals(9_223_372_036_853L, query("step", "9223372036.853").step());
+        assertBadData(PromQlParameters::step, "invalid parameter \"step\": zero or negative query resolution step "
+                + "widths are not accepted. Try a positive integer", query("step", "-1"));
+        assertBadData(parameters -> parameters.requiredTime("start"), "invalid parameter \"start\": cannot parse "
+                + "\"\" to a valid timestamp", query());
+    }
+
+    @Test
     void aRequestCountsTheCharactersOfItsParameters() {
         assertEquals(10, query("match[]", "abc").characters());
         assertEquals(21, query("query", "up", "time", "1780000000").characters());

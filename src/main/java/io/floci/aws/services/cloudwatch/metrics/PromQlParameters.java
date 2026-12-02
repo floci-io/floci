@@ -15,6 +15,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -32,16 +33,22 @@ final class PromQlParameters {
     static final String LIMIT = "limit";
     static final String QUERY = "query";
     static final String TIME = "time";
+    static final String STEP = "step";
     /**
      * The parameters the API reads. A request's others are dropped as they are read, so a body of many fields the API
      * does not read holds nothing.
      */
-    static final Set<String> NAMES = Set.of(MATCH, START, END, LIMIT, QUERY, TIME);
+    static final Set<String> NAMES = Set.of(MATCH, START, END, LIMIT, QUERY, TIME, STEP);
     /** The longest form body Go's form parser reads: "10 MB is a lot of text". */
     static final int MAX_FORM_BYTES = 10 << 20;
 
     private static final Pattern DECIMAL =
             Pattern.compile("[+-]?+(?:\\d++(?:\\.\\d*+)?+|\\.\\d++)(?:[eE][+-]?+\\d++)?+");
+    /** A duration as Prometheus's {@code model.ParseDuration} reads one: each unit at most once, longest first. */
+    private static final Pattern DURATION = Pattern.compile(
+            "(?:(\\d++)y)?+(?:(\\d++)w)?+(?:(\\d++)d)?+(?:(\\d++)h)?+(?:(\\d++)m(?!s))?+(?:(\\d++)s)?+(?:(\\d++)ms)?+");
+    private static final long[] DURATION_UNIT_MILLIS = {365L * 24 * 3_600_000, 7L * 24 * 3_600_000,
+        24L * 3_600_000, 3_600_000, 60_000, 1_000, 1};
     /** The largest Unix time in seconds whose milliseconds a {@code long} holds. */
     private static final double MAX_SECONDS = Long.MAX_VALUE / 1000.0;
 
@@ -169,6 +176,69 @@ final class PromQlParameters {
         } catch (DateTimeParseException | ArithmeticException e) {
             throw unparsableTime(name, text);
         }
+    }
+
+    /**
+     * A time parameter a range query requires, as Prometheus reads it: one the request does not give is read as an
+     * empty value, which is no timestamp.
+     */
+    long requiredTime(String name) {
+        Long time = time(name, false);
+        if (time == null) {
+            throw unparsableTime(name, "");
+        }
+        return time;
+    }
+
+    /**
+     * The {@code step} of a range query in milliseconds, as Prometheus reads it: seconds, which may have a fraction,
+     * or a duration such as {@code 1m30s}; one of no time, or less than a millisecond, is refused.
+     */
+    long step() {
+        String text = first(STEP);
+        String given = text == null ? "" : text;
+        long millis;
+        if (DECIMAL.matcher(given).matches()) {
+            double nanos = Double.parseDouble(given) * 1e9;
+            // 2^63 nanoseconds, the double nearest Long.MAX_VALUE, is past what an int64 holds too.
+            if (nanos >= Long.MAX_VALUE || nanos < Long.MIN_VALUE) {
+                throw PromQlException.badData("invalid parameter \"step\": cannot parse " + quote(given)
+                        + " to a valid duration. It overflows int64");
+            }
+            millis = (long) nanos / 1_000_000;
+        } else {
+            millis = duration(given);
+        }
+        if (millis <= 0) {
+            throw PromQlException.badData("invalid parameter \"step\": zero or negative query resolution step "
+                    + "widths are not accepted. Try a positive integer");
+        }
+        return millis;
+    }
+
+    private static long duration(String text) {
+        Matcher matcher = DURATION.matcher(text);
+        if (text.isEmpty() || !matcher.matches()) {
+            throw unparsableDuration(text);
+        }
+        long millis = 0;
+        try {
+            for (int unit = 0; unit < DURATION_UNIT_MILLIS.length; unit++) {
+                String amount = matcher.group(unit + 1);
+                if (amount != null) {
+                    millis = Math.addExact(millis, Math.multiplyExact(Long.parseLong(amount),
+                            DURATION_UNIT_MILLIS[unit]));
+                }
+            }
+        } catch (ArithmeticException | NumberFormatException e) {
+            throw unparsableDuration(text);
+        }
+        return millis;
+    }
+
+    private static PromQlException unparsableDuration(String text) {
+        return PromQlException.badData("invalid parameter \"step\": cannot parse " + quote(text)
+                + " to a valid duration");
     }
 
     /** The {@code limit} parameter, null when the request does not give it; outside 1 to {@code max} it is refused. */

@@ -4,7 +4,6 @@ import io.floci.aws.core.common.RequestContext;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -30,7 +29,6 @@ public class PromQlDiscovery {
 
     static final int MAX_RESULTS = 10_000;
     static final String TRUNCATED = "results truncated due to limit";
-    private static final long MAX_RANGE_MILLIS = Duration.ofDays(30).toMillis();
 
     private final OtlpMetricsService metrics;
     private final RequestContext requestContext;
@@ -89,9 +87,8 @@ public class PromQlDiscovery {
         if (to < from) {
             throw PromQlException.badData("end timestamp must not be before start time");
         }
-        if (start != null && end != null && exceedsMaxRange(start, end)) {
-            throw new PromQlException(422, PromQlException.EXECUTION,
-                    "the time range between start and end exceeds the maximum of 30 days");
+        if (start != null && end != null) {
+            PromQlScan.checkRange(start, end);
         }
         String region = requestContext.getRegion();
         // Closed, so the scan gives back what its bookkeeping held.
@@ -126,14 +123,6 @@ public class PromQlDiscovery {
 
         Discovered<T> discovered() {
             return new Discovered<>(new ArrayList<>(kept), truncated ? List.of(TRUNCATED) : List.of());
-        }
-    }
-
-    private static boolean exceedsMaxRange(long start, long end) {
-        try {
-            return Math.subtractExact(end, start) > MAX_RANGE_MILLIS;
-        } catch (ArithmeticException e) {
-            return true;
         }
     }
 }
