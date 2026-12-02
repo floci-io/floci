@@ -58,18 +58,19 @@
                 <type>pom</type>
                 <scope>import</scope>
             </dependency>
-            <!-- Quarkus 4's platform moves mime4j to 0.8.15, whose new parser limits (nesting depth, part
-                 count) refuse messages the SES content scan and SMTP relay read today; stay on the
-                 version Quarkus 3 managed. -->
+            <!-- mime4j 0.8.15 caps the part count, the nesting depth and the header fields of a whole
+                 message, where earlier releases capped none of them. SES and EKS user data parse
+                 client-supplied MIME through the limits in MimeMessages, which need this release; the
+                 Quarkus BOM manages it too, and the pin keeps a platform change from moving it. -->
             <dependency>
                 <groupId>org.apache.james</groupId>
                 <artifactId>apache-mime4j-core</artifactId>
-                <version>0.8.12</version>
+                <version>0.8.15</version>
             </dependency>
             <dependency>
                 <groupId>org.apache.james</groupId>
                 <artifactId>apache-mime4j-dom</artifactId>
-                <version>0.8.12</version>
+                <version>0.8.15</version>
             </dependency>
             <dependency>
                 <groupId>com.google.protobuf</groupId>

@@ -459,6 +459,12 @@ public class SesService {
             mime = SmtpRelay.encodeMime(simpleRelayMessage(request, content, effectiveReturnPath, messageId,
                     request.toAddresses(), request.ccAddresses(), null));
             Message parsedMime = SesMimeParser.parse(mime);
+            if (parsedMime == null) {
+                // Floci assembles this message itself, so it fails to parse only past the MimeMessages
+                // limits (more parts than attachments SES mail carries, or too many header bytes); it is
+                // refused rather than sent without its attachments screened.
+                throw new AwsException("InvalidParameterValue", "Message could not be parsed.", 400);
+            }
             rejectBlockedAttachments(parsedMime);
             SesContentScan.Result scan = SesContentScan.scan(mime, parsedMime);
             if (scan == SesContentScan.Result.UNREADABLE) {
