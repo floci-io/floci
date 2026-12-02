@@ -881,12 +881,13 @@ class TaskPermissionsTest {
 
     /**
      * The tags a stack or stack set operation sends need {@code cloudformation:TagResource}, with the operation as
-     * {@code cloudformation:CreateAction}, on the stack or stack set it acts on, or the change set it makes, and the
-     * operation itself is checked with them, as the same request made directly is.
+     * {@code cloudformation:CreateAction}, on the stack or stack set it acts on, or on the one it makes: the change set
+     * of a CreateChangeSet, and the stack of a CreateStack, its id open, as the request-resources table marks that stack
+     * made. The operation itself is checked with them, as the same request made directly is.
      */
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
-            "createStack|{\"StackName\":\"s\"}|stack/s/id|stack/s/id",
+            "createStack|{\"StackName\":\"s\"}|stack/s/id|stack/s/*",
             "updateStack|{\"StackName\":\"s\"}|stack/s/id|stack/s/id",
             "createChangeSet|{\"StackName\":\"new\",\"ChangeSetName\":\"c\"}|stack/new/*|changeSet/c/*",
             "updateStackSet|{\"StackSetName\":\"ss\"}|stackset/ss:id|stackset/ss:id"})

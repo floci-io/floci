@@ -852,7 +852,8 @@ request is. `createSchedule` and `updateSchedule` need `iam:PassRole` on their `
 self-managed StackSet naming none among them, each passed to `cloudformation.amazonaws.com`. The `Tags` of
 `createStack`, `updateStack`, `createChangeSet`, `createStackSet` and `updateStackSet` need
 `cloudformation:TagResource`, with `cloudformation:CreateAction` set to the operation, on the stack or stack set
-it acts on, the stack set a `createStackSet` makes or the change set a `createChangeSet` makes, and the operation
+it acts on or the one it makes: the stack a `createStack` makes, `stack/<StackName>/*`, the stack set a
+`createStackSet` makes or the change set a `createChangeSet` makes. The operation
 itself is checked with each tag as `aws:RequestTag/<key>` and the keys as `aws:TagKeys`. A schedule takes no tags.
 
 `states:InvokeHTTPEndpoint` has no resource type in the Service Authorization Reference, and the CDK grants
