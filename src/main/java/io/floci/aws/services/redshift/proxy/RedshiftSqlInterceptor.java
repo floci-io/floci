@@ -4,6 +4,8 @@ import io.floci.aws.core.common.SqlParameterParser;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -92,6 +94,17 @@ public final class RedshiftSqlInterceptor {
      */
     private static final Pattern ADSRC_PATTERN = Pattern.compile(
             "(?i)(?<![\\w$.\"])(?:([A-Za-z_][\\w$]*)\\.)?adsrc\\b(?![\\w$\"])");
+    /** What precedes a bare {@code adsrc} that names an output column instead of reading one. */
+    private static final Pattern ALIAS_LEAD_PATTERN = Pattern.compile("(?is)(?:(?<![\\w$\"])AS|\\))\\s*$");
+    /** What precedes a whole select-list item: the list's start or the comma before it. */
+    private static final Pattern SELECT_ITEM_LEAD_PATTERN = Pattern.compile(
+            "(?is)(?:,|(?<![\\w$\"])(?:SELECT|DISTINCT|ALL))\\s*$");
+    /** What follows a whole select-list item: the next item, the list's end, or the statement's end. */
+    private static final Pattern SELECT_ITEM_TAIL_PATTERN = Pattern.compile("(?is)^\\s*(?:[,)]|FROM(?![\\w$])|$)");
+    private static final Pattern CLAUSE_TOKEN_PATTERN = Pattern.compile("\"[^\"]*\"|[()]|[A-Za-z_][\\w$]*");
+    private static final Set<String> CLAUSE_KEYWORDS = Set.of(
+            "SELECT", "FROM", "WHERE", "GROUP", "ORDER", "HAVING", "ON", "JOIN", "USING", "VALUES",
+            "RETURNING", "WINDOW", "PARTITION", "LIMIT", "OFFSET", "SET", "INTO", "UNION", "INTERSECT", "EXCEPT");
 
     /** Non-word, non-whitespace control char that cannot occur in a PostgreSQL statement. */
     private static final String MASK_SENTINEL = String.valueOf((char) 1);
@@ -150,12 +163,49 @@ public final class RedshiftSqlInterceptor {
         Matcher m = ADSRC_PATTERN.matcher(masked);
         StringBuilder sb = new StringBuilder(masked.length());
         while (m.find()) {
+            String before = masked.substring(0, m.start());
+            if (m.group(1) == null && ALIAS_LEAD_PATTERN.matcher(before).find()) {
+                continue;
+            }
             String qualifier = m.group(1) == null ? "" : m.group(1) + ".";
-            m.appendReplacement(sb, Matcher.quoteReplacement(
-                    "pg_catalog.pg_get_expr(" + qualifier + "adbin, " + qualifier + "adrelid)"));
+            String replacement = "pg_catalog.pg_get_expr(" + qualifier + "adbin, " + qualifier + "adrelid)";
+            if (isWholeSelectItem(before, masked.substring(m.end()))) {
+                replacement += " AS adsrc";
+            }
+            m.appendReplacement(sb, Matcher.quoteReplacement(replacement));
         }
         m.appendTail(sb);
         return sb.toString();
+    }
+
+    /**
+     * Whether the text between {@code before} and {@code after} is a select-list item on its own, so
+     * replacing it would otherwise rename the output column a client reads by name.
+     */
+    private static boolean isWholeSelectItem(String before, String after) {
+        if (!SELECT_ITEM_LEAD_PATTERN.matcher(before).find() || !SELECT_ITEM_TAIL_PATTERN.matcher(after).find()) {
+            return false;
+        }
+        Matcher tokens = CLAUSE_TOKEN_PATTERN.matcher(before);
+        List<String> found = new ArrayList<>();
+        while (tokens.find()) {
+            found.add(tokens.group());
+        }
+        int depth = 0;
+        for (int i = found.size() - 1; i >= 0; i--) {
+            String token = found.get(i);
+            if (token.equals(")")) {
+                depth++;
+            } else if (token.equals("(")) {
+                if (depth == 0) {
+                    return false;
+                }
+                depth--;
+            } else if (depth == 0 && CLAUSE_KEYWORDS.contains(token.toUpperCase(Locale.ROOT))) {
+                return token.equalsIgnoreCase("SELECT");
+            }
+        }
+        return false;
     }
 
     private static String maskStringLiterals(String sql, List<String> out) {
