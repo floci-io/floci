@@ -2,6 +2,9 @@ package io.floci.aws.services.iam;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.services.iam.AccessDeniedMessages.PolicyType;
+import io.floci.aws.services.iam.IamPolicyEvaluator.DecisionRecord;
+import io.floci.aws.services.iam.IamPolicyEvaluator.ResourceAccountRelationship;
+import io.floci.aws.services.iam.IamPolicyEvaluator.ResourcePolicyDecision;
 import io.floci.aws.services.iam.IamPolicyEvaluator.SimulationDecision;
 import io.floci.aws.services.iam.IamService.HeldPolicies;
 import io.floci.aws.services.iam.IamService.HeldPolicy;
@@ -52,14 +55,33 @@ class AccessDeniedMessagesTest {
         HeldPolicies held = new HeldPolicies(List.of(new HeldPolicy(null, policy(allow("*"))),
                 new HeldPolicy(MANAGED, policy(deny("*")))), null);
         assertEquals("with an explicit deny in an identity-based policy: " + MANAGED,
-                AccessDeniedMessages.firstRefusal(evaluator, caller(held, null, null), held, ACTION, CONNECTOR, Map.of()));
+                reason(caller(held, null, null), held, CONNECTOR));
 
         HeldPolicies inlineFirst = new HeldPolicies(List.of(new HeldPolicy(null, policy(allow("*"), deny("*"))),
                 new HeldPolicy(MANAGED, policy(deny("*")))), null);
-        assertEquals("with an explicit deny in an identity-based policy", AccessDeniedMessages.firstRefusal(
-                evaluator, caller(inlineFirst, null, null), inlineFirst, ACTION, CONNECTOR, Map.of()));
-        assertEquals("with an explicit deny in an identity-based policy", AccessDeniedMessages.firstRefusal(
-                evaluator, caller(held, null, null), null, ACTION, CONNECTOR, Map.of()));
+        assertEquals("with an explicit deny in an identity-based policy",
+                reason(caller(inlineFirst, null, null), inlineFirst, CONNECTOR));
+        assertEquals("with an explicit deny in an identity-based policy", reason(caller(held, null, null), null,
+                CONNECTOR));
+    }
+
+    @Test
+    void anInlinePolicyAndAManagedOneWithTheSameDocumentAreToldApartByPosition() {
+        String denying = policy(deny("*"));
+        HeldPolicies held = new HeldPolicies(List.of(new HeldPolicy(null, policy(allow("*"))),
+                new HeldPolicy(MANAGED, denying), new HeldPolicy(null, denying)), null);
+
+        assertEquals("with an explicit deny in an identity-based policy: " + MANAGED,
+                reason(caller(held, null, null), held, CONNECTOR));
+    }
+
+    @Test
+    void aDenyingDocumentAtAnotherPositionThanItsHeldPolicyIsFoundByItsText() {
+        String denying = policy(deny("*"));
+        HeldPolicies held = new HeldPolicies(List.of(new HeldPolicy(MANAGED, denying)), null);
+        CallerContext caller = CallerContext.of(List.of(policy(allow("*")), denying));
+
+        assertEquals("with an explicit deny in an identity-based policy: " + MANAGED, reason(caller, held, CONNECTOR));
     }
 
     @Test
@@ -81,23 +103,109 @@ class AccessDeniedMessagesTest {
     @Test
     void serviceControlPoliciesComeFirstAndAnEmptyLevelIsSkipped() {
         CallerContext caller = CallerContext.of(List.of(policy(allowCreate())));
-        assertEquals("with an explicit deny in a service control policy", AccessDeniedMessages.firstRefusal(evaluator,
-                caller.withScpLevels(List.of(List.of(), List.of(policy(allow("*"), deny("*"))))), null, ACTION,
-                CONNECTOR, Map.of()));
+        assertEquals("with an explicit deny in a service control policy", reason(
+                caller.withScpLevels(List.of(List.of(), List.of(policy(allow("*"), deny("*"))))), null, CONNECTOR));
         assertEquals("because no service control policy allows the lambda:PassNetworkConnector action",
-                AccessDeniedMessages.firstRefusal(evaluator, caller.withScpLevels(List.of(List.of(policy(allowCreate())))),
-                        null, ACTION, CONNECTOR, Map.of()));
+                reason(caller.withScpLevels(List.of(List.of(policy(allowCreate())))), null, CONNECTOR));
+    }
+
+    @Test
+    void theFirstLevelThatRefusesNamesTheReasonEvenBeforeAnExplicitDenyBelowIt() {
+        CallerContext caller = CallerContext.of(List.of(policy(allow("*")))).withScpLevels(List.of(
+                List.of(policy(allowCreate())), List.of(policy(allow("*"), deny("*")))));
+
+        assertEquals("because no service control policy allows the lambda:PassNetworkConnector action",
+                reason(caller, null, CONNECTOR));
+    }
+
+    @Test
+    void aResourcePolicysExplicitDenyIsNamedFirstAndItsMissingAllowAcrossAccountsLast() {
+        CallerContext allowed = CallerContext.of(List.of(policy(allow("*"))));
+        CallerContext unallowed = CallerContext.of(List.of(policy(allowCreate())));
+
+        assertEquals("with an explicit deny in a resource-based policy", reason(evaluator.explain(unallowed,
+                ResourcePolicyDecision.EXPLICIT_DENY,
+                ResourceAccountRelationship.SAME_ACCOUNT, ACTION, CONNECTOR, Map.of()), unallowed));
+        assertEquals("because no resource-based policy allows the lambda:PassNetworkConnector action",
+                reason(evaluator.explain(allowed, ResourcePolicyDecision.NEUTRAL,
+                        ResourceAccountRelationship.CROSS_ACCOUNT, ACTION, CONNECTOR, Map.of()),
+                        allowed));
+        assertEquals(NO_IDENTITY_ALLOW, reason(evaluator.explain(unallowed,
+                ResourcePolicyDecision.ALLOW,
+                ResourceAccountRelationship.CROSS_ACCOUNT, ACTION, CONNECTOR, Map.of()), unallowed));
+    }
+
+    @Test
+    void identityPoliciesWithNoAllowAreNamedEvenWhereAResourcePolicyGrantsWithinTheAccount() {
+        CallerContext caller = new CallerContext(List.of(policy(allowCreate())), null, policy(allowCreate()));
+
+        assertEquals(NO_IDENTITY_ALLOW,
+                reason(evaluator.explain(caller, ResourcePolicyDecision.ALLOW,
+                        ResourceAccountRelationship.SAME_ACCOUNT, ACTION, CONNECTOR, Map.of()),
+                        caller));
+        assertNull(evaluator.explain(caller, ResourcePolicyDecision.ALLOW_DIRECT_IAM_USER,
+                ResourceAccountRelationship.SAME_ACCOUNT, ACTION, CONNECTOR, Map.of()).refusal());
+    }
+
+    @Test
+    void aGrantToTheUserItselfIsNotCappedByTheBoundarySoTheSessionPolicyNamesTheReason() {
+        CallerContext caller = new CallerContext(List.of(policy(allow("*"))), policy(allowCreate()),
+                policy(allowCreate()));
+
+        assertEquals("because no session policy allows the lambda:PassNetworkConnector action",
+                reason(evaluator.explain(caller, ResourcePolicyDecision.ALLOW_DIRECT_IAM_USER,
+                        ResourceAccountRelationship.SAME_ACCOUNT, ACTION, CONNECTOR, Map.of()),
+                        caller));
+    }
+
+    @Test
+    void anIdentityPolicysExplicitDenyIsNamedBeforeTheBoundarysAndASessionDenyNeedsNoAllowBesideIt() {
+        String allowAndDeny = policy(allow("*"), deny("*"));
+        String denyOnly = policy(deny("*"));
+
+        assertEquals("with an explicit deny in an identity-based policy", refusal(allowAndDeny, allowAndDeny, null));
+        assertEquals("with an explicit deny in a session policy", refusal(policy(allow("*")), null, denyOnly));
+    }
+
+    @Test
+    void acrossAccountsTheCallersOwnPoliciesAreNamedBeforeTheResourcePolicysMissingAllow() {
+        CallerContext noIdentityAllow = new CallerContext(List.of(policy(allowCreate())), policy(allowCreate()),
+                null);
+        CallerContext noSessionAllow = new CallerContext(List.of(policy(allow("*"))), policy(allowCreate()), null);
+
+        assertEquals(NO_IDENTITY_ALLOW, reason(evaluator.explain(noIdentityAllow,
+                ResourcePolicyDecision.ALLOW,
+                ResourceAccountRelationship.CROSS_ACCOUNT, ACTION, CONNECTOR, Map.of()),
+                noIdentityAllow));
+        assertEquals("because no session policy allows the lambda:PassNetworkConnector action",
+                reason(evaluator.explain(noSessionAllow, ResourcePolicyDecision.NEUTRAL,
+                        ResourceAccountRelationship.CROSS_ACCOUNT, ACTION, CONNECTOR, Map.of()),
+                        noSessionAllow));
+    }
+
+    @Test
+    void anAllowedRequestHasNoRefusal() {
+        assertNull(evaluator.explain(CallerContext.of(List.of(policy(allow("*")))), ACTION, CONNECTOR, Map.of())
+                .refusal());
     }
 
     private String refusal(String identity, String resource) {
-        return AccessDeniedMessages.firstRefusal(evaluator, CallerContext.of(List.of(identity)), null, ACTION, resource,
-                Map.of());
+        return reason(CallerContext.of(List.of(identity)), null, resource);
     }
 
     private String refusal(String identity, String boundary, String session) {
         HeldPolicies held = new HeldPolicies(List.of(new HeldPolicy(null, identity)), boundary == null ? null : BOUNDARY);
-        return AccessDeniedMessages.firstRefusal(evaluator, caller(held, boundary, session), held, ACTION, CONNECTOR,
-                Map.of());
+        return reason(caller(held, boundary, session), held, CONNECTOR);
+    }
+
+    /** The reason the decision record names for {@link #ACTION} on {@code resource}, a resource with no policy. */
+    private String reason(CallerContext caller, HeldPolicies held, String resource) {
+        return AccessDeniedMessages.reason(evaluator.explain(caller, ACTION, resource, Map.of()).refusal(), caller,
+                held, ACTION);
+    }
+
+    private static String reason(DecisionRecord decided, CallerContext caller) {
+        return AccessDeniedMessages.reason(decided.refusal(), caller, null, ACTION);
     }
 
     private static CallerContext caller(HeldPolicies held, String boundary, String session) {
