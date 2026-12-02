@@ -472,6 +472,11 @@ public class SqsService implements Resettable, ResourceProvider {
      * them, to the {@code region::/<account>/<name>} key every lookup now uses. It runs in the
      * constructor, before any request can reach the stores. An entry whose destination already
      * holds a different value stays where it is, so no stored data is dropped.
+     *
+     * <p>An entry persisted before storage was account-scoped has no account prefix, so it moves
+     * to the account its queue path names even when its key already has the current form. The
+     * lookups by queue URL read only that account's entries, and the persisted messages and
+     * deduplication state are loaded by their account-scoped key.
      */
     private static <V> void rekeyToAccountAndName(StorageBackend<String, V> store) {
         if (store == null) {
@@ -481,7 +486,7 @@ public class SqsService implements Resettable, ResourceProvider {
             aware.scanAllAccountsWithRawKeys().forEach((rawKey, value) -> {
                 boolean prefixed = AccountAwareStorageBackend.hasAccountPrefix(rawKey);
                 String storedKey = prefixed ? rawKey.substring(13) : rawKey;
-                if (!hasLongerQueuePath(storedKey)) {
+                if (prefixed ? !hasLongerQueuePath(storedKey) : !storedKey.contains("::")) {
                     return;
                 }
                 String key = accountAndNameKey(storedKey);
@@ -2546,15 +2551,13 @@ public class SqsService implements Resettable, ResourceProvider {
      * Looks up a queue by URL, deriving the account from the URL path rather than from request
      * context. This allows background workers (e.g. pollers) to access queues for any account
      * without a live CDI request scope.
-     *
-     * <p>A queue persisted before storage was account-scoped has no account prefix, and the
-     * constructor's re-keying leaves an entry already at {@code region::/<account>/<name>} as it is,
-     * so it is also found for the default account, read in place.
      */
     private Optional<Queue> getQueueByUrl(String storageKey, String queueUrl) {
-        String accountId = accountFromQueueUrl(normalizeQueueUrl(queueUrl));
-        if (accountId != null) {
-            return AccountAwareStorageBackend.readInAccount(queueStore, accountId, storageKey);
+        if (queueStore instanceof AccountAwareStorageBackend<Queue> aware) {
+            String accountId = accountFromQueueUrl(normalizeQueueUrl(queueUrl));
+            if (accountId != null) {
+                return aware.getForAccount(accountId, storageKey);
+            }
         }
         return queueStore.get(storageKey);
     }
