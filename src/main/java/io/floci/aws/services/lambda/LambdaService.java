@@ -4678,29 +4678,37 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     public FunctionEventInvokeConfig putEventInvokeConfig(String region, String functionName,
                                                           String qualifier, Map<String, Object> request) {
         LambdaFunction fn = getFunction(region, functionName);
-        String key = eventInvokeKey(region, fn.getFunctionArn(), qualifier);
-        FunctionEventInvokeConfig cfg = new FunctionEventInvokeConfig();
-        cfg.setFunctionArn(qualifiedArn(fn.getFunctionArn(), qualifier));
-        cfg.setLastModified(System.currentTimeMillis());
-        applyEventInvokeRequest(cfg, request, true);
-        eventInvokeConfigs.put(key, cfg);
-        return cfg;
+        // Under the lock DeleteFunction holds, and re-checked there: a write that read the function
+        // before a delete must not store settings the delete has already swept.
+        synchronized (lockForConcurrencyOp(fn.getFunctionArn())) {
+            fn = getFunction(region, functionName);
+            String key = eventInvokeKey(region, fn.getFunctionArn(), qualifier);
+            FunctionEventInvokeConfig cfg = new FunctionEventInvokeConfig();
+            cfg.setFunctionArn(qualifiedArn(fn.getFunctionArn(), qualifier));
+            cfg.setLastModified(System.currentTimeMillis());
+            applyEventInvokeRequest(cfg, request, true);
+            eventInvokeConfigs.put(key, cfg);
+            return cfg;
+        }
     }
 
     public FunctionEventInvokeConfig updateEventInvokeConfig(String region, String functionName,
                                                              String qualifier, Map<String, Object> request) {
         LambdaFunction fn = getFunction(region, functionName);
-        String key = eventInvokeKey(region, fn.getFunctionArn(), qualifier);
-        FunctionEventInvokeConfig existing = eventInvokeConfigs.get(key);
-        if (existing == null) {
-            throw new AwsException("ResourceNotFoundException",
-                    "The function " + fn.getFunctionArn() + " doesn't have an EventInvokeConfig", 404);
+        synchronized (lockForConcurrencyOp(fn.getFunctionArn())) {
+            fn = getFunction(region, functionName);
+            String key = eventInvokeKey(region, fn.getFunctionArn(), qualifier);
+            FunctionEventInvokeConfig existing = eventInvokeConfigs.get(key);
+            if (existing == null) {
+                throw new AwsException("ResourceNotFoundException",
+                        "The function " + fn.getFunctionArn() + " doesn't have an EventInvokeConfig", 404);
+            }
+            applyEventInvokeRequest(existing, request, false);
+            existing.setLastModified(System.currentTimeMillis());
+            // Re-put so StorageBackedMap routes the mutation through the backend
+            eventInvokeConfigs.put(key, existing);
+            return existing;
         }
-        applyEventInvokeRequest(existing, request, false);
-        existing.setLastModified(System.currentTimeMillis());
-        // Re-put so StorageBackedMap routes the mutation through the backend
-        eventInvokeConfigs.put(key, existing);
-        return existing;
     }
 
     public FunctionEventInvokeConfig getEventInvokeConfig(String region, String functionName, String qualifier) {
