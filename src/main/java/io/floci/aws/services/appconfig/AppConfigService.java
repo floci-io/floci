@@ -419,11 +419,8 @@ public class AppConfigService {
 
     // ──────────────────────────── Hosted Configuration Version ────────────────────────────
 
-    public HostedConfigurationVersion createHostedConfigurationVersion(String applicationIdentifier,
-                                                                         String profileIdentifier,
-                                                                         byte[] content,
-                                                                         String contentType,
-                                                                         String description) {
+    public synchronized HostedConfigurationVersion createHostedConfigurationVersion(
+            String applicationIdentifier, String profileIdentifier, byte[] content, String contentType, String description) {
         String appId = resolveApplication(applicationIdentifier).getId();
         String profileId = resolveConfigurationProfile(appId, profileIdentifier).getId();
         String prefix = appId + "::" + profileId + "::";

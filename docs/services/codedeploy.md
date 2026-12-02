@@ -44,6 +44,8 @@ existing application storage and region visibility.
 | `ListDeploymentGroups` | Returns all group names for an application |
 | `BatchGetDeploymentGroups` | Returns info for multiple groups |
 
+`GetDeploymentGroup` and `BatchGetDeploymentGroups` include the application’s compute platform in each group’s `computePlatform` field.
+
 ### Deployment Configs
 
 | Operation | Notes |

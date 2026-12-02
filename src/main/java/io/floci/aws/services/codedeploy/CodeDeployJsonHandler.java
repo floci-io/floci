@@ -14,6 +14,7 @@ import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -137,7 +138,8 @@ public class CodeDeployJsonHandler {
         String appName = JsonNodes.asText(req.path("applicationName"), null);
         String groupName = JsonNodes.asText(req.path("deploymentGroupName"), null);
         DeploymentGroup group = service.getDeploymentGroup(region, appName, groupName);
-        return Response.ok(Map.of("deploymentGroupInfo", group)).build();
+        Application application = service.getApplication(region, appName);
+        return Response.ok(Map.of("deploymentGroupInfo", deploymentGroupInfo(group, application))).build();
     }
 
     private Response updateDeploymentGroup(JsonNode req, String region) throws Exception {
@@ -170,9 +172,17 @@ public class CodeDeployJsonHandler {
         List<String> names = new ArrayList<>();
         req.path("deploymentGroupNames").forEach(n -> names.add(JsonNodes.asText(n)));
         List<DeploymentGroup> found = service.batchGetDeploymentGroups(region, appName, names);
-        List<String> foundNames = found.stream().map(DeploymentGroup::getDeploymentGroupName).toList();
-        List<String> notFound = names.stream().filter(n -> !foundNames.contains(n)).toList();
-        return Response.ok(Map.of("deploymentGroupsInfo", found, "errorMessage", "")).build();
+        Application application = service.getApplication(region, appName);
+        List<ObjectNode> groups = found.stream().map(group -> deploymentGroupInfo(group, application)).toList();
+        return Response.ok(Map.of("deploymentGroupsInfo", groups, "errorMessage", "")).build();
+    }
+
+    private ObjectNode deploymentGroupInfo(DeploymentGroup group, Application application) {
+        ObjectNode info = mapper.valueToTree(group);
+        if (group.getComputePlatform() == null) {
+            info.put("computePlatform", application.getComputePlatform());
+        }
+        return info;
     }
 
     private Response createDeploymentConfig(JsonNode req, String region) throws Exception {

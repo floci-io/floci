@@ -4148,23 +4148,99 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         }
     }
 
-    public MethodConfig updateMethod(String region, String apiId, String resourceId, String httpMethod, List<Map<String, String>> patchOperations) {
+    // Scalar members: the first set always has a value so it cannot be removed, the second can.
+    private static final Set<String> UPDATE_METHOD_REQUIRED_SCALARS = Set.of("/authorizationType", "/apiKeyRequired");
+    private static final Set<String> UPDATE_METHOD_OPTIONAL_SCALARS =
+            Set.of("/authorizerId", "/requestValidatorId", "/operationName");
+
+    /**
+     * The one table of what UpdateMethod patches: whether the apply loop executes this (op, path),
+     * or null when the path is not patchable (httpMethod, methodResponses, methodIntegration, unknown).
+     */
+    private static Boolean updateMethodExecutes(String path, String op) {
+        boolean add = "add".equals(op);
+        boolean remove = "remove".equals(op);
+        boolean replace = "replace".equals(op);
+        if (path.startsWith("/requestParameters/")) {
+            return add || remove || replace;
+        }
+        if (path.startsWith("/requestModels/")) {
+            return add || remove || replace;
+        }
+        if (path.startsWith("/authorizationScopes/") && path.length() > "/authorizationScopes/".length()) {
+            return add || remove;
+        }
+        if ("/authorizationScopes".equals(path)) {
+            return add || remove || replace;
+        }
+        if (UPDATE_METHOD_REQUIRED_SCALARS.contains(path)) {
+            return add || replace;
+        }
+        if (UPDATE_METHOD_OPTIONAL_SCALARS.contains(path)) {
+            return add || remove || replace;
+        }
+        return null;
+    }
+
+    private List<String> parseAuthorizationScopes(String value) {
+        try {
+            return value == null || value.isBlank() ? List.of() : JSON.readerFor(new TypeReference<List<String>>() {})
+                    .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readValue(value);
+        } catch (Exception e) {
+            throw new AwsException("BadRequestException", "Invalid authorizationScopes", 400);
+        }
+    }
+
+    public synchronized MethodConfig updateMethod(String region, String apiId, String resourceId, String httpMethod, List<Map<String, String>> patchOperations) {
         MethodConfig method = getMethod(region, apiId, resourceId, httpMethod);
         if (patchOperations != null) {
+            String nextAuthType = method.getAuthorizationType();
+            String nextAuthorizerId = method.getAuthorizerId();
+            boolean touchesAuth = false;
             for (Map<String, String> op : patchOperations) {
-                String path = op.getOrDefault("path", "");
+                String path = op.get("path") == null ? "" : op.get("path");
                 String opType = op.get("op");
                 String value = op.get("value");
-                if ("/apiKeyRequired".equals(path)) {
-                    if (!"replace".equals(opType)) {
-                        throw new AwsException("BadRequestException", "Invalid patch operation '" + opType + "' for path '" + path + "'. Supported operation is: replace", 400);
+                touchesAuth |= "/authorizationType".equals(path) || "/authorizerId".equals(path);
+                Boolean executed = updateMethodExecutes(path, opType);
+                if (executed == null) {
+                    throw new AwsException("BadRequestException", "Invalid patch path " + path, 400);
+                }
+                // Refuse every (op, path) the apply loop below would skip, so nothing is half applied.
+                if (!executed) {
+                    throw new AwsException("BadRequestException",
+                            "Invalid patch operation specified. Must be 'add'|'remove'|'replace'", 400);
+                }
+                boolean sets = "add".equals(opType) || "replace".equals(opType);
+                if (sets && value == null && ("/authorizationType".equals(path) || "/apiKeyRequired".equals(path)
+                        || path.startsWith("/requestModels/"))) {
+                    throw new AwsException("BadRequestException",
+                            "a " + opType + " of " + path + " requires a value", 400);
+                }
+                if (sets && "/authorizationType".equals(path) && value.isEmpty()) {
+                    throw new AwsException("BadRequestException", path + " must not be empty", 400);
+                }
+                if (sets) {
+                    if ("/authorizationType".equals(path)) {
+                        nextAuthType = value;
+                    } else if ("/authorizerId".equals(path)) {
+                        nextAuthorizerId = value;
                     }
+                } else if ("remove".equals(opType) && "/authorizerId".equals(path)) {
+                    nextAuthorizerId = null;
+                }
+                if ("replace".equals(opType) && "/authorizationScopes".equals(path)) {
+                    parseAuthorizationScopes(value);
+                }
+                if ("/authorizationScopes".equals(path) && ("add".equals(opType) || "remove".equals(opType))
+                        && (value == null || value.isBlank())) {
+                    throw new AwsException("BadRequestException",
+                            "a " + opType + " of " + path + " requires a value", 400);
+                }
+                if ("/apiKeyRequired".equals(path)) {
                     if (value == null || (!"true".equalsIgnoreCase(value) && !"false".equalsIgnoreCase(value))) {
                         throw new AwsException("BadRequestException", "Invalid boolean value '" + value + "' for apiKeyRequired. Must be 'true' or 'false'", 400);
                     }
-                }
-                if ("/authorizationScopes".equals(path) && "replace".equals(opType)) {
-                    parseAuthorizationScopes(value);
                 }
                 // Checked here, before anything is applied: the method is the live stored object,
                 // so a failure halfway through the apply loop would leave earlier ops in place.
@@ -4172,6 +4248,11 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                     validateRequestParameterNames(
                             Map.of(unescapeJsonPointer(path.substring("/requestParameters/".length())), Boolean.TRUE));
                 }
+            }
+            if (touchesAuth && ("CUSTOM".equals(nextAuthType) || "COGNITO_USER_POOLS".equals(nextAuthType))
+                    && (nextAuthorizerId == null || nextAuthorizerId.isBlank())) {
+                throw new AwsException("BadRequestException", "Invalid authorizer ID specified. Setting the "
+                        + "authorization type to CUSTOM or COGNITO_USER_POOLS requires a valid authorizer.", 400);
             }
             for (Map<String, String> op : patchOperations) {
                 String opType = op.get("op");
@@ -4192,41 +4273,48 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                     String contentType = unescapeJsonPointer(path.substring("/requestModels/".length()));
                     if ("remove".equals(opType)) {
                         method.getRequestModels().remove(contentType);
-                    } else if (("add".equals(opType) || "replace".equals(opType)) && value != null) {
+                    } else {
                         method.getRequestModels().put(contentType, value);
                     }
                     continue;
                 }
-                if ("/operationName".equals(path) && "remove".equals(opType)) {
-                    method.setOperationName(null);
+                // One scope is addressed either in the path or, as terraform-provider-aws sends it, in value.
+                boolean bareScope = "/authorizationScopes".equals(path) && value != null
+                        && ("add".equals(opType) || "remove".equals(opType));
+                if (bareScope || path.startsWith("/authorizationScopes/")) {
+                    String scope = bareScope ? value
+                            : unescapeJsonPointer(path.substring("/authorizationScopes/".length()));
+                    List<String> scopes = new ArrayList<>(method.getAuthorizationScopes() == null
+                            ? List.of() : method.getAuthorizationScopes());
+                    if ("remove".equals(opType)) {
+                        scopes.remove(scope);
+                    } else if ("add".equals(opType) && !scopes.contains(scope)) {
+                        scopes.add(scope);
+                    }
+                    method.setAuthorizationScopes(scopes);
                     continue;
                 }
-                if (!"replace".equals(opType)) continue;
-                if ("/authorizationType".equals(path)) method.setAuthorizationType(value);
-                else if ("/authorizerId".equals(path)) method.setAuthorizerId(value);
-                else if ("/authorizationScopes".equals(path)) {
-                    method.setAuthorizationScopes(parseAuthorizationScopes(value));
-                }
-                else if ("/apiKeyRequired".equals(path)) method.setApiKeyRequired(Boolean.parseBoolean(value));
-                else if ("/operationName".equals(path)) {
-                    method.setOperationName(value == null || value.isEmpty() ? null : value);
-                }
-                else if ("/requestValidatorId".equals(path)) {
-                    method.setRequestValidatorId(value == null || value.isEmpty() ? null : value);
+                // add acts as replace on a scalar, and remove clears an optional one.
+                String scalar = "remove".equals(opType) ? null : value;
+                if ("/authorizationScopes".equals(path)) {
+                    if ("replace".equals(opType)) {
+                        method.setAuthorizationScopes(parseAuthorizationScopes(value));
+                    }
+                } else if ("/authorizationType".equals(path)) {
+                    method.setAuthorizationType(value);
+                } else if ("/apiKeyRequired".equals(path)) {
+                    method.setApiKeyRequired(Boolean.parseBoolean(value));
+                } else if ("/authorizerId".equals(path)) {
+                    method.setAuthorizerId(scalar);
+                } else if ("/operationName".equals(path)) {
+                    method.setOperationName(scalar == null || scalar.isEmpty() ? null : scalar);
+                } else if ("/requestValidatorId".equals(path)) {
+                    method.setRequestValidatorId(scalar == null || scalar.isEmpty() ? null : scalar);
                 }
             }
         }
         resourceStore.put(resourceKey(region, apiId, resourceId), getResource(region, apiId, resourceId));
         return method;
-    }
-
-    private List<String> parseAuthorizationScopes(String value) {
-        try {
-            return value == null || value.isBlank()
-                    ? List.of() : JSON.readValue(value, new TypeReference<List<String>>() {});
-        } catch (Exception e) {
-            throw new AwsException("BadRequestException", "Invalid authorizationScopes", 400);
-        }
     }
 
     public Integration updateIntegration(String region, String apiId, String resourceId, String httpMethod, List<Map<String, String>> patchOperations) {

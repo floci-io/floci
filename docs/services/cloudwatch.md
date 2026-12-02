@@ -310,13 +310,19 @@ with `InvalidParameterException`. Supported commands:
 |---|---|
 | `fields a, b, ...` | Projection. Defaults to `@timestamp, @message`. `display` is an alias |
 | `filter <field> = 'v'` | Equality. `!=` and `==` are also accepted; `where` is an alias. An unquoted value must be a number and compares by value, so `n = 2` matches `2` and `2.0`. Comparisons can be joined with `or` (any case) and grouped with parentheses, for example `filter (type = 'A' or type = 'B')` |
+| `filter ispresent(field)` | Keeps events whose field exists and is not JSON `null` |
+| `filter field like /regex/` | Matches with a regular expression; `like 'text'` matches a substring, and `not like` negates either form |
+| `stats ... [by field, bin(1h)]` | Supports `count(*)`, `count(field)`, `count_distinct(field)`, and `latest(field)`, with optional aliases and grouping fields or time bins. Place `stats` after any filters and before `sort` or `limit` |
 | `sort <field> [asc\|desc]` | `order` is an alias |
 | `dedup <field, ...>` | Keeps the first row per unique tuple, applied after sorting |
 | `limit N` | The effective cap is the smallest of this value, the `StartQuery` `limit` parameter, and `FLOCI_SERVICES_CLOUDWATCHLOGS_MAX_EVENTS_PER_QUERY` |
 
 Fields may be `@timestamp`, `@message`, `@ingestionTime`, `@ptr`, or a dotted path into
-a JSON log message (for example `level` or `params.job_id`). A `@ptr` column is always
-included in each result row, appended unless `fields` already names it.
+a JSON log message (for example `level` or `params.job_id`). A `@ptr` column is included
+in each nonaggregated result row, appended unless `fields` already names it. A `stats`
+result contains only its aggregate and grouping columns. For `stats` queries,
+`statistics.recordsMatched` counts matching log events, not aggregate result rows. For
+nonaggregated queries, it counts rows returned after `dedup` and `limit`.
 
 A command or filter operator outside this subset fails the query instead of being dropped:
 `StartQuery` still returns a query id, and `GetQueryResults` reports `status: Failed` with no
@@ -326,16 +332,16 @@ degrade silently, so it is worth knowing how each case behaves:
 
 | Input | Result |
 |---|---|
-| An unsupported command (`stats`, `parse`, ...) | The query fails. Logged as `Unsupported command: stats` |
-| A `filter` whose operator is not `=`, `!=` or `==`, for example `<`, `<=`, `>`, `>=`, `like /ERROR/` or `=~ /ERROR/` | The query fails. Logged as `Unsupported filter expression: ...` |
-| A `filter` using `and`, `not` or `\|\|`, or with text after the value, as in `filter level = 'ERROR' x` | The query fails. AWS evaluates `and` and `not`, ignores the trailing text, and rejects an unparenthesized `\|\|` at `StartQuery` with `MalformedQueryException` (use `or`) |
+| An unsupported command (`parse`, ...) | The query fails. Logged as `Unsupported command: parse` |
+| A `filter` whose operator is not supported, for example `<`, `<=`, `>`, `>=` or `=~ /ERROR/` | The query fails. Logged as `Unsupported filter expression: ...` |
+| A `filter` using `and`, a standalone `not` or `\|\|`, or with text after the value, as in `filter level = 'ERROR' x` | The query fails. AWS evaluates `and` and `not`, ignores the trailing text, and rejects an unparenthesized `\|\|` at `StartQuery` with `MalformedQueryException` (use `or`) |
 | A blank query, or an empty stage as in a trailing `\|` | The query fails. AWS rejects it at `StartQuery` |
-| A `filter` with a backslash escape, a backtick-quoted field name, an expression such as `1+1` in place of the field, or an unquoted value that is not a number, such as `level = ERROR` or `n = 1+1` | The query fails. AWS interprets them |
+| A quoted filter value with a backslash escape, a backtick-quoted field name, an expression such as `1+1` in place of the field, or an unquoted value that is not a number, such as `level = ERROR` or `n = 1+1` | The query fails. Backslash escapes within `like /regex/` are supported |
 | A projected field that does not exist | Rendered as an empty string. No warning |
 | A `sort` direction other than `asc` / `desc` | Treated as ascending. No warning |
 
-For matching events by a pattern, `FilterLogEvents` is the more predictable option today: it
-applies the filter pattern syntax (`?ERROR ?WARN`, `{ $.level = "ERROR" }`, and so on) as AWS does.
+For CloudWatch filter pattern syntax (`?ERROR ?WARN`, `{ $.level = "ERROR" }`, and so on),
+use `FilterLogEvents`.
 
 ### Reading events past the limit
 
@@ -589,12 +595,13 @@ Datapoints in any other namespace are never dropped for the ceiling, so what a c
 ### PromQL {#promql}
 
 CloudWatch serves PromQL through Prometheus-compatible HTTP endpoints on the monitoring host, over the
-metrics the OTLP endpoint ingested. Floci serves instant queries and the two discovery operations so
-far; `QueryMetrics` over a range (`/api/v1/query_range`) is not served yet.
+metrics the OTLP endpoint ingested. Floci serves instant and range queries and the two discovery
+operations.
 
 | Operation | Path | Methods | IAM action |
 |---|---|---|---|
 | `QueryMetrics` | `/api/v1/query` | GET, POST | `cloudwatch:GetMetricData` and `cloudwatch:ListMetrics` |
+| `QueryMetrics` | `/api/v1/query_range` | GET, POST | `cloudwatch:GetMetricData` and `cloudwatch:ListMetrics` |
 | `GetSeries` | `/api/v1/series` | GET, POST | `cloudwatch:ListMetrics` |
 | `GetLabels` | `/api/v1/labels` | GET, POST | `cloudwatch:ListMetrics` |
 | `GetLabels` | `/api/v1/label/<label_name>/values` | GET | `cloudwatch:ListMetrics` |
@@ -602,7 +609,7 @@ far; `QueryMetrics` over a range (`/api/v1/query_range`) is not served yet.
 Requests are signed with Signature Version 4 under the `monitoring` service name and read the metrics
 of the account and Region in their credential scope. With IAM enforcement on, an unsigned request
 returns HTTP 403 `MissingAuthenticationTokenException`, as on the OTLP endpoint. The parameters
-(`query`, `time`, `match[]`, `start`, `end` and `limit`) go in the URL query string of a GET or as
+(`query`, `time`, `match[]`, `start`, `end`, `step` and `limit`) go in the URL query string of a GET or as
 form fields in the body of a POST; where a POST gives one in both, its body's comes first, as Prometheus reads them. As
 Go's form parser, which Prometheus reads them with, a POST body is read only with the
 `application/x-www-form-urlencoded` content type, and one longer than 10 MiB returns HTTP 400
@@ -617,7 +624,20 @@ answers its `resultType` (`vector`, `scalar`, `string`, or `matrix` for a range 
 and `result`, each sample's time in seconds with three decimals as the guide's sample response writes
 it (`[1780000000.000, "42"]`), and its value as Prometheus writes one. Each series selector of the
 query has to match the metric name exactly ("Selecting series only by labels, without a metric name,
-is not supported"). Evaluation follows Prometheus 3.0 over float samples: a selector takes each
+is not supported").
+
+Over a range, `QueryMetrics` evaluates its `query` at each `step` from `start` to `end`, both
+included, and answers a `matrix`: each series' values at the steps it has one, a scalar's as a series
+with no labels, the series in order of their labels as Prometheus sorts them, and `@ start()` and
+`@ end()` reading at `start` and `end`. All three are required. A `step` is seconds, which may have a
+fraction, or a duration such as `1m30s`, and the query a scalar or an instant vector. Prometheus's API
+checks come first, with its messages and HTTP 400 `bad_data`: a missing or unreadable time
+(`invalid parameter "start": cannot parse "" to a valid timestamp`), an `end` before `start`, a step
+it cannot read or of no time, and more than 11,000 points a series (`exceeded maximum resolution of
+11,000 points per timeseries. Try decreasing the query resolution (?step=XX)`); then the guide's
+30-day range, as for discovery.
+
+Evaluation follows Prometheus 3.0 over float samples: a selector takes each
 series' latest sample in the 5 minutes up to the time it reads, a range selector or subquery the
 samples in its range, left-open, and a subquery without a step steps every minute. The operators
 (arithmetic, comparison with or without `bool`, `and`, `or`, `unless`, with `on`, `ignoring`,
@@ -703,13 +723,18 @@ class counts as 128 instructions, a bracket class more as it grows), the regular
 request, its selectors' and `label_replace`'s, may compile to 100,000 such instructions between them,
 and a query compiles each of its patterns once.
 
-The per-account TPS and concurrency limits are not enforced. Errors use the Prometheus
+An account runs at most 30 query requests (`/query`, `/query_range`) and 30 discovery requests at
+once, the guide's concurrency limits, a request holding its place while it is read, parsed and
+evaluated; one past that returns HTTP 429 with `errorType` `unavailable` and Floci's own message, as
+the guide gives none. The per-account TPS limits are not enforced, and neither are the samples
+processed per 24-hour window (3,000,000,000), which the execution timeout reaches first. Errors use the Prometheus
 error envelope, `{"status":"error","errorType":"bad_data","error":"..."}`. Where Prometheus has a
 message for a failure (`no match[] parameter provided`, `end timestamp must not be before start
 time`, a timestamp it `cannot parse`, a query's parse and type errors, a vector matching that finds
 duplicate series), Floci answers with it; the guide gives no messages, so the others are Floci's own.
-A query Prometheus cannot parse returns HTTP 400 `bad_data`, and one it cannot evaluate HTTP 422
-`execution`.
+A query Prometheus cannot parse returns HTTP 400 `bad_data`, its message after `invalid parameter
+"query": ` as Prometheus's API gives it (`invalid parameter "query": 1:1: parse error: no expression
+found in input`), and one it cannot evaluate HTTP 422 `execution`.
 
 ### Metric alarm updates
 
