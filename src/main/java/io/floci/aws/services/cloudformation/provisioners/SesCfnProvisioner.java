@@ -32,7 +32,6 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -206,61 +205,112 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
      * previous template declared and this one drops goes back to what a set created without it
      * has, and one the stack never declared keeps the value set outside the stack. Only the tag
      * keys the stack owns, or now declares, are changed.
+     *
+     * <p>The writes are worked out first and the snapshot records only what they change: the prior
+     * value of each option field written and of each tag key added, changed or removed. A rollback
+     * then leaves every other option and tag as it finds it. Tags go through SES's own
+     * {@code TagResource} check before anything is written, so a tag that check refuses fails the
+     * update with nothing changed.
      */
     private void updateConfigurationSet(StackResource resource, String name, ConfigurationSetProperties desired,
                                         Set<String> dropped, ProvisionContext ctx) {
         String region = ctx.region();
         ConfigurationSet current = configurationSets.get(name, region);
-        Set<String> ownedTagKeys = Ec2Tags.ownedKeys(resource, CONFIGURATION_SET_TAG_KEYS_ATTR, ctx);
-        snapshotConfigurationSet(resource, current, region);
+        ObjectNode priorOptions = MAPPER.createObjectNode();
+        List<Runnable> optionWrites = new ArrayList<>();
 
         if (applies("TrackingOptions", desired, dropped)
                 && !sameTree(current.getTrackingOptions(), desired.tracking())) {
-            sesService.setConfigurationSetTrackingOptions(name, desired.tracking(), region);
+            priorOptions.set("TrackingOptions", MAPPER.valueToTree(current.getTrackingOptions()));
+            optionWrites.add(() -> sesService.setConfigurationSetTrackingOptions(name, desired.tracking(), region));
         }
         if (applies("DeliveryOptions", desired, dropped)
                 && !sameDelivery(current.getDeliveryOptions(), desired.delivery())) {
-            sesService.setConfigurationSetDeliveryOptions(name, desired.delivery(), region);
+            priorOptions.set("DeliveryOptions", MAPPER.valueToTree(current.getDeliveryOptions()));
+            optionWrites.add(() -> sesService.setConfigurationSetDeliveryOptions(name, desired.delivery(), region));
         }
         if (applies("ReputationOptions", desired, dropped)) {
             boolean enabled = desired.reputationMetricsEnabled() == null || desired.reputationMetricsEnabled();
             if (enabled != current.isReputationMetricsEnabledEffective()) {
-                configurationSets.setReputationMetricsEnabled(name, enabled, region);
+                priorOptions.set("ReputationMetricsEnabled", MAPPER.valueToTree(current.getReputationMetricsEnabled()));
+                optionWrites.add(() -> configurationSets.setReputationMetricsEnabled(name, enabled, region));
             }
         }
         if (applies("SendingOptions", desired, dropped)) {
             boolean enabled = desired.sendingEnabled() == null || desired.sendingEnabled();
             if (enabled != current.isSendingEnabledEffective()) {
-                configurationSets.setSendingEnabled(name, enabled, region);
+                priorOptions.set("SendingEnabled", MAPPER.valueToTree(current.getSendingEnabled()));
+                optionWrites.add(() -> configurationSets.setSendingEnabled(name, enabled, region));
             }
         }
         if (applies("SuppressionOptions", desired, dropped)) {
             List<String> stored = current.getSuppressionOptions() == null
                     ? null : current.getSuppressionOptions().getSuppressedReasons();
-            if (desired.suppressedReasons() == null) {
-                if (stored != null) {
-                    // No suppression options: the set falls back to the account-level list.
-                    ConfigurationSet cleared = configurationSets.get(name, region);
-                    cleared.setSuppressionOptions(null);
-                    configurationSets.save(cleared, region);
-                }
-            } else if (!desired.suppressedReasons().equals(stored)) {
-                configurationSets.putSuppressionOptions(name, desired.suppressedReasons(), region);
+            List<String> wanted = desired.suppressedReasons();
+            if (wanted == null ? stored != null : !wanted.equals(stored)) {
+                priorOptions.set("SuppressionOptions", MAPPER.valueToTree(current.getSuppressionOptions()));
+                optionWrites.add(() -> {
+                    if (wanted == null) {
+                        // No suppression options: the set falls back to the account-level list.
+                        ConfigurationSet cleared = configurationSets.get(name, region);
+                        cleared.setSuppressionOptions(null);
+                        configurationSets.save(cleared, region);
+                    } else {
+                        configurationSets.putSuppressionOptions(name, wanted, region);
+                    }
+                });
             }
         }
         if (applies("VdmOptions", desired, dropped) && !sameTree(current.getVdmOptions(), desired.vdm())) {
-            configurationSets.setVdmOptions(name, desired.vdm(), region);
+            priorOptions.set("VdmOptions", MAPPER.valueToTree(current.getVdmOptions()));
+            optionWrites.add(() -> configurationSets.setVdmOptions(name, desired.vdm(), region));
         }
         if (applies("ArchivingOptions", desired, dropped)
                 && !sameTree(current.getArchivingOptions(), desired.archiving())) {
-            configurationSets.setArchivingOptions(name, desired.archiving(), region);
+            priorOptions.set("ArchivingOptions", MAPPER.valueToTree(current.getArchivingOptions()));
+            optionWrites.add(() -> configurationSets.setArchivingOptions(name, desired.archiving(), region));
         }
 
-        Set<String> managedTagKeys = new LinkedHashSet<>(ownedTagKeys);
-        managedTagKeys.addAll(desired.tags().keySet());
-        CfnRollback.reconcileTags(managedTagKeys, desired.tags(),
-                keys -> configurationSets.untag(name, region, keys),
-                tags -> configurationSets.tag(name, region, toTagList(tags)));
+        Map<String, String> currentTags = new LinkedHashMap<>();
+        for (Tag tag : current.getTags()) {
+            currentTags.put(tag.key(), tag.value());
+        }
+        ObjectNode priorTags = MAPPER.createObjectNode();
+        List<Tag> changedTags = new ArrayList<>();
+        desired.tags().forEach((key, value) -> {
+            if (!value.equals(currentTags.get(key))) {
+                changedTags.add(new Tag(key, value));
+                priorTags.put(key, currentTags.get(key));
+            }
+        });
+        List<String> staleTagKeys = new ArrayList<>();
+        for (String key : Ec2Tags.ownedKeys(resource, CONFIGURATION_SET_TAG_KEYS_ATTR, ctx)) {
+            if (!desired.tags().containsKey(key) && currentTags.containsKey(key)) {
+                staleTagKeys.add(key);
+                priorTags.put(key, currentTags.get(key));
+            }
+        }
+
+        ObjectNode snapshot = MAPPER.createObjectNode();
+        snapshot.put("name", name);
+        snapshot.put("region", region);
+        snapshot.put("tagKeys", resource.getAttributes().get(CONFIGURATION_SET_TAG_KEYS_ATTR));
+        snapshot.set("options", priorOptions);
+        snapshot.set("tags", priorTags);
+        resource.getAttributes().put(UPDATE_SNAPSHOT_ATTR, snapshot.toString());
+
+        String arn = configurationSetArn(name, region, ctx.accountId());
+        if (!changedTags.isEmpty()) {
+            sesService.tagResource(arn, region, changedTags);
+        }
+        if (!staleTagKeys.isEmpty()) {
+            sesService.untagResource(arn, region, staleTagKeys);
+        }
+        optionWrites.forEach(Runnable::run);
+    }
+
+    private String configurationSetArn(String name, String region, String accountId) {
+        return AwsArnUtils.Arn.of("ses", region, accountId, "configuration-set/" + name).toString();
     }
 
     private boolean applies(String property, ConfigurationSetProperties desired, Set<String> dropped) {
@@ -283,50 +333,67 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
                 && Objects.equals(left.getMaxDeliverySeconds(), right.getMaxDeliverySeconds());
     }
 
-    private void snapshotConfigurationSet(StackResource resource, ConfigurationSet current, String region) {
-        ObjectNode snapshot = MAPPER.createObjectNode();
-        snapshot.set("configurationSet", MAPPER.valueToTree(copyOptions(current, new ConfigurationSet())));
-        snapshot.put("name", current.getName());
-        snapshot.put("region", region);
-        snapshot.put("tagKeys", resource.getAttributes().get(CONFIGURATION_SET_TAG_KEYS_ATTR));
-        resource.getAttributes().put(UPDATE_SNAPSHOT_ATTR, snapshot.toString());
-    }
-
-    /** Puts back the options and tags an in-place update snapshotted; event destinations are not touched. */
+    /**
+     * Puts back what an in-place update changed, from its snapshot: each option field it wrote and
+     * each tag key it added, changed or removed. Other options, other tags and event destinations
+     * keep whatever value they have now, including one set outside the stack meanwhile.
+     */
     private void restoreConfigurationSet(StackResource resource) {
         JsonNode snapshot = readSnapshot(resource);
-        if (snapshot == null || !snapshot.has("configurationSet")) {
+        if (snapshot == null || !snapshot.has("options")) {
             return;
         }
         String name = JsonNodes.asText(snapshot.path("name"));
         String region = JsonNodes.asText(snapshot.path("region"));
-        ConfigurationSet previous;
+        ConfigurationSet live = configurationSets.get(name, region);
+        JsonNode options = snapshot.path("options");
         try {
-            previous = MAPPER.treeToValue(snapshot.path("configurationSet"), ConfigurationSet.class);
+            if (options.has("TrackingOptions")) {
+                live.setTrackingOptions(MAPPER.treeToValue(options.get("TrackingOptions"), TrackingOptions.class));
+            }
+            if (options.has("DeliveryOptions")) {
+                live.setDeliveryOptions(MAPPER.treeToValue(options.get("DeliveryOptions"), DeliveryOptions.class));
+            }
+            if (options.has("ReputationMetricsEnabled")) {
+                live.setReputationMetricsEnabled(MAPPER.treeToValue(options.get("ReputationMetricsEnabled"),
+                        Boolean.class));
+            }
+            if (options.has("SendingEnabled")) {
+                live.setSendingEnabled(MAPPER.treeToValue(options.get("SendingEnabled"), Boolean.class));
+            }
+            if (options.has("SuppressionOptions")) {
+                live.setSuppressionOptions(MAPPER.treeToValue(options.get("SuppressionOptions"),
+                        SuppressionOptions.class));
+            }
+            if (options.has("VdmOptions")) {
+                live.setVdmOptions(MAPPER.treeToValue(options.get("VdmOptions"), VdmOptions.class));
+            }
+            if (options.has("ArchivingOptions")) {
+                live.setArchivingOptions(MAPPER.treeToValue(options.get("ArchivingOptions"),
+                        ArchivingOptions.class));
+            }
         } catch (Exception failure) {
             throw new IllegalStateException("Could not read SES configuration set update snapshot", failure);
         }
-        ConfigurationSet live = configurationSets.get(name, region);
-        configurationSets.save(copyOptions(previous, live), region);
+        Map<String, String> tags = new LinkedHashMap<>();
+        for (Tag tag : live.getTags()) {
+            tags.put(tag.key(), tag.value());
+        }
+        snapshot.path("tags").properties().forEach(entry -> {
+            if (entry.getValue().isNull()) {
+                tags.remove(entry.getKey());
+            } else {
+                tags.put(entry.getKey(), JsonNodes.asText(entry.getValue()));
+            }
+        });
+        live.setTags(toTagList(tags));
+        configurationSets.save(live, region);
         JsonNode tagKeys = snapshot.path("tagKeys");
         if (tagKeys.isString()) {
             resource.getAttributes().put(CONFIGURATION_SET_TAG_KEYS_ATTR, tagKeys.stringValue(null));
         } else {
             resource.getAttributes().remove(CONFIGURATION_SET_TAG_KEYS_ATTR);
         }
-    }
-
-    private static ConfigurationSet copyOptions(ConfigurationSet from, ConfigurationSet to) {
-        to.setName(from.getName());
-        to.setTags(new ArrayList<>(from.getTags()));
-        to.setTrackingOptions(from.getTrackingOptions());
-        to.setDeliveryOptions(from.getDeliveryOptions());
-        to.setReputationMetricsEnabled(from.getReputationMetricsEnabled());
-        to.setSendingEnabled(from.getSendingEnabled());
-        to.setSuppressionOptions(from.getSuppressionOptions());
-        to.setVdmOptions(from.getVdmOptions());
-        to.setArchivingOptions(from.getArchivingOptions());
-        return to;
     }
 
     private static List<Tag> toTagList(Map<String, String> tags) {

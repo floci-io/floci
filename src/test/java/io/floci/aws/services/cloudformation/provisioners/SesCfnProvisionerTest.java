@@ -784,8 +784,10 @@ class SesCfnProvisionerTest {
         verify(configurationSets).setSendingEnabled("delivery", true, "us-east-1");
         verify(ses).setConfigurationSetTrackingOptions("delivery", null, "us-east-1");
         verify(configurationSets).putSuppressionOptions("delivery", List.of("BOUNCE", "COMPLAINT"), "us-east-1");
-        verify(configurationSets).untag("delivery", "us-east-1", List.of("team"));
-        verify(configurationSets).tag("delivery", "us-east-1", List.of(new Tag("owner", "ops")));
+        String arn = "arn:aws:ses:us-east-1:000000000000:configuration-set/delivery";
+        verify(ses).untagResource(arn, "us-east-1", List.of("team"));
+        verify(ses).tagResource(arn, "us-east-1", List.of(new Tag("owner", "ops")));
+        verify(configurationSets, never()).tag(any(), any(), any());
         verify(configurationSets, never()).setReputationMetricsEnabled(anyString(), any(Boolean.class), any());
         verify(configurationSets, never()).setVdmOptions(any(), any(), any());
         assertEquals("[\"owner\"]", resource.getAttributes().get("__FlociSesConfigurationSetTagKeys"));
@@ -793,7 +795,7 @@ class SesCfnProvisionerTest {
     }
 
     @Test
-    void rollingBackAnInPlaceUpdateRestoresTheSnapshottedOptions() throws Exception {
+    void rollingBackAnInPlaceUpdateRestoresOnlyWhatTheUpdateChanged() throws Exception {
         ConfigurationSet live = new ConfigurationSet("delivery");
         live.setSendingEnabled(false);
         live.setTags(List.of(new Tag("team", "mail")));
@@ -805,15 +807,39 @@ class SesCfnProvisionerTest {
                 """);
         provisioner.provision(resource, props("{\"Name\":\"delivery\"}"),
                 configurationSetUpdateContext("delivery", previous));
+        // What the update wrote, then changes made outside the stack before the rollback.
+        live.setSendingEnabled(true);
+        live.setTags(List.of(new Tag("outside", "kept")));
+        live.setReputationMetricsEnabled(false);
 
         assertTrue(provisioner.rollbackUpdate(resource));
 
         ArgumentCaptor<ConfigurationSet> restored = ArgumentCaptor.forClass(ConfigurationSet.class);
         verify(configurationSets).save(restored.capture(), eq("us-east-1"));
         assertEquals(Boolean.FALSE, restored.getValue().getSendingEnabled());
-        assertEquals(List.of(new Tag("team", "mail")), restored.getValue().getTags());
+        assertEquals(Boolean.FALSE, restored.getValue().getReputationMetricsEnabled());
+        assertEquals(List.of(new Tag("outside", "kept"), new Tag("team", "mail")), restored.getValue().getTags());
         assertEquals("[\"team\"]", resource.getAttributes().get("__FlociSesConfigurationSetTagKeys"));
         assertFalse(resource.getAttributes().containsKey("__FlociSesUpdateSnapshot"));
+    }
+
+    @Test
+    void aTagSesRefusesFailsTheUpdateBeforeAnyOtherWrite() throws Exception {
+        ConfigurationSet live = new ConfigurationSet("delivery");
+        live.setTags(List.of(new Tag("team", "mail")));
+        when(configurationSets.get("delivery", "us-east-1")).thenReturn(live);
+        doThrow(new AwsException("BadRequestException", "Invalid tag key", 400))
+                .when(ses).tagResource(anyString(), eq("us-east-1"), any());
+        StackResource resource = configurationSetResource("delivery");
+        resource.getAttributes().put("__FlociSesConfigurationSetTagKeys", "[\"team\"]");
+        JsonNode previous = props("{\"Name\":\"delivery\",\"Tags\":[{\"Key\":\"team\",\"Value\":\"mail\"}]}");
+
+        assertThrows(AwsException.class, () -> provisioner.provision(resource, props("""
+                {"Name":"delivery","Tags":[{"Key":"aws:bad","Value":"x"}],"SendingOptions":{"SendingEnabled":false}}
+                """), configurationSetUpdateContext("delivery", previous)));
+
+        verify(ses, never()).untagResource(any(), any(), any());
+        verify(configurationSets, never()).setSendingEnabled(any(), any(Boolean.class), any());
     }
 
     @Test

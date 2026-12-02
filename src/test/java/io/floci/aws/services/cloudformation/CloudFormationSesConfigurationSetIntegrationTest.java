@@ -245,6 +245,56 @@ class CloudFormationSesConfigurationSetIntegrationTest {
                 Map.of("Key", "team", "Value", "mail"), Map.of("Key", "env", "Value", "dev")));
     }
 
+    @Test
+    void anUpdateWithATagSesRefusesFailsAsCreateDoesAndChangesNothing() {
+        String setName = stackName + "-badtag";
+        cfn.createStack(request -> request.stackName(stackName).templateBody(optionsTemplate(setName)));
+        CfnStackWaits.awaitStatus(cfn, stackName, "CREATE_COMPLETE");
+
+        for (String badTag : List.of("{\"Key\": \"aws:reserved\", \"Value\": \"x\"}",
+                "{\"Key\": \"team\", \"Value\": \"bad!value\"}")) {
+            String updated = """
+                    {
+                      "Resources": {
+                        "ConfigurationSet": {
+                          "Type": "AWS::SES::ConfigurationSet",
+                          "Properties": {
+                            "Name": "%s",
+                            "Tags": [%s],
+                            "SendingOptions": {"SendingEnabled": true}
+                          }
+                        }
+                      }
+                    }
+                    """.formatted(setName, badTag);
+            cfn.updateStack(request -> request.stackName(stackName).templateBody(updated));
+            CfnStackWaits.awaitStatus(cfn, stackName, "UPDATE_ROLLBACK_COMPLETE");
+
+            getConfigurationSet(setName).body("SendingOptions.SendingEnabled", equalTo(false));
+            listTags(setName).body("Tags", containsInAnyOrder(
+                    Map.of("Key", "team", "Value", "mail"), Map.of("Key", "env", "Value", "dev")));
+        }
+
+        String otherStack = stackName + "-create";
+        String badCreate = """
+                {
+                  "Resources": {
+                    "ConfigurationSet": {
+                      "Type": "AWS::SES::ConfigurationSet",
+                      "Properties": {"Name": "%s", "Tags": [{"Key": "aws:reserved", "Value": "x"}]}
+                    }
+                  }
+                }
+                """.formatted(otherStack);
+        cfn.createStack(request -> request.stackName(otherStack).templateBody(badCreate));
+        try {
+            CfnStackWaits.awaitStatus(cfn, otherStack, "ROLLBACK_COMPLETE");
+            assertNull(configurationSets.find(otherStack, "us-east-1").orElse(null));
+        } finally {
+            cfn.deleteStack(request -> request.stackName(otherStack));
+        }
+    }
+
     /** A CDK app tagging its stack with {@code Tags.of(...)}, plus a suppression setting Floci does not emulate. */
     @Test
     void unmodelledSuppressionValidationOptionsAreAcceptedAndNotStored() {
