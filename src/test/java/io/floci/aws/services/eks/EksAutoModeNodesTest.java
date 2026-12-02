@@ -194,7 +194,8 @@ class EksAutoModeNodesTest {
      */
     @Test
     void spreadingPodsCountInAZoneOnlyAsFarAsItsNodeHoldsThem() throws Exception {
-        String node = "{\"metadata\": {\"name\": \"%s\", \"labels\": {\"topology.kubernetes.io/zone\": \"%s\"}}}";
+        String node = "{\"metadata\": {\"name\": \"%s\", \"labels\": {\"topology.kubernetes.io/zone\": \"%s\", "
+                + "\"karpenter.sh/nodepool\": \"general-purpose\"}}}";
         String pod = "{\"metadata\": {\"namespace\": \"default\", \"name\": \"%s\", \"labels\": {\"app\": \"web\"}}, "
                 + "\"spec\": {\"nodeName\": \"n-b\"}, \"status\": {\"phase\": \"Running\"}}";
         EksAutoModeNodes.Zones twoInB = EksAutoModeNodes.Zones.of(json("{\"items\": [" + pod.formatted("web-1") + ", "
@@ -286,6 +287,31 @@ class EksAutoModeNodesTest {
 
         List<Launch> launches = EksAutoModeNodes.plan(List.of(zoneA), List.of(spreadingPod("web-2")), TYPES,
                 Map.of("default", List.of("eu-a", "eu-b")), List.of(), null, Map.of(), webOnItsOnlyNode);
+
+        assertEquals(List.of("eu-a"), launches.stream().map(Launch::zone).toList());
+    }
+
+    /**
+     * A spread counts only pods on nodes the pod's node selector and required affinity accept, as Kubernetes's default
+     * {@code nodeAffinityPolicy: Honor} does: an amd64 pod whose peers are one on an amd64 node in zone b and three on
+     * an arm64 node in zone a gets its node in zone a, where it counts none.
+     */
+    @Test
+    void aSpreadCountsOnlyPodsOnNodesThePodCouldRunOn() throws Exception {
+        String node = "{\"metadata\": {\"name\": \"%s\", \"labels\": {\"topology.kubernetes.io/zone\": \"%s\", "
+                + "\"kubernetes.io/arch\": \"%s\", \"karpenter.sh/nodepool\": \"general-purpose\"}}}";
+        String pod = "{\"metadata\": {\"namespace\": \"default\", \"name\": \"%s\", \"labels\": {\"app\": \"web\"}}, "
+                + "\"spec\": {\"nodeName\": \"%s\"}, \"status\": {\"phase\": \"Running\"}}";
+        EksAutoModeNodes.Zones zones = EksAutoModeNodes.Zones.of(json("{\"items\": [" + String.join(", ",
+                        pod.formatted("web-b", "n-b"), pod.formatted("web-arm-1", "n-a-arm"),
+                        pod.formatted("web-arm-2", "n-a-arm"), pod.formatted("web-arm-3", "n-a-arm")) + "]}"),
+                Map.of("n-a", json(node.formatted("n-a", "eu-a", "amd64")),
+                        "n-a-arm", json(node.formatted("n-a-arm", "eu-a", "arm64")),
+                        "n-b", json(node.formatted("n-b", "eu-b", "amd64"))));
+
+        List<Launch> launches = EksAutoModeNodes.plan(pools(), List.of(spreadingPod("web-2",
+                        Map.of("kubernetes.io/arch", "amd64"), Map.of("app", "web"))), TYPES,
+                Map.of("default", List.of("eu-a", "eu-b")), List.of(), null, Map.of(), zones);
 
         assertEquals(List.of("eu-a"), launches.stream().map(Launch::zone).toList());
     }

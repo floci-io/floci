@@ -274,14 +274,21 @@ final class EksAutoModeNodes {
      * pods, and its nodes' labels, which decide the zones a pod could run in. Placing a pod adds it to its zone.
      */
     static final class Zones {
-        private final Map<String, List<BoundPod>> pods;
+        private final Map<String, List<CountedPod>> pods;
         private final Map<String, List<Map<String, String>>> nodes;
         /** By pod: the zones of the nodes it could run on, which don't change in a pass. */
         private final Map<PendingPod, Set<String>> nodeZones = new IdentityHashMap<>();
-        /** By constraint, then zone: its matching pods; placing a pod clears it. */
-        private final Map<ZoneSpread, Map<String, Long>> counts = new HashMap<>();
+        /**
+         * By pod, then constraint, then zone: the matching pods on nodes the pod could run on; placing a pod clears
+         * it.
+         */
+        private final Map<PendingPod, Map<ZoneSpread, Map<String, Long>>> counts = new IdentityHashMap<>();
 
-        private Zones(Map<String, List<BoundPod>> pods, Map<String, List<Map<String, String>>> nodes) {
+        /** A pod counted in a zone, with the labels of its node. */
+        private record CountedPod(BoundPod pod, Map<String, String> nodeLabels) {
+        }
+
+        private Zones(Map<String, List<CountedPod>> pods, Map<String, List<Map<String, String>>> nodes) {
             this.pods = pods;
             this.nodes = nodes;
         }
@@ -297,41 +304,42 @@ final class EksAutoModeNodes {
          */
         static Zones of(JsonNode podList, Map<String, JsonNode> nodesByName) {
             Zones zones = none();
-            Map<String, String> zoneOfNode = new HashMap<>();
+            Map<String, Map<String, String>> labelsOfNode = new HashMap<>();
             nodesByName.forEach((name, node) -> {
                 Map<String, String> labels = new LinkedHashMap<>();
                 node.path("metadata").path("labels").properties()
                         .forEach(e -> labels.put(e.getKey(), e.getValue().asText()));
                 String zone = labels.get(ZONE_LABEL);
                 if (zone != null) {
-                    zoneOfNode.put(name, zone);
+                    labelsOfNode.put(name, labels);
                     zones.nodes.computeIfAbsent(zone, z -> new ArrayList<>()).add(labels);
                 }
             });
             for (JsonNode item : podList.path("items")) {
-                String zone = zoneOfNode.get(item.path("spec").path("nodeName").asText(""));
+                Map<String, String> nodeLabels = labelsOfNode.get(item.path("spec").path("nodeName").asText(""));
                 String phase = item.path("status").path("phase").asText();
-                if (zone == null || "Succeeded".equals(phase) || "Failed".equals(phase)
+                if (nodeLabels == null || "Succeeded".equals(phase) || "Failed".equals(phase)
                         || !item.path("metadata").path("deletionTimestamp").isMissingNode()) {
                     continue;
                 }
-                zones.pods.computeIfAbsent(zone, z -> new ArrayList<>()).add(
-                        new BoundPod(item.path("metadata").path("namespace").asText(), podLabels(item), List.of()));
+                zones.pods.computeIfAbsent(nodeLabels.get(ZONE_LABEL), z -> new ArrayList<>()).add(new CountedPod(
+                        new BoundPod(item.path("metadata").path("namespace").asText(), podLabels(item), List.of()),
+                        nodeLabels));
             }
             return zones;
         }
 
         /** A copy, which placing pods leaves this one as it was. */
         Zones copy() {
-            Map<String, List<BoundPod>> podsCopy = new LinkedHashMap<>();
+            Map<String, List<CountedPod>> podsCopy = new LinkedHashMap<>();
             pods.forEach((zone, list) -> podsCopy.put(zone, new ArrayList<>(list)));
             return new Zones(podsCopy, nodes);
         }
 
-        /** Counts {@code pod} in {@code zone}, as placed there. */
-        void add(String zone, PendingPod pod) {
+        /** Counts {@code pod} in {@code zone}, as placed on a node there with {@code nodeLabels}. */
+        void add(String zone, PendingPod pod, Map<String, String> nodeLabels) {
             if (zone != null) {
-                pods.computeIfAbsent(zone, z -> new ArrayList<>()).add(pod.bound());
+                pods.computeIfAbsent(zone, z -> new ArrayList<>()).add(new CountedPod(pod.bound(), nodeLabels));
                 counts.clear();
             }
         }
@@ -339,7 +347,8 @@ final class EksAutoModeNodes {
         /**
          * Whether {@code pod} may go to {@code zone} by its zone spread constraints, as the scheduler checks them:
          * the zone's matching pods, with this one, may exceed those of the zone with the fewest by at most
-         * {@code maxSkew}, over the zones whose nodes the pod could run on, {@code launchable} ones (where a new node
+         * {@code maxSkew}, counting only pods on nodes the pod's node selector and required affinity accept (the
+         * default {@code nodeAffinityPolicy: Honor}), over the zones whose nodes the pod could run on, {@code launchable} ones (where a new node
          * could go) and {@code zone} itself. A zone not known allows it.
          */
         boolean allows(PendingPod pod, String zone, List<String> launchable) {
@@ -361,7 +370,7 @@ final class EksAutoModeNodes {
             domains.add(zone);
             for (ZoneSpread spread : pod.zoneSpread()) {
                 Map<String, Long> counts = new HashMap<>();
-                domains.forEach(d -> counts.put(d, matching(spread, d)));
+                domains.forEach(d -> counts.put(d, matching(pod, spread, d)));
                 long fewest = counts.values().stream().mapToLong(Long::longValue).min().orElse(0);
                 // The pod counts in its zone only when the constraint's selector names it, as Kubernetes counts it.
                 long self = spread.selector().matches(pod.namespace(), pod.labels()) ? 1 : 0;
@@ -395,14 +404,16 @@ final class EksAutoModeNodes {
             return zones.stream()
                     .filter(zone -> allows(pod, zone, zones))
                     .sorted(Comparator.comparingLong((String zone) -> pod.zoneSpread().stream()
-                            .mapToLong(spread -> matching(spread, zone)).sum()))
+                            .mapToLong(spread -> matching(pod, spread, zone)).sum()))
                     .toList();
         }
 
-        private long matching(ZoneSpread spread, String zone) {
-            return counts.computeIfAbsent(spread, k -> new HashMap<>()).computeIfAbsent(zone,
-                    z -> pods.getOrDefault(z, List.of()).stream()
-                            .filter(other -> spread.selector().matches(other.namespace(), other.labels())).count());
+        /** The pods in {@code zone} that {@code spread} matches, on nodes {@code pod} could run on. */
+        private long matching(PendingPod pod, ZoneSpread spread, String zone) {
+            return counts.computeIfAbsent(pod, p -> new HashMap<>()).computeIfAbsent(spread, k -> new HashMap<>())
+                    .computeIfAbsent(zone, z -> pods.getOrDefault(z, List.of()).stream()
+                            .filter(other -> spread.selector().matches(other.pod().namespace(), other.pod().labels()))
+                            .filter(other -> pod.fits(other.nodeLabels(), List.of())).count());
         }
     }
 
@@ -587,7 +598,7 @@ final class EksAutoModeNodes {
                             && !oneNodeHolds(pool, append(group, pod), zone, sized, daemons, region, used)) {
                         break;
                     }
-                    placed.add(zone, pod);
+                    placed.add(zone, pod, labels(placement.get().type(), pool, zone));
                     group.add(pod);
                     break;
                 }
@@ -693,7 +704,7 @@ final class EksAutoModeNodes {
                         && pod.fits(labels(node.instanceType(), node.pool(), node.zone()), node.taints())
                         && onNode.get(i).stream().noneMatch(other -> other.conflicts(pod))
                         && zones.allows(pod, node.zone(), List.of())) {
-                    zones.add(node.zone(), pod);
+                    zones.add(node.zone(), pod, labels(node.instanceType(), node.pool(), node.zone()));
                     freeCpu[i] -= pod.cpuMillis();
                     freeMemory[i] -= pod.memoryBytes();
                     freePods[i]--;
