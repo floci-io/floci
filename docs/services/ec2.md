@@ -739,9 +739,10 @@ file inside the Floci container, for example:
 ```
 
 The file is read once when EC2 starts. Each entry needs a unique ID and name
-within its region, at least one IPv4 CIDR, and a positive published rule quota
-`weight` when security group rule quota enforcement is enabled. The weight is not
-the CIDR count and is not returned by `DescribeManagedPrefixLists`. CIDRs are normalized to network
+within its region and at least one IPv4 CIDR. An optional positive `weight` sets
+its published rule quota weight; catalogs without it use 1 for compatibility.
+The weight is not the CIDR count and is not returned by `DescribeManagedPrefixLists`.
+CIDRs are normalized to network
 blocks; repeated or equivalent blocks within one list are rejected. Entries
 cannot replace the built-in lists. Invalid or unreadable files prevent startup
 when EC2 is enabled; disabled EC2 does not read the catalog. Configured lists
@@ -785,6 +786,11 @@ weight in both address family pools. Floci checks the entire request
 before storing any of its rules and returns `RulesPerSecurityGroupLimitExceeded`
 if either address family would exceed its limit. The default outbound allow-all
 rule uses one IPv4 slot.
+
+Increasing a customer-managed list's `MaxEntries` also checks every security group
+that references it. The resize leaves the list unchanged if a group would exceed
+its rule quota. Remove security group references before deleting a customer-managed
+list; otherwise deletion fails with `DependencyViolation`.
 
 Set `FLOCI_SERVICES_SERVICEQUOTAS_RULES_PER_SECURITY_GROUP` to a positive integer
 to change the applied limit for both directions. Set

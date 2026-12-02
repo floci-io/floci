@@ -133,6 +133,31 @@ class Ec2SecurityGroupRuleQuotaIntegrationTest {
     }
 
     @Test
+    void resizingAReferencedListCannotExceedTheGroupRuleQuota() {
+        try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), "test", Region.US_EAST_1)) {
+            String vpcId = ec2.createVpc(r -> r.cidrBlock("10.92.0.0/16")).vpc().vpcId();
+            String groupId = createGroup(ec2, vpcId);
+            String listId = ec2.createManagedPrefixList(r -> r.prefixListName("quota-" + UUID.randomUUID())
+                    .addressFamily("IPv4").maxEntries(20)
+                    .entries(AddPrefixListEntry.builder().cidr("192.0.2.0/24").build()))
+                    .prefixList().prefixListId();
+            try {
+                authorizeCidrs(ec2, groupId, false, 0, 40);
+                authorizePrefixList(ec2, groupId, listId);
+                assertAwsError("RulesPerSecurityGroupLimitExceeded", 400,
+                        () -> ec2.modifyManagedPrefixList(r -> r.prefixListId(listId).maxEntries(21)));
+                assertEquals(20, ec2.describeManagedPrefixLists(r -> r.prefixListIds(listId))
+                        .prefixLists().getFirst().maxEntries());
+                assertEquals(41, countRules(ec2, groupId, false));
+            } finally {
+                ec2.deleteSecurityGroup(r -> r.groupId(groupId));
+                ec2.deleteManagedPrefixList(r -> r.prefixListId(listId));
+                ec2.deleteVpc(r -> r.vpcId(vpcId));
+            }
+        }
+    }
+
+    @Test
     void prefixListWeightCountsAgainstBothAddressFamilies() {
         try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), "test", Region.US_EAST_1)) {
             String vpcId = ec2.createVpc(r -> r.cidrBlock("10.91.0.0/16")).vpc().vpcId();

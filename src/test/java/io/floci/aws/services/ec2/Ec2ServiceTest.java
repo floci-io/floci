@@ -8242,7 +8242,7 @@ class Ec2ServiceTest {
     }
 
     @Test
-    void enforcedQuotaRequiresConfiguredAwsManagedPrefixListWeight(@TempDir Path temp) throws IOException {
+    void enforcedQuotaAcceptsLegacyAwsManagedPrefixListWithoutWeight(@TempDir Path temp) throws IOException {
         Path catalog = temp.resolve("prefix-lists.json");
         Files.writeString(catalog, """
                 {"eu-west-1": [{"prefixListId": "pl-0123456789abcdef0",
@@ -8252,7 +8252,38 @@ class Ec2ServiceTest {
         when(config.services().ec2().enabled()).thenReturn(true);
         when(config.services().ec2().enforceSecurityGroupRuleQuota()).thenReturn(true);
         when(config.services().ec2().managedPrefixListCatalogPath()).thenReturn(Optional.of(catalog.toString()));
-        assertThrows(IllegalStateException.class, () -> prefixListService(config));
+        Ec2Service service = prefixListService(config);
+        assertEquals(1, service.describeManagedPrefixLists("eu-west-1",
+                List.of("pl-0123456789abcdef0"), Map.of()).getFirst().getQuotaWeight());
+    }
+
+    @Test
+    void aReferencedCustomerManagedPrefixListCannotBeDeleted() {
+        EmulatorConfig config = mockConfig(true);
+        when(config.services().ec2().enforceSecurityGroupRuleQuota()).thenReturn(true);
+        EmulatorConfig.ServiceQuotasServiceConfig quotas = mock(EmulatorConfig.ServiceQuotasServiceConfig.class);
+        when(config.services().servicequotas()).thenReturn(quotas);
+        when(quotas.rulesPerSecurityGroup()).thenReturn(60);
+        Ec2Service service = prefixListService(config);
+        ManagedPrefixList list = service.createManagedPrefixList("us-east-1", "in-use", "IPv4", 20,
+                List.of(), List.of());
+        String groupId = service.createSecurityGroup("us-east-1", "consumer", "consumer", null).getGroupId();
+        IpPermission permission = tcpPermission(443);
+        permission.getPrefixListIds().add(new PrefixListId(list.getPrefixListId(), null));
+        service.authorizeSecurityGroupIngress("us-east-1", groupId, List.of(permission));
+
+        AwsException error = assertThrows(AwsException.class,
+                () -> service.deleteManagedPrefixList("us-east-1", list.getPrefixListId()));
+        assertEquals("DependencyViolation", error.getErrorCode());
+        assertEquals(20, service.describeManagedPrefixLists("us-east-1",
+                List.of(list.getPrefixListId()), Map.of()).getFirst().getMaxEntries());
+
+        IpPermission extra = tcpPermission(443);
+        extra.getIpRanges().add(new IpRange("192.0.2.0/24", null));
+        assertEquals(1, service.authorizeSecurityGroupIngress("us-east-1", groupId, List.of(extra)).size());
+        service.revokeSecurityGroupIngress("us-east-1", groupId, List.of(permission));
+        assertEquals("delete-complete", service.deleteManagedPrefixList("us-east-1",
+                list.getPrefixListId()).getState());
     }
 
     @ParameterizedTest

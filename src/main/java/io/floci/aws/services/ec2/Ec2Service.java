@@ -2397,7 +2397,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                             || !list.getPrefixListId().matches("pl-(?:[0-9a-f]{8}|[0-9a-f]{17})")
                             || list.getPrefixListName() == null || list.getPrefixListName().isBlank()
                             || list.getCidrs() == null || list.getCidrs().isEmpty()
-                            || (list.getWeight() == null && config.services().ec2().enforceSecurityGroupRuleQuota())
                             || (list.getWeight() != null && list.getWeight() < 1)
                             || !ids.add(list.getPrefixListId()) || !names.add(list.getPrefixListName())) {
                         throw new IllegalArgumentException("Invalid or duplicate prefix list in " + region.getKey());
@@ -2560,67 +2559,81 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     public ManagedPrefixList modifyManagedPrefixList(String region, String prefixListId, Long currentVersion,
                                                      String prefixListName, Integer maxEntries,
                                                      List<PrefixListEntry> addEntries, List<String> removeCidrs) {
-        synchronized (lockFor(key(region, prefixListId))) {
-            ManagedPrefixList list = getRequiredManagedPrefixList(region, prefixListId);
-            requireCustomerManaged(list, "modified");
-            if (currentVersion != null && currentVersion != list.getVersion()) {
-                throw new AwsException("PrefixListVersionMismatch",
-                        "The prefix list has the incorrect version number.", 400);
-            }
-
-            List<PrefixListEntry> updated = new ArrayList<>(list.currentEntries());
-            if (removeCidrs != null && !removeCidrs.isEmpty()) {
-                updated.removeIf(entry -> removeCidrs.contains(entry.getCidr()));
-            }
-            if (addEntries != null) {
-                for (PrefixListEntry entry : addEntries) {
-                    validatePrefixListEntry(entry, list.getAddressFamily());
-                    updated.removeIf(existing -> existing.getCidr().equals(entry.getCidr()));
-                    updated.add(entry);
+        synchronized (attachmentTopologyLock(region)) {
+            synchronized (lockFor(key(region, prefixListId))) {
+                ManagedPrefixList list = getRequiredManagedPrefixList(region, prefixListId);
+                requireCustomerManaged(list, "modified");
+                if (currentVersion != null && currentVersion != list.getVersion()) {
+                    throw new AwsException("PrefixListVersionMismatch",
+                            "The prefix list has the incorrect version number.", 400);
                 }
-            }
 
-            int effectiveMax = maxEntries != null ? maxEntries : list.getMaxEntries();
-            if (effectiveMax < 1) {
-                throw new AwsException("InvalidParameterValue",
-                        "Invalid value for maxEntries. It must be greater than 0.", 400);
-            }
-            if (updated.size() > effectiveMax) {
-                throw new AwsException("InvalidParameterValue",
-                        "The number of entries exceeds the maximum of " + effectiveMax + ".", 400);
-            }
-            if (maxEntries != null) {
-                list.setMaxEntries(maxEntries);
-            }
-            if (prefixListName != null && !prefixListName.isBlank()) {
-                requireUnreservedPrefixListName(prefixListName);
-                list.setPrefixListName(prefixListName);
-            }
+                List<PrefixListEntry> updated = new ArrayList<>(list.currentEntries());
+                if (removeCidrs != null && !removeCidrs.isEmpty()) {
+                    updated.removeIf(entry -> removeCidrs.contains(entry.getCidr()));
+                }
+                if (addEntries != null) {
+                    for (PrefixListEntry entry : addEntries) {
+                        validatePrefixListEntry(entry, list.getAddressFamily());
+                        updated.removeIf(existing -> existing.getCidr().equals(entry.getCidr()));
+                        updated.add(entry);
+                    }
+                }
 
-            boolean entriesChanged = (addEntries != null && !addEntries.isEmpty())
-                    || (removeCidrs != null && !removeCidrs.isEmpty());
-            if (entriesChanged) {
-                long nextVersion = list.getVersion() + 1;
-                list.getEntriesByVersion().put(String.valueOf(nextVersion), updated);
-                list.setVersion(nextVersion);
+                int effectiveMax = maxEntries != null ? maxEntries : list.getMaxEntries();
+                if (effectiveMax < 1) {
+                    throw new AwsException("InvalidParameterValue",
+                            "Invalid value for maxEntries. It must be greater than 0.", 400);
+                }
+                if (updated.size() > effectiveMax) {
+                    throw new AwsException("InvalidParameterValue",
+                            "The number of entries exceeds the maximum of " + effectiveMax + ".", 400);
+                }
+                if (effectiveMax > list.getMaxEntries()) {
+                    requireManagedPrefixListResizeWithinSecurityGroupQuota(region, prefixListId,
+                            effectiveMax - list.getMaxEntries());
+                }
+                if (maxEntries != null) {
+                    list.setMaxEntries(maxEntries);
+                }
+                if (prefixListName != null && !prefixListName.isBlank()) {
+                    requireUnreservedPrefixListName(prefixListName);
+                    list.setPrefixListName(prefixListName);
+                }
+
+                boolean entriesChanged = (addEntries != null && !addEntries.isEmpty())
+                        || (removeCidrs != null && !removeCidrs.isEmpty());
+                if (entriesChanged) {
+                    long nextVersion = list.getVersion() + 1;
+                    list.getEntriesByVersion().put(String.valueOf(nextVersion), updated);
+                    list.setVersion(nextVersion);
+                }
+                list.setState("modify-complete");
+                managedPrefixLists.put(key(region, prefixListId), list);
+                reconcileFirewallPolicies(region);
+                return list;
             }
-            list.setState("modify-complete");
-            managedPrefixLists.put(key(region, prefixListId), list);
-            reconcileFirewallPolicies(region);
-            return list;
         }
     }
 
     public ManagedPrefixList deleteManagedPrefixList(String region, String prefixListId) {
-        synchronized (lockFor(key(region, prefixListId))) {
-            ManagedPrefixList list = getRequiredManagedPrefixList(region, prefixListId);
-            requireCustomerManaged(list, "deleted");
-            managedPrefixLists.delete(key(region, prefixListId));
-            removeTags(region, prefixListId);
-            reconcileFirewallPolicies(region);
-            // AWS reports delete-complete on the returned object even though it is now gone.
-            list.setState("delete-complete");
-            return list;
+        synchronized (attachmentTopologyLock(region)) {
+            synchronized (lockFor(key(region, prefixListId))) {
+                ManagedPrefixList list = getRequiredManagedPrefixList(region, prefixListId);
+                requireCustomerManaged(list, "deleted");
+                if (securityGroups.scan(k -> k.startsWith(region + "::")).stream()
+                        .anyMatch(group -> countPrefixListReferences(group.getIpPermissions(), prefixListId) > 0
+                                || countPrefixListReferences(group.getIpPermissionsEgress(), prefixListId) > 0)) {
+                    throw new AwsException("DependencyViolation",
+                            "The prefix list " + prefixListId + " is referenced by a security group.", 400);
+                }
+                managedPrefixLists.delete(key(region, prefixListId));
+                removeTags(region, prefixListId);
+                reconcileFirewallPolicies(region);
+                // AWS reports delete-complete on the returned object even though it is now gone.
+                list.setState("delete-complete");
+                return list;
+            }
         }
     }
 
@@ -9375,6 +9388,44 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
         reconcileFirewallPolicies(region);
         return rules;
+    }
+
+    /** A larger customer list consumes more of every referencing group's ingress and egress quota. */
+    private void requireManagedPrefixListResizeWithinSecurityGroupQuota(String region, String prefixListId,
+                                                                        int increase) {
+        if (!config.services().ec2().enforceSecurityGroupRuleQuota()) {
+            return;
+        }
+        int limit = config.services().servicequotas().rulesPerSecurityGroup();
+        for (SecurityGroup group : securityGroups.scan(k -> k.startsWith(region + "::"))) {
+            requireManagedPrefixListResizeWithinQuota(region, group.getIpPermissions(), prefixListId, increase, limit);
+            requireManagedPrefixListResizeWithinQuota(region, group.getIpPermissionsEgress(), prefixListId,
+                    increase, limit);
+        }
+    }
+
+    private void requireManagedPrefixListResizeWithinQuota(String region, List<IpPermission> permissions,
+                                                            String prefixListId, int increase, int limit) {
+        long references = countPrefixListReferences(permissions, prefixListId);
+        if (references == 0) {
+            return;
+        }
+        long[] usage = new long[2];
+        for (IpPermission permission : nullToEmpty(permissions)) {
+            addSecurityGroupRuleUsage(region, permission, usage);
+        }
+        long addedUsage = references * increase;
+        if (usage[0] + addedUsage > limit || usage[1] + addedUsage > limit) {
+            throw new AwsException("RulesPerSecurityGroupLimitExceeded",
+                    "The maximum number of rules per security group has been reached.", 400);
+        }
+    }
+
+    private static long countPrefixListReferences(List<IpPermission> permissions, String prefixListId) {
+        return nullToEmpty(permissions).stream()
+                .flatMap(permission -> nullToEmpty(permission.getPrefixListIds()).stream())
+                .filter(reference -> reference != null && prefixListId.equals(reference.getPrefixListId()))
+                .count();
     }
 
     /** Check the complete authorization before createRules writes any flattened rules. */
