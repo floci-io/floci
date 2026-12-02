@@ -243,14 +243,9 @@ public class IotFleetIndexingService {
         String after = pageAfter(nextToken, parameters);
         String nameField = thingGroups ? "thingGroupName" : "thingName";
         String member = thingGroups ? "thingGroups" : "things";
-        Stream<ObjectNode> documents = thingGroups ? thingGroupDocuments(region)
-                : thingDocuments(accountId, region, configuration.thing());
-        List<ObjectNode> matches = documents
-                .filter(document -> after == null
-                        || JsonNodes.asText(document.path(nameField)).compareTo(after) > 0)
-                .filter(query)
-                .limit((long) pageSize + 1)
-                .toList();
+        Stream<ObjectNode> documents = thingGroups ? thingGroupDocuments(region, after)
+                : thingDocuments(accountId, region, configuration.thing(), after);
+        List<ObjectNode> matches = documents.filter(query).limit((long) pageSize + 1).toList();
         if (matches.size() <= pageSize) {
             return new SearchPage(member, matches, null);
         }
@@ -264,30 +259,38 @@ public class IotFleetIndexingService {
     public record SearchPage(String member, List<ObjectNode> items, String nextToken) {
     }
 
-    /** The AWS_Things documents of the region, in thing name order, with connectivity while it is indexed. */
-    private Stream<ObjectNode> thingDocuments(String accountId, String region, ThingIndexing indexing) {
+    /** The AWS_Things of the page cursor onwards, in name order, with connectivity while it is indexed. */
+    private Stream<ObjectNode> thingDocuments(String accountId, String region, ThingIndexing indexing, String after) {
         boolean connectivityIndexed = "STATUS".equals(indexing.thingConnectivityIndexingMode());
         Map<String, List<String>> thingGroupNames = thingGroupNames(region);
-        return iotService.listThings(region).stream().map(thing -> {
-            String thingName = thing.getThingName();
-            ObjectNode document = document(thing, thingGroupNames.getOrDefault(thingName, List.of()));
-            if (connectivityIndexed) {
-                document.set("connectivity", mqttBrokerService.connectivity(accountId, region, thingName)
-                        .map(state -> connectivity(state, thingName))
-                        .orElseGet(() -> JsonNodeFactory.instance.objectNode()
-                                .put("clientId", thingName).put("connected", false).put("timestamp", 0)));
-            }
-            return document;
-        });
+        return iotService.listThings(region).stream()
+                .filter(thing -> afterCursor(thing.getThingName(), after))
+                .map(thing -> {
+                    String thingName = thing.getThingName();
+                    ObjectNode document = document(thing, thingGroupNames.getOrDefault(thingName, List.of()));
+                    if (connectivityIndexed) {
+                        document.set("connectivity", mqttBrokerService.connectivity(accountId, region, thingName)
+                                .map(state -> connectivity(state, thingName))
+                                .orElseGet(() -> JsonNodeFactory.instance.objectNode()
+                                        .put("clientId", thingName).put("connected", false).put("timestamp", 0)));
+                    }
+                    return document;
+                });
     }
 
     /**
-     * The AWS_ThingGroups documents of the region, in group name order. Floci models static groups only,
+     * The AWS_ThingGroups of the page cursor onwards, in name order. Floci models static groups only,
      * so no group has a parent and no document carries {@code parentGroupNames}.
      */
-    private Stream<ObjectNode> thingGroupDocuments(String region) {
+    private Stream<ObjectNode> thingGroupDocuments(String region, String after) {
         return iotService.listThingGroups(region, null, null).items().stream()
+                .filter(group -> afterCursor(group.getThingGroupName(), after))
                 .map(IotFleetIndexingService::groupDocument);
+    }
+
+    /** Whether a name continues the page, so the items a token skips never cost a document. */
+    private static boolean afterCursor(String name, String after) {
+        return after == null || name.compareTo(after) > 0;
     }
 
     /** A group's index document; like AWS it leaves out a member the group does not have. */

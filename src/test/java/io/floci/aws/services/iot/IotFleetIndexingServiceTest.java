@@ -38,6 +38,9 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.reset;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class IotFleetIndexingServiceTest {
@@ -894,6 +897,21 @@ class IotFleetIndexingServiceTest {
         assertEquals(json("""
             {"clientId": "beta-1", "connected": false, "timestamp": 0}
             """), document("beta-1").get("connectivity"));
+    }
+
+    @Test
+    void aLaterPageAsksTheBrokerOnlyForThingsAfterItsCursor() {
+        fleet("{\"thingIndexingMode\": \"REGISTRY\", \"thingConnectivityIndexingMode\": \"STATUS\"}");
+        String afterAlpha = search(query("*").put("maxResults", 1)).nextToken();
+
+        reset(broker);
+        assertEquals(List.of("alpha-2", "beta-1", "gamma"),
+                thingNames(search(query("*").put("maxResults", Integer.MAX_VALUE).put("nextToken", afterAlpha))));
+
+        verify(broker, never()).connectivity(ACCOUNT, REGION, "alpha-1");
+        verify(broker).connectivity(ACCOUNT, REGION, "alpha-2");
+        verify(broker).connectivity(ACCOUNT, REGION, "beta-1");
+        verify(broker).connectivity(ACCOUNT, REGION, "gamma");
     }
 
     @Test
