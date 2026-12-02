@@ -1,10 +1,10 @@
 package io.floci.aws.config;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.List;
 
@@ -14,7 +14,7 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 @ResourceLock(ParallelLocks.TLS_CONFIG)
 class CertificateMetadataTest {
 
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @Test
     void learnedHostnamesRoundTripThroughJson() throws Exception {

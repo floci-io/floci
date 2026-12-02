@@ -1,5 +1,6 @@
 package io.floci.aws.services.stepfunctions;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.stepfunctions.model.Execution;
 import io.floci.aws.services.stepfunctions.model.HistoryEvent;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
@@ -10,7 +11,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -45,7 +45,7 @@ class AslExecutorNestedSyncFailureTest {
             "RedriveCount":0,"RedriveStatus":"REDRIVABLE","StartDate":1790676767025,\
             "StateMachineArn":"%s",""".formatted(CHILD_ARN, CHILD_SM_ARN);
 
-    private final ObjectMapper objectMapper = new JsonMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private StepFunctionsService sfnService;
     private List<HistoryEvent> history;
 

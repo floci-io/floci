@@ -7,6 +7,7 @@ import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -30,9 +31,9 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -516,7 +517,7 @@ public class SqsService implements Resettable, ResourceProvider {
         }
     }
 
-    private static final ObjectMapper MIGRATION_MAPPER = new JsonMapper();
+    private static final ObjectMapper MIGRATION_MAPPER = JacksonConfig.jsonMapper();
 
     /** Whether two stored values hold the same data, compared as the storage layer serializes them. */
     private static boolean sameValue(Object a, Object b) {
@@ -1263,8 +1264,9 @@ public class SqsService implements Resettable, ResourceProvider {
         return normalized;
     }
 
-    private static final ObjectMapper REDRIVE_POLICY_MAPPER =
-            new JsonMapper();
+    private static final ObjectMapper REDRIVE_POLICY_MAPPER = JacksonConfig.jsonMapperBuilder()
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+            .build();
 
     /**
      * AWS stores RedrivePolicy and RedriveAllowPolicy as compact JSON, so a document sent with
@@ -1630,7 +1632,7 @@ public class SqsService implements Resettable, ResourceProvider {
         }
         RedrivePolicy parsed;
         try {
-            JsonNode rp = new JsonMapper().readTree(rawPolicy);
+            JsonNode rp = JacksonConfig.jsonMapper().readTree(rawPolicy);
             parsed = new RedrivePolicy(rawPolicy,
                     rp.has("maxReceiveCount") ? rp.get("maxReceiveCount").asInt() : -1,
                     rp.has("deadLetterTargetArn") ? rp.get("deadLetterTargetArn").asString() : null
@@ -2128,7 +2130,7 @@ public class SqsService implements Resettable, ResourceProvider {
             return null;
         }
         try {
-            JsonNode policy = new JsonMapper().readTree(raw);
+            JsonNode policy = JacksonConfig.jsonMapper().readTree(raw);
             JsonNode dlqArn = policy.get("deadLetterTargetArn");
             return dlqArn != null && !dlqArn.isNull() ? dlqArn.asString() : null;
         } catch (Exception e) {
@@ -2210,7 +2212,7 @@ public class SqsService implements Resettable, ResourceProvider {
                 .map(Queue::getTags).filter(Objects::nonNull).orElse(Map.of());
     }
 
-    private static final ObjectMapper POLICY_MAPPER = new JsonMapper();
+    private static final ObjectMapper POLICY_MAPPER = JacksonConfig.jsonMapper();
 
     public void addPermission(String queueUrl, String label, List<String> awsAccountIds,
                               List<String> actionNames, String region) {

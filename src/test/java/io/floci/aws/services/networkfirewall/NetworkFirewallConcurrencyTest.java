@@ -1,10 +1,10 @@
 package io.floci.aws.services.networkfirewall;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -36,7 +36,7 @@ class NetworkFirewallConcurrencyTest {
 
     @Test
     void concurrentAssociateSubnets_keepsEveryMapping() throws Exception {
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         NetworkFirewallService service = new NetworkFirewallService(mapper,
                 new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>());
@@ -80,7 +80,7 @@ class NetworkFirewallConcurrencyTest {
 
     @Test
     void concurrentDisassociateSubnets_removesEveryNamedMapping() throws Exception {
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         NetworkFirewallService service = new NetworkFirewallService(mapper,
                 new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>());
@@ -131,7 +131,7 @@ class NetworkFirewallConcurrencyTest {
      */
     @Test
     void concurrentUpdateFirewall_onlySingleCallerWithStaleTokenSucceeds() throws Exception {
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         NetworkFirewallService service = new NetworkFirewallService(mapper,
                 new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>());
@@ -193,7 +193,7 @@ class NetworkFirewallConcurrencyTest {
      */
     @Test
     void concurrentUpdateRuleGroup_onlyOneCallerWithTheSameTokenSucceeds() throws Exception {
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         NetworkFirewallService service = new NetworkFirewallService(mapper,
                 new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>());
@@ -259,7 +259,7 @@ class NetworkFirewallConcurrencyTest {
      */
     @Test
     void describeFirewall_backfillsATokenForAFirewallWithoutOne() {
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         NetworkFirewallService service = new NetworkFirewallService(mapper,
                 new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>());

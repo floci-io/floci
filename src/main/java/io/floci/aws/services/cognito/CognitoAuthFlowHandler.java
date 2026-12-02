@@ -1,6 +1,7 @@
 package io.floci.aws.services.cognito;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.cognito.model.CognitoGroup;
@@ -16,7 +17,6 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -59,7 +59,7 @@ import java.util.function.Function;
 final class CognitoAuthFlowHandler {
 
     private static final Logger LOG = Logger.getLogger(CognitoAuthFlowHandler.class);
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String CUSTOM_MESSAGE_CODE_PARAMETER = "{####}";
     private static final String CUSTOM_MESSAGE_USERNAME_PARAMETER = "{username}";
     /** The {@code callerContext.clientId} AWS sends for an admin action, which names no app client. */
@@ -851,7 +851,7 @@ final class CognitoAuthFlowHandler {
         params.put("requiredAttributes", "[]");
         try {
             params.put("userAttributes",
-                    new JsonMapper().writeValueAsString(user.getAttributes() == null ? Map.of() : user.getAttributes()));
+                    JacksonConfig.jsonMapper().writeValueAsString(user.getAttributes() == null ? Map.of() : user.getAttributes()));
         } catch (Exception e) {
             params.put("userAttributes", "{}");
         }

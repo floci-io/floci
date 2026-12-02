@@ -1,5 +1,6 @@
 package io.floci.aws.services.lambdamicrovms;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
@@ -7,7 +8,6 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.UUID;
@@ -19,7 +19,7 @@ import static io.restassured.RestAssured.given;
 class LambdaMicrovmImageModeledConstraintsIntegrationTest {
 
     private static final String IMAGES = "/2025-09-09/microvm-images";
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();

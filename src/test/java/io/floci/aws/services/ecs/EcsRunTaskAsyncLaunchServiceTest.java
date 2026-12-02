@@ -1,6 +1,7 @@
 package io.floci.aws.services.ecs;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.ecs.container.EcsContainerManager;
 import io.floci.aws.services.ecs.container.EcsTaskHandle;
@@ -24,7 +25,6 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
@@ -421,7 +421,7 @@ class EcsRunTaskAsyncLaunchServiceTest {
     /** DescribeClusters' pendingTasksCount and its Fargate statistic, as rendered, which must agree. */
     private static void assertPendingCounts(EcsService service, long expected) {
         EcsCluster cluster = service.describeClusters(List.of("default"), REGION).getFirst();
-        ObjectNode rendered = new EcsResponseWriter(service, new JsonMapper())
+        ObjectNode rendered = new EcsResponseWriter(service, JacksonConfig.jsonMapper())
                 .clusterNode(cluster, Set.of("STATISTICS"));
         assertEquals(expected, rendered.get("pendingTasksCount").asLong());
         String pendingFargate = null;

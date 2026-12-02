@@ -10,8 +10,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
-import tools.jackson.databind.json.JsonMapper;
-import tools.jackson.dataformat.cbor.CBORMapper;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -734,7 +732,7 @@ class PassedRolesTest {
                         LOOKUPS));
         // A call that is no request of its own, a state machine's task, passes the same roles.
         assertEquals(PassedRoles.of("elasticmapreduce:RunJobFlow", json(request), LOOKUPS),
-                PassedRoles.ofBody("elasticmapreduce:RunJobFlow", new JsonMapper().readTree(request), LOOKUPS));
+                PassedRoles.ofBody("elasticmapreduce:RunJobFlow", JacksonConfig.jsonMapper().readTree(request), LOOKUPS));
     }
 
     @Test
@@ -786,7 +784,7 @@ class PassedRolesTest {
         String swagger = "{\"swagger\":\"2.0\",\"securityDefinitions\":{\"auth\":{\"x-amazon-apigateway-authorizer\":"
                 + "{\"authorizerCredentials\":\"" + ROLES + "swagger\"}}}}";
         assertEquals(List.of(passed("swagger", apiGateway)), PassedRoles.of("apigateway:ImportApi",
-                json(new JsonMapper().createObjectNode().put("body", swagger).toString()), LOOKUPS));
+                json(JacksonConfig.jsonMapper().createObjectNode().put("body", swagger).toString()), LOOKUPS));
     }
 
     @Test
@@ -832,7 +830,7 @@ class PassedRolesTest {
         }
         when(request.getEntityStream()).thenReturn(new ByteArrayInputStream(bytes));
 
-        assertEquals(new JsonMapper().readTree(body), PassedRoles.jsonBody(request));
+        assertEquals(JacksonConfig.jsonMapper().readTree(body), PassedRoles.jsonBody(request));
         ArgumentCaptor<InputStream> replay = ArgumentCaptor.forClass(InputStream.class);
         verify(request).setEntityStream(replay.capture());
         assertArrayEquals(bytes, replay.getValue().readAllBytes());
@@ -857,13 +855,13 @@ class PassedRolesTest {
 
     private static ContainerRequestContext cbor(String body) throws IOException {
         return request("application/cbor",
-                new CBORMapper().writeValueAsBytes(new JsonMapper().readTree(body)));
+                JacksonConfig.cborMapper().writeValueAsBytes(JacksonConfig.jsonMapper().readTree(body)));
     }
 
     private static ContainerRequestContext gzippedCbor(String body) throws IOException {
         ByteArrayOutputStream compressed = new ByteArrayOutputStream();
         try (GZIPOutputStream out = new GZIPOutputStream(compressed)) {
-            out.write(new CBORMapper().writeValueAsBytes(new JsonMapper().readTree(body)));
+            out.write(JacksonConfig.cborMapper().writeValueAsBytes(JacksonConfig.jsonMapper().readTree(body)));
         }
         ContainerRequestContext request = request("application/cbor", compressed.toByteArray());
         when(request.getHeaderString("Content-Encoding")).thenReturn("gzip");

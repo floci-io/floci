@@ -1,5 +1,6 @@
 package io.floci.aws.services.verifiedpermissions;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.SidecarContainersProfile;
 import io.quarkus.test.junit.QuarkusTest;
@@ -10,7 +11,6 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -546,12 +546,12 @@ class VerifiedPermissionsIntegrationTest {
                 .header("Authorization", AUTH.replace("/verifiedpermissions/", "/cognito-idp/"))
                 .header("X-Amz-Target", "AWSCognitoIdentityProviderService." + action).body(body)
                 .when().post("/").then().statusCode(200).extract().asString();
-        return new JsonMapper().readTree(response);
+        return JacksonConfig.jsonMapper().readTree(response);
     }
 
     private static String objectJson(Object value) {
         try {
-            return new JsonMapper().writeValueAsString(value);
+            return JacksonConfig.jsonMapper().writeValueAsString(value);
         } catch (JacksonException e) {
             throw new IllegalStateException(e);
         }

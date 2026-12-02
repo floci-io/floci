@@ -1,11 +1,11 @@
 package io.floci.aws.services.sagemaker;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import io.floci.aws.core.common.JacksonConfig;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.dataformat.yaml.YAMLMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -31,7 +31,7 @@ import java.util.Set;
 public class SageMakerInstanceTypeCatalog {
 
     private static final String CATALOG_RESOURCE_NAME = "sagemaker/instance-type-catalog.yaml";
-    private static final ObjectMapper YAML_MAPPER = new YAMLMapper();
+    private static final ObjectMapper YAML_MAPPER = JacksonConfig.yamlMapper();
 
     /**
      * Families whose members carry accelerators. Used only to decide whether an unknown

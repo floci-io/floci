@@ -1,5 +1,6 @@
 package io.floci.aws.services.cognito;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cognito.CognitoCustomDomainFixtures.SignedInUser;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
@@ -14,7 +15,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
@@ -46,7 +46,7 @@ import static org.junit.jupiter.api.Assertions.*;
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class CognitoOAuthTokenIntegrationTest {
 
-    private static final ObjectMapper OBJECT_MAPPER = new JsonMapper();
+    private static final ObjectMapper OBJECT_MAPPER = JacksonConfig.jsonMapper();
     private static final String REVOKE = "/cognito-idp/oauth2/revoke";
     private static final String INVALID_GRANT = "{\"error\":\"invalid_grant\"}";
 

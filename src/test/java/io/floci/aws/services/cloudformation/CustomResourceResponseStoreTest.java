@@ -1,11 +1,11 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.testutil.LogCapture;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
@@ -35,7 +35,7 @@ class CustomResourceResponseStoreTest {
     private final ScriptedResponse response = new ScriptedResponse();
     private final CustomResourceResponseStore store = new CustomResourceResponseStore(
             new ProviderFrameworkDetector(mock(LambdaService.class)), now::get, () -> response);
-    private final ObjectMapper mapper = new JsonMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private ObjectNode success() {
         ObjectNode node = mapper.createObjectNode();

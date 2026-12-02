@@ -1,5 +1,6 @@
 package io.floci.aws.services.iot;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
@@ -21,7 +22,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -61,7 +61,7 @@ class IotCustomAuthorizerIntegrationTest {
 
     private static final String FUNCTION_ARN = "arn:aws:lambda:us-east-1:000000000000:function:it-custom-auth";
     private static final String NAME_PARAM = "x-amz-customauthorizer-name=";
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @ConfigProperty(name = "quarkus.http.test-port", defaultValue = "0")
     int testHttpPort;

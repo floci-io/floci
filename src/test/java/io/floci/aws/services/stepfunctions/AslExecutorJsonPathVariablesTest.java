@@ -1,5 +1,6 @@
 package io.floci.aws.services.stepfunctions;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.sqs.SqsJsonHandler;
 import io.floci.aws.services.stepfunctions.model.Execution;
 import jakarta.enterprise.inject.Instance;
@@ -10,7 +11,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.ArrayList;
 
@@ -29,7 +29,7 @@ import static org.mockito.Mockito.when;
  */
 class AslExecutorJsonPathVariablesTest {
 
-    private final ObjectMapper mapper = new JsonMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private AslExecutor executor;
 
     @BeforeEach

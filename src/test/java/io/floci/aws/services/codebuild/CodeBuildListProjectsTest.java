@@ -3,6 +3,7 @@ package io.floci.aws.services.codebuild;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.codebuild.model.Project;
 import io.floci.aws.services.codebuild.model.ProjectArtifacts;
 import io.floci.aws.services.codebuild.model.ProjectEnvironment;
@@ -13,7 +14,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.lang.reflect.Field;
@@ -36,7 +36,7 @@ class CodeBuildListProjectsTest {
 
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT = "000000000000";
-    private final ObjectMapper mapper = new JsonMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final CodeBuildService service = new CodeBuildService(
             mock(CodeBuildRunner.class), mock(EmulatorConfig.class), null);
     private final CodeBuildJsonHandler handler = new CodeBuildJsonHandler(service, mapper);

@@ -1,11 +1,11 @@
 package io.floci.aws.services.firehose;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription;
 import io.floci.aws.services.firehose.model.RedshiftDestination;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -29,7 +29,7 @@ class RedshiftDestinationModelTest {
             }
             """;
 
-    private final ObjectMapper mapper = JsonMapper.builder()
+    private final ObjectMapper mapper = JacksonConfig.jsonMapperBuilder()
             .findAndAddModules()
             .build();
 

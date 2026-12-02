@@ -1,5 +1,6 @@
 package io.floci.aws.services.apigatewayv2;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.quarkus.test.InjectMock;
@@ -12,7 +13,6 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -32,7 +32,7 @@ import static org.mockito.Mockito.verify;
 @QuarkusTest
 class HttpApiAuthorizerIdentitySourceIntegrationTest {
 
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @InjectMock
     LambdaService lambdaService;

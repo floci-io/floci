@@ -1,5 +1,6 @@
 package io.floci.aws.services.dynamodb;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.dynamodb.DynamoDbPointInTimeRecovery.ItemChange;
 import io.floci.aws.services.dynamodb.model.AttributeDefinition;
 import io.floci.aws.services.dynamodb.model.KeySchemaElement;
@@ -7,7 +8,6 @@ import io.floci.aws.services.dynamodb.model.TableDefinition;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.time.Instant;
@@ -18,7 +18,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 class DynamoDbExportRecordsTest {
 
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final TableDefinition TABLE = new TableDefinition("Sorted",
             List.of(new KeySchemaElement("zk", "HASH"), new KeySchemaElement("ak", "RANGE")),
             List.of(new AttributeDefinition("zk", "S"), new AttributeDefinition("ak", "N")));

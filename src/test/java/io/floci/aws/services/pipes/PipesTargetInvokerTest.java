@@ -2,6 +2,7 @@ package io.floci.aws.services.pipes;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.kinesis.KinesisService;
@@ -25,7 +26,6 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
@@ -44,7 +44,7 @@ import static org.mockito.Mockito.*;
 @ResourceLock(ParallelLocks.PORTS)
 class PipesTargetInvokerTest {
 
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String FIFO_ARN = "arn:aws:sqs:us-east-1:000000000000:target.fifo";
     private static final String STREAM_ARN = "arn:aws:kinesis:eu-west-1:111111111111:stream/target-stream";
     private static final String BUS_ARN = "arn:aws:events:us-east-1:000000000000:event-bus/orders-bus";

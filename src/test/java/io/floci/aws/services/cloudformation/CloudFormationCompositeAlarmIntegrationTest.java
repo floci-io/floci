@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
@@ -12,7 +13,6 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.net.URI;
 import java.util.LinkedHashMap;
@@ -25,7 +25,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 @QuarkusTest
 class CloudFormationCompositeAlarmIntegrationTest {
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @TestHTTPResource
     URI baseUri;

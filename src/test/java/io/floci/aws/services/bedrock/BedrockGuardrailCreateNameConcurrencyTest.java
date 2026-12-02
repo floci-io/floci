@@ -1,6 +1,7 @@
 package io.floci.aws.services.bedrock;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.bedrock.model.Guardrail;
@@ -8,7 +9,6 @@ import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.testing.ParkingStore;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.concurrent.atomic.AtomicReference;
@@ -33,7 +33,7 @@ class BedrockGuardrailCreateNameConcurrencyTest {
 
     private static void overlappingCreates(boolean sameName) throws Exception {
         ParkingStore<Guardrail> storage = new ParkingStore<>();
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         BedrockService service = new BedrockService(storage, new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new RegionResolver("us-east-1", "000000000000"), mapper, mock(KmsService.class));
         AtomicReference<Guardrail> firstResult = new AtomicReference<>();

@@ -1,13 +1,13 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.lambdamicrovms.LambdaMicrovmsService;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
@@ -45,7 +45,7 @@ class LambdaMicrovmsCfnProvisionerTest {
 
     private final LambdaMicrovmsService service = mock(LambdaMicrovmsService.class);
     private final LambdaMicrovmsCfnProvisioner provisioner = new LambdaMicrovmsCfnProvisioner(service);
-    private final ObjectMapper mapper = new JsonMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private ProvisionContext ctx(String priorPhysicalId) {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);

@@ -3,6 +3,7 @@ package io.floci.aws.services.emr;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.ContainerTeardown;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SparkConnectProxy;
 import io.floci.aws.services.ec2.model.Instance;
@@ -22,7 +23,6 @@ import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -1515,7 +1515,7 @@ class EmrServiceContainerStepsTest {
         EmrCluster cluster = service.runJobFlow(cluster("described", true, sparkStep("breaks", "CONTINUE")), REGION);
         runner.outcome = SparkJobRunner.Outcome.couldNotStart("Could not pull image: Downloading");
         fixture.runStepThread();
-        ObjectMapper objectMapper = new JsonMapper();
+        ObjectMapper objectMapper = JacksonConfig.jsonMapper();
 
         JsonNode answer = (JsonNode) new EmrHandler(service, mock(EmrStudioService.class),
                 mock(EmrNotebookExecutionService.class), mock(EmrAppUiService.class), objectMapper)
@@ -1950,7 +1950,7 @@ class EmrServiceContainerStepsTest {
             RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
 
             new EmrService(new InMemoryStorageFactory(ACCOUNT), config, regionResolver,
-                    new EmrEventPublisher(mock(EventBridgeService.class), new JsonMapper(), regionResolver),
+                    new EmrEventPublisher(mock(EventBridgeService.class), JacksonConfig.jsonMapper(), regionResolver),
                     sparkRunner, bootstrapRunner, clusterStorage, mock(EmrReleaseImages.class), mock(IamService.class),
                     mock(SparkConnectProxy.class))
                     .shutdown();
@@ -2537,7 +2537,7 @@ class EmrServiceContainerStepsTest {
         String failedId = bootstrapping.service.runJobFlow(bootstrapped(cluster("failed", true)), REGION).getId();
         bootstrapping.runStepThread();
         String waitingId = bootstrapping.service.runJobFlow(cluster("waiting", true), REGION).getId();
-        ObjectMapper objectMapper = new JsonMapper();
+        ObjectMapper objectMapper = JacksonConfig.jsonMapper();
         EmrHandler handler = new EmrHandler(bootstrapping.service, mock(EmrStudioService.class),
                 mock(EmrNotebookExecutionService.class), mock(EmrAppUiService.class), objectMapper);
         String page = ERROR_CODE_PAGES + "BOOTSTRAP_FAILURE_PRIMARY_WITH_NON_ZERO_CODE.html";

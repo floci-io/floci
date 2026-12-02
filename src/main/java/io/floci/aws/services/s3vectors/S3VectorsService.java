@@ -2,6 +2,7 @@ package io.floci.aws.services.s3vectors;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.StoredResourceArns;
@@ -18,7 +19,6 @@ import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectReader;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -56,7 +56,7 @@ public class S3VectorsService implements StoredResourceArns {
     private static final Logger LOG = Logger.getLogger(S3VectorsService.class);
     private static final Pattern TAG_CHARACTERS = Pattern.compile("[\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*");
     private static final ObjectReader STRICT_JSON_READER =
-            new JsonMapper().reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+            JacksonConfig.jsonMapper().reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     /** What a vector bucket's ARN resource starts with, its name following. */
     private static final String BUCKET_RESOURCE = "bucket/";
     /** What follows a bucket's ARN in the ARN of one of its indexes, the index's name following. */

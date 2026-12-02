@@ -3,6 +3,7 @@ package io.floci.aws.services.stepfunctions;
 import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.auth.CredentialScope;
 import io.floci.aws.core.common.auth.SigV4AuthorizationHeader;
 import io.floci.aws.core.common.auth.SigV4Canonicalization;
@@ -29,7 +30,6 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.net.InetSocketAddress;
@@ -64,7 +64,7 @@ class ApiGatewayTaskInvokerTest {
             + "\"Action\":\"sts:AssumeRole\"}]}";
     private static final String ALLOW = "{\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"execute-api:Invoke\","
             + "\"Resource\":\"arn:aws:execute-api:eu-west-1:111111111111:owned/gamma/POST/create-workflow-execution\"}]}";
-    private final ObjectMapper mapper = new JsonMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final IamService iam = mock(IamService.class);
     private final ApiGatewayService api = mock(ApiGatewayService.class);
     private final AtomicReference<String[]> credentials = new AtomicReference<>();

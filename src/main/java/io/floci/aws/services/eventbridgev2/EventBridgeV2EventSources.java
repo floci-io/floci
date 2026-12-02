@@ -5,6 +5,7 @@ import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -28,7 +29,6 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -63,7 +63,7 @@ public class EventBridgeV2EventSources implements Resettable {
     private static final int GENERATED_SECRET_BYTES = 32;
     private static final String TOKEN_NAMESPACE = "event-sourcev2";
     private static final Duration ROTATION_TOKEN_MEMORY = Duration.ofHours(8);
-    private static final ObjectMapper JSON = new JsonMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final Map<String, String> ROTATION_MEMBERS = Map.of(
             WebhookEventsConfigurations.STATIC_TOKEN, "StaticTokenSecretValue",
             WebhookEventsConfigurations.BASIC, "BasicHttpPassword",

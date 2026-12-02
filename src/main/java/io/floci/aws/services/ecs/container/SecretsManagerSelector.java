@@ -2,9 +2,9 @@ package io.floci.aws.services.ecs.container;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 /**
  * The ECS task-definition secret selector for Secrets Manager {@code valueFrom} values:
@@ -21,7 +21,7 @@ import tools.jackson.databind.json.JsonMapper;
  */
 record SecretsManagerSelector(String secretId, String jsonKey, String versionStage, String versionId) {
 
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String INVALID_ARN_MESSAGE =
             "an invalid ARN format for the AWS Secrets Manager secret was specified. "
                     + "Specify a valid ARN and try again.";

@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.configservice.AwsConfigService;
@@ -12,7 +13,6 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
@@ -36,7 +36,7 @@ class ConfigCfnProvisionerTest {
 
     private final AwsConfigService config = mock(AwsConfigService.class);
     private final ConfigCfnProvisioner provisioner = new ConfigCfnProvisioner(config);
-    private final ObjectMapper mapper = new JsonMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @Test
     void configRuleMapsCustomPolicyAndSetsAwsReferences() {

@@ -4,14 +4,13 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsPartition;
 import io.floci.aws.core.common.AwsPartitions;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JacksonExceptions;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
-import tools.jackson.dataformat.yaml.YAMLMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -164,7 +163,7 @@ final class AwsManagedPolicies {
                 throw new IllegalStateException(
                         "AWS managed policy catalog not found on the classpath: " + CATALOG_RESOURCE_NAME);
             }
-            ObjectMapper mapper = new YAMLMapper();
+            ObjectMapper mapper = JacksonConfig.yamlMapper();
             Catalog catalog = mapper.readValue(in, Catalog.class);
             Map<String, JsonNode> documents = loadDocuments();
             Map<String, VersionEntry> versions = loadVersions();
@@ -228,7 +227,7 @@ final class AwsManagedPolicies {
                 throw new IllegalStateException(
                         "AWS managed policy documents not found on the classpath: " + DOCUMENTS_RESOURCE_NAME);
             }
-            ObjectMapper jsonMapper = new JsonMapper();
+            ObjectMapper jsonMapper = JacksonConfig.jsonMapper();
             return jsonMapper.readValue(in, jsonMapper.getTypeFactory()
                     .constructMapType(Map.class, String.class, JsonNode.class));
         }
@@ -241,7 +240,7 @@ final class AwsManagedPolicies {
                 throw new IllegalStateException(
                         "AWS managed policy versions not found on the classpath: " + VERSIONS_RESOURCE_NAME);
             }
-            ObjectMapper jsonMapper = new JsonMapper();
+            ObjectMapper jsonMapper = JacksonConfig.jsonMapper();
             return jsonMapper.readValue(in, jsonMapper.getTypeFactory()
                     .constructMapType(Map.class, String.class, VersionEntry.class));
         }

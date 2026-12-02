@@ -2,6 +2,7 @@ package io.floci.aws.testing;
 
 import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerDetector;
@@ -22,7 +23,6 @@ import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -42,7 +42,7 @@ public final class Ec2LifecycleFixtures {
     public static final String ACCOUNT = "000000000000";
     public static final String REGION = "us-east-1";
 
-    private static final ObjectMapper JSON = new JsonMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
 
     private Ec2LifecycleFixtures() {
     }

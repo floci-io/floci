@@ -1,9 +1,9 @@
 package io.floci.aws.services.dynamodb;
 
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import static io.floci.aws.services.dynamodb.DynamoDbAttributeOrderFixture.order;
@@ -12,7 +12,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 
 class DynamoDbMapOrderTest {
 
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private static JsonNode json(String text) throws Exception {
         return MAPPER.readTree(text);

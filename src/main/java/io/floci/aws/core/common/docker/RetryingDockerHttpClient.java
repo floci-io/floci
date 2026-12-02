@@ -1,11 +1,11 @@
 package io.floci.aws.core.common.docker;
 
 import com.github.dockerjava.transport.DockerHttpClient;
+import io.floci.aws.core.common.JacksonConfig;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.time.Duration;
@@ -57,7 +57,7 @@ import java.util.function.Predicate;
 public final class RetryingDockerHttpClient implements DockerHttpClient {
 
     private static final Logger LOG = Logger.getLogger(RetryingDockerHttpClient.class);
-    private static final ObjectMapper JSON = new JsonMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
 
     /**
      * Mirrors the per-call-site policy this decorator replaces: six attempts at 500ms

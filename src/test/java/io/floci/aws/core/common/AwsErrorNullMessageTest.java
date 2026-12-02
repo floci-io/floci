@@ -4,8 +4,6 @@ import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
-import tools.jackson.dataformat.cbor.CBORMapper;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -18,8 +16,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class AwsErrorNullMessageTest {
 
-    private static final ObjectMapper JSON = new JsonMapper();
-    private static final ObjectMapper CBOR = new CBORMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
+    private static final ObjectMapper CBOR = JacksonConfig.cborMapper();
     private static final AwsException NO_MESSAGE = new AwsException("SomeException", null, 400);
 
     @Test

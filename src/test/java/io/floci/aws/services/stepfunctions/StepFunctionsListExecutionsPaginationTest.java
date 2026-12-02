@@ -1,12 +1,12 @@
 package io.floci.aws.services.stepfunctions;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.services.stepfunctions.model.Execution;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Clock;
@@ -22,7 +22,7 @@ class StepFunctionsListExecutionsPaginationTest {
 
     private static final String ARN = "arn:aws:states:us-east-1:000000000000:stateMachine:pagination";
 
-    private final ObjectMapper mapper = new JsonMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private StepFunctionsService service;
     private StepFunctionsJsonHandler handler;
 

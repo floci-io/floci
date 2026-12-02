@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsPartition;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.CustomResourceLiveness;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -53,7 +54,6 @@ import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.SerializationFeature;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.io.OutputStream;
@@ -298,7 +298,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         this.durableExecutionService = null;
         this.codeSigningConfigService = storageFactory == null
                 ? null : new LambdaCodeSigningConfigService(storageFactory, regionResolver);
-        this.objectMapper = new JsonMapper();
+        this.objectMapper = JacksonConfig.jsonMapper();
     }
 
     LambdaService(LambdaFunctionStore functionStore,

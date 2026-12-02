@@ -1,6 +1,7 @@
 package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.dynamodb.model.AttributeDefinition;
 import io.floci.aws.services.dynamodb.model.KeySchemaElement;
@@ -8,7 +9,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
@@ -21,7 +21,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class DynamoDbBatchWriteLimitServiceTest {
 
     private static final String REGION = "us-east-1";
-    private final ObjectMapper mapper = new JsonMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private DynamoDbService service;
 
     @BeforeEach

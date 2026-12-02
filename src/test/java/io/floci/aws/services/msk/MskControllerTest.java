@@ -1,5 +1,6 @@
 package io.floci.aws.services.msk;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.services.msk.model.ConfigurationRevision;
 import io.floci.aws.services.msk.model.MskConfiguration;
@@ -7,7 +8,6 @@ import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -50,7 +50,7 @@ class MskControllerTest {
     }
 
     private static MskConfiguration legacyConfiguration() throws Exception {
-        return new JsonMapper()
+        return JacksonConfig.jsonMapper()
                 .readValue(LEGACY_JSON, MskConfiguration.class);
     }
 

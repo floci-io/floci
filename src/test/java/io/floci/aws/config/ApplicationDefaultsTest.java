@@ -1,11 +1,11 @@
 package io.floci.aws.config;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.ParallelLocks;
 import io.smallrye.config.WithDefault;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.dataformat.yaml.YAMLMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -20,14 +20,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class ApplicationDefaultsTest {
 
     private static JsonNode productionConfig() throws IOException {
-        return new YAMLMapper().readTree(Path.of("src/main/resources/application.yml").toFile());
+        return JacksonConfig.yamlMapper().readTree(Path.of("src/main/resources/application.yml").toFile());
     }
 
     @Test
     void productionConfigEnablesCloudTrailByDefault() throws IOException {
         try (InputStream configStream = getClass().getClassLoader().getResourceAsStream("application.yml")) {
             assertNotNull(configStream, "application.yml should be available on the test classpath");
-            JsonNode config = new YAMLMapper().readTree(configStream);
+            JsonNode config = JacksonConfig.yamlMapper().readTree(configStream);
 
             assertTrue(config.path("floci")
                             .path("services")

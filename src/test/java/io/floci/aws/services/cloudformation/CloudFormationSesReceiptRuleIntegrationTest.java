@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.ses.SesReceiptRuleService;
 import io.floci.aws.services.ses.model.ReceiptRule;
 import io.floci.aws.services.ssm.SsmService;
@@ -20,7 +21,6 @@ import software.amazon.awssdk.services.cloudformation.model.CloudFormationExcept
 import software.amazon.awssdk.services.cloudformation.model.Parameter;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
@@ -32,7 +32,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 @QuarkusTest
 class CloudFormationSesReceiptRuleIntegrationTest {
-    private final ObjectMapper mapper = new JsonMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private CloudFormationClient cfn;
     @Inject
     SesReceiptRuleService ses;

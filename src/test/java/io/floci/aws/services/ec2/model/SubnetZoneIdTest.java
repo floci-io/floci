@@ -1,8 +1,8 @@
 package io.floci.aws.services.ec2.model;
 
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -12,7 +12,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  */
 class SubnetZoneIdTest {
 
-    private final ObjectMapper mapper = new JsonMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @Test
     void theStoredLegacyIdReadsBackAsTheCurrentId() throws Exception {

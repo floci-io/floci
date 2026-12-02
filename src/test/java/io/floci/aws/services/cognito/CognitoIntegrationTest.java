@@ -1,5 +1,6 @@
 package io.floci.aws.services.cognito;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testutil.SesMailbox;
@@ -18,7 +19,6 @@ import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
@@ -58,7 +58,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class CognitoIntegrationTest {
 
-    private static final ObjectMapper OBJECT_MAPPER = new JsonMapper();
+    private static final ObjectMapper OBJECT_MAPPER = JacksonConfig.jsonMapper();
 
     private static String poolId;
     private static String clientId;

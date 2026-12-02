@@ -2,7 +2,6 @@ package io.floci.aws.core.common;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
@@ -38,7 +37,7 @@ final class RequestResourceMembers {
 
     static final String RESOURCE_NAME = "aws/iam-request-resources.json";
 
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final Pattern VARIABLE = Pattern.compile("\\$\\{(\\w+)}");
     private static final Pattern MEMBER = Pattern.compile("[A-Za-z][A-Za-z0-9_]*(\\[]|\\{\\})?");
     /** An ARN may be nested in structures, array elements or map values. */

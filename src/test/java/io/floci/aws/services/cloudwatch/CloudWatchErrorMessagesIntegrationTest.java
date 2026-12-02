@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudwatch;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.QueryRequests;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
@@ -9,9 +10,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
-import tools.jackson.dataformat.cbor.CBORMapper;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -37,8 +36,8 @@ class CloudWatchErrorMessagesIntegrationTest {
     // JSON and CBOR bodies are not form requests, so QueryRequests cannot sign them.
     private static final String CW_SCOPE =
             "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/monitoring/aws4_request";
-    private static final ObjectMapper JSON = new JsonMapper();
-    private static final ObjectMapper CBOR = new CBORMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
+    private static final ObjectMapper CBOR = JacksonConfig.cborMapper();
 
     @BeforeAll
     static void configureRestAssured() {

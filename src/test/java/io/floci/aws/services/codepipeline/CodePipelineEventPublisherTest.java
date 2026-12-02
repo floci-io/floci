@@ -1,5 +1,6 @@
 package io.floci.aws.services.codepipeline;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.codepipeline.model.CodePipelineExecution;
 import io.floci.aws.services.codepipeline.model.CodePipelineExecution.ActionExecution;
 import io.floci.aws.services.eventbridge.EventBridgeService;
@@ -13,7 +14,6 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -35,7 +35,7 @@ import static org.mockito.Mockito.verify;
 @ExtendWith(MockitoExtension.class)
 class CodePipelineEventPublisherTest {
 
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @Mock private EventBridgeService eventBridgeService;
     @Mock private SnsService snsService;

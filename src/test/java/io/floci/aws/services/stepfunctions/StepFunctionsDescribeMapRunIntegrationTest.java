@@ -1,5 +1,6 @@
 package io.floci.aws.services.stepfunctions;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
@@ -10,7 +11,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -35,7 +35,7 @@ class StepFunctionsDescribeMapRunIntegrationTest {
     private static final String ISO_INSTANT = "\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z";
     /** AWS reports an unbounded Map run as Integer.MAX_VALUE, not as the ASL default of 0. */
     private static final int UNBOUNDED_CONCURRENCY = 2147483647;
-    private static final ObjectMapper mapper = new JsonMapper();
+    private static final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private static String threeItemMapRunArn;
     private static String threeItemExecutionArn;

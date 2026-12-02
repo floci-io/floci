@@ -1,6 +1,7 @@
 package io.floci.aws.services.sagemaker;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.EndpointConfigResource;
@@ -10,7 +11,6 @@ import io.floci.aws.services.sagemaker.model.SageMakerEntities.TrainingJobResour
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
@@ -24,7 +24,7 @@ import static org.mockito.Mockito.mock;
 class SageMakerListSortServiceTest {
     private static final String REGION = "us-east-1";
 
-    private final ObjectMapper mapper = new JsonMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @Test
     void listEndpointsHonorsDescendingNameSort() throws Exception {

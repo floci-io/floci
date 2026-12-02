@@ -1,5 +1,6 @@
 package io.floci.aws.services.apigateway;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.apigateway.model.ApiGatewayResource;
 import io.floci.aws.services.apigateway.model.Authorizer;
 import io.floci.aws.services.apigateway.model.Deployment;
@@ -16,8 +17,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
-import tools.jackson.dataformat.yaml.YAMLMapper;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -31,7 +30,7 @@ import static org.junit.jupiter.api.Assertions.*;
 @QuarkusTest
 class ApiGatewayExportIntegrationTest {
     private static final String REGION = "us-east-1";
-    private static final ObjectMapper JSON = new JsonMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final String TEMPLATE = "{\"quote\":\"a\\\"b\",\"path\":\"$input.path('$')\"}";
 
     @Inject
@@ -190,6 +189,6 @@ class ApiGatewayExportIntegrationTest {
     }
 
     private JsonNode parse(String body, String type) throws Exception {
-        return type.equals("application/yaml") ? new YAMLMapper().readTree(body) : JSON.readTree(body);
+        return type.equals("application/yaml") ? JacksonConfig.yamlMapper().readTree(body) : JSON.readTree(body);
     }
 }

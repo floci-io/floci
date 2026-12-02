@@ -1,6 +1,7 @@
 package io.floci.aws.services.lambda.durable;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JacksonExceptions;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.services.lambda.durable.DurableExecutionService.CheckpointResult;
@@ -22,7 +23,6 @@ import org.junit.jupiter.api.function.Executable;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
@@ -59,7 +59,7 @@ class DurableExecutionServiceTest {
     private static final String REGION = "us-east-1";
     private static final String FUNCTION = "durable-fn";
     private static final String FUNCTION_ARN = "arn:aws:lambda:us-east-1:000000000000:function:durable-fn:1";
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final MutableClock clock = new MutableClock();
     private InMemoryStorageFactory storage;

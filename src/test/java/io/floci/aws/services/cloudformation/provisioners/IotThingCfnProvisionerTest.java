@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.iot.IotService;
 import io.floci.aws.services.iot.model.Thing;
@@ -8,7 +9,6 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Map;
@@ -47,7 +47,7 @@ class IotThingCfnProvisionerTest {
 
     private final IotService iot = mock(IotService.class);
     private final IotCfnProvisioner provisioner = new IotCfnProvisioner(iot);
-    private final ObjectMapper mapper = new JsonMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private static Thing thing(String name, Map<String, String> attributes) {
         Thing thing = new Thing();

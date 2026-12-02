@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ReservedTags;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.kms.KmsService;
@@ -8,7 +9,6 @@ import io.floci.aws.services.kms.model.KmsKey;
 import jakarta.enterprise.context.ApplicationScoped;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
@@ -28,7 +28,7 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
     private static final String KEY = "AWS::KMS::Key";
     private static final String ALIAS = "AWS::KMS::Alias";
 
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String SNAPSHOT_ATTR = CfnRollback.KMS_KEY_UPDATE_SNAPSHOT_ATTR;
     /** The tag keys the template that provisioned the key set, resolved then: the next update drops the ones it omits. */
     static final String TAG_KEYS_ATTR = "__FlociKmsTagKeys";

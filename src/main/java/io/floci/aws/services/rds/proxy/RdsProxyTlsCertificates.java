@@ -4,12 +4,12 @@ import io.floci.aws.config.CertificateMetadata;
 import io.floci.aws.config.FlociCertificateAuthority;
 import io.floci.aws.config.FlociVersion;
 import io.floci.aws.config.ServerCertificateRenewal;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.acm.CertificateGenerator;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import javax.net.ssl.SSLContext;
 import java.io.IOException;
@@ -39,7 +39,7 @@ public class RdsProxyTlsCertificates {
 
     private static final List<String> DEFAULT_SANS = List.of("localhost", "127.0.0.1");
     private static final String METADATA_NAME = "rds-ca.metadata.json";
-    private static final ObjectMapper OBJECT_MAPPER = new JsonMapper();
+    private static final ObjectMapper OBJECT_MAPPER = JacksonConfig.jsonMapper();
 
     private final FlociCertificateAuthority certificateAuthority;
     private final ServerCertificateRenewal renewal;

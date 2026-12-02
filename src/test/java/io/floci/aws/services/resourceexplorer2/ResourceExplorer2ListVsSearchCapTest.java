@@ -1,5 +1,6 @@
 package io.floci.aws.services.resourceexplorer2;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
@@ -15,7 +16,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
@@ -45,7 +45,7 @@ class ResourceExplorer2ListVsSearchCapTest {
     private final StorageBackend<String, View> viewStore = new InMemoryStorage<>();
     private final StorageBackend<String, String> defaultViewStore = new InMemoryStorage<>();
     private final RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
-    private final ObjectMapper objectMapper = new JsonMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
 
     private ResourceExplorer2Service newServiceWith(int resourceCount) {
         ResourceProvider provider = new ResourceProvider() {

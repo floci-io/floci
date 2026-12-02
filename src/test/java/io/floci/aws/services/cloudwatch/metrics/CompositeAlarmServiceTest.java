@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudwatch.metrics;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.cloudwatch.metrics.model.Alarm;
@@ -14,7 +15,6 @@ import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -216,7 +216,7 @@ class CompositeAlarmServiceTest {
 
     @Test
     void mixedPersistenceLoadsLegacyMetricsAndRoundTripsComposites() throws Exception {
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         TypeReference<Map<String, Alarm>> type = new TypeReference<>() {};
         Map<String, Alarm> legacy = mapper.readValue(
                 "{\"legacy\":{\"alarmName\":\"old\",\"metricName\":\"CPU\",\"stateValue\":\"OK\"}}", type);
@@ -345,7 +345,7 @@ class CompositeAlarmServiceTest {
         assertEquals(List.of("parent:Alarm updated from OK to ALARM", "child:Alarm updated from INSUFFICIENT_DATA to ALARM",
                 "parent:Alarm updated from INSUFFICIENT_DATA to OK"),
                 items.stream().map(item -> item.alarmName() + ":" + item.historySummary()).toList());
-        JsonNode data = new JsonMapper().readTree(items.getFirst().historyData());
+        JsonNode data = JacksonConfig.jsonMapper().readTree(items.getFirst().historyData());
         assertEquals(arn("child") + " transitioned to ALARM at " + reasonTime("child"),
                 data.path("newState").path("stateReason").asString());
         assertEquals(arn("child"), data.path("newState").path("stateReasonData")
@@ -732,7 +732,7 @@ class CompositeAlarmServiceTest {
     private List<String> triggering(String name) {
         JsonNode data;
         try {
-            data = new JsonMapper().readTree(alarm(name).getStateReasonData());
+            data = JacksonConfig.jsonMapper().readTree(alarm(name).getStateReasonData());
         } catch (Exception e) {
             throw new AssertionError("StateReasonData of " + name + " is not JSON", e);
         }

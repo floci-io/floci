@@ -1,11 +1,11 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
@@ -26,7 +26,7 @@ import java.util.function.Consumer;
 public final class CfnRollback {
 
     private static final Logger LOG = Logger.getLogger(CfnRollback.class);
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     /**
      * Marks a resource whose backing entity this stack created. {@code CloudFormationService} reads

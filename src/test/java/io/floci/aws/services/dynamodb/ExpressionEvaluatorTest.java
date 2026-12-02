@@ -1,6 +1,7 @@
 package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -8,7 +9,6 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
@@ -17,7 +17,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class ExpressionEvaluatorTest {
 
-    private static final ObjectMapper mapper = new JsonMapper();
+    private static final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     // ── Tokenizer tests ──
 
@@ -698,7 +698,7 @@ class ExpressionEvaluatorTest {
 
         @Test
         void reversedBetweenBoundsAreRejectedAtParseTime() {
-            ObjectMapper mapper = new JsonMapper();
+            ObjectMapper mapper = JacksonConfig.jsonMapper();
             ObjectNode values = mapper.createObjectNode();
             values.set(":hi", mapper.createObjectNode().put("N", "10"));
             values.set(":lo", mapper.createObjectNode().put("N", "1"));
@@ -720,7 +720,7 @@ class ExpressionEvaluatorTest {
                 """)
         void betweenBoundsOfDifferentTypesAreRejected(String exprType, String low, String high,
                 String lowShown, String highShown) throws Exception {
-            ObjectMapper mapper = new JsonMapper();
+            ObjectMapper mapper = JacksonConfig.jsonMapper();
             ObjectNode values = mapper.createObjectNode();
             values.set(":lo", mapper.readTree(low));
             values.set(":hi", mapper.readTree(high));
@@ -736,7 +736,7 @@ class ExpressionEvaluatorTest {
 
         @Test
         void betweenWithAPathBoundIsNotCheckedForTypes() {
-            ObjectMapper mapper = new JsonMapper();
+            ObjectMapper mapper = JacksonConfig.jsonMapper();
             ObjectNode values = mapper.createObjectNode();
             values.set(":lo", mapper.createObjectNode().put("N", "3"));
 
@@ -749,7 +749,7 @@ class ExpressionEvaluatorTest {
         // their UTF-8 bytes. Java's UTF-16 ordering puts them the other way round.
         @Test
         void stringBoundsAreOrderedByUtf8Bytes() {
-            ObjectMapper mapper = new JsonMapper();
+            ObjectMapper mapper = JacksonConfig.jsonMapper();
             ObjectNode values = mapper.createObjectNode();
             values.set(":lo", mapper.createObjectNode().put("S", "\uE000"));
             values.set(":hi", mapper.createObjectNode().put("S", "\uD800\uDC00"));
@@ -772,7 +772,7 @@ class ExpressionEvaluatorTest {
         // SerializationException before any comparison happens.
         @Test
         void binaryBoundsCompareByBytesAndRejectMalformedBase64() {
-            ObjectMapper mapper = new JsonMapper();
+            ObjectMapper mapper = JacksonConfig.jsonMapper();
             ObjectNode reversed = mapper.createObjectNode();
             reversed.set(":lo", mapper.createObjectNode().put("B", "/w=="));
             reversed.set(":hi", mapper.createObjectNode().put("B", "AA=="));
@@ -810,7 +810,7 @@ class ExpressionEvaluatorTest {
         // A FilterExpression carries the same text without the envelope on AWS.
         @Test
         void filterExpressionReportsTheReversedBoundsWithoutTheEnvelope() {
-            ObjectMapper mapper = new JsonMapper();
+            ObjectMapper mapper = JacksonConfig.jsonMapper();
             ObjectNode values = mapper.createObjectNode();
             values.set(":hi", mapper.createObjectNode().put("N", "10"));
             values.set(":lo", mapper.createObjectNode().put("N", "1"));
@@ -825,7 +825,7 @@ class ExpressionEvaluatorTest {
 
         @Test
         void orderedBetweenBoundsAreAccepted() {
-            ObjectMapper mapper = new JsonMapper();
+            ObjectMapper mapper = JacksonConfig.jsonMapper();
             ObjectNode values = mapper.createObjectNode();
             values.set(":lo", mapper.createObjectNode().put("N", "1"));
             values.set(":hi", mapper.createObjectNode().put("N", "10"));

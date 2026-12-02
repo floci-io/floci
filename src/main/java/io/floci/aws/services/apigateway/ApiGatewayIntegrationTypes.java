@@ -1,8 +1,8 @@
 package io.floci.aws.services.apigateway;
 
+import io.floci.aws.core.common.JacksonConfig;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -31,7 +31,7 @@ final class ApiGatewayIntegrationTypes {
             if (input == null) {
                 throw new IllegalStateException("Missing API Gateway integration types: " + RESOURCE_NAME);
             }
-            JsonNode values = new JsonMapper().readTree(input).path("integrationTypes");
+            JsonNode values = JacksonConfig.jsonMapper().readTree(input).path("integrationTypes");
             if (!values.isArray() || values.isEmpty()) {
                 throw new IllegalStateException(RESOURCE_NAME + " carries no integrationTypes");
             }

@@ -1,8 +1,8 @@
 package io.floci.aws.services.redshiftdata;
 
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -16,7 +16,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class RedshiftDataFieldMapperTest {
 
-    private final ObjectMapper om = new JsonMapper();
+    private final ObjectMapper om = JacksonConfig.jsonMapper();
 
     @Test
     void mapsEachJdbcTypeToTheRightFieldVariant() {

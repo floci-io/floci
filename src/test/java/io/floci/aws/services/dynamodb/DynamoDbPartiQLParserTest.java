@@ -1,6 +1,7 @@
 package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.dynamodb.DynamoDbPartiQLParser.Cond;
 import io.floci.aws.services.dynamodb.DynamoDbPartiQLParser.PVal;
 import io.floci.aws.services.dynamodb.DynamoDbPartiQLParser.PartiQLType;
@@ -13,7 +14,6 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
 import java.util.Arrays;
@@ -34,7 +34,7 @@ class DynamoDbPartiQLParserTest {
 
     private static final String SELECT = "SELECT pk FROM \"t\" WHERE val ";
 
-    private final ObjectMapper mapper = new JsonMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private JsonNode json(String raw) {
         try {

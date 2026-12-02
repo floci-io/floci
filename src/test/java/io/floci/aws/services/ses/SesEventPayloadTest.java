@@ -1,12 +1,12 @@
 package io.floci.aws.services.ses;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.ses.SesRecipientEvent.Cause;
 import io.floci.aws.services.ses.model.MessageHeader;
 import io.floci.aws.services.ses.model.MessageTag;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -26,7 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class SesEventPayloadTest {
 
-    private final ObjectMapper mapper = new JsonMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final Instant ts = Instant.parse("2026-05-30T00:00:00Z");
 
     @Test

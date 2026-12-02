@@ -2,7 +2,6 @@ package io.floci.aws.core.common;
 
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.regex.Pattern;
 
@@ -78,7 +77,7 @@ class VendoredPatternsTest {
      */
     @Test
     void theQuotedTextIsTheCapturedPatternWhereTheShapeRecordsOneAndTheModelsOtherwise() throws Exception {
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
 
         assertEquals("[\\w+=.@-]*", VendoredPatterns.quoted(mapper.readTree("""
                 {"type": "string", "min": 1, "max": 128,

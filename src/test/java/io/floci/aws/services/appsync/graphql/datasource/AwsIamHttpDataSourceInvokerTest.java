@@ -1,6 +1,7 @@
 package io.floci.aws.services.appsync.graphql.datasource;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.aws.services.appsync.model.DataSource;
@@ -14,7 +15,6 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.net.URI;
 import java.time.Instant;
@@ -59,7 +59,7 @@ class AwsIamHttpDataSourceInvokerTest {
                 Map.of("authorizationType", "AWS_IAM", "awsIamConfig",
                         Map.of("signingRegion", "us-west-2", "signingServiceName", "scheduler"))));
         request = HttpDataSourceRequest.parse(source, Map.of("method", "GET", "resourcePath", "/schedules/example"),
-                new JsonMapper());
+                JacksonConfig.jsonMapper());
         invoker = new AwsIamHttpDataSourceInvoker(iam, authorizer, services, new RegionResolver(REGION, ACCOUNT),
                 server, transport);
     }

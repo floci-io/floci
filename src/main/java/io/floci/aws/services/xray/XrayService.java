@@ -2,6 +2,7 @@ package io.floci.aws.services.xray;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.Resettable;
@@ -15,7 +16,6 @@ import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
@@ -65,7 +65,7 @@ public class XrayService implements Resettable {
      * operations are counted in.
      */
     private final ConcurrentHashMap<String, Object> regionLocks = new ConcurrentHashMap<>();
-    private final ObjectMapper objectMapper = new JsonMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
 
     @Inject
     public XrayService(StorageFactory storageFactory) {
@@ -679,7 +679,7 @@ public class XrayService implements Resettable {
     }
 
     static ObjectNode objectNode() {
-        return new JsonMapper().createObjectNode();
+        return JacksonConfig.jsonMapper().createObjectNode();
     }
 
     private static JsonNode requireObject(JsonNode node, String member) {

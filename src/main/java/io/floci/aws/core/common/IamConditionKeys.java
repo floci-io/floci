@@ -1,7 +1,6 @@
 package io.floci.aws.core.common;
 
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -50,7 +49,7 @@ final class IamConditionKeys {
 
     private static final Table TABLE = VendoredResources.read(
             "aws/iam-condition-keys.json", "IAM condition keys", input -> {
-                JsonNode document = new JsonMapper().readTree(input);
+                JsonNode document = JacksonConfig.jsonMapper().readTree(input);
                 return new Table(section(document.path("read"), entry -> text(entry, "member")),
                         section(document.path("fromTarget"), entry -> text(entry, "target")),
                         section(document.path("fromResource"), entry -> new Resource(text(entry, "type"),

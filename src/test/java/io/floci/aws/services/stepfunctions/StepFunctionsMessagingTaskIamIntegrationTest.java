@@ -1,5 +1,6 @@
 package io.floci.aws.services.stepfunctions;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
@@ -20,7 +21,6 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.net.URI;
 import java.time.Duration;
@@ -46,7 +46,7 @@ class StepFunctionsMessagingTaskIamIntegrationTest {
     private static final String ACCOUNT = "000000000451";
     private static final String OTHER_ACCOUNT = "000000000452";
     private static final String REGION = "us-east-1";
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String READ_ONLY = allow("*", "sns:ListTopics", "events:ListRules");
     private static final String ASSUME = allow("*", "sts:AssumeRole");
     private static final String PUBLISH_ANY = allow("*", "sns:Publish", "events:PutEvents");

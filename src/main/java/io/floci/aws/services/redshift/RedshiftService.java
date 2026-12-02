@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AvailabilityZoneIds;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -51,7 +52,6 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -356,7 +356,7 @@ public class RedshiftService implements ManagedSecretRotator {
                     RedshiftProxyManager proxyManager, DockerHostResolver dockerHostResolver,
                     RedshiftCredentialBroker credentialBroker) {
         this(storageFactory, containerManager, config, regionResolver, proxyManager, dockerHostResolver,
-                credentialBroker, null, new JsonMapper(), null);
+                credentialBroker, null, JacksonConfig.jsonMapper(), null);
     }
 
     /**

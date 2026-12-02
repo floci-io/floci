@@ -2,6 +2,7 @@ package io.floci.aws.services.kinesis;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.InMemoryStorage;
 import jakarta.ws.rs.core.Response;
@@ -9,7 +10,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
@@ -24,7 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class KinesisListStreamsTokenTest {
 
     private static final String REGION = "us-east-1";
-    private final ObjectMapper mapper = new JsonMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final KinesisService service = new KinesisService(new InMemoryStorage<>(), new InMemoryStorage<>(),
             new RegionResolver(REGION, "000000000000"));
     private final KinesisJsonHandler handler = new KinesisJsonHandler(service, mapper, 300_000);

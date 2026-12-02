@@ -12,6 +12,7 @@ import io.floci.aws.core.common.BoundedMaps;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.FileTrees;
 import io.floci.aws.core.common.IamConditionContextResolver;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -50,7 +51,6 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayInputStream;
@@ -412,7 +412,7 @@ public class S3Service implements Resettable, ResourceProvider {
               Path dataRoot, boolean inMemory) {
         this(bucketStore, objectStore, defaultAnnotationStore(), defaultAccountPublicAccessBlockStore(),
                 dataRoot, inMemory, null, null, null, null, null, null, null,
-                null, "http://localhost:4566", new JsonMapper(), false, false, null, false);
+                null, "http://localhost:4566", JacksonConfig.jsonMapper(), false, false, null, false);
     }
 
     S3Service(StorageBackend<String, Bucket> bucketStore,
@@ -420,7 +420,7 @@ public class S3Service implements Resettable, ResourceProvider {
               Path dataRoot, boolean inMemory, Clock clock, long restoreCompletionDelaySeconds) {
         this(bucketStore, objectStore, defaultAnnotationStore(), defaultAccountPublicAccessBlockStore(),
                 dataRoot, inMemory, null, null, null, null, null, null, null,
-                null, "http://localhost:4566", new JsonMapper(), false, false, null, false,
+                null, "http://localhost:4566", JacksonConfig.jsonMapper(), false, false, null, false,
                 clock, restoreCompletionDelaySeconds);
     }
 
@@ -430,7 +430,7 @@ public class S3Service implements Resettable, ResourceProvider {
               boolean enforceAuth, IamService iamService) {
         this(bucketStore, objectStore, defaultAnnotationStore(), defaultAccountPublicAccessBlockStore(),
                 dataRoot, inMemory, null, null, null, null, null, null, null,
-                null, "http://localhost:4566", new JsonMapper(), enforceAuth, false, iamService, false);
+                null, "http://localhost:4566", JacksonConfig.jsonMapper(), enforceAuth, false, iamService, false);
     }
 
     /** Package-private constructor for testing account-level Block Public Access persistence. */
@@ -440,7 +440,7 @@ public class S3Service implements Resettable, ResourceProvider {
               Path dataRoot, boolean inMemory) {
         this(bucketStore, objectStore, defaultAnnotationStore(), accountPublicAccessBlockStore,
                 dataRoot, inMemory, null, null, null, null, null, null, null,
-                null, "http://localhost:4566", new JsonMapper(), false, false, null, false);
+                null, "http://localhost:4566", JacksonConfig.jsonMapper(), false, false, null, false);
     }
 
     /** Package-private constructor for testing the global-bucket-namespace resolution flag. */
@@ -449,7 +449,7 @@ public class S3Service implements Resettable, ResourceProvider {
               Path dataRoot, boolean inMemory, boolean globalBucketNamespace) {
         this(bucketStore, objectStore, defaultAnnotationStore(), defaultAccountPublicAccessBlockStore(),
                 dataRoot, inMemory, null, null, null, null, null, null, null,
-                null, "http://localhost:4566", new JsonMapper(), false, false, null, globalBucketNamespace);
+                null, "http://localhost:4566", JacksonConfig.jsonMapper(), false, false, null, globalBucketNamespace);
     }
 
     S3Service(StorageBackend<String, Bucket> bucketStore,
@@ -459,7 +459,7 @@ public class S3Service implements Resettable, ResourceProvider {
               RegionResolver regionResolver) {
         this(bucketStore, objectStore, defaultAnnotationStore(), defaultAccountPublicAccessBlockStore(),
                 dataRoot, inMemory, null, null, lambdaService, null, null, null, null,
-                regionResolver, "http://localhost:4566", new JsonMapper(), false, false, null, false);
+                regionResolver, "http://localhost:4566", JacksonConfig.jsonMapper(), false, false, null, false);
     }
 
     S3Service(StorageBackend<String, Bucket> bucketStore,
@@ -469,7 +469,7 @@ public class S3Service implements Resettable, ResourceProvider {
               RegionResolver regionResolver) {
         this(bucketStore, objectStore, defaultAnnotationStore(), defaultAccountPublicAccessBlockStore(),
                 dataRoot, inMemory, null, null, null, null, lambdaInvoker, null, null,
-                regionResolver, "http://localhost:4566", new JsonMapper(), false, false, null, false);
+                regionResolver, "http://localhost:4566", JacksonConfig.jsonMapper(), false, false, null, false);
     }
 
     /** In-memory account-level Block Public Access store for the package-private test constructors. */

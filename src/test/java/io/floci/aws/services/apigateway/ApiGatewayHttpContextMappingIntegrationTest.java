@@ -2,6 +2,7 @@ package io.floci.aws.services.apigateway;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cognito.CognitoService;
 import io.floci.aws.services.cognito.model.UserPool;
 import io.floci.aws.services.cognito.model.UserPoolClient;
@@ -27,7 +28,6 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -51,7 +51,7 @@ import static org.mockito.Mockito.when;
 @QuarkusTest
 class ApiGatewayHttpContextMappingIntegrationTest {
 
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String FUNCTION = "http-context-authorizer";
     private static final String AUTHORIZER_URI = "arn:aws:apigateway:us-east-1:lambda:path/2015-03-31/functions/"
             + "arn:aws:lambda:us-east-1:000000000000:function:" + FUNCTION + "/invocations";

@@ -1,11 +1,11 @@
 package io.floci.aws.services.emrserverless;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.emrserverless.SparkJobRunner.Executors;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -35,7 +35,7 @@ import java.util.regex.Pattern;
 final class SparkExecutors {
 
     private static final Logger LOG = Logger.getLogger(SparkExecutors.class);
-    private static final ObjectMapper JSON = new JsonMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
 
     /** The variable the run's secret is in, in the driver's container and each executor's. */
     static final String SECRET_VARIABLE = "FLOCI_SPARK_SECRET";

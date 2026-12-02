@@ -1,8 +1,8 @@
 package io.floci.aws.services.dynamodb;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.VendoredResources;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
@@ -15,7 +15,7 @@ final class DynamoDbConditionKeyMembers {
 
     private static final JsonNode TABLE = VendoredResources.read("aws/dynamodb-condition-keys.json",
             "DynamoDB IAM condition keys", input -> {
-                JsonNode document = new JsonMapper().readTree(input);
+                JsonNode document = JacksonConfig.jsonMapper().readTree(input);
                 if (!document.path("actions").isObject() || document.path("actions").isEmpty()
                         || !document.path("members").isObject() || document.path("members").isEmpty()
                         || document.path("attributesToGetMinimum").asInt() < 1) {

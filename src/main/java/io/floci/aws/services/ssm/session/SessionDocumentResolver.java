@@ -3,6 +3,7 @@ package io.floci.aws.services.ssm.session;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.DeadlineCharSequence;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.ssm.SsmService;
 import io.floci.aws.services.ssm.model.SsmDocument;
@@ -11,7 +12,6 @@ import jakarta.inject.Inject;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.dataformat.yaml.YAMLMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -29,7 +29,7 @@ public class SessionDocumentResolver {
     private static final String IMPLICIT_SHELL = """
             {"schemaVersion":"1.0","sessionType":"Standard_Stream"}
             """;
-    private static final ObjectMapper DOCUMENT_MAPPER = new YAMLMapper();
+    private static final ObjectMapper DOCUMENT_MAPPER = JacksonConfig.yamlMapper();
     private static final int MAX_DOCUMENT_BYTES = 65_536;
     private static final long PATTERN_TIMEOUT_NANOS = TimeUnit.SECONDS.toNanos(1);
 

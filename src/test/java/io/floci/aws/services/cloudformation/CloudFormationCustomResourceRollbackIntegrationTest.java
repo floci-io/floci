@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.testing.RestAssuredJsonUtils;
@@ -10,7 +11,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
@@ -40,7 +40,7 @@ class CloudFormationCustomResourceRollbackIntegrationTest {
     private static final String SERVICE_TOKEN =
             "arn:aws:lambda:us-east-1:000000000000:function:rollback-probe";
 
-    private final ObjectMapper mapper = new JsonMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private CustomResourceProbe probe;
 
     @InjectMock

@@ -1,11 +1,11 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigInteger;
 import java.net.URI;
@@ -47,7 +47,7 @@ class StsWebIdentityWellKnownIntegrationTest {
     private static final String TOKEN =
             "GetWebIdentityTokenResponse.GetWebIdentityTokenResult.WebIdentityToken";
 
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     /** A request signed as {@code account} for {@code service}. */
     private static RequestSpecification signed(String account, String service) {

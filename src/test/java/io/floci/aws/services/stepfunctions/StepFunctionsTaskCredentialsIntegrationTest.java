@@ -1,5 +1,6 @@
 package io.floci.aws.services.stepfunctions;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.lambda.LambdaExecutorService;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.sqs.SqsService;
@@ -23,7 +24,6 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
@@ -51,7 +51,7 @@ class StepFunctionsTaskCredentialsIntegrationTest {
     private static final String SOURCE = "000000000331";
     private static final String TARGET = "000000000332";
     private static final String FOREIGN = "222222222222";
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String PASS = """
             {"StartAt":"Done","States":{"Done":{"Type":"Pass","End":true}}}
             """;

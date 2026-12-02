@@ -1,5 +1,6 @@
 package io.floci.aws.services.apigateway;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
 import io.floci.aws.services.apigatewayv2.model.Api;
@@ -16,7 +17,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
@@ -31,7 +31,7 @@ import static org.hamcrest.Matchers.equalTo;
 @TestProfile(ConfiguredHostnameProfile.class)
 class ApiGatewayRestExecuteApiHostIntegrationTest {
 
-    private static final ObjectMapper JSON = new JsonMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
 
     @Inject
     ApiGatewayV2Service v2Service;

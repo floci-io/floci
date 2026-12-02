@@ -10,6 +10,7 @@ import com.github.dockerjava.api.model.StreamType;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.EmulatorConfig.EcsServiceConfig.ImagePullBehavior;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExecStubs;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
@@ -34,7 +35,6 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatcher;
 import org.mockito.InOrder;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.io.ByteArrayInputStream;
 import java.io.Closeable;
@@ -1613,7 +1613,7 @@ class EmrServerlessSparkRunnerTest {
         // The Management Guide's bootstrap action, which tells the primary node from the others.
         String guide = "if grep isMaster " + instance + " | grep false > /dev/null; then echo other;"
                 + " else echo primary; fi";
-        ObjectMapper json = new JsonMapper();
+        ObjectMapper json = JacksonConfig.jsonMapper();
         for (String role : List.of("MASTER", "CORE", "TASK")) {
             ProcessBuilder shell = new ProcessBuilder("bash", "-c", script + "\n" + guide);
             shell.environment().put("FLOCI_INSTANCE_ROLE", role);

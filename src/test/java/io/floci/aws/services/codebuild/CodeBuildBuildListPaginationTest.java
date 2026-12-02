@@ -2,6 +2,7 @@ package io.floci.aws.services.codebuild;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.codebuild.model.ProjectArtifacts;
 import io.floci.aws.services.codebuild.model.ProjectEnvironment;
 import io.floci.aws.services.codebuild.model.ProjectSource;
@@ -10,7 +11,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -30,7 +30,7 @@ class CodeBuildBuildListPaginationTest {
     private static final String ACCOUNT = "000000000000";
     private static final String PROJECT = "pagination-builds";
 
-    private final ObjectMapper mapper = new JsonMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final CodeBuildService service = new CodeBuildService(
             mock(CodeBuildRunner.class), mock(EmulatorConfig.class), null);
     private final CodeBuildJsonHandler handler = new CodeBuildJsonHandler(service, mapper);

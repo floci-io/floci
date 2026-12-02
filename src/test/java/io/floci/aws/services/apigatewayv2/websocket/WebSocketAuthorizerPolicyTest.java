@@ -1,5 +1,6 @@
 package io.floci.aws.services.apigatewayv2.websocket;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.apigateway.AuthorizerPolicyEvaluator;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
@@ -15,7 +16,6 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
@@ -72,7 +72,7 @@ class WebSocketAuthorizerPolicyTest {
 
     private void assertPolicy(String statements, int expectedStatus, String sourceIp, boolean secureTransport)
             throws Exception {
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         ApiGatewayV2Service gateway = mock(ApiGatewayV2Service.class);
         LambdaService lambda = mock(LambdaService.class);
         Authorizer authorizer = new Authorizer();

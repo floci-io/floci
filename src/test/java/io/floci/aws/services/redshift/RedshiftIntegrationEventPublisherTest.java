@@ -1,6 +1,7 @@
 package io.floci.aws.services.redshift;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ResolvedServiceCatalog;
 import io.floci.aws.core.common.ServiceRegistry;
@@ -13,7 +14,6 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Instant;
 
@@ -35,7 +35,7 @@ class RedshiftIntegrationEventPublisherTest {
     private static final String ARN = "arn:aws:redshift:eu-west-1:222233334444:integration:abc";
     private static final Instant AT = Instant.parse("2026-10-28T11:30:15Z");
 
-    private final ObjectMapper mapper = new JsonMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private EventBridgeService events;
     private ServiceRegistry registry;
     private RedshiftIntegrationEventPublisher publisher;

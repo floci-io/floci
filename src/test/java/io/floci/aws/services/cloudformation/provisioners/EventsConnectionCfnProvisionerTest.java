@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.eventbridge.EventBridgeService;
@@ -10,7 +11,6 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
@@ -44,7 +44,7 @@ class EventsConnectionCfnProvisionerTest {
             "arn:aws:secretsmanager:us-east-1:000000000000:secret:events!connection/" + NAME + "/4f1c2d3e";
 
     private final EventBridgeService events = mock(EventBridgeService.class);
-    private final ObjectMapper mapper = new JsonMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final EventsCfnProvisioner provisioner = new EventsCfnProvisioner(events);
 
     private ProvisionContext ctx(String priorPhysicalId, JsonNode priorProperties) {

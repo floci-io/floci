@@ -2,13 +2,13 @@ package io.floci.aws.services.servicequotas;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
@@ -30,7 +30,7 @@ class ServiceQuotasServiceTest {
     private static final String ACCOUNT_ID = "000000000000";
 
     private final ServiceQuotasService service =
-            new ServiceQuotasService(new InMemoryStorageFactory(ACCOUNT_ID), new JsonMapper(), defaultConfig());
+            new ServiceQuotasService(new InMemoryStorageFactory(ACCOUNT_ID), JacksonConfig.jsonMapper(), defaultConfig());
 
     private static EmulatorConfig defaultConfig() {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
@@ -45,7 +45,7 @@ class ServiceQuotasServiceTest {
         when(config.services().servicequotas().standardOnDemandVcpus()).thenReturn(value);
         StorageFactory storageFactory = mock(StorageFactory.class);
         IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
-                () -> new ServiceQuotasService(storageFactory, new JsonMapper(), config));
+                () -> new ServiceQuotasService(storageFactory, JacksonConfig.jsonMapper(), config));
         assertTrue(error.getMessage().contains("floci.services.servicequotas.standard-on-demand-vcpus"));
         verifyNoInteractions(storageFactory);
     }
@@ -56,7 +56,7 @@ class ServiceQuotasServiceTest {
         EmulatorConfig config = defaultConfig();
         when(config.services().servicequotas().standardOnDemandVcpus()).thenReturn(value);
         ServiceQuotasService configured = new ServiceQuotasService(
-                new InMemoryStorageFactory(ACCOUNT_ID), new JsonMapper(), config);
+                new InMemoryStorageFactory(ACCOUNT_ID), JacksonConfig.jsonMapper(), config);
         String code = "L-1216C47A";
         assertEquals((double) value, configured.getServiceQuota("ec2", code, "us-east-1", ACCOUNT_ID)
                 .path("Quota").path("Value").asDouble());

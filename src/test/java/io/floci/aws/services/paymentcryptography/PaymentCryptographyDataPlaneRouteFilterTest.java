@@ -1,8 +1,8 @@
 package io.floci.aws.services.paymentcryptography;
 
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.io.InputStream;
 import java.util.LinkedHashSet;
@@ -76,7 +76,7 @@ class PaymentCryptographyDataPlaneRouteFilterTest {
         try (InputStream in = PaymentCryptographyDataPlaneRouteFilterTest.class
                 .getClassLoader().getResourceAsStream(resource)) {
             assertNotNull(in, "the generated table " + resource + " is not on the classpath");
-            return new JsonMapper().readTree(in);
+            return JacksonConfig.jsonMapper().readTree(in);
         } catch (Exception e) {
             throw new IllegalStateException("the generated table " + resource + " could not be read", e);
         }

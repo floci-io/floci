@@ -1,6 +1,7 @@
 package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.StorageBackend;
@@ -13,7 +14,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
@@ -40,7 +40,7 @@ class DynamoDbStreamServiceTest {
 
     @BeforeEach
     void setUp() {
-        mapper = new JsonMapper();
+        mapper = JacksonConfig.jsonMapper();
         storage =  new InMemoryStorage<>();
         TableDefinition table = createTestTableWithStream();
         storage.put("us-east-1::" + table.getTableName(), table);

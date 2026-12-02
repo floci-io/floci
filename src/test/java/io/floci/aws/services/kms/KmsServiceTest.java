@@ -2,6 +2,7 @@ package io.floci.aws.services.kms;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ReservedTags;
 import io.floci.aws.core.storage.InMemoryStorage;
@@ -40,7 +41,6 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import javax.crypto.Cipher;
@@ -307,7 +307,7 @@ class KmsServiceTest {
         KmsKey replica = kmsService.replicateKey(primary.getKeyId(), "replica", null, Map.of(), "us-west-2", REGION);
         keyStore.delete(REGION + "::" + primary.getKeyId());
 
-        ObjectMapper objectMapper = new JsonMapper();
+        ObjectMapper objectMapper = JacksonConfig.jsonMapper();
         KmsJsonHandler handler = new KmsJsonHandler(kmsService, objectMapper,
                 new RegionResolver("us-east-1", "000000000000"));
         ObjectNode request = objectMapper.createObjectNode();

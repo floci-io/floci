@@ -3,6 +3,7 @@ package io.floci.aws.services.transfer;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -18,7 +19,6 @@ import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
@@ -83,7 +83,7 @@ class TransferServiceTest {
                 null, null, null, null, null);
         service.createUser(server.getServerId(), "us-east-1", "alice", "role", null,
                 null, null, null);
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         TransferHandler handler = new TransferHandler(service, mapper);
         ObjectNode serverRequest = mapper.createObjectNode().put("MaxResults", 1);
         Response serversResponse = handler.handle("ListServers", serverRequest, "us-east-1");
@@ -110,7 +110,7 @@ class TransferServiceTest {
                 null, null, null);
         service.createUser(firstServer.getServerId(), "us-east-1", "bob", "role", null,
                 null, null, null);
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         TransferHandler handler = new TransferHandler(service, mapper);
 
         ObjectNode serverRequest = mapper.createObjectNode().put("MaxResults", 1);
@@ -139,7 +139,7 @@ class TransferServiceTest {
 
     @Test
     void listActionsRejectPageSizesOutsideAwsRange() {
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         TransferHandler handler = new TransferHandler(service, mapper);
         assertAll(
                 () -> assertEquals(400, handler.handle("ListServers",
@@ -154,7 +154,7 @@ class TransferServiceTest {
                 null, null, null, null, null);
         service.createUser(server.getServerId(), "us-east-1", "alice", "role", null,
                 null, null, null);
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         TransferHandler handler = new TransferHandler(service, mapper);
 
         Response servers = handler.handle("ListServers",
@@ -181,7 +181,7 @@ class TransferServiceTest {
                 null, null, null);
         service.createUser(firstServer.getServerId(), "us-east-1", "bob", "role", null,
                 null, null, null);
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         TransferHandler handler = new TransferHandler(service, mapper);
 
         String serverToken = ((JsonNode) handler.handle("ListServers",
@@ -212,7 +212,7 @@ class TransferServiceTest {
             service.createUser(server.getServerId(), "us-east-1", name, "role", null,
                     null, null, null);
         }
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         TransferHandler handler = new TransferHandler(service, mapper);
         ObjectNode request = mapper.createObjectNode().put("ServerId", server.getServerId())
                 .put("MaxResults", 1);

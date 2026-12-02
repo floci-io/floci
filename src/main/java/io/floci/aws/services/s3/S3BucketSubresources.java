@@ -1,9 +1,9 @@
 package io.floci.aws.services.s3;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.VendoredResources;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -27,7 +27,7 @@ public final class S3BucketSubresources {
 
     static final String RESOURCE_NAME = "aws/rest-routes.json";
 
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String BUCKET_ROUTE = "/{Bucket}?";
 
     private static final class Holder {

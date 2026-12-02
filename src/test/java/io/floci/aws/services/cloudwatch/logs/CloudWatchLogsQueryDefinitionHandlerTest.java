@@ -1,11 +1,11 @@
 package io.floci.aws.services.cloudwatch.logs;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.stream.Stream;
 
@@ -14,7 +14,7 @@ import static org.mockito.Mockito.*;
 
 class CloudWatchLogsQueryDefinitionHandlerTest {
 
-    private final ObjectMapper mapper = new JsonMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final CloudWatchLogsQueryDefinitionService service = mock(CloudWatchLogsQueryDefinitionService.class);
     private final CloudWatchLogsQueryDefinitionHandler handler = new CloudWatchLogsQueryDefinitionHandler(service, mapper);
 
@@ -85,12 +85,12 @@ class CloudWatchLogsQueryDefinitionHandlerTest {
     }
 
     private static Arguments put(String member, String value, String constraint) {
-        return Arguments.of("PutQueryDefinition", new JsonMapper().createObjectNode()
+        return Arguments.of("PutQueryDefinition", JacksonConfig.jsonMapper().createObjectNode()
                 .put("name", "q").put("queryString", "q").put(member, value).toString(), member, constraint);
     }
 
     private static Arguments parameter(String member, String value, String constraint) {
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         return Arguments.of("PutQueryDefinition", mapper.createObjectNode().put("name", "q").put("queryString", "q")
                 .set("parameters", mapper.createArrayNode().add(mapper.createObjectNode().put("name", "p")
                         .put(member, value))).toString(), "parameters[]." + member, constraint);

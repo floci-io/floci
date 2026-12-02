@@ -44,7 +44,6 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
@@ -84,7 +83,7 @@ class IamConditionContextResolverTest {
 
     private static final Instant LOCK_NOW = Instant.parse("2026-01-01T00:00:00Z");
 
-    private final ObjectMapper mapper = new JsonMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private DynamoDbService dynamoDbService;
     private Instance<DynamoDbFacade> dynamoDbFacadeInstance;
     private Ec2Service ec2Service;
@@ -1604,7 +1603,7 @@ class IamConditionContextResolverTest {
 
     // ── The resolved context drives the real evaluator ─────────────────────────
 
-    private final IamPolicyEvaluator evaluator = new IamPolicyEvaluator(new JsonMapper());
+    private final IamPolicyEvaluator evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
 
     @Test
     void resourceTagConditionAllowsATaggedInstanceAndDeniesAnUntaggedOne() {

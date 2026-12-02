@@ -1,5 +1,6 @@
 package io.floci.aws.services.lambda.durable;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.lambda.durable.DurableFunctionInvoker.DurableInvocationResult;
 import io.floci.aws.services.lambda.durable.ScriptedDurableFunctionInvoker.Invocation;
 import io.floci.aws.testing.S3EnforceAuthProfile;
@@ -11,7 +12,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -45,7 +45,7 @@ class LambdaDurableProtocolIntegrationTest {
     private static final String LAMBDA = "/2015-03-31";
     private static final String DURABLE = "/2025-12-01";
     private static final String FUNCTION = "protocol-durable-fn";
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @Inject
     ScriptedDurableFunctionInvoker invoker;

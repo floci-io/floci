@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testutil.LogCapture;
 import org.junit.jupiter.api.BeforeEach;
@@ -8,7 +9,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.Iterator;
 import java.util.List;
@@ -30,7 +30,7 @@ class SamTransformProcessorTest {
 
     @BeforeEach
     void setUp() {
-        objectMapper = new JsonMapper();
+        objectMapper = JacksonConfig.jsonMapper();
         processor = new SamTransformProcessor(objectMapper);
     }
 

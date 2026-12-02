@@ -2,6 +2,7 @@ package io.floci.aws.services.securityhub;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceConfigAccess;
@@ -12,7 +13,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -41,7 +41,7 @@ class SecurityHubFindingsServiceTest {
     @TempDir
     Path tempDir;
 
-    private final ObjectMapper objectMapper = new JsonMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private AccountAwareStorageBackend<Map<String, ObjectNode>> storage;
     private SecurityHubFindingsService service;
     private SecurityHubService hub;
@@ -780,7 +780,7 @@ class SecurityHubFindingsServiceTest {
     }
 
     private static ObjectNode onlyFinding(SecurityHubFindingsService service, String region) {
-        List<ObjectNode> found = service.getFindings(region, new JsonMapper().createObjectNode()).items();
+        List<ObjectNode> found = service.getFindings(region, JacksonConfig.jsonMapper().createObjectNode()).items();
         assertEquals(1, found.size());
         return found.getFirst();
     }

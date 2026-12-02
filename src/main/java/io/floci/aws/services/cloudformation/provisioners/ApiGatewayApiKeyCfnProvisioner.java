@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.apigateway.ApiGatewayService;
 import io.floci.aws.services.apigateway.model.ApiKey;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -8,7 +9,6 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
@@ -35,7 +35,7 @@ public class ApiGatewayApiKeyCfnProvisioner implements CfnResourceProvisioner {
 
     private static final String TYPE = "AWS::ApiGateway::ApiKey";
     private static final String NOT_FOUND = "NotFoundException";
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     /** Well under AWS's 1024-character name limit, and in line with the other generated names. */
     private static final int GENERATED_NAME_MAX = 128;
 

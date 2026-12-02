@@ -7,6 +7,7 @@ import com.squareup.wire.schema.internal.parser.MessageElement;
 import com.squareup.wire.schema.internal.parser.ProtoFileElement;
 import com.squareup.wire.schema.internal.parser.ProtoParser;
 import com.squareup.wire.schema.internal.parser.TypeElement;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.glue.model.Column;
 import org.apache.avro.LogicalType;
 import org.apache.avro.LogicalTypes;
@@ -14,7 +15,6 @@ import org.apache.avro.Schema;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -33,7 +33,7 @@ import java.util.Map;
 public final class SchemaToColumnsConverter {
 
     private static final Logger LOG = Logger.getLogger(SchemaToColumnsConverter.class);
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private SchemaToColumnsConverter() {}
 

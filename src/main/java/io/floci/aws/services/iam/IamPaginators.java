@@ -1,9 +1,9 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.VendoredResources;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -42,7 +42,7 @@ final class IamPaginators {
                      List<String> resultKeys, Integer defaultItems) {
     }
 
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private static final class Holder {
         static final Map<String, Paginator> OPERATIONS = VendoredResources.read(RESOURCE_NAME,

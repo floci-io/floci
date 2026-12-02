@@ -1,6 +1,7 @@
 package io.floci.aws.services.ecs;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricAlarm;
 import io.floci.aws.services.ecs.container.EcsContainerManager;
@@ -22,7 +23,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
@@ -752,7 +752,7 @@ class EcsServiceDeploymentCircuitBreakerTest {
                         "alarmNames", List.of("restart-rollback-alarm"))), requestedVersion);
         before.reconcileServices();
         String successfulTaskDefinition = model.getTaskDefinition();
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         ObjectNode snapshot = mapper.valueToTree(model.getLastSuccessfulServiceRevision());
         if (legacy) {
             snapshot.remove("requestedPlatformVersion");

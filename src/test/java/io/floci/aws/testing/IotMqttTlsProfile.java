@@ -2,11 +2,11 @@ package io.floci.aws.testing;
 
 import io.floci.aws.config.CertificateMetadata;
 import io.floci.aws.config.FlociCertificateAuthority;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.acm.CertificateGenerator;
 import io.floci.aws.services.acm.model.KeyAlgorithm;
 import io.quarkus.test.junit.QuarkusTestProfile;
 import tools.jackson.core.JacksonException;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -89,7 +89,7 @@ public class IotMqttTlsProfile implements QuarkusTestProfile {
             Files.writeString(tlsDir.resolve("floci-server.crt"), leaf.certificatePem());
             Files.writeString(tlsDir.resolve("floci-server.key"), leaf.privateKeyPem());
             Files.writeString(tlsDir.resolve("floci-server.metadata.json"),
-                    new JsonMapper().writeValueAsString(CertificateMetadata.create(sans, "dev")));
+                    JacksonConfig.jsonMapper().writeValueAsString(CertificateMetadata.create(sans, "dev")));
         } catch (JacksonException | IOException e) {
             throw new IllegalStateException("Could not prepare the TLS fixtures in " + tlsDir, e);
         }

@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ses.SesIdentityService;
 import io.floci.aws.services.ses.SesService;
@@ -11,8 +12,8 @@ import io.floci.aws.services.ses.model.Tag;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.MapperFeature;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
@@ -31,8 +32,9 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
     private static final String DEFAULT_KEY_LENGTH = "RSA_2048_BIT";
     private static final String MANAGED_TAGS_ATTR = "__FlociSesManagedTags";
     private static final String UPDATE_SNAPSHOT_ATTR = "__FlociSesUpdateSnapshot";
-    private static final ObjectMapper MAPPER = JsonMapper.builder()
-            .findAndAddModules()
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapperBuilder()
+            // Jackson 2 found the parameter-names module on the classpath.
+            .enable(MapperFeature.DETECT_PARAMETER_NAMES)
             .build();
     private final SesService sesService;
     private final SesIdentityService identityService;

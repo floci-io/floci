@@ -3,6 +3,7 @@ package io.floci.aws.services.rekognition;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AiMockConfigLoader;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.storage.StorageFactory;
@@ -12,7 +13,6 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.file.Files;
@@ -33,7 +33,7 @@ import static org.mockito.Mockito.*;
 class RekognitionCollectionServiceTest {
     private static final String ACCOUNT = "123456789012";
     private static final String REGION = "us-east-1";
-    private final ObjectMapper mapper = new JsonMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final AiMockConfigLoader mocks = mock(AiMockConfigLoader.class);
     private final RegionResolver resolver = new RegionResolver(REGION, ACCOUNT);
     private RekognitionCollectionService service;

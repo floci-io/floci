@@ -1,5 +1,6 @@
 package io.floci.aws.services.rds;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.testing.RdsMockProfile;
@@ -13,7 +14,6 @@ import software.amazon.awssdk.services.rds.model.CreateDbInstanceRequest;
 import software.amazon.awssdk.services.rds.model.DBCluster;
 import software.amazon.awssdk.services.rds.model.DBInstance;
 import software.amazon.awssdk.services.rds.model.RdsException;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.Map;
 import java.util.UUID;
@@ -156,7 +156,7 @@ class RdsManagedSecretIntegrationTest {
                             .header("Authorization", secretAuthorization(region, account))
                             .header("X-Amz-Target", "secretsmanager.GetSecretValue")
                             .contentType("application/x-amz-json-1.1")
-                            .body(new JsonMapper().writeValueAsBytes(Map.of("SecretId", "rds!" + member.dbiResourceId())))
+                            .body(JacksonConfig.jsonMapper().writeValueAsBytes(Map.of("SecretId", "rds!" + member.dbiResourceId())))
                             .post("/").then().statusCode(400).extract().path("__type"));
                     assertEquals(original, secretValue(region, account, clusterArn));
                 } finally {
@@ -174,7 +174,7 @@ class RdsManagedSecretIntegrationTest {
     private static String secretValue(String region, String account, String arn) throws Exception {
         return given().header("Authorization", secretAuthorization(region, account))
                 .header("X-Amz-Target", "secretsmanager.GetSecretValue").contentType("application/x-amz-json-1.1")
-                .body(new JsonMapper().writeValueAsBytes(Map.of("SecretId", arn))).post("/")
+                .body(JacksonConfig.jsonMapper().writeValueAsBytes(Map.of("SecretId", arn))).post("/")
                 .then().statusCode(200).extract().path("SecretString");
     }
 

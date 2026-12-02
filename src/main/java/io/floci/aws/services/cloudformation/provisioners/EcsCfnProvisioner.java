@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ecs.EcsJsonHandler;
 import io.floci.aws.services.ecs.EcsService;
@@ -33,7 +34,6 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -58,7 +58,7 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
     private static final String CLUSTER = "AWS::ECS::Cluster";
     private static final String TASK_DEFINITION = "AWS::ECS::TaskDefinition";
     private static final String SERVICE = "AWS::ECS::Service";
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final TypeReference<List<ClusterSetting>> SETTINGS = new TypeReference<>() { };
     private static final CfnApiShapeConverter.Rules API_SHAPE = new CfnApiShapeConverter.Rules(
             Map.of("EFSVolumeConfiguration", "efsVolumeConfiguration",

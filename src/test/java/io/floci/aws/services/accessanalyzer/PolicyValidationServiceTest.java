@@ -1,13 +1,13 @@
 package io.floci.aws.services.accessanalyzer;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -20,7 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class PolicyValidationServiceTest {
-    private final ObjectMapper mapper = new JsonMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final PolicyValidationService service = new PolicyValidationService(mapper);
 
     @ParameterizedTest
@@ -234,7 +234,7 @@ class PolicyValidationServiceTest {
     @Test
     void findingJsonIsMaterializedOnlyForTheRequestedPage() {
         AtomicInteger objects = new AtomicInteger();
-        ObjectMapper counting = JsonMapper.builder()
+        ObjectMapper counting = JacksonConfig.jsonMapperBuilder()
                 .nodeFactory(new JsonNodeFactory() {
                     @Override
                     public ObjectNode objectNode() {

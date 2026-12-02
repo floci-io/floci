@@ -2,6 +2,7 @@ package io.floci.aws.services.stepfunctions;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.ecs.EcsJsonHandler;
 import io.floci.aws.services.ecs.EcsService;
 import io.floci.aws.services.ecs.container.HostVolumePolicy;
@@ -17,7 +18,6 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -59,7 +59,7 @@ class AslExecutorEcsRunTaskModeTest {
     private static final String REGION = "us-east-2";
     private static final String ACCOUNT = "000000000000";
 
-    private final ObjectMapper objectMapper = new JsonMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private EcsService ecsService;
     private StepFunctionsService sfnService;
     private AslExecutor executor;

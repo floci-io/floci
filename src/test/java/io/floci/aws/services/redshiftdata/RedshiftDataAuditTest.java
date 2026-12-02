@@ -1,5 +1,6 @@
 package io.floci.aws.services.redshiftdata;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.redshift.RedshiftAuditLogPublisher;
@@ -11,7 +12,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -294,7 +294,7 @@ class RedshiftDataAuditTest {
     private record Event(String group, String message) { }
 
     private static final class Fixture implements AutoCloseable {
-        private final ObjectMapper mapper = new JsonMapper();
+        private final ObjectMapper mapper = JacksonConfig.jsonMapper();
         private final List<Event> events = new CopyOnWriteArrayList<>();
         private final RedshiftDataConnectionFactory factory = mock(RedshiftDataConnectionFactory.class);
         private final RedshiftDataExecutor executor = new RedshiftDataExecutor(2, 8, 1);

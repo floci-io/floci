@@ -1,5 +1,6 @@
 package io.floci.aws.services.stepfunctions;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.iam.AssumeRolePolicyEvaluator;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamService;
@@ -16,7 +17,6 @@ import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -88,7 +88,7 @@ class LambdaTaskAuthorizerTest {
         when(bucketPolicies.resolveResourceArn(anyString(), anyString())).thenCallRealMethod();
         Instance<ResourcePolicyProvider> providers = mock(Instance.class);
         when(providers.iterator()).thenAnswer(call -> List.of(functionPolicies, bucketPolicies).iterator());
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         IamPolicyEvaluator evaluator = new IamPolicyEvaluator(mapper);
         RoleResourceAccessAuthorizer access = new RoleResourceAccessAuthorizer(
                 iamService, evaluator, providers, scpProvider);

@@ -1,6 +1,7 @@
 package io.floci.aws.services.appsync.graphql;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
@@ -30,7 +31,6 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -83,7 +83,7 @@ class AppSyncExecutionControllerTest {
                 fieldAuthorizationPlanner,
                 sidecarClient,
                 new AppSyncErrorFormatter(),
-                new JsonMapper(),
+                JacksonConfig.jsonMapper(),
                 authMiddleware,
                 requestContext,
                 new RegionResolver("cn-north-1", "000000000000"),

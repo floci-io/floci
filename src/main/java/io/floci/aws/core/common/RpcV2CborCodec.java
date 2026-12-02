@@ -3,12 +3,10 @@ package io.floci.aws.core.common;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 import tools.jackson.databind.node.StringNode;
 import tools.jackson.dataformat.cbor.CBORGenerator;
-import tools.jackson.dataformat.cbor.CBORMapper;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -28,8 +26,8 @@ import java.util.Map;
 /** Converts only members whose wire types are identified by the vendored operation model. */
 final class RpcV2CborCodec {
 
-    private static final ObjectMapper CBOR = new CBORMapper();
-    private static final ObjectMapper JSON = new JsonMapper();
+    private static final ObjectMapper CBOR = JacksonConfig.cborMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private final JsonNode metadata;
 
     private RpcV2CborCodec(JsonNode metadata) {
@@ -38,7 +36,7 @@ final class RpcV2CborCodec {
 
     static RpcV2CborCodec load() {
         return VendoredResources.read("aws/rpcv2-cbor-shapes.json", "RPC v2 CBOR wire model",
-                in -> parse(new JsonMapper().readTree(in)));
+                in -> parse(JacksonConfig.jsonMapper().readTree(in)));
     }
 
     static RpcV2CborCodec parse(JsonNode metadata) {

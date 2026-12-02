@@ -1,5 +1,6 @@
 package io.floci.aws.services.eventbridgev2;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
@@ -25,7 +26,6 @@ import software.amazon.awssdk.services.kms.model.KeyMetadata;
 import tools.jackson.core.JsonToken;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.dataformat.cbor.CBORMapper;
 import tools.jackson.dataformat.cbor.CBORParser;
 
 import java.net.URI;
@@ -44,7 +44,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 class EventBridgeV2IntegrationTest {
 
-    private static final ObjectMapper CBOR_MAPPER = new CBORMapper();
+    private static final ObjectMapper CBOR_MAPPER = JacksonConfig.cborMapper();
 
     @Test
     void sdkCreatesAnEventBusAndReadsItsResponse() {

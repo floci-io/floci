@@ -2,6 +2,7 @@ package io.floci.aws.services.backup;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -17,7 +18,6 @@ import org.mockito.ArgumentCaptor;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -484,7 +484,7 @@ class BackupJobRecoveryTest {
             when(access.storageMode("backup")).thenReturn("persistent");
             StorageFactory firstStorage = new StorageFactory(config, access);
             RegionResolver resolver = new RegionResolver(REGION, ACCOUNT);
-            ObjectMapper mapper = new JsonMapper();
+            ObjectMapper mapper = JacksonConfig.jsonMapper();
             SnsService sns = mock(SnsService.class);
             BackupService first = new BackupService(firstStorage, config, resolver, mapper, sns);
             String jobId;
@@ -579,7 +579,7 @@ class BackupJobRecoveryTest {
         private final StorageFactory storage = mock(StorageFactory.class);
         private final EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         private final RegionResolver resolver = new RegionResolver(REGION, ACCOUNT);
-        private final ObjectMapper mapper = new JsonMapper();
+        private final ObjectMapper mapper = JacksonConfig.jsonMapper();
         private final SnsService sns = mock(SnsService.class);
         private final AccountAwareStorageBackend<BackupVault> vaults;
         private final AccountAwareStorageBackend<BackupJob> jobs;

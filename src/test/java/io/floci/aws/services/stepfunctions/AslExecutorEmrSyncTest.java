@@ -1,6 +1,7 @@
 package io.floci.aws.services.stepfunctions;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.emr.EmrAppUiService;
 import io.floci.aws.services.emr.EmrHandler;
 import io.floci.aws.services.emr.EmrNotebookExecutionService;
@@ -15,7 +16,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -49,7 +49,7 @@ class AslExecutorEmrSyncTest {
             {"Name": "sync", "Instances": {"KeepJobFlowAliveWhenNoSteps": true}}
             """;
 
-    private final ObjectMapper objectMapper = new JsonMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private final AtomicLong testNanos = new AtomicLong();
     private EmrService emrService;
     private StepFunctionsService sfnService;

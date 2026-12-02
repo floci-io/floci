@@ -8,7 +8,6 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.dataformat.cbor.CBORMapper;
 
 import java.util.Map;
 
@@ -21,7 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 @TestProfile(ServicesOffSettingsProfile.class)
 class ServiceEnablementIntegrationTest {
 
-    private static final ObjectMapper CBOR_MAPPER = new CBORMapper();
+    private static final ObjectMapper CBOR_MAPPER = JacksonConfig.cborMapper();
 
     @BeforeAll
     static void configureRestAssured() {

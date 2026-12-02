@@ -1,8 +1,8 @@
 package io.floci.aws.services.amazonmq.model;
 
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -21,7 +21,7 @@ class BrokerTest {
      */
     @Test
     void internalFieldsPersistAcrossSerialization() throws Exception {
-        ObjectMapper mapper = JsonMapper.builder()
+        ObjectMapper mapper = JacksonConfig.jsonMapperBuilder()
                 .findAndAddModules()
                 .build();
         Broker broker = new Broker("b-1", "arn:aws:mq:us-east-1:000000000000:broker:n:b-1",
@@ -45,7 +45,7 @@ class BrokerTest {
 
     @Test
     void createBrokerMembersPersistAcrossSerialization() throws Exception {
-        ObjectMapper mapper = JsonMapper.builder()
+        ObjectMapper mapper = JacksonConfig.jsonMapperBuilder()
                 .findAndAddModules()
                 .build();
         Broker broker = new Broker("b-1", "arn", "n", "RABBITMQ", "3.13", "SINGLE_INSTANCE", "mq.t3.micro");
@@ -65,7 +65,7 @@ class BrokerTest {
     /** A broker persisted before these members existed must still load, with them absent. */
     @Test
     void brokerPersistedWithoutNewMembersStillLoads() throws Exception {
-        ObjectMapper mapper = JsonMapper.builder()
+        ObjectMapper mapper = JacksonConfig.jsonMapperBuilder()
                 .findAndAddModules()
                 .build();
         Broker old = mapper.readValue(

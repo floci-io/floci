@@ -1,6 +1,7 @@
 package io.floci.aws.services.lambdaweb;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -9,7 +10,6 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
@@ -79,7 +79,7 @@ class LambdaWebLogsTest {
     @SuppressWarnings("unchecked")
     void anEnvironmentInAnotherRegionWritesTheLocalGroupThereAndTheCentralizedOneInTheHomeRegion() {
         String replica = "eu-central-1";
-        ObjectNode record = new JsonMapper().createObjectNode().put("functionName", "web");
+        ObjectNode record = JacksonConfig.jsonMapper().createObjectNode().put("functionName", "web");
 
         logs.open(ACCOUNT, replica, REGION, GROUP, STREAM, "INFO").platform(Instant.now(), "INFO",
                 "platform.initStart", record);

@@ -2,6 +2,7 @@ package io.floci.aws.services.eventbridgev2;
 
 import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -17,7 +18,6 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
 import java.time.Clock;
@@ -51,8 +51,8 @@ class EventBridgeV2ServiceTest {
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT = "000000000000";
     private static final Instant NOW = Instant.parse("2026-10-28T12:00:00.123Z");
-    private static final ObjectMapper MAPPER = new JsonMapper();
-    private static final ObjectMapper SNAPSHOTS = JsonMapper.builder().build();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper SNAPSHOTS = JacksonConfig.jsonMapperBuilder().build();
     private static final String QUEUE = "arn:aws:sqs:us-east-1:000000000000:orders";
     private static final String ROLE = "arn:aws:iam::000000000000:role/EventBusDelivery";
 

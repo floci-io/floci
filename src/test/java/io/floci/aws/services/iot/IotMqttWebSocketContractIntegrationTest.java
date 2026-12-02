@@ -1,5 +1,6 @@
 package io.floci.aws.services.iot;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.IotMqttTlsProfile;
 import io.floci.aws.testing.IotWebSocketSigV4;
 import io.floci.aws.testing.PartitionCleanup;
@@ -22,7 +23,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
@@ -62,7 +62,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class IotMqttWebSocketContractIntegrationTest {
 
     private static final Logger LOG = Logger.getLogger(IotMqttWebSocketContractIntegrationTest.class);
-    private static final ObjectMapper OBJECT_MAPPER = new JsonMapper();
+    private static final ObjectMapper OBJECT_MAPPER = JacksonConfig.jsonMapper();
     private static final int PLAIN_PORT = IotMqttTlsProfile.PLAIN_PORT;
 
     @ConfigProperty(name = "quarkus.http.test-ssl-port", defaultValue = "0")

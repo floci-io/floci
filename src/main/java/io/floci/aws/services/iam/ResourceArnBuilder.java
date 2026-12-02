@@ -1,6 +1,7 @@
 package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestPathLabels;
 import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.core.common.ResteasyRequests;
@@ -11,7 +12,6 @@ import jakarta.inject.Inject;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -57,7 +57,7 @@ public class ResourceArnBuilder {
     }
 
     public ResourceArnBuilder() {
-        this(new JsonMapper());
+        this(JacksonConfig.jsonMapper());
     }
 
     public ResourceArnBuilder(ObjectMapper objectMapper) {

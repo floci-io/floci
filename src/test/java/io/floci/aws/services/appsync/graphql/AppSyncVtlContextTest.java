@@ -1,9 +1,9 @@
 package io.floci.aws.services.appsync.graphql;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.appsync.graphql.auth.AppSyncAuth;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.Map;
 
@@ -12,7 +12,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 
 class AppSyncVtlContextTest {
 
-    private final ObjectMapper mapper = new JsonMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @Test
     void nullIdentityStaysNullNotEmptyMap() {

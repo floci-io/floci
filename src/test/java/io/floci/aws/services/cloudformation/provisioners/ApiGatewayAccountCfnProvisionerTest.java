@@ -1,12 +1,12 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.apigateway.ApiGatewayService;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.HashMap;
 import java.util.List;
@@ -25,7 +25,7 @@ class ApiGatewayAccountCfnProvisionerTest {
     private final ApiGatewayService apiGateway = mock(ApiGatewayService.class);
     private final ApiGatewayAccountCfnProvisioner provisioner =
             new ApiGatewayAccountCfnProvisioner(apiGateway);
-    private final ObjectMapper mapper = new JsonMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private ProvisionContext ctx() {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);

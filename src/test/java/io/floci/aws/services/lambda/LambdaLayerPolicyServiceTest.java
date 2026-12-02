@@ -1,12 +1,12 @@
 package io.floci.aws.services.lambda;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.lambda.model.LambdaLayerVersion;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
@@ -43,7 +43,7 @@ class LambdaLayerPolicyServiceTest {
         store = new LambdaLayerStore(storage);
         RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
         layers = new LambdaLayerService(store, null, null, regionResolver, null);
-        policies = new LambdaLayerPolicyService(layers, store, regionResolver, new JsonMapper());
+        policies = new LambdaLayerPolicyService(layers, store, regionResolver, JacksonConfig.jsonMapper());
     }
 
     @Test

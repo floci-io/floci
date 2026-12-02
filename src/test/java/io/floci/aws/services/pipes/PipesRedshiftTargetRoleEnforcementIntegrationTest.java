@@ -1,6 +1,7 @@
 package io.floci.aws.services.pipes;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.pipes.model.DesiredState;
 import io.floci.aws.services.pipes.model.Pipe;
@@ -13,7 +14,6 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.JsonNodeFactory;
 
 import java.util.Map;
@@ -134,7 +134,7 @@ class PipesRedshiftTargetRoleEnforcementIntegrationTest {
         pipe.setTarget(CLUSTER_ARN);
         pipe.setRoleArn(roleArn);
         pipe.setDesiredState(DesiredState.RUNNING);
-        pipe.setTargetParameters(new JsonMapper().readTree("""
+        pipe.setTargetParameters(JacksonConfig.jsonMapper().readTree("""
                 {"RedshiftDataParameters":{"Database":"dev","DbUser":"admin","Sqls":["select 1"]}}"""));
         return pipe;
     }

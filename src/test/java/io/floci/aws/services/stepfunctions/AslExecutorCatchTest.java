@@ -1,5 +1,6 @@
 package io.floci.aws.services.stepfunctions;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.lambda.LambdaExecutorService;
 import io.floci.aws.services.lambda.LambdaFunctionStore;
 import io.floci.aws.services.lambda.model.InvocationType;
@@ -15,7 +16,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -43,7 +43,7 @@ class AslExecutorCatchTest {
     private static final String ERROR_PAYLOAD =
             "{\"errorType\":\"ContractFailure\",\"errorMessage\":\"forced failure\"}";
 
-    private final ObjectMapper objectMapper = new JsonMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private LambdaExecutorService lambdaExecutor;
     private LambdaFunctionStore functionStore;
     private LambdaFunction failingFunction;

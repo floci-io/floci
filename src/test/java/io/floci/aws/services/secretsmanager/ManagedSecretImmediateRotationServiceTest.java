@@ -1,11 +1,11 @@
 package io.floci.aws.services.secretsmanager;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import org.junit.jupiter.api.Test;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -103,7 +103,7 @@ class ManagedSecretImmediateRotationServiceTest {
 
     private static SecretsManagerService service(FailingStore store) {
         return new SecretsManagerService(store, 30, new RegionResolver(REGION, "000000000000"),
-                null, new JsonMapper(), null, List.of());
+                null, JacksonConfig.jsonMapper(), null, List.of());
     }
 
     private static Secret create(SecretsManagerService service) {

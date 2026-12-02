@@ -1,5 +1,6 @@
 package io.floci.aws.services.dynamodb;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.dynamodb.model.GlobalSecondaryIndex;
 import io.floci.aws.services.dynamodb.model.KeySchemaElement;
 import io.floci.aws.services.dynamodb.model.LocalSecondaryIndex;
@@ -10,7 +11,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.List;
 
@@ -22,7 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class DynamoDbConditionKeysTest {
 
-    private final ObjectMapper mapper = new JsonMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private TableDefinition table;
 
     @ParameterizedTest
@@ -498,7 +498,7 @@ class DynamoDbConditionKeysTest {
      */
     @Test
     void aBatchTablesRequestSharesTheBatchsOtherMembers() throws Exception {
-        JsonNode batch = new JsonMapper().readTree("""
+        JsonNode batch = JacksonConfig.jsonMapper().readTree("""
                 {"RequestItems":{"orders":{"Keys":[{"pk":{"S":"o-1"}}]},"other":{"Keys":[{"id":{"S":"x"}}]}},
                  "ReturnConsumedCapacity":"TOTAL","Extra":{"nested":true}}""");
 

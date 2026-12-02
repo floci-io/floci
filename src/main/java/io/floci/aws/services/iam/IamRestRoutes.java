@@ -1,10 +1,10 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.VendoredResources;
 import jakarta.ws.rs.core.MultivaluedMap;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -64,7 +64,7 @@ final class IamRestRoutes {
 
     static final String RESOURCE_NAME = "aws/rest-routes.json";
 
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final Pattern LABEL = Pattern.compile("\\{[^}]+}");
     private static final Pattern GREEDY = Pattern.compile("\\{[^}]+\\+}");
     private static final String MATRIX = "(?:;[^/]*)?";

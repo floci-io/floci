@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.iam.IamService;
@@ -14,7 +15,6 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.HashMap;
 import java.util.List;
@@ -55,7 +55,7 @@ class IamRoleCfnProvisionerTest {
 
     private final IamService iam = mock(IamService.class);
     private final IamRoleCfnProvisioner provisioner = new IamRoleCfnProvisioner(iam);
-    private final ObjectMapper mapper = new JsonMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @BeforeEach
     void configureManagedPolicyLookup() {
@@ -187,7 +187,7 @@ class IamRoleCfnProvisionerTest {
         Map<String, String> originalAttributes = new HashMap<>(r.getAttributes());
         owner.provision(r, props("{\"RoleName\":\"app-role\",\"MaxSessionDuration\":14400}"), ctx());
         assertEquals(14400, realIam.getRole("app-role").getMaxSessionDuration());
-        ObjectMapper storageMapper = JsonMapper.builder()
+        ObjectMapper storageMapper = JacksonConfig.jsonMapperBuilder()
                 .findAndAddModules()
                 .build();
         StackResource restored = storageMapper.readValue(storageMapper.writeValueAsString(r), StackResource.class);
@@ -693,7 +693,7 @@ class IamRoleCfnProvisionerTest {
                 + "{\"Key\":\"env\",\"Value\":\"prod\"}]}"), ctx());
         assertEquals(Map.of("team", "new", "env", "prod"), realIam.listRoleTags("app-role"));
 
-        ObjectMapper storageMapper = JsonMapper.builder()
+        ObjectMapper storageMapper = JacksonConfig.jsonMapperBuilder()
                 .findAndAddModules()
                 .build();
         StackResource restored = storageMapper.readValue(storageMapper.writeValueAsString(r), StackResource.class);

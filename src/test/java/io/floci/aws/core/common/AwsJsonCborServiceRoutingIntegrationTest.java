@@ -11,8 +11,6 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
-import tools.jackson.dataformat.cbor.CBORMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Comparator;
@@ -29,8 +27,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class AwsJsonCborServiceRoutingIntegrationTest {
 
-    private static final ObjectMapper JSON = new JsonMapper();
-    private static final ObjectMapper CBOR = new CBORMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
+    private static final ObjectMapper CBOR = JacksonConfig.cborMapper();
     private static final Set<String> JSON_1_0_SERVICES = Set.of(
             "dynamodb", "sqs", "sns", "states", "swf", "monitoring", "paymentcryptography",
             "cloudcontrol", "network-firewall", "verifiedpermissions", "bcm-pricing-calculator",

@@ -1,6 +1,7 @@
 package io.floci.aws.services.signer;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.signer.model.SigningJob;
@@ -9,7 +10,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -30,7 +30,7 @@ class SignerServiceTest {
     private static final String PROFILE_ARN =
             "arn:aws:signer:us-east-1:" + ACCOUNT + ":/signing-profiles/MyProfile";
 
-    private final ObjectMapper objectMapper = new JsonMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private AccountAwareStorageBackend<SigningProfile> profiles;
     private AccountAwareStorageBackend<SigningJob> jobs;
     private SignerService service;

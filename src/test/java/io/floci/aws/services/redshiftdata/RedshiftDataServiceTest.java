@@ -1,6 +1,7 @@
 package io.floci.aws.services.redshiftdata;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.redshift.spectrum.BackendSql;
 import io.floci.aws.services.redshift.spectrum.SpectrumQueryPreparation;
 import io.floci.aws.services.redshift.spectrum.SpectrumReadException;
@@ -14,7 +15,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -54,7 +54,7 @@ class RedshiftDataServiceTest {
 
     private static final String REGION = "us-east-1";
 
-    private final ObjectMapper om = new JsonMapper();
+    private final ObjectMapper om = JacksonConfig.jsonMapper();
     private String jdbcUrl;
     private RedshiftDataService service;
     private SpectrumQueryPreparation preparation;

@@ -1,6 +1,7 @@
 package io.floci.aws.services.iot;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.iot.model.IotAuthorizer;
@@ -12,7 +13,6 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
@@ -44,7 +44,7 @@ class IotAuthorizerServiceTest {
     private static String ecKey;
     private static String privateKey;
 
-    private final ObjectMapper mapper = new JsonMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final IotAuthorizerService service =
             new IotAuthorizerService(new InMemoryStorage<>(), new RegionResolver(REGION, "000000000000"));
 
@@ -481,7 +481,7 @@ class IotAuthorizerServiceTest {
         IotAuthorizer created = service.setDefaultAuthorizer("persisted", REGION);
 
         // The same mapper setup PersistentStorage uses: defaults plus java.time.
-        ObjectMapper persistence = new JsonMapper();
+        ObjectMapper persistence = JacksonConfig.jsonMapper();
         String json = persistence.writeValueAsString(created);
         IotAuthorizer reloaded = persistence.readValue(json, IotAuthorizer.class);
 

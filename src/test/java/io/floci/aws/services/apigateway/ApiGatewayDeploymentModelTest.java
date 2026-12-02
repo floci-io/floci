@@ -2,6 +2,7 @@ package io.floci.aws.services.apigateway;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.TlsCertificateManager;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.storage.StorageFactory;
@@ -9,7 +10,6 @@ import io.floci.aws.services.apigateway.model.Deployment;
 import io.floci.aws.services.apigateway.model.Model;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -46,7 +46,7 @@ class ApiGatewayDeploymentModelTest {
 
         Deployment deployment = service.createDeployment(REGION, apiId, Map.of());
 
-        assertEquals(ORIGINAL, new JsonMapper().readTree(deployment.exportSnapshot())
+        assertEquals(ORIGINAL, JacksonConfig.jsonMapper().readTree(deployment.exportSnapshot())
                 .path("models").get(0).path("schema").asString());
         assertEquals(Map.of("Status", ORIGINAL),
                 service.getDeploymentModelSchemas(REGION, apiId, deployment.id()));
@@ -93,9 +93,9 @@ class ApiGatewayDeploymentModelTest {
         service.createDeployment(REGION, secondApi, Map.of());
 
         service.deleteDeployment(REGION, firstApi, firstDeployment);
-        assertEquals(1, new JsonMapper().readTree(directory.resolve(SNAPSHOTS).toFile()).size());
+        assertEquals(1, JacksonConfig.jsonMapper().readTree(directory.resolve(SNAPSHOTS).toFile()).size());
         service.deleteRestApi(REGION, secondApi);
-        assertTrue(new JsonMapper().readTree(directory.resolve(SNAPSHOTS).toFile()).isEmpty());
+        assertTrue(JacksonConfig.jsonMapper().readTree(directory.resolve(SNAPSHOTS).toFile()).isEmpty());
     }
 
     private ApiGatewayService service(Path directory) {

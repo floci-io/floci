@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.cloudformation.CloudFormationService;
 import io.floci.aws.services.cloudformation.StackSetService;
@@ -14,7 +15,6 @@ import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
@@ -40,7 +40,7 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
 
     private static final String STACK_SET = "AWS::CloudFormation::StackSet";
     private static final String SERVICE_MANAGED = "SERVICE_MANAGED";
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final CreateOnlyInputs CREATE_ONLY_INPUTS =
             new CreateOnlyInputs("__FlociStackSetInputs", "__FlociStackSetPriorInputs");
 

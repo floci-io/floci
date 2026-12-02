@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -25,7 +26,6 @@ import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.JsonNodeType;
 import tools.jackson.databind.node.ObjectNode;
@@ -68,7 +68,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
     static final String REPLICA = "Custom::DynamoDBReplica";
 
     private static final Logger LOG = Logger.getLogger(DynamoDbCfnProvisioner.class);
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final TimeToLive TIME_TO_LIVE_OFF = new TimeToLive(false, null);
     private static final ThroughputSpec NO_THROUGHPUT = new ThroughputSpec(null, null);
     private static final String PAY_PER_REQUEST = "PAY_PER_REQUEST";

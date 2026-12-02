@@ -1,6 +1,7 @@
 package io.floci.aws.services.iot;
 
 import io.floci.aws.config.TlsCertificateManager;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.IotMqttTlsProfile;
 import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.junit.QuarkusTest;
@@ -18,7 +19,6 @@ import org.eclipse.paho.mqttv5.client.MqttConnectionOptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import javax.net.ssl.SSLContext;
@@ -64,7 +64,7 @@ class IotMqttTlsIntegrationTest {
     static final int PLAIN_PORT = IotMqttTlsProfile.PLAIN_PORT;
     static final int TLS_PORT = IotMqttTlsProfile.TLS_PORT;
     static final String LEARNED_HOST = "iot.dev.localhost.floci.io";
-    private static final ObjectMapper OBJECT_MAPPER = new JsonMapper();
+    private static final ObjectMapper OBJECT_MAPPER = JacksonConfig.jsonMapper();
     private static final String ALLOW_ALL_MQTT = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
             + "\"Action\":[\"iot:Connect\",\"iot:Publish\",\"iot:Subscribe\",\"iot:Receive\"],\"Resource\":\"*\"}]}";
 

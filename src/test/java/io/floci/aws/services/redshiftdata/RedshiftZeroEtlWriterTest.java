@@ -1,6 +1,7 @@
 package io.floci.aws.services.redshiftdata;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.dynamodb.model.AttributeDefinition;
 import io.floci.aws.services.dynamodb.model.KeySchemaElement;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
@@ -13,7 +14,6 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.sql.Connection;
@@ -44,7 +44,7 @@ class RedshiftZeroEtlWriterTest {
     void createsLandingTableWithStableEventColumns() throws Exception {
         RedshiftService redshiftService = mock(RedshiftService.class);
         RedshiftDataConnectionFactory connectionFactory = mock(RedshiftDataConnectionFactory.class);
-        ObjectMapper objectMapper = new JsonMapper();
+        ObjectMapper objectMapper = JacksonConfig.jsonMapper();
         Connection connection = mock(Connection.class);
         Statement statement = mock(Statement.class);
         Cluster cluster = cluster();
@@ -65,7 +65,7 @@ class RedshiftZeroEtlWriterTest {
     void writesAwsStreamRecordsIdempotently() throws Exception {
         RedshiftService redshiftService = mock(RedshiftService.class);
         RedshiftDataConnectionFactory connectionFactory = mock(RedshiftDataConnectionFactory.class);
-        ObjectMapper objectMapper = new JsonMapper();
+        ObjectMapper objectMapper = JacksonConfig.jsonMapper();
         Connection connection = mock(Connection.class);
         PreparedStatement statement = mock(PreparedStatement.class);
         when(redshiftService.describeClustersForAccount("111111111111", "warehouse")).thenReturn(List.of(cluster()));
@@ -119,7 +119,7 @@ class RedshiftZeroEtlWriterTest {
                 columnsOf(connection, columns);
             }
             writer = new RedshiftZeroEtlWriter(redshiftService, mock(RedshiftZeroEtlEndpoints.class), connectionFactory,
-                    new JsonMapper());
+                    JacksonConfig.jsonMapper());
         }
 
         boolean create() {
@@ -285,14 +285,14 @@ class RedshiftZeroEtlWriterTest {
         when(connectionFactory.open(any())).thenReturn(connection);
         when(connection.prepareStatement(contains("ON CONFLICT"))).thenReturn(upsert);
         when(connection.prepareStatement(contains("DELETE FROM"))).thenReturn(delete);
-        ObjectNode keys = new JsonMapper().createObjectNode();
+        ObjectNode keys = JacksonConfig.jsonMapper().createObjectNode();
         keys.putObject("id").put("S", "1");
-        ObjectNode item = new JsonMapper().createObjectNode();
+        ObjectNode item = JacksonConfig.jsonMapper().createObjectNode();
         item.putObject("id").put("S", "1");
         item.putObject("note").put("S", "hello");
 
         new RedshiftZeroEtlWriter(redshiftService, mock(RedshiftZeroEtlEndpoints.class), connectionFactory,
-                new JsonMapper()).applyChanges("111111111111", WAREHOUSE_ARN, orders(), List.of(
+                JacksonConfig.jsonMapper()).applyChanges("111111111111", WAREHOUSE_ARN, orders(), List.of(
                 new RedshiftZeroEtlCurrentState.Change(keys, item),
                 new RedshiftZeroEtlCurrentState.Change(keys, null)));
 
@@ -318,11 +318,11 @@ class RedshiftZeroEtlWriterTest {
         when(connectionFactory.open(any())).thenReturn(connection);
         when(connection.prepareStatement(any())).thenReturn(upsert);
         when(upsert.executeUpdate()).thenThrow(new SQLException("relation \"public.orders\" does not exist"));
-        ObjectNode keys = new JsonMapper().createObjectNode();
+        ObjectNode keys = JacksonConfig.jsonMapper().createObjectNode();
         keys.putObject("id").put("S", "1");
 
         RedshiftZeroEtlWriter writer = new RedshiftZeroEtlWriter(redshiftService, mock(RedshiftZeroEtlEndpoints.class),
-                connectionFactory, new JsonMapper());
+                connectionFactory, JacksonConfig.jsonMapper());
         AwsException e = assertThrows(AwsException.class, () -> writer.applyChanges("111111111111", WAREHOUSE_ARN,
                 orders(), List.of(new RedshiftZeroEtlCurrentState.Change(keys, keys))));
 
@@ -358,7 +358,7 @@ class RedshiftZeroEtlWriterTest {
                 ArgumentCaptor.forClass(RedshiftDataResourceResolver.DatabaseTarget.class);
         when(connectionFactory.open(target.capture())).thenReturn(connection);
 
-        new RedshiftZeroEtlWriter(redshiftService, endpoints, connectionFactory, new JsonMapper())
+        new RedshiftZeroEtlWriter(redshiftService, endpoints, connectionFactory, JacksonConfig.jsonMapper())
                 .createLandingTable("111111111111", namespaceArn, "floci_zetl_orders");
 
         assertEquals("localhost", target.getValue().host());
@@ -380,7 +380,7 @@ class RedshiftZeroEtlWriterTest {
     }
 
     private static JsonNode record(String eventId, String sequenceNumber) {
-        ObjectNode record = new JsonMapper().createObjectNode()
+        ObjectNode record = JacksonConfig.jsonMapper().createObjectNode()
                 .put("eventID", eventId)
                 .put("eventName", "INSERT")
                 .put("eventSource", "aws:dynamodb")

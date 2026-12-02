@@ -3,7 +3,6 @@ package io.floci.aws.core.common;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -32,7 +31,7 @@ final class PassedNetworkConnectors {
     static final String RESOURCE_NAME = "aws/iam-passed-network-connectors.json";
     static final String ACTION = "lambda:PassNetworkConnector";
 
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     /** A member of a request that names connectors, and the Lambda-managed connector it passes when it names none. */
     record Member(String path, List<PassedRoleMembers.Step> steps, String whenAbsent) {

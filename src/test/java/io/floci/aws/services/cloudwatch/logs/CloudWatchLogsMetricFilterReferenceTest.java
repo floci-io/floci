@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudwatch.logs;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.cloudwatch.logs.model.MetricFilter;
@@ -15,7 +16,6 @@ import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.io.InputStream;
 import java.util.ArrayList;
@@ -35,7 +35,7 @@ class CloudWatchLogsMetricFilterReferenceTest {
     private static final String GROUP = "/synthetic/reference-validation";
     private static final String SCALAR_PATTERN = "{ $.probe = \"yes\" }";
     private static final String WILDCARD_PATTERN = "{ $.values[*] = * }";
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private CloudWatchLogsMetricFilterService service;
     private CloudWatchMetricsService metrics;

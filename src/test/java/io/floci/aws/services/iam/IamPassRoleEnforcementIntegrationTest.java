@@ -1,6 +1,7 @@
 package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.AwsNamespaces;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
@@ -18,8 +19,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
-import tools.jackson.dataformat.cbor.CBORMapper;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -69,7 +68,7 @@ class IamPassRoleEnforcementIntegrationTest {
     private static final String SERVICE_CATALOG = "servicecatalog.amazonaws.com";
     private static final String SERVICE_LINKED_ROLES =
             "arn:aws:iam::" + ACCOUNT + ":role/aws-service-role/autoscaling.amazonaws.com/";
-    private static final ObjectMapper CBOR_MAPPER = new CBORMapper();
+    private static final ObjectMapper CBOR_MAPPER = JacksonConfig.cborMapper();
 
     @TestHTTPResource("/")
     static URI baseUri;
@@ -322,7 +321,7 @@ class IamPassRoleEnforcementIntegrationTest {
                  "x-amazon-apigateway-integration":{"type":"aws_proxy","httpMethod":"POST","payloadFormatVersion":"1.0",
                  "credentials":"%s","uri":"arn:aws:apigateway:us-east-1:lambda:path/2015-03-31/functions/x/invocations"}}}}}"""
                 .formatted(role);
-        String importApi = new JsonMapper().createObjectNode().put("Body", definition).toString();
+        String importApi = JacksonConfig.jsonMapper().createObjectNode().put("Body", definition).toString();
         User user = user("passrole-apigw-v2");
 
         user.policy(allow("apigateway:*", "*"));
@@ -639,7 +638,7 @@ class IamPassRoleEnforcementIntegrationTest {
         user.policy(allow("states:CreateStateMachine", "*"));
         deniedJson(user.states("CreateStateMachine").body(body).post("/").then());
         // A Smithy RPC v2 CBOR call names the role in the same member.
-        byte[] cbor = CBOR_MAPPER.writeValueAsBytes(new JsonMapper().readTree(body));
+        byte[] cbor = CBOR_MAPPER.writeValueAsBytes(JacksonConfig.jsonMapper().readTree(body));
         assertPassRoleDenied(user.cbor("states").body(cbor)
                 .post("/service/AWSStepFunctions/operation/CreateStateMachine"));
         // A gzip-encoded body, which the CBOR endpoint decompresses before it runs the request.

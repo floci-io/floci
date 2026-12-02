@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.appconfig.AppConfigService;
 import io.floci.aws.services.appconfig.model.Application;
 import io.floci.aws.services.appconfig.model.ConfigurationProfile;
@@ -12,7 +13,6 @@ import jakarta.inject.Inject;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.math.BigDecimal;
@@ -49,7 +49,7 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
     private static final String ENVIRONMENT = "AWS::AppConfig::Environment";
     private static final String PROFILE = "AWS::AppConfig::ConfigurationProfile";
     private static final String STRATEGY = "AWS::AppConfig::DeploymentStrategy";
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     /** The registry schemas' length limits. */
     private static final int NAME_MAX_LENGTH = 64;

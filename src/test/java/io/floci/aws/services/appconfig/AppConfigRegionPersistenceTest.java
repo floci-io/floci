@@ -1,13 +1,13 @@
 package io.floci.aws.services.appconfig;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.testing.StorageFactories;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
@@ -38,7 +38,7 @@ class AppConfigRegionPersistenceTest {
         StorageFactory first = StorageFactories.open(directory, mode, "000000000000");
         try {
             AppConfigService service = new AppConfigService(first, regions);
-            AppConfigDataService data = new AppConfigDataService(first, service, new JsonMapper(), regions);
+            AppConfigDataService data = new AppConfigDataService(first, service, JacksonConfig.jsonMapper(), regions);
             for (String region : List.of("us-east-1", "us-west-2", "cn-north-1")) {
                 current.set(region);
                 String app = service.createApplication(Map.of("Name", "same-application")).getId();
@@ -64,7 +64,7 @@ class AppConfigRegionPersistenceTest {
         StorageFactory restarted = StorageFactories.open(directory, mode, "000000000000");
         try {
             AppConfigService service = new AppConfigService(restarted, regions);
-            AppConfigDataService data = new AppConfigDataService(restarted, service, new JsonMapper(), regions);
+            AppConfigDataService data = new AppConfigDataService(restarted, service, JacksonConfig.jsonMapper(), regions);
             selections.forEach((region, selection) -> {
                 current.set(region);
                 assertEquals(selection.app(), service.resolveApplication("same-application").getId());

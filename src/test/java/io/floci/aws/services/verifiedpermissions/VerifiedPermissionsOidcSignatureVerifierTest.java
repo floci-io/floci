@@ -1,10 +1,10 @@
 package io.floci.aws.services.verifiedpermissions;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.SsrfProtection;
 import org.apache.hc.client5.http.SystemDefaultDnsResolver;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.io.ByteArrayInputStream;
 import java.net.InetAddress;
@@ -66,7 +66,7 @@ class VerifiedPermissionsOidcSignatureVerifierTest {
             int fetches;
 
             CountingVerifier() {
-                super(new JsonMapper(), SystemDefaultDnsResolver.INSTANCE);
+                super(JacksonConfig.jsonMapper(), SystemDefaultDnsResolver.INSTANCE);
             }
 
             @Override
@@ -92,7 +92,7 @@ class VerifiedPermissionsOidcSignatureVerifierTest {
             int fetches;
 
             RotatingVerifier() {
-                super(new JsonMapper(), SystemDefaultDnsResolver.INSTANCE);
+                super(JacksonConfig.jsonMapper(), SystemDefaultDnsResolver.INSTANCE);
             }
 
             @Override
@@ -120,7 +120,7 @@ class VerifiedPermissionsOidcSignatureVerifierTest {
             int fetches;
 
             RecoveringVerifier() {
-                super(new JsonMapper(), SystemDefaultDnsResolver.INSTANCE);
+                super(JacksonConfig.jsonMapper(), SystemDefaultDnsResolver.INSTANCE);
             }
 
             @Override

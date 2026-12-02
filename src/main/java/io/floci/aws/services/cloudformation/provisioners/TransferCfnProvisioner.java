@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.transfer.TransferService;
 import io.floci.aws.services.transfer.model.HomeDirectoryMapping;
@@ -16,7 +17,6 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -40,7 +40,7 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
     private static final Set<String> SUPPORTED_PROPERTIES = Set.of("Domain", "Protocols", "EndpointType",
             "EndpointDetails", "IdentityProviderType", "IdentityProviderDetails", "LoggingRole",
             "SecurityPolicyName", "Tags");
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String UPDATE_SNAPSHOT = "__FlociTransferServerUpdateSnapshot";
     private static final String TEMPLATE_TAG_KEYS = "__FlociTransferServerTemplateTagKeys";
     private static final String USER_UPDATE_SNAPSHOT = "__FlociTransferUserUpdateSnapshot";

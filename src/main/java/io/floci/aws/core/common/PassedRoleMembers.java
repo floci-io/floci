@@ -2,7 +2,6 @@ package io.floci.aws.core.common;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -33,7 +32,7 @@ final class PassedRoleMembers {
 
     static final String RESOURCE_NAME = "aws/iam-passed-roles.json";
 
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     /**
      * One step of a member path: a member, then each element of a list, each element of a list whose field holds a

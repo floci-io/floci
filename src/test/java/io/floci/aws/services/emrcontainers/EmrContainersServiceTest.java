@@ -1,6 +1,7 @@
 package io.floci.aws.services.emrcontainers;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SparkConnectTargets;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -17,7 +18,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
@@ -60,7 +60,7 @@ class EmrContainersServiceTest {
     private static final String ROLE = "arn:aws:iam::000000000000:role/emr-job";
     private static final String RELEASE = "emr-7.5.0-latest";
 
-    private final ObjectMapper mapper = new JsonMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private MutableClock clock;
     private EksService eks;
     // The retries' backoffs a docker service waits for, which the test ends when it chooses.

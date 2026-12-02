@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudwatch.logs;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -9,7 +10,6 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.io.InputStream;
@@ -28,7 +28,7 @@ import static org.mockito.Mockito.when;
 
 class CloudWatchLogsMetricFilterWireTest {
 
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String PUT = """
             {"logGroupName":"/synthetic","filterName":"synthetic","filterPattern":"",
              "metricTransformations":[{"metricName":"Count","metricNamespace":"Synthetic","metricValue":"1"}]}

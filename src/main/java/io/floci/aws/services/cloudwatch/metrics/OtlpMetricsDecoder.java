@@ -3,10 +3,11 @@ package io.floci.aws.services.cloudwatch.metrics;
 import com.google.protobuf.DynamicMessage;
 import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.protobuf.util.JsonFormat;
+import io.floci.aws.core.common.JacksonConfig;
 import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
@@ -16,7 +17,9 @@ import java.util.List;
 
 final class OtlpMetricsDecoder {
 
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapperBuilder()
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+            .build();
     private static final List<String> METRIC_TYPES = List.of("gauge", "sum", "histogram", "exponentialHistogram");
 
     DynamicMessage decodeJson(byte[] body) throws InvalidProtocolBufferException {

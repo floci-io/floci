@@ -1,10 +1,10 @@
 package io.floci.aws.services.ses;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import tools.jackson.databind.json.JsonMapper;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -23,7 +23,7 @@ class SesPolicyServiceTest {
 
     @BeforeEach
     void setUp() {
-        service = new SesPolicyService(new InMemoryStorage<>(), new JsonMapper());
+        service = new SesPolicyService(new InMemoryStorage<>(), JacksonConfig.jsonMapper());
     }
 
     @Test

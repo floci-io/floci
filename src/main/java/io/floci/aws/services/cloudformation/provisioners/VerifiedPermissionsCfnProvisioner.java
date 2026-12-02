@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.verifiedpermissions.VerifiedPermissionsService;
 import io.floci.aws.services.verifiedpermissions.model.EntityIdentifier;
@@ -10,7 +11,6 @@ import io.floci.aws.services.verifiedpermissions.model.PolicyTemplate;
 import jakarta.enterprise.context.ApplicationScoped;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
@@ -50,7 +50,7 @@ public class VerifiedPermissionsCfnProvisioner implements CfnResourceProvisioner
     private static final String SNAPSHOT_ATTR = CfnRollback.VERIFIED_PERMISSIONS_UPDATE_SNAPSHOT_ATTR;
     /** The tag keys the last deployment of a store wrote: the keys the stack owns. */
     static final String TAG_KEYS_ATTR = "__FlociVerifiedPermissionsTagKeys";
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final VerifiedPermissionsService verifiedPermissions;
 

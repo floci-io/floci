@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.efs.EfsException;
 import io.floci.aws.services.efs.EfsService;
@@ -31,7 +32,6 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -64,7 +64,7 @@ public class EfsCfnProvisioner implements CfnResourceProvisioner {
     private static final int CREATION_TOKEN_MAX_LENGTH = 64;
     private static final String BACKUP_ENABLED = "ENABLED";
     private static final String BACKUP_DISABLED = "DISABLED";
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final TypeReference<List<LifecyclePolicy>> LIFECYCLE_POLICIES =
             new TypeReference<>() { };
 

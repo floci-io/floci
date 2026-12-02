@@ -1,5 +1,6 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
 import io.floci.aws.testing.SignedIamUsers;
 import io.floci.aws.testutil.AwsRequestSigner;
@@ -19,9 +20,7 @@ import software.amazon.awssdk.services.dynamodb.model.DynamoDbException;
 import software.amazon.awssdk.services.dynamodb.model.KeysAndAttributes;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
-import tools.jackson.dataformat.cbor.CBORMapper;
 
 import java.net.URI;
 import java.util.LinkedHashMap;
@@ -39,8 +38,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @TestProfile(SignedIamEnforcementProfile.class)
 class DynamoDbEmptyProjectionIntegrationTest {
 
-    private static final ObjectMapper JSON = new JsonMapper();
-    private static final ObjectMapper CBOR = new CBORMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
+    private static final ObjectMapper CBOR = JacksonConfig.cborMapper();
     private static final String POLICY = """
             {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
              "Action":["dynamodb:Query","dynamodb:Scan"],"Resource":"*",

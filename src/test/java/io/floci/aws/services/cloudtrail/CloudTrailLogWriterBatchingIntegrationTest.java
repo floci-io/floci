@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudtrail;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudtrail.model.DataResource;
 import io.floci.aws.services.cloudtrail.model.EventSelector;
 import io.floci.aws.services.cloudtrail.model.Trail;
@@ -10,7 +11,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayInputStream;
@@ -265,7 +265,7 @@ class CloudTrailLogWriterBatchingIntegrationTest {
     }
 
     private static Deque<ObjectNode> records(int count) {
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         Deque<ObjectNode> records = new ArrayDeque<>();
         for (int i = 0; i < count; i++) {
             ObjectNode record = mapper.createObjectNode();
@@ -309,7 +309,7 @@ class CloudTrailLogWriterBatchingIntegrationTest {
 
     private static List<CloudTrailLogObject> readCloudTrailObjects(String bucket) throws Exception {
         List<CloudTrailLogObject> objects = new ArrayList<>();
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         for (String key : listCloudTrailKeys(bucket)) {
             byte[] gz = given().when().get("/" + bucket + "/" + key)
                     .then().statusCode(200).extract().asByteArray();

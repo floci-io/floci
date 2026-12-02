@@ -2,6 +2,7 @@ package io.floci.aws.services.iot;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.FlociCertificateAuthority;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JacksonExceptions;
 import io.floci.aws.core.common.Pem;
 import io.floci.aws.core.common.RegionResolver;
@@ -68,7 +69,6 @@ import org.mockito.ArgumentMatchers;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import javax.net.ssl.KeyManager;
 import javax.net.ssl.KeyManagerFactory;
@@ -159,7 +159,7 @@ class IotMqttBrokerServiceTest {
 
 
     private static final CertificateGenerator GENERATOR = new CertificateGenerator();
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     /**
      * AWS IoT's default security policy, IoTSecurityPolicy_TLS13_1_2_2022_10, in JSSE names: the
@@ -2146,7 +2146,7 @@ class IotMqttBrokerServiceTest {
         when(serviceConfig.defaultRegion()).thenReturn("us-east-1");
         when(serviceConfig.defaultAccountId()).thenReturn("000000000000");
         when(serviceConfig.services().iot().ruleSqlStrict()).thenReturn(false);
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         IotService service = new IotService(storageFactory, serviceConfig, new RegionResolver("eu-west-1", "111122223333"),
                 mapper, recorder, broker, mock(SqsService.class), mock(SnsService.class),
                 mock(S3Service.class), mock(KinesisService.class),

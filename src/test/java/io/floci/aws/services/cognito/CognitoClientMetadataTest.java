@@ -1,5 +1,6 @@
 package io.floci.aws.services.cognito;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cognito.model.CognitoUser;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -7,7 +8,6 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.Answers;
 import org.mockito.invocation.Invocation;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.Arrays;
 import java.util.Collection;
@@ -30,7 +30,7 @@ class CognitoClientMetadataTest {
             }
             return Answers.RETURNS_DEFAULTS.answer(invocation);
         });
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         CognitoJsonHandler handler = new CognitoJsonHandler(service, mapper);
 
         handler.handle(action, mapper.readTree(body), "us-east-1");

@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudmap.CloudMapService;
 import io.floci.aws.services.cloudmap.model.Namespace;
@@ -10,7 +11,6 @@ import jakarta.inject.Inject;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.MissingNode;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -42,7 +42,7 @@ public class CloudMapCfnProvisioner implements CfnResourceProvisioner {
     private static final String CREATE_ONLY_ATTR = "__FlociCreateOnly";
     private static final String CREATE_ONLY_PRIOR_ATTR = "__FlociCreateOnlyPrior";
     private static final String SNAPSHOT_ATTR = "__FlociCloudMapUpdateSnapshot";
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final CloudMapService cloudMapService;
 

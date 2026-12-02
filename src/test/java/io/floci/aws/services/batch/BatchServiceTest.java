@@ -2,6 +2,7 @@ package io.floci.aws.services.batch;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.StorageBackend;
@@ -15,7 +16,6 @@ import io.floci.aws.services.batch.model.BatchStatus;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
@@ -52,7 +52,7 @@ class BatchServiceTest {
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT = "000000000000";
 
-    private final ObjectMapper objectMapper = new JsonMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
 
     @Test
     void aJobRunsInTheFirstSubnetOfTheFirstComputeEnvironmentOfItsQueueThatNamesAny() throws Exception {
@@ -1193,7 +1193,7 @@ class BatchServiceTest {
         return service.createJobQueue(json("""
                 {"jobQueueName":"%s","priority":1,"tags":%s,
                  "computeEnvironmentOrder":[{"order":1,"computeEnvironment":"%s"}]}
-                """.formatted(name, new JsonMapper().writeValueAsString(tags), computeArn)), REGION)
+                """.formatted(name, JacksonConfig.jsonMapper().writeValueAsString(tags), computeArn)), REGION)
                 .path("jobQueueArn").asString();
     }
 

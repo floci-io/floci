@@ -1,6 +1,7 @@
 package io.floci.aws.services.apigateway;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -58,7 +59,6 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
-import tools.jackson.dataformat.yaml.YAMLMapper;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -327,7 +327,7 @@ public class ApiGatewayController {
         }
         try {
             String body = "application/yaml".equals(contentType)
-                    ? new YAMLMapper().writeValueAsString(document) : document.toString();
+                    ? JacksonConfig.yamlMapper().writeValueAsString(document) : document.toString();
             return Response.ok(body).type(contentType)
                     .header("Content-Disposition", "attachment; filename=\"" + apiId + "-" + exportType
                             + ("application/yaml".equals(contentType) ? ".yaml" : ".json") + "\"").build();

@@ -1,8 +1,8 @@
 package io.floci.aws.services.rds.model;
 
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.Map;
 
@@ -11,7 +11,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 /** A record persisted before apply methods were stored must reload with an empty map, not null. */
 class ParameterGroupApplyMethodsPersistenceTest {
 
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @Test
     void parameterGroupWithoutApplyMethodsReloadsEmpty() throws Exception {

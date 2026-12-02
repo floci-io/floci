@@ -1,6 +1,7 @@
 package io.floci.aws.services.eks;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.PersistentStorage;
 import io.floci.aws.services.eks.model.AccessConfig;
@@ -19,7 +20,6 @@ import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -49,7 +49,7 @@ class EksAccessEntryServiceTest {
         assertTrue(entry.createdAt() > 0);
         EksAccessEntryService.StoredEntry stored = fixture.storage.scan(key -> true).getFirst();
         assertEquals("AROA-worker", stored.principalId());
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         EksAccessEntryService.StoredEntry restored = mapper.readValue(mapper.writeValueAsBytes(stored),
                 EksAccessEntryService.StoredEntry.class);
         assertEquals(stored, restored);
@@ -321,7 +321,7 @@ class EksAccessEntryServiceTest {
         String key = fixture.storage.keys().iterator().next();
         EksAccessEntryService.StoredEntry stored = fixture.storage.get(key).orElseThrow();
         Path file = directory.resolve("eks-access-entries.json");
-        Files.writeString(file, new JsonMapper().writeValueAsString(Map.of(key,
+        Files.writeString(file, JacksonConfig.jsonMapper().writeValueAsString(Map.of(key,
                 Map.of("entry", stored.entry(), "principalId", stored.principalId()))));
         TypeReference<Map<String, EksAccessEntryService.StoredEntry>> type = new TypeReference<>() {};
         PersistentStorage<String, EksAccessEntryService.StoredEntry> persisted = new PersistentStorage<>(file, type);

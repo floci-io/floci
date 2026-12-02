@@ -1,10 +1,10 @@
 package io.floci.aws.services.bedrockagentcorecontrol;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.bedrockagentcorecontrol.model.AgentRuntime;
 import io.floci.aws.testing.ParkingStore;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 final class BedrockAgentCoreConcurrencyFixture {
@@ -18,7 +18,7 @@ final class BedrockAgentCoreConcurrencyFixture {
     final String arn;
 
     BedrockAgentCoreConcurrencyFixture() {
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         ObjectNode artifact = mapper.createObjectNode();
         artifact.putObject("containerConfiguration").put("containerUri", "example.invalid/probe:1");
         ObjectNode network = mapper.createObjectNode().put("networkMode", "PUBLIC");

@@ -1,6 +1,7 @@
 package io.floci.aws.services.apigateway;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.apigateway.model.UsagePlan;
 import io.floci.aws.services.apigateway.model.UsagePlan.ApiStage;
 import io.floci.aws.services.apigateway.model.UsagePlan.Limits;
@@ -14,7 +15,6 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
 import java.time.Duration;
@@ -172,7 +172,7 @@ class UsagePlanLimitsTest {
     // The storage backends persist plans with a plain ObjectMapper, so this is the shape on disk.
     @Test
     void aPlanSurvivesTheStorageJsonRoundTripAndOlderPlansStillLoad() throws Exception {
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         UsagePlan plan = new UsagePlan();
         plan.setId("p");
         plan.applyLimits(new Limits(List.of(new ApiStage("a", "v1", Map.of("/pets/GET", new Throttle(10, 5.0))),
@@ -585,7 +585,7 @@ class UsagePlanLimitsTest {
     // Measured on API Gateway: UpdateUsagePlan's input model lists every op outside its enum, by 1-based index.
     @Test
     void anOpOutsideTheModelsEnumIsAnInputModelViolation() throws Exception {
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         JsonNode operations = mapper.readTree("[{\"op\":\"frobnicate\"},{\"op\":\"replace\"},"
                 + "{\"op\":\"ADD\"},{\"path\":\"/name\"},{\"op\":\"\"},{\"op\":\"copy\"},{\"op\":null},null]");
         assertEquals(List.of(opViolation("frobnicate", 1), opViolation("ADD", 3), opViolation("", 5)),

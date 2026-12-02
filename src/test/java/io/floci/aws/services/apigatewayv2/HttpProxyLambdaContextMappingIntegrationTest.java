@@ -1,6 +1,7 @@
 package io.floci.aws.services.apigatewayv2;
 
 import com.sun.net.httpserver.HttpServer;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.lambda.LambdaService;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
@@ -12,7 +13,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.net.InetSocketAddress;
@@ -30,7 +30,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 
 @QuarkusTest
 class HttpProxyLambdaContextMappingIntegrationTest {
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private final AtomicReference<JsonNode> received = new AtomicReference<>();
     private final AtomicInteger backendCalls = new AtomicInteger();
     private HttpServer backend;

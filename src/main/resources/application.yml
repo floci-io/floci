@@ -3,6 +3,13 @@ quarkus:
     # Quarkus 3.37 stopped tolerating empty response beans; AWS StartApplication/
     # StopApplication legitimately return {}, so keep the pre-3.37 behaviour.
     fail-on-empty-beans: false
+    # Jackson 3 changed these defaults; keep the Jackson 2 behaviour the Quarkus-managed mapper had on
+    # Quarkus 3, so REST bodies keep their shape. The rest are restored in JacksonConfig.MapperCustomizer.
+    fail-on-null-for-primitives: false
+    fail-on-trailing-tokens: false
+    default-view-inclusion: true
+    use-getters-as-setters: true
+    allow-final-fields-as-mutators: true
   log:
     console:
       format: "%d{yyyy-MM-dd HH:mm:ss,SSS} %-5p [%c{3.}] %s%e%n"

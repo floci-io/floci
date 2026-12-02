@@ -11,7 +11,6 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.dataformat.cbor.CBORMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
@@ -74,7 +73,7 @@ class PartitionUnknownRegionIntegrationTest {
     void anUnclaimedCborRequestSignedForAnUnknownRegionGetsTheCborSignatureError(boolean rpcV2) throws Exception {
         // An unrecognised Smithy-Protocol leaves it to its route to claim, which has to happen before
         // the Region check picks the error format.
-        ObjectMapper cbor = new CBORMapper();
+        ObjectMapper cbor = JacksonConfig.cborMapper();
         String mediaType = rpcV2 ? "application/cbor" : "application/x-amz-cbor-1.1";
         RequestSpecification request = given().contentType(mediaType).accept(mediaType)
                 .header("Authorization", PartitionMatrix.sigV4Auth(UNKNOWN, "monitoring"))

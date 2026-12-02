@@ -3,7 +3,6 @@ package io.floci.aws.core.common;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import jakarta.ws.rs.core.Response;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.dataformat.cbor.CBORMapper;
 
 /**
  * The one shape a CBOR error takes: a CBOR-encoded {@link AwsErrorResponse}, the
@@ -17,7 +16,7 @@ public final class CborErrorResponses {
     public static final String GENERIC_CBOR_MEDIA_TYPE = "application/cbor";
 
     // AWS sends no member for an error without a message.
-    private static final ObjectMapper CBOR_MAPPER = CBORMapper.builder()
+    private static final ObjectMapper CBOR_MAPPER = JacksonConfig.cborMapperBuilder()
             .changeDefaultPropertyInclusion(incl -> incl.withContentInclusion(JsonInclude.Include.NON_NULL).withValueInclusion(JsonInclude.Include.NON_NULL))
             .build();
 

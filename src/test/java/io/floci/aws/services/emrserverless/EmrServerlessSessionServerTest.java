@@ -1,6 +1,7 @@
 package io.floci.aws.services.emrserverless;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SparkConnectTargets;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -17,7 +18,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -59,7 +59,7 @@ class EmrServerlessSessionServerTest {
     private static final String SERVER_HOST = "127.0.0.1";
     private static final int SERVER_PORT = 40123;
 
-    private final ObjectMapper objectMapper = new JsonMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private final AccountAwareStorageBackend<SessionRecord> store = AccountAwareStorageBackend.inMemory(ACCOUNT_ID);
     private final FakeServerRunner runner = new FakeServerRunner();
     private final AtomicBoolean answering = new AtomicBoolean(true);

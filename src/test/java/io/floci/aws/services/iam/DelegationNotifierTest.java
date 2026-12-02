@@ -1,6 +1,7 @@
 package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.services.iam.model.DelegationRequest;
 import io.floci.aws.services.iam.model.DelegationRequestState;
@@ -9,7 +10,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -56,7 +56,7 @@ class DelegationNotifierTest {
         authorizer = mock(ServiceCallAuthorizer.class);
         when(authorizer.authorize(anyString(), anyString(), anyString(), any(), any()))
                 .thenReturn(IamPolicyEvaluator.Decision.ALLOW);
-        notifier = new DelegationNotifier(sns, authorizer, new JsonMapper());
+        notifier = new DelegationNotifier(sns, authorizer, JacksonConfig.jsonMapper());
     }
 
     private static DelegationRequest request(DelegationRequestState state, String ownerAccountId) {
@@ -83,7 +83,7 @@ class DelegationNotifierTest {
     private JsonNode message() throws Exception {
         ArgumentCaptor<String> message = ArgumentCaptor.forClass(String.class);
         verify(sns).publish(eq(TOPIC), isNull(), message.capture(), isNull(), eq("us-east-1"));
-        return new JsonMapper().readTree(message.getValue());
+        return JacksonConfig.jsonMapper().readTree(message.getValue());
     }
 
     private static List<String> fieldsOf(JsonNode message) {

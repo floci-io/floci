@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.lambda.LambdaService;
@@ -12,7 +13,6 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -48,7 +48,7 @@ class LambdaEventSourceMappingCfnProvisionerTest {
     private final LambdaService lambdaService = mock(LambdaService.class);
     private final LambdaEventSourceMappingCfnProvisioner provisioner =
             new LambdaEventSourceMappingCfnProvisioner(lambdaService);
-    private final ObjectMapper mapper = new JsonMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     LambdaEventSourceMappingCfnProvisionerTest() {
         when(lambdaService.updateEventSourceMapping(anyString(), any()))

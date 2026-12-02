@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
 import com.sun.net.httpserver.HttpServer;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JacksonExceptions;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.testing.CfnStackWaits;
@@ -15,7 +16,6 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
@@ -64,7 +64,7 @@ class ApiGatewayV2DomainCfnIntegrationTest {
     private static final String CDK_DOMAIN = "cdk." + ZONE;
     private static final String CDK_REST_DOMAIN = "rest.apigwv2-rest-cfn-it.example.com";
     private static final String BACKEND_BODY = "reached the integration";
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     /**
      * The domain, mapping key, mapped stage, certificate name and tag value are parameters, so one

@@ -2,7 +2,6 @@ package io.floci.aws.core.common;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -31,7 +30,7 @@ final class TagOnCreateMembers {
 
     static final String RESOURCE_NAME = "aws/iam-tag-on-create.json";
 
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     /**
      * A member of a request that carries tags: a list of tag structures, whose key and value members are

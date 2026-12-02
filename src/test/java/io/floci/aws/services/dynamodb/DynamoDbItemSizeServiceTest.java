@@ -1,6 +1,7 @@
 package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.dynamodb.model.AttributeDefinition;
 import io.floci.aws.services.dynamodb.model.ConditionalCheckFailedException;
@@ -11,7 +12,6 @@ import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
@@ -38,7 +38,7 @@ class DynamoDbItemSizeServiceTest {
     @BeforeEach
     void setUp() {
         service = new DynamoDbService(new InMemoryStorage<>());
-        handler = new NativeDynamoDbJsonHandler(service, null, null, new JsonMapper());
+        handler = new NativeDynamoDbJsonHandler(service, null, null, JacksonConfig.jsonMapper());
         service.createTable(TABLE, List.of(new KeySchemaElement("pk", "HASH")),
                 List.of(new AttributeDefinition("pk", "S")), 5L, 5L, REGION);
     }

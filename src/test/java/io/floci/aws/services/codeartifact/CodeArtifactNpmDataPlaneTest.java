@@ -2,6 +2,7 @@ package io.floci.aws.services.codeartifact;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
@@ -20,7 +21,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
@@ -74,7 +74,7 @@ import static org.mockito.Mockito.when;
 @ResourceLock(ParallelLocks.PORTS)
 class CodeArtifactNpmDataPlaneTest {
 
-    private static final ObjectMapper JSON = new JsonMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final String DOMAIN = "dom";
     private static final String REPOSITORY = "repo";
     private static final String NPM_REPOSITORY_ID = "npm-repo-id-1";
@@ -1636,7 +1636,7 @@ class CodeArtifactNpmDataPlaneTest {
         CodeArtifactNpmUpstreamRepositoryImporter upstreamRepositoryImporter =
                 mock(CodeArtifactNpmUpstreamRepositoryImporter.class);
         new CodeArtifactNpmDataPlane(service, verdaccioClient, externalConnectionImporter, upstreamRepositoryImporter,
-                serviceConfigAccess, vertx, new JsonMapper())
+                serviceConfigAccess, vertx, JacksonConfig.jsonMapper())
                 .register(router);
         dataPlane = vertx.createHttpServer().requestHandler(router)
                 .listen(0, "127.0.0.1")

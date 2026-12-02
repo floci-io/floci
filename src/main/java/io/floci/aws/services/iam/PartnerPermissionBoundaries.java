@@ -1,10 +1,10 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.core.common.JacksonConfig;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -41,7 +41,7 @@ record PartnerPermissionBoundaries(Map<String, List<String>> arnsByPartner,
 
     private static final Logger LOG = Logger.getLogger(PartnerPermissionBoundaries.class);
 
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     /** Nothing registered, which is what every deployment that configures no file holds. */
     static final PartnerPermissionBoundaries NONE =

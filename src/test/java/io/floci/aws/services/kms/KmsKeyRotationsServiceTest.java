@@ -1,6 +1,7 @@
 package io.floci.aws.services.kms;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.kms.model.KmsKey;
@@ -9,7 +10,6 @@ import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import javax.crypto.Cipher;
@@ -117,7 +117,7 @@ class KmsKeyRotationsServiceTest {
         byte[] ciphertext = service.encrypt(key.getKeyId(), plaintext, REGION);
         service.rotateKeyOnDemand(key.getKeyId(), REGION);
         List<KmsService.KeyRotation> expected = list(key, "ALL_KEY_MATERIAL").items();
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         KmsKey reloaded = mapper.readValue(mapper.writeValueAsBytes(service.describeKey(key.getKeyId(), REGION)), KmsKey.class);
         keys.put(REGION + "::" + key.getKeyId(), reloaded);
 
@@ -131,7 +131,7 @@ class KmsKeyRotationsServiceTest {
     void aLegacySnapshotDoesNotInventRotationDatesOrReplaceItsMaterial() throws Exception {
         KmsKey key = service.createKey("legacy history", REGION);
         service.rotateKeyOnDemand(key.getKeyId(), REGION);
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         String snapshot = mapper.writeValueAsString(service.describeKey(key.getKeyId(), REGION));
         ObjectNode node = (ObjectNode) mapper.readTree(snapshot);
         node.remove("backingKeyRotationDates");

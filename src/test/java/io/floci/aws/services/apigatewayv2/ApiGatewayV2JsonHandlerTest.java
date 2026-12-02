@@ -1,5 +1,6 @@
 package io.floci.aws.services.apigatewayv2;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.http.ContentType;
@@ -11,7 +12,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
@@ -315,7 +315,7 @@ class ApiGatewayV2JsonHandlerTest {
                 .when().post("/")
                 .then().statusCode(201).extract().asString();
 
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         JsonNode created = mapper.readTree(createBody);
         String localIntegrationId = created.get("IntegrationId").asString();
         Assertions.assertEquals("HTTP_PROXY", created.get("IntegrationType").asString());

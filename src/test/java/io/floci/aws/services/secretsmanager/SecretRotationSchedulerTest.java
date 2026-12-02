@@ -1,6 +1,7 @@
 package io.floci.aws.services.secretsmanager;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
@@ -8,7 +9,6 @@ import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -46,7 +46,7 @@ class SecretRotationSchedulerTest {
     @BeforeEach
     void setUp() {
         service = new SecretsManagerService(new InMemoryStorage<>(), 30,
-                new RegionResolver(REGION, "000000000000"), lambda, new JsonMapper());
+                new RegionResolver(REGION, "000000000000"), lambda, JacksonConfig.jsonMapper());
         scheduler = new SecretRotationScheduler(service);
     }
 
@@ -222,7 +222,7 @@ class SecretRotationSchedulerTest {
                 AccountAwareStorageBackend.inMemory("000000000000");
         LambdaService foreignLambda = mock(LambdaService.class);
         SecretsManagerService accountAware = new SecretsManagerService(store, 30,
-                new RegionResolver(REGION, "000000000000"), foreignLambda, new JsonMapper());
+                new RegionResolver(REGION, "000000000000"), foreignLambda, JacksonConfig.jsonMapper());
         SecretRotationScheduler sweep = new SecretRotationScheduler(accountAware);
 
         accountAware.createSecret("foreign", "v1", null, null, null, null, REGION);

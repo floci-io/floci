@@ -1,9 +1,10 @@
 package io.floci.aws.services.cloudwatch.logs.filter;
 
+import io.floci.aws.core.common.JacksonConfig;
 import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectReader;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.Map;
 
@@ -17,7 +18,9 @@ import java.util.Map;
  */
 final class JsonPattern extends FilterPattern {
 
-    private static final ObjectReader JSON = new JsonMapper()
+    private static final ObjectReader JSON = JacksonConfig.jsonMapperBuilder()
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+            .build()
             .readerFor(JsonNode.class);
 
     /** AWS's quota on wildcard selectors in one filter pattern. */

@@ -1,6 +1,7 @@
 package io.floci.aws.services.apigatewayv2;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.http.ContentType;
 import jakarta.inject.Inject;
@@ -10,7 +11,6 @@ import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.Map;
 
@@ -33,7 +33,7 @@ class ApiGatewayV2StageSettingsTest {
     @Inject
     ApiGatewayV2Service service;
 
-    private static final ObjectMapper mapper = new JsonMapper();
+    private static final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private static String apiId;
 
     @Test

@@ -1,5 +1,6 @@
 package io.floci.aws.services.s3;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudtrail.CloudTrailLogWriter;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.RestAssuredJsonUtils;
@@ -12,7 +13,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -398,7 +398,7 @@ class S3PresignedPostIamOnlyEnforcementIntegrationTest {
                     .statusCode(200)
                     .extract().asByteArray();
             try (GZIPInputStream in = new GZIPInputStream(new ByteArrayInputStream(compressed))) {
-                new JsonMapper().readTree(in.readAllBytes()).path("Records").forEach(records::add);
+                JacksonConfig.jsonMapper().readTree(in.readAllBytes()).path("Records").forEach(records::add);
             }
         }
         return records;

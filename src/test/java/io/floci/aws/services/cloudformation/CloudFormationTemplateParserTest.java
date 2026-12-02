@@ -1,10 +1,10 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.json.JsonMapper;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -13,7 +13,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /** The bodies measured on CloudFormation (eu-west-1, 2026-10-21) and the words it answers for each. */
 class CloudFormationTemplateParserTest {
 
-    private final CloudFormationTemplateParser parser = new CloudFormationTemplateParser(new JsonMapper());
+    private final CloudFormationTemplateParser parser = new CloudFormationTemplateParser(JacksonConfig.jsonMapper());
 
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {

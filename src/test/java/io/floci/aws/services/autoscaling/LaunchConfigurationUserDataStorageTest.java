@@ -1,6 +1,7 @@
 package io.floci.aws.services.autoscaling;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -18,7 +19,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import tools.jackson.core.type.TypeReference;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -70,7 +70,7 @@ class LaunchConfigurationUserDataStorageTest {
             created = service.createLaunchConfiguration(REGION, "config", "i-source", null,
                     null, null, List.of(), null, null, null);
         } else if (origin.equals("legacy")) {
-            created = new JsonMapper().readValue("""
+            created = JacksonConfig.jsonMapper().readValue("""
                     {"launchConfigurationName":"config","imageId":"ami-original",
                      "instanceType":"t3.micro","region":"us-east-1"}
                     """, LaunchConfiguration.class);

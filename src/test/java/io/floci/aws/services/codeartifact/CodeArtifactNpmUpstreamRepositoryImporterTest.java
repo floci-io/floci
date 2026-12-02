@@ -1,6 +1,7 @@
 package io.floci.aws.services.codeartifact;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.codeartifact.model.CodeArtifactRepository;
 import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.BeforeEach;
@@ -8,7 +9,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayInputStream;
@@ -67,7 +67,7 @@ class CodeArtifactNpmUpstreamRepositoryImporterTest {
         service = mock(CodeArtifactService.class);
         verdaccio = mock(VerdaccioSidecarClient.class);
         externalConnectionImporter = mock(CodeArtifactNpmExternalConnectionImporter.class);
-        importer = new CodeArtifactNpmUpstreamRepositoryImporter(service, verdaccio, new JsonMapper(),
+        importer = new CodeArtifactNpmUpstreamRepositoryImporter(service, verdaccio, JacksonConfig.jsonMapper(),
                 externalConnectionImporter);
 
         CodeArtifactRepository repository = new CodeArtifactRepository();
@@ -104,7 +104,7 @@ class CodeArtifactNpmUpstreamRepositoryImporterTest {
     }
 
     private JsonNode upstreamDocument(String readme) {
-        ObjectNode doc = new JsonMapper().createObjectNode();
+        ObjectNode doc = JacksonConfig.jsonMapper().createObjectNode();
         doc.put("name", PACKAGE_NAME);
         doc.put("readme", readme);
         ObjectNode versions = doc.putObject("versions");

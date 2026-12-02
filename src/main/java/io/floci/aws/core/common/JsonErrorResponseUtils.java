@@ -3,14 +3,13 @@ import io.floci.aws.services.dynamodb.model.ConditionalCheckFailedException;
 import jakarta.ws.rs.core.Response;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Map;
 
 public class JsonErrorResponseUtils {
 
-    private static final ObjectMapper OBJECT_MAPPER = new JsonMapper();
+    private static final ObjectMapper OBJECT_MAPPER = JacksonConfig.jsonMapper();
 
     private JsonErrorResponseUtils() {
         // Do not instantiate

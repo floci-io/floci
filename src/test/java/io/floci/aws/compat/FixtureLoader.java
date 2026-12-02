@@ -1,8 +1,8 @@
 package io.floci.aws.compat;
 
+import io.floci.aws.core.common.JacksonConfig;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
@@ -34,7 +34,7 @@ import java.util.Set;
  */
 public final class FixtureLoader {
 
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final Set<String> VOLATILE_FIELDS = Set.of(
             "requestId", "RequestId", "x-amzn-RequestId",
             "UserSub",

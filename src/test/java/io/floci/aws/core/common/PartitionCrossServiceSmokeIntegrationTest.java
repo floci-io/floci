@@ -19,7 +19,6 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.applicationautoscaling.ApplicationAutoScalingClient;
 import software.amazon.awssdk.services.applicationautoscaling.model.ScalableTargetAction;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.dataformat.cbor.CBORMapper;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -1216,7 +1215,7 @@ class PartitionCrossServiceSmokeIntegrationTest {
     @MethodSource(PartitionMatrix.NON_COMMERCIAL_CASES)
     void eventBridgeV2EventBusArn(PartitionCase partitionCase) throws Exception {
         String region = offered(partitionCase, "events");
-        ObjectMapper cbor = new CBORMapper();
+        ObjectMapper cbor = JacksonConfig.cborMapper();
         byte[] body = signed(region, "events")
             .header("smithy-protocol", "rpc-v2-cbor")
             .contentType("application/cbor")

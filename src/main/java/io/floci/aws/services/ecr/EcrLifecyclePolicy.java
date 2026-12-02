@@ -1,11 +1,11 @@
 package io.floci.aws.services.ecr;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectReader;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.ArrayList;
 import java.util.EnumMap;
@@ -81,7 +81,7 @@ public record EcrLifecyclePolicy(List<Rule> rules) {
                        StorageClass storageClass, CountType countType, int countNumber, ActionType action) {}
 
     private static final ObjectReader SINGLE_JSON_VALUE =
-            new JsonMapper().reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+            JacksonConfig.jsonMapper().reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     private static final int MAX_RULES = 50;
     private static final int MAX_TAG_PREFIXES = 10;
     private static final int MAX_PATTERN_WILDCARDS = 4;

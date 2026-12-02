@@ -1,8 +1,8 @@
 package io.floci.aws.services.s3;
 
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -16,7 +16,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class S3PublicAccessEvaluatorTest {
 
-    private static final ObjectMapper OBJECT_MAPPER = new JsonMapper();
+    private static final ObjectMapper OBJECT_MAPPER = JacksonConfig.jsonMapper();
     private static final String BUCKET = "public-bucket";
     private static final String BUCKET_ARN = "arn:aws:s3:::" + BUCKET;
     private static final String OBJECT_ARN = BUCKET_ARN + "/folder/object.txt";

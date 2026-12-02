@@ -3,7 +3,6 @@ package io.floci.aws.core.common;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -30,7 +29,7 @@ class AiMockConfigLoaderTest {
     private AiMockConfigLoader loader(String content) throws IOException {
         Path file = tempDir.resolve("ai-mock-config.json");
         Files.writeString(file, content);
-        return new AiMockConfigLoader(Optional.of(file.toString()), new JsonMapper());
+        return new AiMockConfigLoader(Optional.of(file.toString()), JacksonConfig.jsonMapper());
     }
 
     @Test
@@ -68,14 +67,14 @@ class AiMockConfigLoaderTest {
 
     @Test
     void fallsBackWhenNoConfigConfigured() {
-        AiMockConfigLoader loader = new AiMockConfigLoader(Optional.empty(), new JsonMapper());
+        AiMockConfigLoader loader = new AiMockConfigLoader(Optional.empty(), JacksonConfig.jsonMapper());
         assertTrue(loader.lookup("comprehend", "I love this", "DetectSentiment").isEmpty());
     }
 
     @Test
     void fallsBackWhenFileMissing() {
         AiMockConfigLoader loader = new AiMockConfigLoader(
-                Optional.of(tempDir.resolve("absent.json").toString()), new JsonMapper());
+                Optional.of(tempDir.resolve("absent.json").toString()), JacksonConfig.jsonMapper());
         assertTrue(loader.lookup("comprehend", "I love this", "DetectSentiment").isEmpty());
     }
 
@@ -83,7 +82,7 @@ class AiMockConfigLoaderTest {
     void fallsBackWhenConfiguredPathIsUnparseable() {
         // An embedded NUL byte makes Path.of() throw InvalidPathException, an unchecked
         // exception that a plain "catch (IOException)" does not cover.
-        AiMockConfigLoader loader = new AiMockConfigLoader(Optional.of("bad\0path.json"), new JsonMapper());
+        AiMockConfigLoader loader = new AiMockConfigLoader(Optional.of("bad\0path.json"), JacksonConfig.jsonMapper());
         assertTrue(loader.lookup("comprehend", "I love this", "DetectSentiment").isEmpty());
     }
 
@@ -101,7 +100,7 @@ class AiMockConfigLoaderTest {
 
     @Test
     void treatsBlankConfiguredPathAsUnconfigured() {
-        AiMockConfigLoader loader = new AiMockConfigLoader(Optional.of("  "), new JsonMapper());
+        AiMockConfigLoader loader = new AiMockConfigLoader(Optional.of("  "), JacksonConfig.jsonMapper());
         assertTrue(loader.lookup("comprehend", "I love this", "DetectSentiment").isEmpty());
     }
 
@@ -109,7 +108,7 @@ class AiMockConfigLoaderTest {
     void reloadsFileWhenModified() throws IOException, InterruptedException {
         Path file = tempDir.resolve("ai-mock-config.json");
         Files.writeString(file, CONFIG);
-        AiMockConfigLoader loader = new AiMockConfigLoader(Optional.of(file.toString()), new JsonMapper());
+        AiMockConfigLoader loader = new AiMockConfigLoader(Optional.of(file.toString()), JacksonConfig.jsonMapper());
         assertTrue(loader.lookup("comprehend", "I love this", "DetectSentiment").isPresent());
         assertFalse(loader.lookup("comprehend", "I hate this", "DetectSentiment").isPresent());
 

@@ -9,6 +9,7 @@ import com.github.dockerjava.core.util.CertificateUtils;
 import com.github.dockerjava.transport.DockerHttpClient;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.JacksonConfig;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -21,7 +22,6 @@ import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
@@ -59,7 +59,7 @@ public class DockerClientProducer {
      */
     private static final String DEFAULT_CONTEXT_NAME = "default";
 
-    private static final ObjectMapper DOCKER_CONTEXT_JSON_MAPPER = new JsonMapper();
+    private static final ObjectMapper DOCKER_CONTEXT_JSON_MAPPER = JacksonConfig.jsonMapper();
 
     /** Bounds the connect and the answer of the Docker circuit breaker's confirming ping. */
     static final Duration PING_TIMEOUT = Duration.ofSeconds(5);

@@ -1,6 +1,7 @@
 package io.floci.aws.services.identitystore;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.identitystore.model.Group;
 import io.floci.aws.services.identitystore.model.Membership;
@@ -8,7 +9,6 @@ import io.floci.aws.services.identitystore.model.User;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -22,7 +22,7 @@ class IdentityStoreServiceTest {
     private static final String STORE = "d-1234567890";
     private static final String GLOBAL_PARTITION = "000000000000";
 
-    private final ObjectMapper mapper = new JsonMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private AccountAwareStorageBackend<Group> groups;
     private AccountAwareStorageBackend<User> users;
     private AccountAwareStorageBackend<Membership> memberships;

@@ -1,7 +1,6 @@
 package io.floci.aws.core.common;
 
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -15,7 +14,7 @@ final class RequestConditionKeys {
 
     private static final JsonNode TABLE = VendoredResources.read("aws/request-condition-keys.json",
             "request condition keys", input -> {
-                JsonNode document = new JsonMapper().readTree(input);
+                JsonNode document = JacksonConfig.jsonMapper().readTree(input);
                 if (!document.path("actions").isObject() || document.path("actions").isEmpty()
                         || !document.path("members").isObject() || document.path("members").isEmpty()) {
                     throw new IllegalStateException("Malformed request condition key table");

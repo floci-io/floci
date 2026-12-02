@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudwatch.metrics;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
@@ -8,7 +9,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
-import tools.jackson.dataformat.cbor.CBORMapper;
 
 import java.time.Instant;
 import java.util.Map;
@@ -253,19 +253,19 @@ class CloudWatchJsonTargetIntegrationTest {
         byte[] response = given().contentType("application/x-amz-cbor-1.1")
                 .header("Authorization", AUTHORIZATION)
                 .header("X-Amz-Target", CONSOLE_TARGET + "ListMetrics")
-                .body(new CBORMapper().writeValueAsBytes(Map.of()))
+                .body(JacksonConfig.cborMapper().writeValueAsBytes(Map.of()))
                 .post("/").then().statusCode(404).contentType("application/x-amz-cbor-1.1")
                 .extract().asByteArray();
 
         assertEquals("UnknownOperationException",
-                new CBORMapper().readTree(response).path("__type").asString());
+                JacksonConfig.cborMapper().readTree(response).path("__type").asString());
     }
 
     @Test
     void smithyRpcV2CannotNameTheConsoleService() throws Exception {
         given().contentType("application/cbor").header("smithy-protocol", "rpc-v2-cbor")
                 .header("Authorization", AUTHORIZATION)
-                .body(new CBORMapper().writeValueAsBytes(Map.of()))
+                .body(JacksonConfig.cborMapper().writeValueAsBytes(Map.of()))
                 .post("/service/CloudWatchVersion20130116/operation/ListMetrics")
                 .then().statusCode(404);
     }

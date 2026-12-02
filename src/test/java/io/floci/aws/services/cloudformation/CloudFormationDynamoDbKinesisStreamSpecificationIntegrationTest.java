@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.dynamodb.KinesisStreamingForwarder;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RestAssuredJsonUtils;
@@ -10,7 +11,6 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Duration;
 import java.util.Base64;
@@ -62,7 +62,7 @@ class CloudFormationDynamoDbKinesisStreamSpecificationIntegrationTest {
     private static final String FORWARDED =
             ",\n\"KinesisStreamSpecification\": {\"StreamArn\": {\"Fn::GetAtt\": [\"Events\", \"Arn\"]}}";
 
-    private final ObjectMapper mapper = new JsonMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @Inject
     KinesisStreamingForwarder forwarder;

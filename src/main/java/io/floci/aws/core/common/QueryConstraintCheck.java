@@ -4,7 +4,6 @@ import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigInteger;
 import java.util.ArrayList;
@@ -69,7 +68,7 @@ import java.util.regex.Pattern;
  */
 public final class QueryConstraintCheck {
 
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     /** The shape types a Query parameter can carry on its own, without an index or an entry. */
     private static final Set<String> SCALAR_TYPES = Set.of("string", "integer", "long", "boolean");

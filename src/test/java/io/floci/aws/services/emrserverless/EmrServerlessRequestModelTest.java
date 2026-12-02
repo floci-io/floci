@@ -1,5 +1,6 @@
 package io.floci.aws.services.emrserverless;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestShapeModel;
 import io.floci.aws.services.emrserverless.model.CreateApplicationRequest;
 import io.floci.aws.services.emrserverless.model.StartJobRunRequest;
@@ -9,7 +10,6 @@ import tools.jackson.databind.BeanDescription;
 import tools.jackson.databind.JavaType;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.introspect.BeanPropertyDefinition;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -26,7 +26,7 @@ class EmrServerlessRequestModelTest {
 
     private static final RequestShapeModel SHAPES =
             RequestShapeModel.load("aws/emr-serverless-shapes.json", "EMR Serverless shapes");
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @Test
     void theRequestClassesTakeEveryMemberOfTheModel() {

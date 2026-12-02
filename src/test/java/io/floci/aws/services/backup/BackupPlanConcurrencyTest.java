@@ -2,6 +2,7 @@ package io.floci.aws.services.backup;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -9,7 +10,6 @@ import io.floci.aws.services.backup.model.BackupPlan;
 import io.floci.aws.services.sns.SnsService;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Duration;
 import java.util.List;
@@ -36,7 +36,7 @@ class BackupPlanConcurrencyTest {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().backup().jobCompletionDelaySeconds()).thenReturn(3600);
         BackupService service = new BackupService(storage, config, new RegionResolver("eu-west-2", account),
-                new JsonMapper(), mock(SnsService.class));
+                JacksonConfig.jsonMapper(), mock(SnsService.class));
         CountDownLatch writing = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
         try {

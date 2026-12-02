@@ -1,6 +1,7 @@
 package io.floci.aws.services.stepfunctions;
 
 import io.floci.aws.core.common.AwsErrorResponse;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.aws.services.ecs.EcsJsonHandler;
 import io.floci.aws.services.lambda.LambdaController;
@@ -12,7 +13,6 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -20,7 +20,7 @@ import static org.mockito.Mockito.*;
 
 class SdkManagementTaskInvokerTest {
 
-    private final ObjectMapper mapper = new JsonMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final EcsJsonHandler ecs = mock(EcsJsonHandler.class);
     private final LambdaController lambda = mock(LambdaController.class);
     private final ServiceRegistry registry = mock(ServiceRegistry.class);

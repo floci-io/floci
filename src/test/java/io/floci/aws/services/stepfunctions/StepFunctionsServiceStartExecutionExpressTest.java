@@ -1,5 +1,6 @@
 package io.floci.aws.services.stepfunctions;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -9,7 +10,6 @@ import io.floci.aws.services.stepfunctions.model.HistoryEvent;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -73,7 +73,7 @@ class StepFunctionsServiceStartExecutionExpressTest {
         // invokes it explicitly (mirroring what AslExecutor would do on the worker thread).
         executor = mock(AslExecutor.class);
         StepFunctionsService svc =
-                new StepFunctionsService(factory, region, executor, new JsonMapper(), mock(SfnMockLoader.class),
+                new StepFunctionsService(factory, region, executor, JacksonConfig.jsonMapper(), mock(SfnMockLoader.class),
                 mock(StepFunctionsEventPublisher.class));
 
         StateMachine sm = new StateMachine();

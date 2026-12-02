@@ -1,8 +1,8 @@
 package io.floci.aws.services.rds;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.VendoredResources;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -24,7 +24,7 @@ final class RdsCaCertificates {
     // The vendored file always has this entry (parse refuses one without it).
     private static final String FALLBACK_REGION = "us-east-1"; // partition-literal: a key into the vendored data
     private static final Map<String, List<CaCertificate>> BY_REGION = VendoredResources.read(
-            "aws/rds-ca-certificates.json", "RDS CA certificates", in -> parse(new JsonMapper().readTree(in)));
+            "aws/rds-ca-certificates.json", "RDS CA certificates", in -> parse(JacksonConfig.jsonMapper().readTree(in)));
 
     record CaCertificate(String identifier, String thumbprint, Instant validFrom, Instant validTill) {}
 

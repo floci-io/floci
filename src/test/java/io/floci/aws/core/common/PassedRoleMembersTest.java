@@ -12,7 +12,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 import tools.jackson.databind.node.StringNode;
 
@@ -40,7 +39,7 @@ import static org.mockito.Mockito.when;
  */
 class PassedRoleMembersTest {
 
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String ROLE = "arn:aws:iam::111122223333:role/passed";
     private static final String NAMED = "named-role";
     private static final String HELD = "arn:aws:iam::111122223333:role/held/named-role";

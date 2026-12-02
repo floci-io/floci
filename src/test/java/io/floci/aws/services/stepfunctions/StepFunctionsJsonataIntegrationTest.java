@@ -1,5 +1,6 @@
 package io.floci.aws.services.stepfunctions;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
@@ -12,7 +13,6 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
@@ -31,7 +31,7 @@ class StepFunctionsJsonataIntegrationTest {
     private static final String SFN_CONTENT_TYPE = "application/x-amz-json-1.0";
     private static final String ROLE_ARN = "arn:aws:iam::000000000000:role/test-role";
 
-    private final ObjectMapper objectMapper = new JsonMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
 
     @ParameterizedTest
     @ValueSource(ints = {0, 1, 3})
@@ -1528,7 +1528,7 @@ class StepFunctionsJsonataIntegrationTest {
         String execArn = startExecution(smArn, "{}");
         String output = waitForExecution(execArn);
 
-        JsonNode items = new JsonMapper().readTree(output);
+        JsonNode items = JacksonConfig.jsonMapper().readTree(output);
         assertEquals(2, items.size(), "the quoted line break must not split the record: " + output);
         assertEquals("first line\nsecond line", items.get(0).path("note").asString());
         assertEquals("plain", items.get(1).path("note").asString());
@@ -1595,7 +1595,7 @@ class StepFunctionsJsonataIntegrationTest {
         String execArn = startExecution(smArn, "{}");
         String output = waitForExecution(execArn);
 
-        JsonNode items = new JsonMapper().readTree(output);
+        JsonNode items = JacksonConfig.jsonMapper().readTree(output);
         assertEquals(1, items.size(), "the quoted newline must not split the record: " + output);
         JsonNode item = items.get(0);
         assertEquals("abc", item.path("MyLetters").asString());
@@ -1654,7 +1654,7 @@ class StepFunctionsJsonataIntegrationTest {
         String execArn = startExecution(smArn, "{}");
         String output = waitForExecution(execArn);
 
-        JsonNode items = new JsonMapper().readTree(output);
+        JsonNode items = JacksonConfig.jsonMapper().readTree(output);
         assertEquals(2, items.size(), output);
         assertEquals("C:\\Program Files\\MyApp.exe", items.get(0).path("path").asString());
         assertEquals("a\"quoted\" word", items.get(0).path("note").asString());
@@ -1696,7 +1696,7 @@ class StepFunctionsJsonataIntegrationTest {
         String smArn = createStateMachine("map-item-batcher-max-items", definition);
         String execArn = startExecution(smArn, "{}");
         String output = waitForExecution(execArn);
-        JsonNode batches = new JsonMapper().readTree(output);
+        JsonNode batches = JacksonConfig.jsonMapper().readTree(output);
 
         assertEquals(3, batches.size());
         assertEquals(2, batches.get(0).path("Items").size());
@@ -1738,7 +1738,7 @@ class StepFunctionsJsonataIntegrationTest {
         String smArn = createStateMachine("map-item-batcher-batch-input", definition);
         String execArn = startExecution(smArn, "{}");
         String output = waitForExecution(execArn);
-        JsonNode batches = new JsonMapper().readTree(output);
+        JsonNode batches = JacksonConfig.jsonMapper().readTree(output);
 
         assertEquals(3, batches.size());
         for (JsonNode batch : batches) {
@@ -1779,7 +1779,7 @@ class StepFunctionsJsonataIntegrationTest {
         String smArn = createStateMachine("map-item-batcher-max-bytes", definition);
         String execArn = startExecution(smArn, "{}");
         String output = waitForExecution(execArn);
-        JsonNode batches = new JsonMapper().readTree(output);
+        JsonNode batches = JacksonConfig.jsonMapper().readTree(output);
 
         assertTrue(batches.size() > 1, "expected the byte limit to split the items: " + output);
         for (JsonNode batch : batches) {
@@ -1819,7 +1819,7 @@ class StepFunctionsJsonataIntegrationTest {
         String smArn = createStateMachine("map-item-batcher-absent", definition);
         String execArn = startExecution(smArn, "{}");
         String output = waitForExecution(execArn);
-        JsonNode children = new JsonMapper().readTree(output);
+        JsonNode children = JacksonConfig.jsonMapper().readTree(output);
 
         assertEquals(2, children.size());
         assertEquals(1, children.get(0).path("n").asInt());
@@ -1882,7 +1882,7 @@ class StepFunctionsJsonataIntegrationTest {
         String smArn = createStateMachine("map-item-batcher-ceiling", definition);
         String execArn = startExecution(smArn, "{}");
         String output = waitForExecution(execArn);
-        JsonNode batches = new JsonMapper().readTree(output);
+        JsonNode batches = JacksonConfig.jsonMapper().readTree(output);
 
         // 40 items of about 10 KB each exceed 256 KiB, so MaxItemsPerBatch 100 cannot be the only limit.
         assertTrue(batches.size() > 1, "the ceiling must split the run: " + batches.size() + " batches");
@@ -1996,7 +1996,7 @@ class StepFunctionsJsonataIntegrationTest {
         String smArn = createStateMachine("map-tolerated-count-within", definition);
         String execArn = startExecution(smArn, "{}");
         String output = waitForExecution(execArn);
-        JsonNode results = new JsonMapper().readTree(output);
+        JsonNode results = JacksonConfig.jsonMapper().readTree(output);
 
         assertEquals(2, results.size(), "the failed item leaves no result: " + output);
     }
@@ -2102,7 +2102,7 @@ class StepFunctionsJsonataIntegrationTest {
         String smArn = createStateMachine("map-tolerated-percentage-within", definition);
         String execArn = startExecution(smArn, "{}");
         String output = waitForExecution(execArn);
-        JsonNode results = new JsonMapper().readTree(output);
+        JsonNode results = JacksonConfig.jsonMapper().readTree(output);
 
         assertEquals(3, results.size(), "one of four items may fail at 25 percent: " + output);
     }
@@ -2115,7 +2115,7 @@ class StepFunctionsJsonataIntegrationTest {
         String smArn = createStateMachine("map-tolerated-percentage-decimal", definition);
         String execArn = startExecution(smArn, "{}");
         String output = waitForExecution(execArn);
-        JsonNode results = new JsonMapper().readTree(output);
+        JsonNode results = JacksonConfig.jsonMapper().readTree(output);
 
         assertEquals(3, results.size(), "every item may fail at 100.0 percent: " + output);
     }
@@ -2128,7 +2128,7 @@ class StepFunctionsJsonataIntegrationTest {
         String smArn = createStateMachine("map-tolerated-percentage-fraction-within", definition);
         String execArn = startExecution(smArn, "{}");
         String output = waitForExecution(execArn);
-        JsonNode results = new JsonMapper().readTree(output);
+        JsonNode results = JacksonConfig.jsonMapper().readTree(output);
 
         assertEquals(2, results.size(), "two of four items may fail at 50.5 percent: " + output);
     }
@@ -2318,7 +2318,7 @@ class StepFunctionsJsonataIntegrationTest {
         String execArn = startExecution(smArn, "{}");
         String output = waitForExecution(execArn);
 
-        ObjectMapper json = new JsonMapper();
+        ObjectMapper json = JacksonConfig.jsonMapper();
         JsonNode details = json.readTree(output).path("ResultWriterDetails");
         JsonNode manifest = json.readTree(getObject(details.path("Bucket").asString(),
                 details.path("Key").asString()));

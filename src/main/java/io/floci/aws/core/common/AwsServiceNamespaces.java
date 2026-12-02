@@ -2,7 +2,6 @@ package io.floci.aws.core.common;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -32,7 +31,7 @@ public final class AwsServiceNamespaces {
 
     static final String RESOURCE_NAME = "aws/iam-service-namespaces.json";
 
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private static final class Holder {
         static final List<String> NAMESPACES = load();

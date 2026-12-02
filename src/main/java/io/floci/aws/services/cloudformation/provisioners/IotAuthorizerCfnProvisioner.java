@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.iot.IotAuthorizerService;
 import io.floci.aws.services.iot.model.IotAuthorizer;
@@ -8,7 +9,6 @@ import jakarta.enterprise.context.ApplicationScoped;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -43,7 +43,7 @@ import java.util.UUID;
 public class IotAuthorizerCfnProvisioner implements CfnResourceProvisioner {
 
     private static final String TYPE = "AWS::IoT::Authorizer";
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final int NAME_MAX_LENGTH = 128;
     /**
      * Records whether the name came from the template or was generated, so a later update can tell

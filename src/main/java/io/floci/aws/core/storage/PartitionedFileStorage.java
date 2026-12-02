@@ -1,5 +1,6 @@
 package io.floci.aws.core.storage;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JacksonExceptions;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
@@ -10,7 +11,6 @@ import tools.jackson.databind.JavaType;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.ObjectReader;
 import tools.jackson.databind.ObjectWriter;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.io.OutputStream;
@@ -186,7 +186,7 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
         this.legacy = legacy;
         this.shardCount = shardCount;
         this.mode = mode;
-        this.mapper = new JsonMapper();
+        this.mapper = JacksonConfig.jsonMapper();
         JavaType entriesType = mapper.getTypeFactory().constructMapType(Map.class, String.class, entryType);
         this.entriesReader = mapper.readerFor(entriesType);
         this.entriesWriter = mapper.writerFor(entriesType);
@@ -886,7 +886,7 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
 
         /** The plain JSON file of a {@code persistent} or {@code hybrid} store. */
         static <E> LegacyStore<E> jsonFile(Path file, Class<E> entryType) {
-            ObjectMapper mapper = new JsonMapper();
+            ObjectMapper mapper = JacksonConfig.jsonMapper();
             JavaType type = mapper.getTypeFactory().constructMapType(Map.class,
                     mapper.getTypeFactory().constructType(String.class),
                     mapper.getTypeFactory().constructMapType(Map.class, String.class, entryType));

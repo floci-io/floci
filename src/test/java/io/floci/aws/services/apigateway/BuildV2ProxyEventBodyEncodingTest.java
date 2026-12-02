@@ -1,5 +1,6 @@
 package io.floci.aws.services.apigateway;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.apigatewayv2.proxy.HttpProxyInvoker;
 import io.floci.aws.testing.ParallelLocks;
@@ -14,7 +15,6 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -52,7 +52,7 @@ class BuildV2ProxyEventBodyEncodingTest {
         when(uriInfo.getQueryParameters()).thenReturn(new MultivaluedHashMap<>());
         when(uriInfo.getRequestUri()).thenReturn(new URI("http://localhost:4566/test/echo"));
 
-        objectMapper = new JsonMapper();
+        objectMapper = JacksonConfig.jsonMapper();
         controller = new ApiGatewayExecuteController(
                 null, null, null, null,
                 regionResolver, objectMapper, null,

@@ -2,6 +2,7 @@ package io.floci.aws.services.docdb;
 
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.exception.NotFoundException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
@@ -17,7 +18,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -42,7 +42,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @TestProfile(SidecarContainersProfile.class)
 @EnabledIfSystemProperty(named = "nightly.checks.enabled", matches = "true")
 class DocDbClusterSnapshotDockerNightlyIntegrationTest {
-    private static final ObjectMapper JSON = new JsonMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final String ORIGINAL = """
             [{"_id":"alpha","counter":7,"active":true,"nested":{"city":"Oslo"},"labels":["a","b"]},
              {"_id":"beta","counter":12,"active":false,"nested":{"city":"Lima"},"labels":["c"]}]

@@ -1,12 +1,12 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
@@ -37,7 +37,7 @@ class SamEventInvokeConfigTransformTest {
 
     private static final Path FIXTURES = Path.of("src/test/resources/cloudformation/sam-event-invoke-config");
 
-    private final ObjectMapper mapper = new JsonMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final SamTransformProcessor processor = new SamTransformProcessor(mapper);
 
     static Stream<String> fixtures() throws IOException {

@@ -1,5 +1,6 @@
 package io.floci.aws.services.dynamodb;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
@@ -11,7 +12,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -227,7 +227,7 @@ class DynamoDbKinesisStreamingIntegrationTest {
         String encodedData = recordsResponse.jsonPath().getString("Records[0].Data");
         String decoded = new String(Base64.getDecoder().decode(encodedData));
 
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         JsonNode payload = mapper.readTree(decoded);
         assertEquals("INSERT", payload.get("eventName").asString());
         assertEquals("StreamingTable", payload.get("tableName").asString());
@@ -341,7 +341,7 @@ class DynamoDbKinesisStreamingIntegrationTest {
         String lastEncoded = recordsResponse.jsonPath().getString("Records[" + (recordCount - 1) + "].Data");
         String lastDecoded = new String(Base64.getDecoder().decode(lastEncoded));
         assertTrue(lastDecoded.contains("\"eventName\":\"REMOVE\""), "Expected REMOVE event, got: " + lastDecoded);
-        assertTrue(new JsonMapper().readTree(lastDecoded).get("userIdentity").isNull(),
+        assertTrue(JacksonConfig.jsonMapper().readTree(lastDecoded).get("userIdentity").isNull(),
                 "a DeleteItem removal is not made by the DynamoDB service: " + lastDecoded);
     }
 
@@ -528,7 +528,7 @@ class DynamoDbKinesisStreamingIntegrationTest {
             }
         }
         assertNotNull(removal, "the TTL deletion must be forwarded to Kinesis");
-        assertEquals(new JsonMapper().readTree("{\"type\":\"Service\",\"principalId\":\"dynamodb.amazonaws.com\"}"),
+        assertEquals(JacksonConfig.jsonMapper().readTree("{\"type\":\"Service\",\"principalId\":\"dynamodb.amazonaws.com\"}"),
                 removal.get("userIdentity"));
     }
 
@@ -553,7 +553,7 @@ class DynamoDbKinesisStreamingIntegrationTest {
         .then()
             .statusCode(200)
             .extract().jsonPath().getList("Records.Data", String.class);
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         List<JsonNode> payloads = new ArrayList<>();
         for (String data : encoded) {
             payloads.add(mapper.readTree(Base64.getDecoder().decode(data)));
@@ -716,7 +716,7 @@ class DynamoDbKinesisStreamingIntegrationTest {
         recordsResponse.then().statusCode(200);
 
         String decoded = new String(Base64.getDecoder().decode(recordsResponse.jsonPath().getString("Records[0].Data")));
-        JsonNode dynamodb = new JsonMapper().readTree(decoded).get("dynamodb");
+        JsonNode dynamodb = JacksonConfig.jsonMapper().readTree(decoded).get("dynamodb");
         assertEquals("MICROSECOND", dynamodb.get("ApproximateCreationDateTimePrecision").asString());
         long timestamp = dynamodb.get("ApproximateCreationDateTime").asLong();
         long nowMicros = System.currentTimeMillis() * 1_000L;

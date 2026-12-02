@@ -1,5 +1,6 @@
 package io.floci.aws.services.memorydb;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.memorydb.model.Acl;
 import io.floci.aws.services.memorydb.model.AuthMode;
 import io.floci.aws.services.memorydb.model.Cluster;
@@ -12,7 +13,6 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Instant;
 import java.util.List;
@@ -29,7 +29,7 @@ class MemoryDbHandlerTest {
 
     private MemoryDbService service;
     private MemoryDbHandler handler;
-    private final ObjectMapper objectMapper = new JsonMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
 
     @BeforeEach
     void setUp() {

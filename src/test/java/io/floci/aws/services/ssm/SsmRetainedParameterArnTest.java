@@ -1,5 +1,6 @@
 package io.floci.aws.services.ssm;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.PersistentStorage;
 import io.floci.aws.services.ssm.model.Parameter;
@@ -13,7 +14,6 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -121,7 +121,7 @@ class SsmRetainedParameterArnTest {
         assertEquals(originalHistory, Files.readString(historyFile));
 
         parameters.flush();
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         assertEquals(canonicalArn, mapper.readTree(parameterFile.toFile()).get(key).get("ARN").asString());
         parameters.load();
         assertEquals(canonicalArn, service.getParameter(name, region).getArn());

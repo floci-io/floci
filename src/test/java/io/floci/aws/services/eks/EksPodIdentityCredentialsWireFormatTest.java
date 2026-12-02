@@ -1,10 +1,10 @@
 package io.floci.aws.services.eks;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.eks.model.EksPodIdentityCredentialsResponse;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -14,7 +14,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 class EksPodIdentityCredentialsWireFormatTest {
 
-    private final ObjectMapper objectMapper = new JsonMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
 
     @Test
     void credentialsResponseMatchesAwsContainerCredentialsSchema() throws Exception {

@@ -9,6 +9,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.FlociCertificateAuthority;
 import io.floci.aws.config.TlsConfigSource;
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.LocalHttpsServer;
 import io.floci.aws.testing.ParallelLocks;
 import org.apache.hc.client5.http.DnsResolver;
@@ -20,7 +21,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
@@ -67,7 +67,7 @@ class JwtSignatureVerifierTest {
     private RSAPublicKey publicKey;
     private JwtSignatureVerifier verifier;
     private JwtSignatureVerifier strictVerifier;
-    private final ObjectMapper objectMapper = new JsonMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
 
     @BeforeEach
     void setUp() throws Exception {

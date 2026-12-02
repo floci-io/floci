@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RestAssuredJsonUtils;
@@ -12,7 +13,6 @@ import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -44,7 +44,7 @@ class CloudMapCfnIntegrationTest {
     private static final String CLOUD_MAP_AUTH =
             "AWS4-HMAC-SHA256 Credential=test/20260905/us-east-1/servicediscovery/aws4_request";
     private static final String CLOUD_MAP_TARGET = "Route53AutoNaming_v20170314.";
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String STACK = "cloudmap-cfn-it";
     private static final String NAMESPACE_NAME =
             "cfn-" + UUID.randomUUID().toString().replace("-", "").substring(0, 8) + ".internal";

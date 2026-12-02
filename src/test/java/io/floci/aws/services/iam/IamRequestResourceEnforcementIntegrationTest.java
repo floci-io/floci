@@ -1,4 +1,5 @@
 package io.floci.aws.services.iam;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JacksonExceptions;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
@@ -28,8 +29,6 @@ import software.amazon.awssdk.services.applicationautoscaling.model.ScalableTarg
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
-import tools.jackson.dataformat.cbor.CBORMapper;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -94,7 +93,7 @@ class IamRequestResourceEnforcementIntegrationTest {
             + "\"arn:aws:elasticloadbalancing:*:*:loadbalancer/app/*/*\"],\"Condition\":{\"StringEquals\":"
             + "{\"elasticloadbalancing:CreateAction\":[\"CreateTargetGroup\",\"CreateLoadBalancer\"]},"
             + "\"Null\":{\"aws:RequestTag/elbv2.k8s.aws/cluster\":\"false\"}}}";
-    private static final ObjectMapper CBOR_MAPPER = new CBORMapper();
+    private static final ObjectMapper CBOR_MAPPER = JacksonConfig.cborMapper();
     private static final String PASS = "{\\\"StartAt\\\":\\\"P\\\",\\\"States\\\":{\\\"P\\\":{\\\"Type\\\":\\\"Pass\\\",\\\"End\\\":true}}}";
 
     @TestHTTPResource("/")
@@ -3510,7 +3509,7 @@ class IamRequestResourceEnforcementIntegrationTest {
 
     private static JsonNode describeConfigRule(String name) {
         try {
-            return new JsonMapper().readTree(config("DescribeConfigRules", "{\"ConfigRuleNames\":[\"" + name
+            return JacksonConfig.jsonMapper().readTree(config("DescribeConfigRules", "{\"ConfigRuleNames\":[\"" + name
                     + "\"]}").statusCode(200).extract().asString()).path("ConfigRules").path(0);
         } catch (JacksonException e) {
             throw new UncheckedIOException(JacksonExceptions.asIOException(e));

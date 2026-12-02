@@ -1,5 +1,6 @@
 package io.floci.aws.config;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -7,7 +8,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.lang.reflect.Method;
@@ -230,7 +230,7 @@ class TlsConfigSourceMetadataComparisonTest {
         Path metadataFile = tlsDir.resolve("floci-server.metadata.json");
         CertificateMetadata metadata = CertificateMetadata.create(hostnames, "dev");
 
-        ObjectMapper objectMapper = new JsonMapper();
+        ObjectMapper objectMapper = JacksonConfig.jsonMapper();
         String json = objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(metadata);
         Files.writeString(metadataFile, json);
     }

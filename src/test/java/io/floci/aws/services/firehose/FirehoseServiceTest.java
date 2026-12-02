@@ -2,6 +2,7 @@ package io.floci.aws.services.firehose;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -22,7 +23,6 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -875,7 +875,7 @@ class FirehoseServiceTest {
         firehoseService.flush("sourced-stream");
         AccountAwareStorageBackend<Map<String, String>> cursors =
                 (AccountAwareStorageBackend<Map<String, String>>) backends.get("firehose/source-iterators.json");
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         for (String key : cursors.keys()) {
             Map<String, String> restored = mapper.readValue(mapper.writeValueAsBytes(cursors.get(key).orElseThrow()),
                     new TypeReference<Map<String, String>>() {});

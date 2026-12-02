@@ -1,12 +1,12 @@
 package io.floci.aws.services.wafv2;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.wafv2.model.IpSet;
 import io.floci.aws.services.wafv2.model.WebAcl;
 import org.junit.jupiter.api.Test;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.List;
 import java.util.Set;
@@ -54,7 +54,7 @@ class WafV2LegacyKeysTest {
                     default -> AccountAwareStorageBackend.inMemory(ACCOUNT);
                 });
         WafV2Service service = new WafV2Service(storageFactory, new RegionResolver("eu-west-1", ACCOUNT),
-                new JsonMapper());
+                JacksonConfig.jsonMapper());
 
         service.migrateLegacyKeys();
 

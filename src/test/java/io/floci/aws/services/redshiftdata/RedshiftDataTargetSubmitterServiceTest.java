@@ -1,12 +1,12 @@
 package io.floci.aws.services.redshiftdata;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer.Permission;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.List;
 import java.util.Optional;
@@ -38,7 +38,7 @@ class RedshiftDataTargetSubmitterServiceTest {
     @BeforeEach
     void setUp() {
         dataService = mock(RedshiftDataService.class);
-        submitter = new RedshiftDataTargetSubmitter(dataService, new JsonMapper());
+        submitter = new RedshiftDataTargetSubmitter(dataService, JacksonConfig.jsonMapper());
     }
 
     @Test

@@ -1,11 +1,11 @@
 package io.floci.aws.services.cognito;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
@@ -27,7 +27,7 @@ final class CognitoCustomDomainFixtures {
     static final String FLOCI_URL = "http://localhost:4566";
     static final String COGNITO = "AWSCognitoIdentityProviderService";
     static final String PASSWORD = "Perm1234!";
-    private static final ObjectMapper OBJECT_MAPPER = new JsonMapper();
+    private static final ObjectMapper OBJECT_MAPPER = JacksonConfig.jsonMapper();
 
     private CognitoCustomDomainFixtures() {
     }

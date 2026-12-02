@@ -1,6 +1,7 @@
 package io.floci.aws.services.redshiftserverless;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -15,7 +16,6 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Instant;
 import java.util.List;
@@ -42,7 +42,7 @@ class RedshiftServerlessAdministrationHandlerTest {
     private static final String REPLACEMENT_CERTIFICATE_ARN =
             "arn:aws:acm:us-east-1:123456789012:certificate/99999999-2222-3333-4444-555555555555";
 
-    private final ObjectMapper mapper = new JsonMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private RedshiftServerlessJsonHandler handler;
     private RedshiftServerlessService serverlessService;
     private Certificate testCert;

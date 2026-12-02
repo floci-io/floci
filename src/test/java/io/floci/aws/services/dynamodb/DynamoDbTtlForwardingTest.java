@@ -1,6 +1,7 @@
 package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.core.common.DelayedTaskScheduler;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
@@ -18,7 +19,6 @@ import io.floci.aws.services.kinesis.model.KinesisStream;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
@@ -69,7 +69,7 @@ class DynamoDbTtlForwardingTest {
     private static final String STREAMS_TTL_IDENTITY =
             "{\"Type\":\"Service\",\"PrincipalId\":\"dynamodb.amazonaws.com\"}";
 
-    private final ObjectMapper mapper = new JsonMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private KinesisService realKinesis() {
         Map<String, AccountAwareStorageBackend<?>> backends = new HashMap<>();

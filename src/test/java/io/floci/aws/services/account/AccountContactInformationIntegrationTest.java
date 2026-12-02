@@ -1,12 +1,12 @@
 package io.floci.aws.services.account;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.concurrent.atomic.AtomicInteger;
@@ -20,7 +20,7 @@ import static org.hamcrest.Matchers.not;
 
 @QuarkusTest
 class AccountContactInformationIntegrationTest {
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final AtomicInteger ACCOUNTS = new AtomicInteger();
 
     @BeforeAll

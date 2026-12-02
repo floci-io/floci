@@ -1,9 +1,9 @@
 package io.floci.aws.services.ecr.registry;
 
+import io.floci.aws.core.common.JacksonConfig;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.net.URI;
@@ -25,7 +25,7 @@ import java.util.List;
 public class RegistryHttpClient {
 
     private static final Logger LOG = Logger.getLogger(RegistryHttpClient.class);
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final String baseUrl;
     private final HttpClient http;

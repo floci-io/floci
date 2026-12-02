@@ -10,7 +10,6 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.kinesis.KinesisClient;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.dataformat.cbor.CBORMapper;
 import tools.jackson.dataformat.cbor.CBORParser;
 
 import java.util.List;
@@ -25,7 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 class AwsJsonCborEventStreamIntegrationTest {
 
-    private static final ObjectMapper CBOR = new CBORMapper();
+    private static final ObjectMapper CBOR = JacksonConfig.cborMapper();
 
     @ParameterizedTest
     @ValueSource(strings = {"application/vnd.amazon.eventstream", "application/cbor"})

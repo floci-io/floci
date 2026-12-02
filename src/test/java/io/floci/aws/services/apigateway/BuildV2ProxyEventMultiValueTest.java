@@ -1,5 +1,6 @@
 package io.floci.aws.services.apigateway;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.apigatewayv2.proxy.HttpProxyInvoker;
 import io.floci.aws.testing.ParallelLocks;
@@ -13,7 +14,6 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.net.URI;
 import java.util.List;
@@ -58,7 +58,7 @@ class BuildV2ProxyEventMultiValueTest {
 
         controller = new ApiGatewayExecuteController(
                 null, null, null, null,
-                regionResolver, new JsonMapper(), null,
+                regionResolver, JacksonConfig.jsonMapper(), null,
                 null, null, null, null, new ApiGatewayExecuteRouteContext(), null, null, null, null, null, null, new HttpProxyInvoker());
     }
 
@@ -73,7 +73,7 @@ class BuildV2ProxyEventMultiValueTest {
                     "GET", "/echo", "GET /echo",
                     "abc123", "$default", "us-east-1", headers, uriInfo, null).toString();
         };
-        return new JsonMapper().readTree(json);
+        return JacksonConfig.jsonMapper().readTree(json);
     }
 
     @ParameterizedTest

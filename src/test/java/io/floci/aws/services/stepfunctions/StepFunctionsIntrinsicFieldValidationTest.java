@@ -1,5 +1,6 @@
 package io.floci.aws.services.stepfunctions;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -11,7 +12,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -41,7 +41,7 @@ import static org.mockito.Mockito.when;
  */
 class StepFunctionsIntrinsicFieldValidationTest {
 
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     static Stream<String> acceptedValues() {
         return Stream.of("$.a", "$$", "States.Format('it''s {}', $.a)", "States.Array($.a)",
@@ -243,7 +243,7 @@ class StepFunctionsIntrinsicFieldValidationTest {
         when(region.buildArn(eq("states"), any(), anyString()))
                 .thenAnswer(i -> "arn:aws:states:us-east-1:000000000000:" + i.getArgument(2));
 
-        return new StepFunctionsService(factory, region, mock(AslExecutor.class), new JsonMapper(),
+        return new StepFunctionsService(factory, region, mock(AslExecutor.class), JacksonConfig.jsonMapper(),
                 mock(SfnMockLoader.class), mock(StepFunctionsEventPublisher.class));
     }
 }

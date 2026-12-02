@@ -1,6 +1,7 @@
 package io.floci.aws.services.redshiftdata;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -9,7 +10,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
 
 import java.io.IOException;
@@ -180,7 +180,7 @@ class RedshiftDataStatementStoreTest {
      */
     @Test
     void storedStatementRoundTripsThroughThePersistentStorageMapper() throws Exception {
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
 
         ArrayNode columnMetadata = mapper.createArrayNode();
         columnMetadata.addObject().put("name", "id").put("typeName", "int4").put("nullable", 1);

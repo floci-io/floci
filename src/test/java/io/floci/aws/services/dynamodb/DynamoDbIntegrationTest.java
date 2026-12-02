@@ -1,5 +1,6 @@
 package io.floci.aws.services.dynamodb;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
@@ -13,7 +14,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
@@ -119,7 +119,7 @@ class DynamoDbIntegrationTest {
             .extract()
             .response();
 
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         JsonNode createSseDescription = mapper.readTree(createResponse.asString())
                 .path("TableDescription").path("SSEDescription");
 
@@ -4132,7 +4132,7 @@ given()
     @Test
     @Order(33)
     void gsiQueryPaginationWithSharedSortKey() throws Exception {
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         String tableName = "gsi-pagination-test";
 
         given()
@@ -4256,7 +4256,7 @@ given()
 
     @Test
     void partiqlBindsParametersOfEveryAttributeValueType() throws Exception {
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         String tableName = "PartiqlOperandTypeTable";
 
         given()
@@ -4489,7 +4489,7 @@ given()
 
     @Test
     void partiqlSelectWithoutWhereClausePerformsScan() throws Exception {
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         String tableName = "PartiqlScanTable";
 
         given()

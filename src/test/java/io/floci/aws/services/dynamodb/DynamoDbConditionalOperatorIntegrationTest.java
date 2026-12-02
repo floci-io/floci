@@ -1,5 +1,6 @@
 package io.floci.aws.services.dynamodb;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -20,9 +21,7 @@ import software.amazon.awssdk.services.dynamodb.model.ScanRequest;
 import software.amazon.awssdk.services.dynamodb.model.ScanResponse;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
-import tools.jackson.dataformat.cbor.CBORMapper;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -35,8 +34,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 @QuarkusTest
 class DynamoDbConditionalOperatorIntegrationTest {
 
-    private static final ObjectMapper JSON = new JsonMapper();
-    private static final ObjectMapper CBOR = new CBORMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
+    private static final ObjectMapper CBOR = JacksonConfig.cborMapper();
 
     @ParameterizedTest
     @CsvSource({"Query,OR,3", "Scan,OR,3", "Query,AND,1", "Scan,AND,1", "Query,DEFAULT,1", "Scan,DEFAULT,1"})

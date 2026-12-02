@@ -1,5 +1,6 @@
 package io.floci.aws.services.identitystore;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.identitystore.model.Group;
@@ -10,7 +11,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
@@ -28,7 +28,7 @@ class IdentityStoreStoredResourceArnsTest {
     private static final String GLOBAL_PARTITION = "000000000000";
     private static final String REGION = "us-east-1";
 
-    private final ObjectMapper mapper = new JsonMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private IdentityStoreService service;
     private SsoAdminService ssoAdmin;
     private IdentityStoreStoredResourceArns stored;

@@ -1,10 +1,10 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
@@ -25,7 +25,7 @@ import java.util.function.Function;
  */
 final class CognitoPoolScopedLifecycle {
 
-    static final ObjectMapper MAPPER = new JsonMapper();
+    static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     /** A pool-scoped entity's address. */
     record Identity(String poolId, String name) {

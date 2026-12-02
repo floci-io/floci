@@ -1,5 +1,6 @@
 package io.floci.aws.services.redshiftdata;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
@@ -13,7 +14,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.sql.Connection;
@@ -39,7 +39,7 @@ class RedshiftDataServerlessAuditTest {
     private static final String ACCOUNT_ID = "000000000000";
     private static final String BACKEND_ID = "serverless_us-east-1_wg";
 
-    private final ObjectMapper mapper = new JsonMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final List<String> groups = new CopyOnWriteArrayList<>();
     private final List<String> messages = new CopyOnWriteArrayList<>();
     private final RedshiftDataExecutor executor = new RedshiftDataExecutor(2, 8, 1);

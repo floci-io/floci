@@ -1,5 +1,6 @@
 package io.floci.aws.services.resourceexplorer2;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.storage.InMemoryStorage;
@@ -8,7 +9,6 @@ import io.floci.aws.services.resourceexplorer2.model.Index;
 import io.floci.aws.services.resourceexplorer2.model.View;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.Test;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -44,7 +44,7 @@ class ResourceExplorer2DefaultViewLookupTest {
     private final Instance<ResourceProvider> providers = mock(Instance.class);
     private final RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
     private final ResourceExplorer2Service service = new ResourceExplorer2Service(providers, regionResolver,
-            new JsonMapper(), indexStore, viewStore, defaultViewStore, new InMemoryStorage<>(),
+            JacksonConfig.jsonMapper(), indexStore, viewStore, defaultViewStore, new InMemoryStorage<>(),
             new ResourceExplorer2RequestContext());
 
     /**
@@ -88,7 +88,7 @@ class ResourceExplorer2DefaultViewLookupTest {
         assertEquals(checked, service.search(null, null, null, null, REGION).path("ViewArn").asString());
         assertEquals(checked, service.listResources(null, null, null, null, REGION).path("ViewArn").asString());
         // A request no check read the default for searches the one it finds.
-        ResourceExplorer2Service unchecked = new ResourceExplorer2Service(providers, regionResolver, new JsonMapper(),
+        ResourceExplorer2Service unchecked = new ResourceExplorer2Service(providers, regionResolver, JacksonConfig.jsonMapper(),
                 indexStore, viewStore, defaultViewStore);
         assertEquals(other, unchecked.search(null, null, null, null, REGION).path("ViewArn").asString());
     }

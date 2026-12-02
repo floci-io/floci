@@ -1,10 +1,10 @@
 package io.floci.aws.services.eventbridgev2;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.pipes.PipesFilterMatcher;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.util.HashSet;
@@ -21,7 +21,7 @@ final class SubscriberFilters {
     static final String WILDCARD_MESSAGE =
             "Filter pattern must not contain wildcard matchers (wildcard, anything-but wildcard)";
 
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final Set<String> SCOPES = Set.of("DATA", "METADATA", "SYSTEM_METADATA");
     private static final Set<String> NUMERIC_OPERATORS = Set.of("=", ">", ">=", "<", "<=");
     private static final int MAX_FILTERS = 50;

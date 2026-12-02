@@ -1,6 +1,7 @@
 package io.floci.aws.services.dynamodb.backend;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.dynamodb.backend.DynamoDbItemAccess.ScanPage;
@@ -24,7 +25,6 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.net.ConnectException;
@@ -66,7 +66,7 @@ class DynamoDbLocalBackendTest {
     private static final String STREAM_RESOURCE = "table/orders/stream/2026-09-27T00:03:07.048";
     private static final String REPLICAS_UNSUPPORTED = "Replicas are not supported by the DynamoDB Local backend";
 
-    private final ObjectMapper mapper = JsonMapper.builder()
+    private final ObjectMapper mapper = JacksonConfig.jsonMapperBuilder()
             .findAndAddModules()
             .build();
     private final DynamoDbLocalClient client = mock(DynamoDbLocalClient.class);

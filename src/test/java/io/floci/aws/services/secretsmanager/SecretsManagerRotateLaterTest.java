@@ -1,5 +1,6 @@
 package io.floci.aws.services.secretsmanager;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.lambda.LambdaService;
@@ -9,7 +10,6 @@ import io.floci.aws.services.secretsmanager.model.SecretVersion;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -39,7 +39,7 @@ class SecretsManagerRotateLaterTest {
     private static final String TOKEN = "11111111-2222-3333-4444-555555555555";
     private static final String OTHER_TOKEN = "66666666-7777-8888-9999-000000000000";
     private static final String LAMBDA_ARN = "arn:aws:lambda:us-east-1:000000000000:function:rotate";
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final LambdaService lambda = mock(LambdaService.class);
     private final SecretsManagerService service = new SecretsManagerService(new InMemoryStorage<String, Secret>(),

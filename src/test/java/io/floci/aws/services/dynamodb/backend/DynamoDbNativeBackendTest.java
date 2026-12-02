@@ -2,6 +2,7 @@ package io.floci.aws.services.dynamodb.backend;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageBackend;
@@ -31,7 +32,6 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
@@ -59,7 +59,7 @@ class DynamoDbNativeBackendTest {
     private static final Scope SCOPE = new Scope(ACCOUNT, REGION);
     private static final String TABLE = "orders";
 
-    private final ObjectMapper mapper = new JsonMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final List<StorageBackend<?, ?>> stores = new ArrayList<>();
     private final KinesisStreamingForwarder forwarder = mock(KinesisStreamingForwarder.class);
     private final DynamoDbTtlService ttl = mock(DynamoDbTtlService.class);

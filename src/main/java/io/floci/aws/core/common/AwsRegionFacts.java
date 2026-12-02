@@ -2,7 +2,6 @@ package io.floci.aws.core.common;
 
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -181,7 +180,7 @@ public final class AwsRegionFacts {
             if (in == null) {
                 throw new IllegalStateException("Region facts resource not found: " + RESOURCE_NAME);
             }
-            JsonNode root = new JsonMapper().readTree(in);
+            JsonNode root = JacksonConfig.jsonMapper().readTree(in);
             if (!root.path("regions").isObject() || !root.path("partitions").isObject()) {
                 throw new IllegalStateException(RESOURCE_NAME + " lacks the regions or partitions object");
             }

@@ -1,8 +1,8 @@
 package io.floci.aws.services.amazonmq.model;
 
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.List;
 
@@ -21,7 +21,7 @@ class MqUserTest {
      */
     @Test
     void passwordIsNeverSerialized() throws Exception {
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         MqUser user = new MqUser("admin", "AdminPass123", true, List.of("admin"));
 
         String json = mapper.writeValueAsString(user);

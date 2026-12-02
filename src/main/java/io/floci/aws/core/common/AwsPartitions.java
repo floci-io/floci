@@ -2,7 +2,6 @@ package io.floci.aws.core.common;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -38,7 +37,7 @@ public final class AwsPartitions {
     static final String RESOURCE_NAME = "aws/partitions.json";
     static final String COMMERCIAL_ID = "aws";
 
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     record Catalog(List<AwsPartition> partitions,
                    Map<String, AwsPartition> byId,

@@ -1,5 +1,6 @@
 package io.floci.aws.services.dynamodb;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.specification.RequestSpecification;
@@ -18,8 +19,6 @@ import software.amazon.awssdk.services.kinesis.model.Record;
 import software.amazon.awssdk.services.kinesis.model.ShardIteratorType;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
-import tools.jackson.dataformat.cbor.CBORMapper;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -39,7 +38,7 @@ class DynamoDbKinesisUpdateIntegrationTest {
 
     private static final String ACCOUNT = "111111111111";
     private static final String TARGET = "DynamoDB_20120810.UpdateKinesisStreamingDestination";
-    private final ObjectMapper mapper = new JsonMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @Inject
     KinesisStreamingForwarder forwarder;
@@ -217,7 +216,7 @@ class DynamoDbKinesisUpdateIntegrationTest {
     private JsonNode invokeUpdate(Map<String, Object> request, String protocol, int statusCode) throws Exception {
         boolean cbor = !"json".equals(protocol);
         boolean rpcV2 = "rpc-v2-cbor".equals(protocol);
-        ObjectMapper codec = cbor ? new CBORMapper() : mapper;
+        ObjectMapper codec = cbor ? JacksonConfig.cborMapper() : mapper;
         RequestSpecification call = given().header("Authorization", auth(ACCOUNT, "dynamodb"));
         if (rpcV2) {
             call.header("smithy-protocol", "rpc-v2-cbor").contentType("application/cbor");

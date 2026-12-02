@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.secretsmanager.RandomPasswordGenerator;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
@@ -10,7 +11,6 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
@@ -298,7 +298,7 @@ public class SecretsManagerCfnProvisioner implements CfnResourceProvisioner {
         if (template != null && key != null) {
             // Insert the generated password into the template JSON
             try {
-                ObjectMapper mapper = new JsonMapper();
+                ObjectMapper mapper = JacksonConfig.jsonMapper();
                 ObjectNode tree = (ObjectNode) mapper.readTree(template);
                 tree.put(key, password);
                 return mapper.writeValueAsString(tree);

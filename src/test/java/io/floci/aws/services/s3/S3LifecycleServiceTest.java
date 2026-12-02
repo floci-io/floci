@@ -1,6 +1,7 @@
 package io.floci.aws.services.s3;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.lambda.model.InvocationType;
@@ -12,7 +13,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -219,7 +219,7 @@ class S3LifecycleServiceTest {
 
         assertEquals(List.of("arn:aws:lambda:us-east-1:000000000000:function:lifecycle"),
                 notifications.functionNames);
-        JsonNode record = new JsonMapper().readTree(notifications.payloads.getFirst()).path("Records").get(0);
+        JsonNode record = JacksonConfig.jsonMapper().readTree(notifications.payloads.getFirst()).path("Records").get(0);
         assertEquals("LifecycleExpiration:Delete", record.path("eventName").asString());
         // The user guide's example names S3 itself, not a requester.
         assertEquals("s3.amazonaws.com", record.path("userIdentity").path("principalId").asString());

@@ -2,6 +2,7 @@ package io.floci.aws.services.redshift.proxy;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.iam.AssumeRolePolicyEvaluator;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
@@ -12,7 +13,6 @@ import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.s3.S3ConditionKeys;
 import io.floci.aws.services.s3.S3ResourceArns;
 import io.floci.aws.services.s3.S3Service;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -51,9 +51,9 @@ public final class RedshiftRoleAccess {
     // goes through that filter, so the role's identity policy is evaluated here explicitly.
     // Stateless (only needs an ObjectMapper), so a local instance avoids threading a new
     // dependency through the whole proxy chain for this one check.
-    private static final IamPolicyEvaluator ROLE_POLICY_EVALUATOR = new IamPolicyEvaluator(new JsonMapper());
+    private static final IamPolicyEvaluator ROLE_POLICY_EVALUATOR = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
     private static final AssumeRolePolicyEvaluator ROLE_TRUST_POLICY_EVALUATOR =
-            new AssumeRolePolicyEvaluator(new JsonMapper(), ROLE_POLICY_EVALUATOR);
+            new AssumeRolePolicyEvaluator(JacksonConfig.jsonMapper(), ROLE_POLICY_EVALUATOR);
 
     private RedshiftRoleAccess() {
     }

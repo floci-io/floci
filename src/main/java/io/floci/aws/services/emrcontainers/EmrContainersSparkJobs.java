@@ -1,12 +1,12 @@
 package io.floci.aws.services.emrcontainers;
 
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.emrserverless.EmrServerlessJobRunService;
 import io.floci.aws.services.emrserverless.EmrServerlessSparkRunner;
 import io.floci.aws.services.emrserverless.SparkJobRunner;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
@@ -35,7 +35,7 @@ final class EmrContainersSparkJobs {
     static final String DEFAULT_IMAGE_TEMPLATE =
             "public.ecr.aws/emr-on-eks/spark/%s"; // partition-literal: ECR Public, where AWS publishes the base images
 
-    private static final ObjectMapper JSON = new JsonMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final String SPARK_DEFAULTS = "spark-defaults";
     // "You can use spark.kubernetes.driver.container.image and spark.kubernetes.executor.container.image to specify a
     // different image for driver and executor pods."

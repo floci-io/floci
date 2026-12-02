@@ -2,6 +2,7 @@ package io.floci.aws.services.emr;
 
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.PullImageResultCallback;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JacksonExceptions;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CloudFormationSettingsProfile;
@@ -32,7 +33,6 @@ import software.amazon.awssdk.services.glue.model.Table;
 import software.amazon.awssdk.services.s3.S3Client;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -82,7 +82,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class EmrTrinoNightlyIntegrationTest {
 
-    private static final ObjectMapper JSON = new JsonMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final String TRINO_IMAGE = "trinodb/trino:446";
     private static final String SALES = "1,apple,3\n2,pear,5\n3,apple,7\n";
     // A password file for Trino's file authenticator: alice, with the bcrypt of secret1, as htpasswd -B -C 10 makes it.

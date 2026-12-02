@@ -1,6 +1,7 @@
 package io.floci.aws.services.stepfunctions;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.emrserverless.EmrServerlessAppUis;
 import io.floci.aws.services.emrserverless.EmrServerlessController;
 import io.floci.aws.services.emrserverless.EmrServerlessJobRunService;
@@ -15,7 +16,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -55,7 +55,7 @@ class AslExecutorEmrServerlessSyncTest {
             {"ApplicationId": "00syncapp0000001"}
             """;
 
-    private final ObjectMapper objectMapper = new JsonMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private final AtomicLong testNanos = new AtomicLong();
     private EmrServerlessService applications;
     private EmrServerlessJobRunService jobRuns;

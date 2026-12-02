@@ -1,9 +1,9 @@
 package io.floci.aws.services.redshiftserverless;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.VendoredResources;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -29,7 +29,7 @@ final class RedshiftServerlessRequestShapes {
 
     static final String RESOURCE_NAME = "aws/redshift-serverless-request-shapes.json";
 
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     /**
      * Skipped because only ListUsageLimits answers InvalidPaginationException for out-of-range

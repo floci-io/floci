@@ -1,5 +1,6 @@
 package io.floci.aws.services.emr;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JacksonExceptions;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CloudFormationSettingsProfile;
@@ -23,7 +24,6 @@ import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.S3Object;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.io.UncheckedIOException;
@@ -53,7 +53,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @Timeout(value = 30, unit = TimeUnit.MINUTES)
 class EmrPigStepsNightlyIntegrationTest {
 
-    private static final ObjectMapper JSON = new JsonMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final String PIG = "[{\"Name\":\"Hadoop\"},{\"Name\":\"Pig\"}]";
     private static final String ROWS = "a,1\nb,2\nc,3\na,4\n";
     // Sums each key's values through a shuffle, then orders the sums through another, as Pig's GROUP and ORDER do.

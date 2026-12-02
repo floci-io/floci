@@ -1,6 +1,7 @@
 package io.floci.aws.services.ses;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.ses.model.AccountVdmAttributes;
 import io.floci.aws.services.ses.model.SentEmail;
@@ -8,7 +9,6 @@ import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
@@ -36,7 +36,7 @@ class SesInsightsControllerTest {
     private final SesSentEmailService sentEmailService = mock(SesSentEmailService.class);
     private final SesAccountService accountService = mock(SesAccountService.class);
     private final RegionResolver regionResolver = mock(RegionResolver.class);
-    private final ObjectMapper objectMapper = new JsonMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private final SesInsightsController controller = new SesInsightsController(
             sentEmailService, accountService, regionResolver, objectMapper);
 

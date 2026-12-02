@@ -2,11 +2,11 @@ package io.floci.aws.services.codeartifact;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.ContainerTeardown;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.PerKeyContainerPool;
 import org.junit.jupiter.api.Test;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.lang.reflect.Field;
 import java.net.http.HttpClient;
@@ -64,7 +64,7 @@ class BagetterSidecarManagerTest {
     void releaseWaitsForTheLastNugetRequestBeforeStoppingItsContainer() throws Exception {
         BagetterSidecarManager manager = manager();
         seedPooledContainer(manager, "nuget-repo-1", "tracked-bagetter-1", "http://127.0.0.1:1");
-        RepositorySidecarManager client = new BagetterSidecarClient(manager, new JsonMapper(),
+        RepositorySidecarManager client = new BagetterSidecarClient(manager, JacksonConfig.jsonMapper(),
                 HttpClient.newHttpClient());
         client.registerRepository("nuget-repo-1");
         client.beginUse("nuget-repo-1");

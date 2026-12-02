@@ -1,6 +1,7 @@
 package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.json.JsonPath;
@@ -9,7 +10,6 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
@@ -283,7 +283,7 @@ class DynamoDbExportIntegrationTest {
 
         byte[] summaryBytes = s3Object(dir + "manifest-summary.json");
         assertEquals(md5Base64(summaryBytes), new String(s3Object(dir + "manifest-summary.md5"), StandardCharsets.UTF_8));
-        JsonNode summary = new JsonMapper().readTree(summaryBytes);
+        JsonNode summary = JacksonConfig.jsonMapper().readTree(summaryBytes);
         List<String> fields = new ArrayList<>();
         summary.propertyNames().iterator().forEachRemaining(fields::add);
         assertEquals(List.of("version", "exportArn", "startTime", "endTime", "tableArn", "tableId", "exportTime",

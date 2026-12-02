@@ -1,12 +1,12 @@
 package io.floci.aws.services.dynamodb;
 
+import io.floci.aws.core.common.JacksonConfig;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
@@ -24,7 +24,7 @@ class DynamoDbResponsesTest {
 
     @BeforeEach
     void setUp() {
-        mapper = new JsonMapper();
+        mapper = JacksonConfig.jsonMapper();
     }
 
     private static long crc32Of(byte[] bytes) {

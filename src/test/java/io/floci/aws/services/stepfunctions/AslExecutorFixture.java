@@ -2,6 +2,7 @@ package io.floci.aws.services.stepfunctions;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.CustomResourceLiveness;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.aws.services.cloudformation.CloudFormationQueryHandler;
 import io.floci.aws.services.dynamodb.DynamoDbFacade;
@@ -27,7 +28,6 @@ import io.floci.aws.services.stepfunctions.model.StateMachine;
 import io.vertx.mutiny.core.Vertx;
 import jakarta.enterprise.inject.Instance;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -106,7 +106,7 @@ final class AslExecutorFixture {
         private SchedulerService schedulerService = mock(SchedulerService.class);
         private SchedulerController schedulerController = mock(SchedulerController.class);
         private RdsDataService rdsDataService;
-        private ObjectMapper objectMapper = new JsonMapper();
+        private ObjectMapper objectMapper = JacksonConfig.jsonMapper();
         private JsonataEvaluator jsonataEvaluator;
         @SuppressWarnings("unchecked")
         private Instance<StepFunctionsService> sfnService = mock(Instance.class);

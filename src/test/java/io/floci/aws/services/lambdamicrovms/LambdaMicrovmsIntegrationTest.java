@@ -1,5 +1,6 @@
 package io.floci.aws.services.lambdamicrovms;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import org.junit.jupiter.api.MethodOrderer;
@@ -7,7 +8,6 @@ import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.json.JsonMapper;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.contains;
@@ -54,7 +54,7 @@ class LambdaMicrovmsIntegrationTest {
                 .body("state", equalTo("CREATING"))
                 .body("imageVersion", equalTo("1.0"))
                 .extract().response();
-        JsonNode responseBody = new JsonMapper().readTree(response.asString());
+        JsonNode responseBody = JacksonConfig.jsonMapper().readTree(response.asString());
         imageArn = responseBody.path("imageArn").asString();
         JsonNode createdAtNode = responseBody.path("createdAt");
         assertTrue(createdAtNode.isNumber(), "createdAt must be a JSON number");

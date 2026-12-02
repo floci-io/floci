@@ -2,9 +2,9 @@ package io.floci.aws.services.cognito;
 
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.JacksonConfig;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayOutputStream;
@@ -26,7 +26,7 @@ import java.util.UUID;
  * {@code packed} self attestation) and request options with an {@code AuthenticationResponseJSON}.
  */
 final class WebAuthnTestAuthenticator {
-    private static final ObjectMapper JSON = new JsonMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final byte FLAG_UP = 0x01;
     private static final byte FLAG_UV = 0x04;
     private static final byte FLAG_AT = 0x40;

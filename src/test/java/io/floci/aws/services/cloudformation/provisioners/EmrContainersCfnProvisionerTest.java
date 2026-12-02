@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.emrcontainers.EmrContainersService;
@@ -9,7 +10,6 @@ import org.mockito.ArgumentCaptor;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
@@ -34,7 +34,7 @@ class EmrContainersCfnProvisionerTest {
 
     private static final String ID = "vc0123456789abcdefghijklm";
     private static final String ARN = "arn:aws:emr-containers:us-east-1:000000000000:/virtualclusters/" + ID;
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String TEMPLATE = """
             {"Name": "spark", "ContainerProvider": {"Type": "EKS", "Id": "eks-1",
               "Info": {"EksInfo": {"Namespace": "jobs"}}}, "Tags": [{"Key": "stage", "Value": "prod"}]}

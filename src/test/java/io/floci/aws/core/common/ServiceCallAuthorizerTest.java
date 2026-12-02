@@ -7,7 +7,6 @@ import io.floci.aws.services.iam.ResourcePolicyProvider;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -59,7 +58,7 @@ class ServiceCallAuthorizerTest {
         Instance<ResourcePolicyProvider> instance = mock(Instance.class);
         when(instance.isUnsatisfied()).thenAnswer(invocation -> providers.isEmpty());
         when(instance.iterator()).thenAnswer(invocation -> providers.iterator());
-        authorizer = new ServiceCallAuthorizer(config, new IamPolicyEvaluator(new JsonMapper()), instance);
+        authorizer = new ServiceCallAuthorizer(config, new IamPolicyEvaluator(JacksonConfig.jsonMapper()), instance);
     }
 
     private void topicPolicy(String policy) {

@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.eventbridgev2.EventBridgeV2Service;
 import io.floci.aws.services.eventbridgev2.model.EventBusV2;
@@ -11,7 +12,6 @@ import jakarta.inject.Inject;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.BigIntegerNode;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -54,8 +54,8 @@ public class EventsV2CfnProvisioner implements CfnResourceProvisioner {
      */
     static final String UPDATED_PRIOR_ATTR = "__FlociEventsV2UpdatedPrior";
 
-    private static final ObjectMapper MAPPER = new JsonMapper();
-    private static final ObjectMapper SNAPSHOT_MAPPER = JsonMapper.builder()
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper SNAPSHOT_MAPPER = JacksonConfig.jsonMapperBuilder()
             .build();
     private static final Pattern WHOLE_NUMBER = Pattern.compile("-?\\d+");
     /** The integer members a template may give as a string, as a parameter reference resolves to one. */

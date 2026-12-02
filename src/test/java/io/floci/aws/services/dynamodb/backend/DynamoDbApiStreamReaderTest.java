@@ -1,6 +1,7 @@
 package io.floci.aws.services.dynamodb.backend;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Api;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Call;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Reply;
@@ -14,7 +15,6 @@ import io.floci.aws.services.dynamodb.backend.DynamoDbStreamReader.Stream;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -37,7 +37,7 @@ class DynamoDbApiStreamReaderTest {
     private static final Stream STREAM = Stream.of(STREAM_ARN);
     private static final String ERROR_PREFIX = "com.amazonaws.dynamodb.v20120810#";
 
-    private final ObjectMapper mapper = new JsonMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final List<Call> calls = new ArrayList<>();
 
     private interface Script {

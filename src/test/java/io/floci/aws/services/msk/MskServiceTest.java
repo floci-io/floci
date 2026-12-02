@@ -2,6 +2,7 @@ package io.floci.aws.services.msk;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -40,7 +41,6 @@ import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.Mockito;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.HashSet;
 import java.util.List;
@@ -443,7 +443,7 @@ class MskServiceTest {
         MskCluster cluster = mskService.createCluster(request);
         cluster.setContainerId("container-abc");
 
-        ObjectMapper storageMapper = new JsonMapper();
+        ObjectMapper storageMapper = JacksonConfig.jsonMapper();
         MskCluster reloaded = storageMapper.readValue(storageMapper.writeValueAsString(cluster), MskCluster.class);
 
         assertEquals(cluster.getBootstrapBrokers(), reloaded.getBootstrapBrokers());
@@ -721,7 +721,7 @@ class MskServiceTest {
         MskConfiguration configuration = mskService.createConfiguration(
                 "test-config", "desc", List.of("3.6.0"), "auto.create.topics.enable=true");
 
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         String json = mapper.writeValueAsString(configuration);
         MskConfiguration restored = mapper.readValue(json, MskConfiguration.class);
 
@@ -749,7 +749,7 @@ class MskServiceTest {
                 }
                 """;
 
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         MskConfiguration restored = mapper.readValue(oldSchemaJson, MskConfiguration.class);
 
         assertEquals("legacy", restored.getName());
@@ -778,7 +778,7 @@ class MskServiceTest {
                 }
                 """;
 
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         MskConfiguration restored = mapper.readValue(oldSchemaJson, MskConfiguration.class);
 
         assertEquals(1, restored.getRevisions().size());
@@ -802,7 +802,7 @@ class MskServiceTest {
                 }
                 """;
 
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         MskConfiguration restored = mapper.readValue(oldSchemaJson, MskConfiguration.class);
 
         assertEquals(1L, restored.getLatestRevision().getRevision());
@@ -816,7 +816,7 @@ class MskServiceTest {
         MskConfiguration created = mskService.createConfiguration(
                 "round-trip", "v1", List.of("3.6.0"), "props-v1");
 
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         String json = mapper.writeValueAsString(created);
 
         assertFalse(json.contains("latestRevision"));
@@ -841,7 +841,7 @@ class MskServiceTest {
                   "serverProperties": "props"
                 }
                 """;
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         MskConfiguration legacy = mapper.readValue(oldSchemaJson, MskConfiguration.class);
         // Seed the service's own backing store directly - the point of this test is what
         // happens when MskService reads back an already-persisted legacy entry, not what
@@ -872,7 +872,7 @@ class MskServiceTest {
                   "latestRevision": null
                 }
                 """;
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         MskConfiguration broken = mapper.readValue(noRevisionJson, MskConfiguration.class);
         assertNull(broken.getLatestRevision());
         configurationStorage.put(broken.getArn(), broken);
@@ -958,7 +958,7 @@ class MskServiceTest {
         mskService.tagResource(configuration.getArn(), Map.of("Owner", "platform"));
         MskConfiguration tagged = mskService.describeConfiguration(configuration.getArn());
 
-        ObjectMapper storageMapper = new JsonMapper();
+        ObjectMapper storageMapper = JacksonConfig.jsonMapper();
         MskConfiguration reloaded = storageMapper.readValue(
                 storageMapper.writeValueAsString(tagged), MskConfiguration.class);
 

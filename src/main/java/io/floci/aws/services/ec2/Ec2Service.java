@@ -10,6 +10,7 @@ import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.CidrCanonicalizer;
 import io.floci.aws.core.common.ContainerTeardown;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -120,7 +121,6 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 
@@ -2368,7 +2368,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             return Map.of();
         }
         try (InputStream input = Files.newInputStream(Path.of(path.get()))) {
-            Map<String, List<PrefixList>> catalog = new JsonMapper().readValue(input, new TypeReference<>() {});
+            Map<String, List<PrefixList>> catalog = JacksonConfig.jsonMapper().readValue(input, new TypeReference<>() {});
             if (catalog == null) {
                 throw new IllegalArgumentException("Expected a region-to-prefix-lists object");
             }

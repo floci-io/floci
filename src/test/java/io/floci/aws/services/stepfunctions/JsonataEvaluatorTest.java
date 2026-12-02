@@ -1,5 +1,6 @@
 package io.floci.aws.services.stepfunctions;
 
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -8,7 +9,6 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.NullNode;
 
 import java.util.Map;
@@ -23,7 +23,7 @@ class JsonataEvaluatorTest {
 
     @BeforeEach
     void setUp() {
-        objectMapper = new JsonMapper();
+        objectMapper = JacksonConfig.jsonMapper();
         evaluator = new JsonataEvaluator(objectMapper);
     }
 

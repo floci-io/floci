@@ -1,5 +1,6 @@
 package io.floci.aws.services.stepfunctions;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.stepfunctions.model.Execution;
@@ -7,7 +8,6 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
 
 import java.util.List;
@@ -27,7 +27,7 @@ class StepFunctionsEventPublisherTest {
 
     private static final String SM_ARN = "arn:aws:states:eu-west-1:111122223333:stateMachine:jobs";
     private static final String EXEC_ARN = "arn:aws:states:eu-west-1:111122223333:execution:jobs:run-1";
-    private final ObjectMapper objectMapper = new JsonMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
 
     private final EventBridgeService eventBridge = mock(EventBridgeService.class);
     private final StepFunctionsEventPublisher publisher = new StepFunctionsEventPublisher(

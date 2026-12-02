@@ -2,6 +2,7 @@ package io.floci.aws.services.eventbridgev2;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
@@ -17,7 +18,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
@@ -679,7 +679,7 @@ class EventBridgeV2RevokeResourceTest {
 
     @Test
     void storedSourcesAndSubscribersWithoutTheFlagLoadAsNotRevoked() throws Exception {
-        ObjectMapper stored = new JsonMapper();
+        ObjectMapper stored = JacksonConfig.jsonMapper();
 
         assertFalse(stored.readValue("{\"name\":\"hook\"}", EventSourceV2.class).isRevoked());
         assertFalse(stored.readValue("{\"name\":\"keep\"}", SubscriberV2.class).isRevoked());

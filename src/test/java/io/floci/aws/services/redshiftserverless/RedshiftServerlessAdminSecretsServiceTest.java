@@ -2,6 +2,7 @@ package io.floci.aws.services.redshiftserverless;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -20,7 +21,6 @@ import org.mockito.ArgumentCaptor;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -104,7 +104,7 @@ class RedshiftServerlessAdminSecretsServiceTest {
         when(secrets.describeSecret(SECRET_ARN, REGION)).thenReturn(secret);
         when(secrets.createSecret(any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(secret);
         when(secrets.createSecret(any(), any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(secret);
-        mapper = JsonMapper.builder()
+        mapper = JacksonConfig.jsonMapperBuilder()
                 .findAndAddModules()
                 .build();
         config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);

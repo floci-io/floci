@@ -1,11 +1,11 @@
 package io.floci.aws.services.cloudwatch.logs;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestConstraintCheck;
 import io.floci.aws.core.common.VendoredPatterns;
 import io.floci.aws.core.common.VendoredResources;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -23,7 +23,7 @@ import java.util.List;
 final class CloudWatchLogsRequestShapes {
 
     private static final JsonNode MODEL = VendoredResources.read("aws/logs-delivery-request-shapes.json",
-            "Logs request shapes", input -> new JsonMapper().readTree(input));
+            "Logs request shapes", input -> JacksonConfig.jsonMapper().readTree(input));
 
     private static final RequestConstraintCheck CHECK = RequestConstraintCheck.of(MODEL,
             new RequestConstraintCheck.Messages() {

@@ -1,7 +1,7 @@
 package io.floci.aws.services.paymentcryptography.model;
 
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
-import tools.jackson.databind.json.JsonMapper;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -23,7 +23,7 @@ class PaymentCryptographyKeyTest {
         key.setKeyMaterialHex("0f1e2d3c4b5a69788796a5b4c3d2e1f0");
         key.setKeyCheckValue("7AD386");
 
-        String written = new JsonMapper().writeValueAsString(key);
+        String written = JacksonConfig.jsonMapper().writeValueAsString(key);
 
         assertFalse(written.contains("keyMaterialHex"), written);
         assertFalse(written.contains("0f1e2d3c4b5a69788796a5b4c3d2e1f0"), written);

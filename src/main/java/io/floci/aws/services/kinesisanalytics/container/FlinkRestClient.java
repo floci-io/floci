@@ -1,10 +1,10 @@
 package io.floci.aws.services.kinesisanalytics.container;
 
+import io.floci.aws.core.common.JacksonConfig;
 import jakarta.enterprise.context.ApplicationScoped;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -31,7 +31,7 @@ public class FlinkRestClient {
     private final HttpClient http = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(3))
             .build();
-    private final ObjectMapper mapper = new JsonMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     /** True once the JobManager REST API answers on {@code /config} (the cluster is up). */
     public boolean isRestUp(String restBase) {

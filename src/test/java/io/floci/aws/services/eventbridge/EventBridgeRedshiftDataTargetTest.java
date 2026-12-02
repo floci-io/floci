@@ -2,6 +2,7 @@ package io.floci.aws.services.eventbridge;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServiceRegistry;
@@ -23,7 +24,6 @@ import org.mockito.MockMakers;
 import org.mockito.MockedStatic;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.List;
 import java.util.function.Supplier;
@@ -60,7 +60,7 @@ class EventBridgeRedshiftDataTargetTest {
         EmulatorConfig config = mock(EmulatorConfig.class);
         when(config.baseUrl()).thenReturn("http://localhost:4566");
         invoker = new EventBridgeInvoker(mock(LambdaService.class), mock(SqsService.class), mock(SnsService.class),
-                redshiftDataService, serviceRegistry, new JsonMapper(), config);
+                redshiftDataService, serviceRegistry, JacksonConfig.jsonMapper(), config);
     }
 
     @Test
@@ -190,7 +190,7 @@ class EventBridgeRedshiftDataTargetTest {
 
     @Test
     void readsRedshiftDataParametersUsingAwsMemberNames() throws Exception {
-        ObjectMapper objectMapper = new JsonMapper();
+        ObjectMapper objectMapper = JacksonConfig.jsonMapper();
         RedshiftDataParameters parameters = objectMapper.convertValue(
                 objectMapper.readTree("{\"Database\":\"dev\",\"SecretManagerArn\":\"secret\",\"Sql\":\"select 1\"}"),
                 RedshiftDataParameters.class);
@@ -208,7 +208,7 @@ class EventBridgeRedshiftDataTargetTest {
         EmulatorConfig config = mock(EmulatorConfig.class);
         when(config.baseUrl()).thenReturn("http://localhost:4566");
         EventBridgeInvoker bareInvoker = new EventBridgeInvoker(mock(LambdaService.class), mock(SqsService.class),
-                mock(SnsService.class), redshiftDataService, null, new JsonMapper(), config);
+                mock(SnsService.class), redshiftDataService, null, JacksonConfig.jsonMapper(), config);
         Target target = target(CLUSTER_ARN);
         RedshiftDataParameters parameters = parameters("dev");
         parameters.setSql("select 1");
@@ -227,7 +227,7 @@ class EventBridgeRedshiftDataTargetTest {
         EventBridgeInvoker scopedInvoker = new EventBridgeInvoker(
                 mock(LambdaService.class), mock(SqsService.class), mock(SnsService.class),
                 null, null, null, null, null, null,
-                redshiftDataService, null, serviceRegistry, resolver, new JsonMapper(), config);
+                redshiftDataService, null, serviceRegistry, resolver, JacksonConfig.jsonMapper(), config);
 
         Target target = target(CLUSTER_ARN);
         RedshiftDataParameters parameters = parameters("dev");

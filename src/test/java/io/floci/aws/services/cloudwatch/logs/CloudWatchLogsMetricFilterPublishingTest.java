@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudwatch.logs;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudwatch.logs.model.MetricFilter;
 import io.floci.aws.services.cloudwatch.metrics.model.Dimension;
 import org.junit.jupiter.api.BeforeEach;
@@ -8,7 +9,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -20,7 +20,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** AWS observations are input data, never regenerated from emulator output. */
 class CloudWatchLogsMetricFilterPublishingTest {
-    private static final ObjectMapper JSON = new JsonMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private PublicationTestSupport f;
 
     @BeforeEach

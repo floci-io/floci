@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsJsonTimestamp;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -22,7 +23,6 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -47,7 +47,7 @@ public class SageMakerService {
     private static final Logger LOG = Logger.getLogger(SageMakerService.class);
     static final int DEFAULT_LIMIT = 100;
     static final int MAX_RESULTS_CEILING = 100;
-    private static final ObjectMapper STATIC_MAPPER = new JsonMapper();
+    private static final ObjectMapper STATIC_MAPPER = JacksonConfig.jsonMapper();
 
     private final StorageBackend<String, ModelResource> modelStore;
     private final StorageBackend<String, EndpointConfigResource> endpointConfigStore;

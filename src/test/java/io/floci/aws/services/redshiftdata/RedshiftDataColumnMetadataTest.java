@@ -1,10 +1,10 @@
 package io.floci.aws.services.redshiftdata;
 
+import io.floci.aws.core.common.JacksonConfig;
 import org.h2.Driver;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
 
 import java.sql.Connection;
@@ -22,7 +22,7 @@ class RedshiftDataColumnMetadataTest {
         Driver.load();
     }
 
-    private final ObjectMapper om = new JsonMapper();
+    private final ObjectMapper om = JacksonConfig.jsonMapper();
 
     @Test
     void emitsEveryColumnMetadataFieldForEachColumn() throws Exception {

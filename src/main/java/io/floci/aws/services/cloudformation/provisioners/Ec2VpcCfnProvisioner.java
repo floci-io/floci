@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.CidrCanonicalizer;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.NetworkAcl;
@@ -12,7 +13,6 @@ import jakarta.inject.Inject;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
@@ -51,7 +51,7 @@ public class Ec2VpcCfnProvisioner implements CfnResourceProvisioner {
 
     private static final String DEFAULT_TENANCY = "default";
     private static final String DEDICATED_TENANCY = "dedicated";
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     /**
      * What an in-place update changed on a reused VPC, recorded before the change so a stack
      * rollback can put it back, or, for a replacement, the tag-key record it replaced. Internal,

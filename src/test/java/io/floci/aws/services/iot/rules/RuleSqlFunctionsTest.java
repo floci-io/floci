@@ -1,11 +1,11 @@
 package io.floci.aws.services.iot.rules;
 
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -31,7 +31,7 @@ class RuleSqlFunctionsTest {
     private static final RuleSqlContext MQTT = new RuleSqlContext("a/b", "sensor-7", "123456789012");
     private static final RuleSqlContext HTTP = new RuleSqlContext("a/b", null, "123456789012");
 
-    private final ObjectMapper objectMapper = new JsonMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private final RuleSqlEvaluator evaluator = new RuleSqlEvaluator(objectMapper, CLOCK);
 
     @Test

@@ -1,6 +1,7 @@
 package io.floci.aws.services.apigateway;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
@@ -22,7 +23,6 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
@@ -79,7 +79,7 @@ class ApiGatewayExecuteControllerTest {
         UriInfo uriInfo = mock(UriInfo.class);
         when(uriInfo.getRequestUri()).thenReturn(URI.create("http://localhost:4566"
                 + intendedPath.replace("%", "%25")));
-        ApiGatewayExecuteController controller = controller(new JsonMapper(), routeContext);
+        ApiGatewayExecuteController controller = controller(JacksonConfig.jsonMapper(), routeContext);
 
         assertEquals(intendedPath, controller.rawRequestPath(uriInfo));
         assertEquals(resourcePath,
@@ -92,7 +92,7 @@ class ApiGatewayExecuteControllerTest {
         UriInfo uriInfo = mock(UriInfo.class);
         when(uriInfo.getRequestUri()).thenReturn(URI.create("http://localhost:4566/execute-api/api1/prod/a%2525b"));
 
-        assertEquals("/execute-api/api1/prod/a%2525b", controller(new JsonMapper()).rawRequestPath(uriInfo));
+        assertEquals("/execute-api/api1/prod/a%2525b", controller(JacksonConfig.jsonMapper()).rawRequestPath(uriInfo));
     }
 
     @Test
@@ -179,7 +179,7 @@ class ApiGatewayExecuteControllerTest {
         requestHeaders.add("X-Dup", "second");
         requestHeaders.add("X-Dup", "third");
 
-        ObjectMapper objectMapper = new JsonMapper();
+        ObjectMapper objectMapper = JacksonConfig.jsonMapper();
         ObjectNode event = objectMapper.createObjectNode();
         ApiGatewayExecuteController controller = controller(objectMapper);
         controller.putSingleValueHeaders(event, requestHeaders);
@@ -204,7 +204,7 @@ class ApiGatewayExecuteControllerTest {
         UriInfo uriInfo = mock(UriInfo.class);
         when(uriInfo.getQueryParameters()).thenReturn(queryParams);
 
-        ObjectMapper objectMapper = new JsonMapper();
+        ObjectMapper objectMapper = JacksonConfig.jsonMapper();
         ObjectNode event = objectMapper.createObjectNode();
         ApiGatewayExecuteController controller = controller(objectMapper);
         controller.putQueryStringParameters(event, uriInfo);
@@ -225,7 +225,7 @@ class ApiGatewayExecuteControllerTest {
         UriInfo uriInfo = mock(UriInfo.class);
         when(uriInfo.getQueryParameters()).thenReturn(queryParams);
 
-        ObjectMapper objectMapper = new JsonMapper();
+        ObjectMapper objectMapper = JacksonConfig.jsonMapper();
         ObjectNode event = objectMapper.createObjectNode();
         ApiGatewayExecuteController controller = controller(objectMapper);
         controller.putQueryStringParameters(event, uriInfo);
@@ -242,7 +242,7 @@ class ApiGatewayExecuteControllerTest {
         UriInfo uriInfo = mock(UriInfo.class);
         when(uriInfo.getQueryParameters()).thenReturn(queryParams);
 
-        ObjectMapper objectMapper = new JsonMapper();
+        ObjectMapper objectMapper = JacksonConfig.jsonMapper();
         ObjectNode event = objectMapper.createObjectNode();
         ApiGatewayExecuteController controller = controller(objectMapper);
         controller.putQueryStringParameters(event, uriInfo);
@@ -259,7 +259,7 @@ class ApiGatewayExecuteControllerTest {
         UriInfo uriInfo = mock(UriInfo.class);
         when(uriInfo.getQueryParameters()).thenReturn(new MultivaluedHashMap<>());
 
-        ObjectMapper objectMapper = new JsonMapper();
+        ObjectMapper objectMapper = JacksonConfig.jsonMapper();
         ObjectNode event = objectMapper.createObjectNode();
         ApiGatewayExecuteController controller = controller(objectMapper);
         controller.putQueryStringParameters(event, uriInfo);
@@ -306,7 +306,7 @@ class ApiGatewayExecuteControllerTest {
     @ParameterizedTest(name = "{0} payload {1}")
     @MethodSource("httpApiProxyResponses")
     void httpApiAnswersAProxyResponseAsAwsReadsIt(String result, String format, int status, String body) {
-        ApiGatewayExecuteController controller = controller(new JsonMapper());
+        ApiGatewayExecuteController controller = controller(JacksonConfig.jsonMapper());
         try (Response response = controller.buildProxyResponse(proxyPayload(result), true, "2.0".equals(format))) {
             assertEquals(status, response.getStatus());
             assertEquals(body, bodyOf(response));
@@ -376,7 +376,7 @@ class ApiGatewayExecuteControllerTest {
     @Test
     void buildProxyResponseMatchesLowercaseContentType() {
         // The AWS Lambda Web Adapter sidecar (and many handlers) emit lowercase header names.
-        ApiGatewayExecuteController controller = controller(new JsonMapper());
+        ApiGatewayExecuteController controller = controller(JacksonConfig.jsonMapper());
         Response response = controller.buildProxyResponse(proxyPayload("""
                 {"statusCode":404,"headers":{"content-type":"application/problem+json"},"body":"{}"}
                 """), false);
@@ -387,7 +387,7 @@ class ApiGatewayExecuteControllerTest {
     void buildProxyResponseMatchesExactCaseContentType() {
         // The pre-existing exact-case path must keep working — this is a regression guard,
         // not a new behavior.
-        ApiGatewayExecuteController controller = controller(new JsonMapper());
+        ApiGatewayExecuteController controller = controller(JacksonConfig.jsonMapper());
         Response response = controller.buildProxyResponse(proxyPayload("""
                 {"statusCode":200,"headers":{"Content-Type":"text/plain"},"body":"hi"}
                 """), false);
@@ -396,7 +396,7 @@ class ApiGatewayExecuteControllerTest {
 
     @Test
     void buildProxyResponseMatchesMixedCaseContentType() {
-        ApiGatewayExecuteController controller = controller(new JsonMapper());
+        ApiGatewayExecuteController controller = controller(JacksonConfig.jsonMapper());
         Response response = controller.buildProxyResponse(proxyPayload("""
                 {"statusCode":200,"headers":{"CONTENT-TYPE":"application/xml"},"body":"<a/>"}
                 """), false);
@@ -405,7 +405,7 @@ class ApiGatewayExecuteControllerTest {
 
     @Test
     void buildProxyResponseDefaultsToJsonWhenNoContentTypeHeaderPresent() {
-        ApiGatewayExecuteController controller = controller(new JsonMapper());
+        ApiGatewayExecuteController controller = controller(JacksonConfig.jsonMapper());
         Response response = controller.buildProxyResponse(proxyPayload("""
                 {"statusCode":200,"headers":{"X-Other":"value"},"body":"{}"}
                 """), false);
@@ -418,7 +418,7 @@ class ApiGatewayExecuteControllerTest {
         // Measured on HTTP APIs (eu-west-1, 2026-10-19): a result with a statusCode and a body but
         // no Content-Type header of its own is answered text/plain; charset=utf-8, in both payload
         // formats. A REST API keeps answering application/json.
-        ApiGatewayExecuteController controller = controller(new JsonMapper());
+        ApiGatewayExecuteController controller = controller(JacksonConfig.jsonMapper());
         Response response = controller.buildProxyResponse(proxyPayload("""
                 {"statusCode":200,"headers":{"X-Other":"value"},"body":"hello"}
                 """), true, "2.0".equals(format));
@@ -429,7 +429,7 @@ class ApiGatewayExecuteControllerTest {
     void buildProxyResponseDefaultsToJsonWhenContentTypeIsJsonNull() {
         // A JSON-null Content-Type must fall back to the default, the same as a missing header —
         // not be coerced to the literal string "null" (an invalid media type).
-        ApiGatewayExecuteController controller = controller(new JsonMapper());
+        ApiGatewayExecuteController controller = controller(JacksonConfig.jsonMapper());
         Response response = controller.buildProxyResponse(proxyPayload("""
                 {"statusCode":200,"headers":{"content-type":null},"body":"{}"}
                 """), false);
@@ -440,7 +440,7 @@ class ApiGatewayExecuteControllerTest {
     void buildProxyResponseMatchesContentTypeInMultiValueHeaders() {
         // multiValueHeaders is a fully valid way to return any header, including Content-Type —
         // not just repeated ones — and must be scanned the same as headers.
-        ApiGatewayExecuteController controller = controller(new JsonMapper());
+        ApiGatewayExecuteController controller = controller(JacksonConfig.jsonMapper());
         Response response = controller.buildProxyResponse(proxyPayload("""
                 {"statusCode":200,"multiValueHeaders":{"content-type":["application/xml"]},"body":"<a/>"}
                 """), false);
@@ -451,7 +451,7 @@ class ApiGatewayExecuteControllerTest {
     void buildProxyResponseMultiValueHeadersTakesPrecedenceOverHeaders() {
         // API Gateway merges headers and multiValueHeaders, with multiValueHeaders winning
         // on conflicts.
-        ApiGatewayExecuteController controller = controller(new JsonMapper());
+        ApiGatewayExecuteController controller = controller(JacksonConfig.jsonMapper());
         Response response = controller.buildProxyResponse(proxyPayload("""
                 {"statusCode":200,\
                 "headers":{"Content-Type":"text/plain"},\
@@ -494,7 +494,7 @@ class ApiGatewayExecuteControllerTest {
 
         ApiGatewayExecuteController controller = new ApiGatewayExecuteController(
                 apiGatewayService, null, apiGatewayV2Service, null,
-                regionResolver, new JsonMapper(), null,
+                regionResolver, JacksonConfig.jsonMapper(), null,
                 null, null, null, null, new ApiGatewayExecuteRouteContext(), null, null, null, null, null, null, new HttpProxyInvoker());
 
         Response response = controller.dispatch("GET", "abc123", "prod", "hello", headers, null, null);
@@ -526,7 +526,7 @@ class ApiGatewayExecuteControllerTest {
 
         ApiGatewayExecuteController controller = new ApiGatewayExecuteController(
                 apiGatewayService, null, apiGatewayV2Service, null,
-                regionResolver, new JsonMapper(), null,
+                regionResolver, JacksonConfig.jsonMapper(), null,
                 null, null, null, null, new ApiGatewayExecuteRouteContext(), null, requestContext, null, null, null, null, new HttpProxyInvoker());
 
         controller.dispatch("GET", "abc123", "prod", "hello", headers, null, null);
@@ -561,7 +561,7 @@ class ApiGatewayExecuteControllerTest {
 
         ApiGatewayExecuteController controller = new ApiGatewayExecuteController(
                 apiGatewayService, null, apiGatewayV2Service, null,
-                regionResolver, new JsonMapper(), null,
+                regionResolver, JacksonConfig.jsonMapper(), null,
                 null, null, null, null, new ApiGatewayExecuteRouteContext(), null, null, null, null, null, null, new HttpProxyInvoker());
 
         controller.dispatch("GET", "restapi1", "prod", "hello", headers, null, null);
@@ -572,7 +572,7 @@ class ApiGatewayExecuteControllerTest {
 
     @Test
     void projectsHttpApiV2CookiesAsRepeatedSetCookieHeadersAlongsideResponseHeaders() {
-        ObjectMapper objectMapper = new JsonMapper();
+        ObjectMapper objectMapper = JacksonConfig.jsonMapper();
         ApiGatewayExecuteController controller = controller(objectMapper);
         InvokeResult result = new InvokeResult(
                 200,
@@ -602,7 +602,7 @@ class ApiGatewayExecuteControllerTest {
 
     @Test
     void ignoresHttpApiV2CookiesForRestApiV1Responses() {
-        ObjectMapper objectMapper = new JsonMapper();
+        ObjectMapper objectMapper = JacksonConfig.jsonMapper();
         ApiGatewayExecuteController controller = controller(objectMapper);
         InvokeResult result = new InvokeResult(
                 200,
@@ -650,7 +650,7 @@ class ApiGatewayExecuteControllerTest {
 
     @Test
     void httpApiV2ObjectWithoutStatusCodeIsTheBody() {
-        ApiGatewayExecuteController controller = controller(new JsonMapper());
+        ApiGatewayExecuteController controller = controller(JacksonConfig.jsonMapper());
         try (Response response = controller.buildProxyResponse(
                 proxyPayload("{\"message\":\"Hello from Lambda!\"}"), true)) {
             assertEquals(200, response.getStatus());
@@ -661,7 +661,7 @@ class ApiGatewayExecuteControllerTest {
 
     @Test
     void httpApiV2StringResultIsTheBody() {
-        ApiGatewayExecuteController controller = controller(new JsonMapper());
+        ApiGatewayExecuteController controller = controller(JacksonConfig.jsonMapper());
         try (Response response = controller.buildProxyResponse(
                 proxyPayload("\"Hello from Lambda!\""), true)) {
             assertEquals(200, response.getStatus());
@@ -674,7 +674,7 @@ class ApiGatewayExecuteControllerTest {
     void httpApiV2ResponseFieldsWithoutStatusCodeAreReturnedAsTheBody() {
         // Without a statusCode nothing is interpreted: headers and body are part of the JSON body.
         String payload = "{\"headers\":{\"X-Trace\":\"inferred\"},\"body\":\"inner\"}";
-        ApiGatewayExecuteController controller = controller(new JsonMapper());
+        ApiGatewayExecuteController controller = controller(JacksonConfig.jsonMapper());
         try (Response response = controller.buildProxyResponse(proxyPayload(payload), true)) {
             assertEquals(200, response.getStatus());
             assertEquals("application/json", String.valueOf(response.getMediaType()));
@@ -685,7 +685,7 @@ class ApiGatewayExecuteControllerTest {
 
     @Test
     void httpApiV2FunctionErrorAnswersInternalServerErrorMessage() {
-        ApiGatewayExecuteController controller = controller(new JsonMapper());
+        ApiGatewayExecuteController controller = controller(JacksonConfig.jsonMapper());
         try (Response response = controller.buildProxyResponse(functionError(
                 "{\"errorType\":\"Error\",\"errorMessage\":\"boom\",\"trace\":[]}"), true)) {
             assertEquals(500, response.getStatus());
@@ -698,7 +698,7 @@ class ApiGatewayExecuteControllerTest {
     void httpApiPayloadV1ResponseWithoutStatusCodeAnswersInternalServerErrorMessage() {
         // Format 1.0 infers nothing, so a result without a statusCode is one the HTTP API cannot read.
         String payload = "{\"headers\":{\"X-Trace\":\"value\"},\"body\":\"inner\"}";
-        ApiGatewayExecuteController controller = controller(new JsonMapper());
+        ApiGatewayExecuteController controller = controller(JacksonConfig.jsonMapper());
         try (Response response = controller.buildProxyResponse(proxyPayload(payload), true, false)) {
             assertEquals(500, response.getStatus());
             assertEquals("{\"message\":\"Internal Server Error\"}", bodyOf(response));
@@ -708,7 +708,7 @@ class ApiGatewayExecuteControllerTest {
 
     @Test
     void httpApiPayloadV1FunctionErrorAnswersInternalServerErrorMessage() {
-        ApiGatewayExecuteController controller = controller(new JsonMapper());
+        ApiGatewayExecuteController controller = controller(JacksonConfig.jsonMapper());
         try (Response response = controller.buildProxyResponse(functionError(
                 "{\"errorType\":\"Error\",\"errorMessage\":\"boom\",\"trace\":[]}"), true, false)) {
             assertEquals(500, response.getStatus());
@@ -718,7 +718,7 @@ class ApiGatewayExecuteControllerTest {
 
     @Test
     void restApiV1ResponseWithoutStatusCodeIsNotInferred() {
-        ApiGatewayExecuteController controller = controller(new JsonMapper());
+        ApiGatewayExecuteController controller = controller(JacksonConfig.jsonMapper());
         try (Response response = controller.buildProxyResponse(proxyPayload("{\"body\":\"inner\"}"), false)) {
             assertEquals(200, response.getStatus());
             assertEquals("inner", bodyOf(response));
@@ -727,7 +727,7 @@ class ApiGatewayExecuteControllerTest {
 
     @Test
     void restApiV1FunctionErrorKeepsEmptyBody() {
-        ApiGatewayExecuteController controller = controller(new JsonMapper());
+        ApiGatewayExecuteController controller = controller(JacksonConfig.jsonMapper());
         try (Response response = controller.buildProxyResponse(functionError(
                 "{\"errorType\":\"Error\",\"errorMessage\":\"boom\",\"trace\":[]}"), false)) {
             assertEquals(502, response.getStatus());
@@ -752,7 +752,7 @@ class ApiGatewayExecuteControllerTest {
 
     @Test
     void v2ProxyEventTimeIsEnglishUtcUnderNonUtcHost() throws Exception {
-        ApiGatewayExecuteController controller = controller(new JsonMapper());
+        ApiGatewayExecuteController controller = controller(JacksonConfig.jsonMapper());
         assertEnglishUtcTimeUnderNonUtcHost(() -> controller.buildV2ProxyEvent("GET", "/items", "GET /items",
                 "api1", "us-east-1", "$default", emptyHeaders(), uriInfoFor("http://localhost/items"),
                 new byte[0], "req-1", null, null, null, null));
@@ -760,7 +760,7 @@ class ApiGatewayExecuteControllerTest {
 
     @Test
     void payloadFormatOneUsesV1EventShape() throws Exception {
-        ApiGatewayExecuteController controller = controller(new JsonMapper());
+        ApiGatewayExecuteController controller = controller(JacksonConfig.jsonMapper());
         UriInfo uriInfo = uriInfoFor("http://localhost/echo-v1?q=1&q=2");
         MultivaluedMap<String, String> query = new MultivaluedHashMap<>();
         query.addAll("q", "1", "2");
@@ -770,7 +770,7 @@ class ApiGatewayExecuteControllerTest {
         requestHeaders.addAll("X-Trace", "first", "second");
         when(headers.getRequestHeaders()).thenReturn(requestHeaders);
 
-        JsonNode event = new JsonMapper().readTree(controller.buildV1ProxyEvent(
+        JsonNode event = JacksonConfig.jsonMapper().readTree(controller.buildV1ProxyEvent(
                 "GET", "/echo-v1", "GET /echo-v1", "api1", "us-east-1", "test",
                 Map.of("environment", "review"), headers, uriInfo, new byte[0], "req-1",
                 Map.of("sub", "user-1"), List.of("read"), null, null));
@@ -802,7 +802,7 @@ class ApiGatewayExecuteControllerTest {
 
     @Test
     void v2RequestAuthorizerEventTimeIsEnglishUtcUnderNonUtcHost() throws Exception {
-        ApiGatewayExecuteController controller = controller(new JsonMapper());
+        ApiGatewayExecuteController controller = controller(JacksonConfig.jsonMapper());
         assertEnglishUtcTimeUnderNonUtcHost(() -> controller.buildRequestAuthorizerEventV2("GET", "/items",
                 "GET /items", "api1", "$default", "us-east-1", emptyHeaders(),
                 uriInfoFor("http://localhost/items"), null).toString());
@@ -834,7 +834,7 @@ class ApiGatewayExecuteControllerTest {
             TimeZone.setDefault(originalZone);
         }
 
-        JsonNode ctx = new JsonMapper().readTree(event).path("requestContext");
+        JsonNode ctx = JacksonConfig.jsonMapper().readTree(event).path("requestContext");
         String time = ctx.path("time").asString();
         assertTrue(time.matches("\\d{2}/[A-Z][a-z]{2}/\\d{4}:\\d{2}:\\d{2}:\\d{2} \\+0000"), time);
         long timeMillis = ZonedDateTime.parse(time, ApiGatewayExecuteController.GATEWAY_REQUEST_TIME)
@@ -1074,7 +1074,7 @@ class ApiGatewayExecuteControllerTest {
 
     @Test
     void httpApiCorsDropsTheCorsHeadersALambdaReturnsInLowercase() {
-        ApiGatewayExecuteController controller = controller(new JsonMapper());
+        ApiGatewayExecuteController controller = controller(JacksonConfig.jsonMapper());
         Response lambdaResponse = controller.buildProxyResponse(proxyPayload("""
                 {"statusCode":200,"headers":{"access-control-allow-origin":"*","x-trace":"lambda"},
                  "body":"hi"}

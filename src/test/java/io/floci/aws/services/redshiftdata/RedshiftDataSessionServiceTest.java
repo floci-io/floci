@@ -1,6 +1,7 @@
 package io.floci.aws.services.redshiftdata;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.iam.IamService;
@@ -10,7 +11,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.sql.Connection;
@@ -481,7 +481,7 @@ class RedshiftDataSessionServiceTest {
     }
 
     private static final class Fixture implements AutoCloseable {
-        private final ObjectMapper mapper = new JsonMapper();
+        private final ObjectMapper mapper = JacksonConfig.jsonMapper();
         private final RedshiftDataResourceResolver resolver = mock(RedshiftDataResourceResolver.class);
         private final RedshiftDataConnectionFactory factory = mock(RedshiftDataConnectionFactory.class);
         private final RedshiftDataExecutor executor = new RedshiftDataExecutor(2, 8, 1);

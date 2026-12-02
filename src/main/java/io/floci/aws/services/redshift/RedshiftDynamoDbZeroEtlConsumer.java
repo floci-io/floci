@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.services.dynamodb.DynamoDbFacade;
@@ -24,7 +25,6 @@ import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
@@ -90,7 +90,7 @@ public class RedshiftDynamoDbZeroEtlConsumer implements Resettable {
                                     DynamoDbFacade dynamoDb,
                                     RedshiftService redshiftService,
                                     RedshiftZeroEtlWriter writer) {
-        this(null, streamReader, dynamoDb, redshiftService, writer, new JsonMapper(), 1000);
+        this(null, streamReader, dynamoDb, redshiftService, writer, JacksonConfig.jsonMapper(), 1000);
     }
 
     private RedshiftDynamoDbZeroEtlConsumer(Vertx vertx,

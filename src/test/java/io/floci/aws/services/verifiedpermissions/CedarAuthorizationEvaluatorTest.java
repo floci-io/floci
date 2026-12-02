@@ -1,9 +1,9 @@
 package io.floci.aws.services.verifiedpermissions;
 
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -22,7 +22,7 @@ class CedarAuthorizationEvaluatorTest {
               "read":{"memberOf":[{"id":"Read"},{"type":"Other::Action","id":"Audit"},{"type":"Action","id":"All"}]}
             }}}""";
 
-    private final ObjectMapper objectMapper = new JsonMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private final CedarAuthorizationEvaluator evaluator =
             new CedarAuthorizationEvaluator(objectMapper, mock(CedarSidecarClient.class));
 

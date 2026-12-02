@@ -1,9 +1,9 @@
 package io.floci.aws.services.paymentcryptography;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.paymentcryptography.model.PaymentCryptographyKey;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.LinkedHashMap;
@@ -76,7 +76,7 @@ final class PaymentCryptographyTestFixtures {
      * @return the body
      */
     static JsonNode request(Map<String, Object> members) {
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         ObjectNode node = mapper.createObjectNode();
         members.forEach((name, value) -> {
             if (value instanceof JsonNode json) {

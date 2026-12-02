@@ -21,6 +21,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.FlociCertificateAuthority;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.dns.DnsAnswer;
 import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
@@ -92,8 +93,6 @@ import org.mockito.Mockito;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
-import tools.jackson.dataformat.yaml.YAMLMapper;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -734,7 +733,7 @@ class EksClusterManagerTest {
 
     private static Container containerFromJson(String json) {
         try {
-            return new JsonMapper().readValue(json, Container.class);
+            return JacksonConfig.jsonMapper().readValue(json, Container.class);
         } catch (JacksonException e) {
             throw new IllegalStateException(e);
         }
@@ -4524,7 +4523,7 @@ class EksClusterManagerTest {
 
         @Test
         void resolveClusterImagePreservesExplicitVersionAcrossSerializationRoundTrip() throws Exception {
-            ObjectMapper mapper = new JsonMapper();
+            ObjectMapper mapper = JacksonConfig.jsonMapper();
 
             // Cluster with explicit version 1.29 (matching default version string)
             Cluster explicit129 = new Cluster();
@@ -4751,7 +4750,7 @@ class EksClusterManagerTest {
             Cluster cluster = cluster();
             cluster.setComputeConfig(new ComputeConfig(true, List.of(), "arn:aws:iam::000000000000:role/" + role));
 
-            List<JsonNode> objects = new YAMLMapper().readerFor(JsonNode.class)
+            List<JsonNode> objects = JacksonConfig.yamlMapper().readerFor(JsonNode.class)
                     .<JsonNode>readValues(manager.computeManifest(cluster)).readAll();
 
             JsonNode spec = objects.stream().filter(o -> "NodeClass".equals(o.path("kind").asString())).findFirst()
@@ -6144,7 +6143,7 @@ class EksClusterManagerTest {
             List<String[]> sent = commands.getAllValues();
             assertEquals(2, sent.size());
             String apply = sent.get(0)[2];
-            JsonNode leases = new JsonMapper().readTree(apply.substring(apply.indexOf('\'') + 1,
+            JsonNode leases = JacksonConfig.jsonMapper().readTree(apply.substring(apply.indexOf('\'') + 1,
                     apply.lastIndexOf("' | kubectl apply -f -")));
             assertEquals("List", leases.path("kind").asString());
             assertEquals(2, leases.path("items").size());
@@ -6164,7 +6163,7 @@ class EksClusterManagerTest {
             String[] patch = sent.get(1);
             assertArrayEquals(new String[]{"kubectl", "patch", "node", unknownNode, "--subresource=status",
                     "--type=strategic", "-p"}, Arrays.copyOf(patch, 7));
-            JsonNode condition = new JsonMapper().readTree(patch[7]).path("status").path("conditions").get(0);
+            JsonNode condition = JacksonConfig.jsonMapper().readTree(patch[7]).path("status").path("conditions").get(0);
             assertEquals("Ready True KubeletReady", condition.path("type").asString() + " "
                     + condition.path("status").asString() + " " + condition.path("reason").asString());
             assertTrue(condition.path("lastHeartbeatTime").isString());
@@ -6959,7 +6958,7 @@ class EksClusterManagerTest {
             Cluster copy = cluster.copy();
             assertEquals("10.0.1.25", copy.getNodePrivateIp());
 
-            ObjectMapper mapper = JsonMapper.builder()
+            ObjectMapper mapper = JacksonConfig.jsonMapperBuilder()
                     .findAndAddModules()
                     .build();
             String persistedJson = mapper.writeValueAsString(cluster);
@@ -7010,7 +7009,7 @@ class EksClusterManagerTest {
                     Mockito.mock(EksAccessEntryService.class),
                     Mockito.mock(EksPodIdentityAssociationService.class),
                     Mockito.mock(EksAddonService.class),
-                    JsonMapper.builder()
+                    JacksonConfig.jsonMapperBuilder()
                             .findAndAddModules()
                             .build(),
                     Mockito.mock(EksClusterManager.class));
@@ -7035,7 +7034,7 @@ class EksClusterManagerTest {
                     Mockito.mock(EksAccessEntryService.class),
                     Mockito.mock(EksPodIdentityAssociationService.class),
                     Mockito.mock(EksAddonService.class),
-                    JsonMapper.builder()
+                    JacksonConfig.jsonMapperBuilder()
                             .findAndAddModules()
                             .build(),
                     Mockito.mock(EksClusterManager.class));

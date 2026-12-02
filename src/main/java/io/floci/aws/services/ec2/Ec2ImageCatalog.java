@@ -2,6 +2,7 @@ package io.floci.aws.services.ec2;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.ec2.model.BlockDeviceMapping;
 import io.floci.aws.services.ec2.model.EbsBlockDevice;
 import io.floci.aws.services.ec2.model.Image;
@@ -11,7 +12,6 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.dataformat.yaml.YAMLMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -28,7 +28,7 @@ import java.util.Optional;
 public class Ec2ImageCatalog {
 
     private static final String CATALOG_RESOURCE_NAME = "ec2/image-catalog.yaml";
-    private static final ObjectMapper YAML_MAPPER = new YAMLMapper();
+    private static final ObjectMapper YAML_MAPPER = JacksonConfig.yamlMapper();
     private static final String K8S_VERSION_PLACEHOLDER = "{k8s-version}";
     private static final String EKS_AL2_MAX_K8S_VERSION = "1.32";
 

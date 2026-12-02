@@ -1,11 +1,11 @@
 package io.floci.aws.services.elbv2;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.elbv2.PathPatternRegexValues.Compiled;
 import io.floci.aws.services.elbv2.model.RuleCondition;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Duration;
 import java.util.List;
@@ -124,7 +124,7 @@ class ElbV2PathRegexTest {
 
     @Test
     void storedConditionsRetainRegexValuesAndAcceptOlderGlobOnlyData() throws Exception {
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         RuleCondition original = new RuleCondition();
         original.setField("path-pattern");
         original.setPathPatternRegexValues(MATCH_PATTERNS);

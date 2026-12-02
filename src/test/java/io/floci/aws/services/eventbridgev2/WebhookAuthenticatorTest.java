@@ -1,9 +1,9 @@
 package io.floci.aws.services.eventbridgev2;
 
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -18,7 +18,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class WebhookAuthenticatorTest {
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final Instant NOW = Instant.parse("2026-11-25T06:00:00Z");
     private static final long NOW_SECONDS = NOW.getEpochSecond();
     private static final byte[] BODY = "{\"n\":1}".getBytes(StandardCharsets.UTF_8);

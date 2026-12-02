@@ -1,6 +1,7 @@
 package io.floci.aws.services.eks;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.StorageBackend;
@@ -9,7 +10,6 @@ import io.floci.aws.services.eks.model.ClusterOidcKey;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.core.type.TypeReference;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.security.KeyFactory;
@@ -44,7 +44,7 @@ class EksOidcServiceTest {
                     TypeReference<Map<String, V>> typeReference) {
                 return AccountAwareStorageBackend.inMemory("000000000000");
             }
-        }, new JsonMapper());
+        }, JacksonConfig.jsonMapper());
     }
 
     private String decodePayload(String token) {
@@ -95,7 +95,7 @@ class EksOidcServiceTest {
                     TypeReference<Map<String, V>> typeReference) {
                 return (AccountAwareStorageBackend<V>) accountAware;
             }
-        }, new JsonMapper());
+        }, JacksonConfig.jsonMapper());
 
         service.ensureKeyForAccount("999999999999", CLUSTER, ISSUER);
 

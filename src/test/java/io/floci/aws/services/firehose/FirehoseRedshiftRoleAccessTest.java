@@ -1,6 +1,7 @@
 package io.floci.aws.services.firehose;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription.S3Destination;
 import io.floci.aws.services.firehose.model.RedshiftDestination;
 import io.floci.aws.services.iam.AssumeRolePolicyEvaluator;
@@ -17,7 +18,6 @@ import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.List;
 import java.util.Optional;
@@ -64,13 +64,13 @@ class FirehoseRedshiftRoleAccessTest {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().iam().enforcementEnabled()).thenReturn(true);
         iamService = mock(IamService.class);
-        IamPolicyEvaluator evaluator = new IamPolicyEvaluator(new JsonMapper());
+        IamPolicyEvaluator evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
         Instance<ScpProvider> scpProvider = mock(Instance.class);
         when(scpProvider.isResolvable()).thenReturn(false);
         ServiceRoleAuthorizer authorizer = new ServiceRoleAuthorizer(config, iamService, evaluator,
-                new AssumeRolePolicyEvaluator(new JsonMapper(), evaluator), scpProvider);
+                new AssumeRolePolicyEvaluator(JacksonConfig.jsonMapper(), evaluator), scpProvider);
         delivery = new FirehoseRedshiftDelivery(new RedshiftJdbcTargets(mock(RedshiftService.class),
-                mock(RedshiftServerlessService.class), mock(SecretsManagerService.class), new JsonMapper()),
+                mock(RedshiftServerlessService.class), mock(SecretsManagerService.class), JacksonConfig.jsonMapper()),
                 authorizer, iamService, (url, user, password, sql) -> { });
     }
 

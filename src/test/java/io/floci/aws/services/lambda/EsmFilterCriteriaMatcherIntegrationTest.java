@@ -1,11 +1,11 @@
 package io.floci.aws.services.lambda;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.lambda.model.EventSourceMapping;
 import io.floci.aws.services.pipes.PipesFilterMatcher;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
@@ -24,7 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class EsmFilterCriteriaMatcherIntegrationTest {
 
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final PipesFilterMatcher MATCHER = new PipesFilterMatcher(MAPPER);
 
     private static EventSourceMapping.FilterCriteria criteria(String... patterns) {

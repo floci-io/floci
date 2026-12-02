@@ -1,10 +1,10 @@
 package io.floci.aws.services.s3;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.VendoredResources;
 import io.floci.aws.core.common.XmlParser;
 import jakarta.ws.rs.core.MultivaluedMap;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -28,7 +28,7 @@ public final class S3ControlTagConditionKeys {
 
     private static final JsonNode TABLE = VendoredResources.read("aws/s3control-tag-condition-keys.json",
             "S3 Control tag condition keys", input -> {
-                JsonNode document = new JsonMapper().readTree(input);
+                JsonNode document = JacksonConfig.jsonMapper().readTree(input);
                 if (!document.path("actions").isObject() || document.path("actions").isEmpty()
                         || !document.path("members").isObject() || document.path("members").isEmpty()) {
                     throw new IllegalStateException("Malformed S3 Control tag condition key table");

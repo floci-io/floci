@@ -3,6 +3,7 @@ package io.floci.aws.services.ecs;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.ecs.container.HostVolumePolicy;
 import io.floci.aws.services.ecs.model.ContainerDefinition;
 import io.floci.aws.services.ecs.model.RegisterTaskDefinitionRequest;
@@ -16,7 +17,6 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
@@ -70,7 +70,7 @@ class EcsJsonHandlerVolumesTest {
 
     @BeforeEach
     void setUp() {
-        objectMapper = new JsonMapper();
+        objectMapper = JacksonConfig.jsonMapper();
         service = mock(EcsService.class);
         // Echo the parsed container definitions (arg index 1) back inside a task definition.
         when(service.registerTaskDefinition(any(RegisterTaskDefinitionRequest.class), anyString()))

@@ -1,9 +1,9 @@
 package io.floci.aws.services.appsync.graphql.util;
 
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -17,7 +17,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class AppSyncUtilTest {
 
-    private final AppSyncUtil util = new AppSyncUtil(new JsonMapper());
+    private final AppSyncUtil util = new AppSyncUtil(JacksonConfig.jsonMapper());
 
     @Test
     void escapeJavaScript_null() {

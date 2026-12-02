@@ -1,6 +1,7 @@
 package io.floci.aws.services.ses;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.s3.PreSignedUrlGenerator;
@@ -18,7 +19,6 @@ import org.mockito.ArgumentCaptor;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -62,7 +62,7 @@ class SesExportJobServiceTest {
     private final PreSignedUrlGenerator presigner = mock(PreSignedUrlGenerator.class);
     private final SesSentEmailService sentEmailService =
             new SesSentEmailService(new InMemoryStorage<>());
-    private final ObjectMapper objectMapper = new JsonMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private final List<Runnable> tasks = new ArrayList<>();
 
     private SesExportJobService service;

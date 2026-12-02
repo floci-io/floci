@@ -1,12 +1,12 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.codedeploy.CodeDeployService;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -29,7 +29,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 
 class CodeDeployDeploymentConfigCfnProvisionerTest {
     private static final String REGION = "us-east-1";
-    private final ObjectMapper mapper = new JsonMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final CodeDeployService service = mock(CodeDeployService.class);
     private final CodeDeployCfnProvisioner provisioner = new CodeDeployCfnProvisioner(service);
 

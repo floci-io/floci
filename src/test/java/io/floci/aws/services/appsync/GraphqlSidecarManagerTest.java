@@ -2,6 +2,7 @@ package io.floci.aws.services.appsync;
 
 import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.testing.ParallelLocks;
@@ -9,7 +10,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.io.OutputStream;
@@ -124,7 +124,7 @@ class GraphqlSidecarManagerTest {
     }
 
     private GraphqlSidecarManager manager() {
-        return new GraphqlSidecarManager(containerBuilder, lifecycleManager, config, new JsonMapper());
+        return new GraphqlSidecarManager(containerBuilder, lifecycleManager, config, JacksonConfig.jsonMapper());
     }
 
     private static EmulatorConfig config(EmulatorConfig.AppSyncServiceConfig appsync) {

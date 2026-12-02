@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.LambdaCodeFixtures;
@@ -10,7 +11,6 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -172,7 +172,7 @@ class SamTransformIntegrationTest {
         .then()
             .statusCode(200)
             .extract().path("Policy");
-        JsonNode statements = new JsonMapper().readTree(policyJson).path("Statement");
+        JsonNode statements = JacksonConfig.jsonMapper().readTree(policyJson).path("Statement");
         assertEquals(1, statements.size());
         JsonNode statement = statements.get(0);
         assertEquals("lambda:InvokeFunction", statement.path("Action").asString());

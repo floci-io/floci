@@ -1,12 +1,12 @@
 package io.floci.aws.services.fis;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.fis.model.Experiment;
 import io.floci.aws.services.fis.model.ExperimentTemplate;
 import io.floci.aws.services.fis.model.ExperimentTemplateTarget;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -14,7 +14,7 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 
 class FisModelSerializationTest {
 
-    private final ObjectMapper mapper = new JsonMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @Test
     void experimentTemplateRoundTripsAwsMemberNamesAndNestedTypes() throws Exception {

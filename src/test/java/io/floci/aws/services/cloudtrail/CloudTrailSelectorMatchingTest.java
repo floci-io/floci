@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudtrail;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -9,7 +10,6 @@ import io.floci.aws.services.iam.IamService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
@@ -272,6 +272,6 @@ class CloudTrailSelectorMatchingTest {
         when(storageFactory.create(anyString(), anyString(), any()))
                 .thenReturn(AccountAwareStorageBackend.inMemory(ACCOUNT));
         return new CloudTrailService(storageFactory, new RegionResolver(defaultRegion, ACCOUNT),
-                mock(IamService.class), new JsonMapper());
+                mock(IamService.class), JacksonConfig.jsonMapper());
     }
 }

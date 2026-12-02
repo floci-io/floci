@@ -4,7 +4,6 @@ import io.floci.aws.core.common.RequestShapeCheck.ByPosition;
 import org.junit.jupiter.api.Test;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.Map;
 import java.util.Set;
@@ -20,7 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  */
 class RequestShapeCheckTest {
 
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private static final RequestShapeModel MODEL = parse("""
             {

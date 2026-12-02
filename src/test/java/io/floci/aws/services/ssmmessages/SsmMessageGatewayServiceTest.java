@@ -3,6 +3,7 @@ package io.floci.aws.services.ssmmessages;
 import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamEnforcementFilter;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.ssmmessages.SsmMessageGateway.Node;
@@ -32,7 +33,6 @@ import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.net.InetAddress;
 import java.net.URI;
@@ -83,7 +83,7 @@ class SsmMessageGatewayServiceTest {
     private final Vertx vertx = Vertx.vertx();
     private final HttpClient client = vertx.createHttpClient();
     private final WebSocketClient webSockets = vertx.createWebSocketClient();
-    private final ObjectMapper mapper = new JsonMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final MutableClock clock = new MutableClock();
     private final IamEnforcementFilter iamEnforcement = mock(IamEnforcementFilter.class);
     private final SsmMessageGateway gateway = new SsmMessageGateway(mapper, vertx, clock);

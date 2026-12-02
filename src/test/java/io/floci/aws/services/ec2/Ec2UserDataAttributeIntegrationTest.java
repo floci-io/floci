@@ -1,5 +1,6 @@
 package io.floci.aws.services.ec2;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.ec2.model.LaunchSpecification;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
@@ -9,7 +10,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.Base64;
 
@@ -155,7 +155,7 @@ class Ec2UserDataAttributeIntegrationTest {
 
     @Test
     void spotLaunchSpecificationKeepsEncodingAcrossStoredJson() throws Exception {
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         LaunchSpecification spec = new LaunchSpecification();
         spec.setUserData("execution text");
         spec.setEncodedUserData("/w");

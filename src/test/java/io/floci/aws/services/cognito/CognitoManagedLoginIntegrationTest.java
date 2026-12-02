@@ -1,5 +1,6 @@
 package io.floci.aws.services.cognito;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.testing.MutableClock;
@@ -15,7 +16,6 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.net.URI;
 import java.net.URLDecoder;
@@ -74,7 +74,7 @@ class CognitoManagedLoginIntegrationTest {
     private static final String PRE_TOKEN_GENERATION_ARN = "arn:aws:lambda:::pre-token-generation";
     private static final String ADMIN_SCOPE = "aws.cognito.signin.user.admin";
     private static final String POST_AUTHENTICATION_ARN = "arn:aws:lambda:::post-authentication";
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     /**
      * Only the PreTokenGeneration and PostAuthentication triggers are configured on any pool here, each by

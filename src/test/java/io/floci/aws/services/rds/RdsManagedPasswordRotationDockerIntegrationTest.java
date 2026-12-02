@@ -1,5 +1,6 @@
 package io.floci.aws.services.rds;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
 import org.junit.jupiter.api.BeforeEach;
@@ -13,7 +14,6 @@ import software.amazon.awssdk.services.rds.RdsClient;
 import software.amazon.awssdk.services.rds.model.DBCluster;
 import software.amazon.awssdk.services.secretsmanager.SecretsManagerClient;
 import software.amazon.awssdk.services.secretsmanager.model.GetSecretValueResponse;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.net.URI;
 import java.sql.Connection;
@@ -80,7 +80,7 @@ class RdsManagedPasswordRotationDockerIntegrationTest {
     }
 
     private static String password(GetSecretValueResponse response) throws Exception {
-        return new JsonMapper().readTree(response.secretString()).path("password").asString();
+        return JacksonConfig.jsonMapper().readTree(response.secretString()).path("password").asString();
     }
 
     private static void verifyLogin(String url, String password) throws SQLException {

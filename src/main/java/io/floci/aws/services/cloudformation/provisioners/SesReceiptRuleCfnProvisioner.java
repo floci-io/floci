@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ses.SesIdentityService;
 import io.floci.aws.services.ses.SesReceiptRuleService;
@@ -11,7 +12,6 @@ import jakarta.inject.Inject;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
@@ -28,7 +28,7 @@ public class SesReceiptRuleCfnProvisioner implements CfnResourceProvisioner {
     private static final String AFTER_ATTR = "__FlociSesReceiptRuleAfter";
     private static final String UPDATE_ATTR = "__FlociSesReceiptRuleUpdate";
     private static final String CLEANUP_ATTR = "__FlociSesReceiptRuleCleanup";
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private final SesReceiptRuleService rules;
     private final SesIdentityService identities;
 

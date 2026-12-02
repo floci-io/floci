@@ -1,7 +1,7 @@
 package io.floci.aws.services.iot.rules;
 
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -63,7 +63,7 @@ class RuleSqlFuzzTest {
             bytes(""),
             new byte[] {(byte) 0xff, (byte) 0xfe, 0x00, 0x7b});
 
-    private final RuleSqlEvaluator evaluator = new RuleSqlEvaluator(new JsonMapper(), Clock.systemUTC());
+    private final RuleSqlEvaluator evaluator = new RuleSqlEvaluator(JacksonConfig.jsonMapper(), Clock.systemUTC());
 
     @Test
     void theParserOnlyEverThrowsRuleSqlParseExceptionAndTheEvaluatorNeverThrows() {

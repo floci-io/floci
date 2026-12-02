@@ -3,7 +3,6 @@ package io.floci.aws.core.common;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -24,7 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class PaginationTest {
 
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final List<String> ITEMS = List.of("c", "a", "b");
     private static final AwsException INVALID = new AwsException("BadRequestException", "bad", 400);
     private static final Function<String, AwsException> INVALID_TOKEN = token -> INVALID;

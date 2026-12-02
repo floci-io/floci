@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.DomainNames;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PublicKeys;
 import io.floci.aws.services.cognito.model.WebAuthnCredential;
 import org.jboss.logging.Logger;
@@ -11,8 +12,6 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.core.JsonParser;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
-import tools.jackson.dataformat.cbor.CBORMapper;
 
 import java.io.IOException;
 import java.math.BigInteger;
@@ -49,8 +48,8 @@ import java.util.concurrent.ConcurrentHashMap;
 final class CognitoWebAuthn {
 
     private static final Logger LOG = Logger.getLogger(CognitoWebAuthn.class);
-    private static final ObjectMapper MAPPER = new JsonMapper();
-    private static final ObjectMapper CBOR_MAPPER = new CBORMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper CBOR_MAPPER = JacksonConfig.cborMapper();
     /** The most passkeys a user can register, as AWS documents. */
     static final int MAX_CREDENTIALS_PER_USER = 20;
     /** The {@code timeout} of AWS's creation options. */

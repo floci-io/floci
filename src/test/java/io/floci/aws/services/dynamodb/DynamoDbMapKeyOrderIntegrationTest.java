@@ -1,5 +1,6 @@
 package io.floci.aws.services.dynamodb;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JacksonExceptions;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
@@ -10,7 +11,6 @@ import org.junit.jupiter.api.Test;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.io.UncheckedIOException;
@@ -25,7 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 @QuarkusTest
 class DynamoDbMapKeyOrderIntegrationTest {
 
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String ZBK = "{\"M\":{\"z\":{\"N\":\"1\"},\"b\":{\"N\":\"2\"},\"k\":{\"N\":\"3\"}}}";
     private static final String UNSORTED_ITEM = "{'pk':'k','m':{'z':1,'k':{'z':1,'b':2,'a':3},'j':{'z':1,'b':2,'a':3}},"
             + "'l':[{'z':1,'b':2},{'z':1,'b':2}],'b':{'z':1,'b':2},'n':1}";

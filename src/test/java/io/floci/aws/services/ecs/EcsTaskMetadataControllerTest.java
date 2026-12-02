@@ -2,6 +2,7 @@ package io.floci.aws.services.ecs;
 
 import com.github.dockerjava.api.model.Statistics;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.ec2.model.Vpc;
@@ -21,7 +22,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Instant;
 import java.util.List;
@@ -57,7 +57,7 @@ class EcsTaskMetadataControllerTest {
 
     @BeforeEach
     void setUp() {
-        objectMapper = new JsonMapper();
+        objectMapper = JacksonConfig.jsonMapper();
         service = mock(EcsService.class);
         containerManager = mock(EcsContainerManager.class);
         ec2Service = mock(Ec2Service.class);
@@ -395,7 +395,7 @@ class EcsTaskMetadataControllerTest {
                   "networks": {"eth0": {"rx_bytes": 84, "tx_bytes": 120}}
                 }
                 """;
-        return JsonMapper.builder()
+        return JacksonConfig.jsonMapperBuilder()
                 .build()
                 .readValue(json, Statistics.class);
     }

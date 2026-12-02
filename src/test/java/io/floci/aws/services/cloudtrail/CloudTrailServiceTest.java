@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudtrail;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
@@ -11,7 +12,6 @@ import io.floci.aws.testing.InMemoryStorageFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.HashMap;
 import java.util.List;
@@ -37,7 +37,7 @@ class CloudTrailServiceTest {
 
     @Test
     void resetEmptiesTheEventHistory() {
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         service.emitManagementEvent(new CloudTrailService.ManagementEventInput("secretsmanager.amazonaws.com",
                 "PutSecretValue", REGION, null, mapper.createObjectNode(), mapper.createObjectNode()));
         assertEquals(1, service.lookupEvents(REGION, null, null, null).size());
@@ -53,7 +53,7 @@ class CloudTrailServiceTest {
         when(storageFactory.create(anyString(), anyString(), any()))
                 .thenReturn(AccountAwareStorageBackend.inMemory(ACCOUNT));
         service = new CloudTrailService(storageFactory, new RegionResolver(REGION, ACCOUNT),
-                mock(IamService.class), new JsonMapper());
+                mock(IamService.class), JacksonConfig.jsonMapper());
     }
 
     private Trail trailWithPrefix(String name, String prefix) {
@@ -88,7 +88,7 @@ class CloudTrailServiceTest {
         InMemoryStorage<String, CloudTrailEntry> raw = new InMemoryStorage<>();
         CloudTrailService legacyState = new CloudTrailService(
                 new InMemoryStorageFactory(ACCOUNT).withStore("cloudtrail-trails.json", raw),
-                new RegionResolver(REGION, ACCOUNT), mock(IamService.class), new JsonMapper());
+                new RegionResolver(REGION, ACCOUNT), mock(IamService.class), JacksonConfig.jsonMapper());
         String arn = legacyState.createTrail(REGION, "legacy", "trail-bucket", null, TOPIC, true, false, false, false,
                 Map.of("team", "data")).trailArn();
         raw.put(REGION + ":legacy", raw.get(ACCOUNT + "/" + REGION + ":legacy").orElseThrow());

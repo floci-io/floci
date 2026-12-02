@@ -2,6 +2,7 @@ package io.floci.aws.services.redshift;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -20,7 +21,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.core.type.TypeReference;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.file.Path;
 import java.time.Instant;
@@ -239,7 +239,7 @@ class RedshiftRegionalRecordsMigrationTest {
 
         new RedshiftService(factory, mock(RedshiftContainerManager.class), config,
                 new RegionResolver("us-east-1", ACCOUNT), mock(RedshiftProxyManager.class),
-                mock(DockerHostResolver.class), new RedshiftCredentialBroker(), null, new JsonMapper(), null)
+                mock(DockerHostResolver.class), new RedshiftCredentialBroker(), null, JacksonConfig.jsonMapper(), null)
                 .migrateRegionalRecords();
 
         assertEquals(Instant.parse("2026-11-01T00:00:00Z"),

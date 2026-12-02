@@ -3,10 +3,10 @@ package io.floci.aws.services.lambda.launcher;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.transport.DockerHttpClient;
 import com.google.common.net.UrlEscapers;
+import io.floci.aws.core.common.JacksonConfig;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.io.InputStream;
 import java.util.ArrayDeque;
@@ -39,7 +39,7 @@ final class WorkingDirectoryAccess {
     /** Go's FileMode type bit for a symlink, as the archive stat header reports the mode. */
     private static final int GO_MODE_SYMLINK = 1 << 27;
 
-    private static final ObjectMapper STAT_JSON = new JsonMapper();
+    private static final ObjectMapper STAT_JSON = JacksonConfig.jsonMapper();
 
     private WorkingDirectoryAccess() {
     }

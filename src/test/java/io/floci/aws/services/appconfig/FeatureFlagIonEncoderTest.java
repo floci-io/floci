@@ -1,8 +1,8 @@
 package io.floci.aws.services.appconfig;
 
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.util.HexFormat;
@@ -15,7 +15,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class FeatureFlagIonEncoderTest {
 
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     /** {@code promo} has two rules and a default of off; {@code plain} is a variant flag with only a default. */
     private static final String VARIANT_FLAGS = "{\"flags\":{},\"version\":\"1\",\"values\":{"

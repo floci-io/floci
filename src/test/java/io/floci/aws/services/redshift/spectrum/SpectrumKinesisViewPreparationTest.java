@@ -1,5 +1,6 @@
 package io.floci.aws.services.redshift.spectrum;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.glue.GlueService;
@@ -11,7 +12,6 @@ import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Clock;
 import java.util.HashMap;
@@ -65,7 +65,7 @@ class SpectrumKinesisViewPreparationTest {
         when(kinesis.describeStreamForAccount(ACCOUNT, "events", "us-east-1")).thenReturn(stream);
         backend = mock(BackendSql.class);
         when(backend.permitsCachePublication()).thenReturn(true);
-        ExternalMetadataWriter metadata = new ExternalMetadataWriter(mock(GlueService.class), new JsonMapper());
+        ExternalMetadataWriter metadata = new ExternalMetadataWriter(mock(GlueService.class), JacksonConfig.jsonMapper());
         preparation = new SpectrumQueryPreparation(mock(ExternalCatalogRegistry.class), kinesisSchemas,
                 mock(ExternalTableMaterializer.class), new ExternalStatementParser(), mock(GlueService.class), metadata,
                 new ExternalCatalogLocks(), views, (accountId, clusterIdentifier) -> null);

@@ -1,11 +1,11 @@
 package io.floci.aws.services.route53resolver;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.testing.ParkingStore;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
@@ -23,7 +23,7 @@ class Route53ResolverRuleDeletionRaceTest {
 
     private static final String REGION = "eu-west-1";
 
-    private final ObjectMapper objectMapper = new JsonMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
 
     @Test
     void aDeletionWaitsForAnAssociationBeingStoredAndThenRefusesTheRule() throws Exception {

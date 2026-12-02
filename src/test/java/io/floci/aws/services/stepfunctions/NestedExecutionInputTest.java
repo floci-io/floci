@@ -1,9 +1,9 @@
 package io.floci.aws.services.stepfunctions;
 
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.MissingNode;
 import tools.jackson.databind.node.StringNode;
 
@@ -19,7 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class NestedExecutionInputTest {
 
-    private static final ObjectMapper OM = new JsonMapper();
+    private static final ObjectMapper OM = JacksonConfig.jsonMapper();
 
     private static String j(String singleQuoted) {
         return singleQuoted.replace('\'', '"');

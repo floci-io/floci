@@ -1,10 +1,10 @@
 package io.floci.aws.services.glue.iceberg;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.glue.model.Column;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -16,7 +16,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /** The Iceberg {@code CreateTableRequest} an Athena Iceberg {@code CREATE TABLE} describes. */
 class IcebergSchemasTest {
 
-    private final ObjectMapper mapper = new JsonMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private static Column column(String name, String type) {
         return new Column(name, type);

@@ -5,6 +5,7 @@ import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.command.StatsCmd;
 import com.github.dockerjava.api.model.Statistics;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerDetector;
@@ -19,7 +20,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import tools.jackson.core.JacksonException;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.util.List;
@@ -176,7 +176,7 @@ class EcsContainerManagerStatsSamplingTest {
                   "networks": {"eth0": {"rx_bytes": %d, "tx_bytes": %d}}
                 }
                 """.formatted(read, rxBytes, rxBytes * 2);
-        return JsonMapper.builder()
+        return JacksonConfig.jsonMapperBuilder()
                 .build()
                 .readValue(json, Statistics.class);
     }

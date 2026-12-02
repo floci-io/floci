@@ -1,5 +1,6 @@
 package io.floci.aws.services.eventbridgev2;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.LambdaCodeFixtures;
@@ -25,7 +26,6 @@ import software.amazon.awssdk.services.sqs.model.MessageAttributeValue;
 import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -49,7 +49,7 @@ class EventBridgeV2LambdaDeliveryDockerNightlyIntegrationTest {
     private static final String ACCOUNT = "000000000000";
     private static final String ROLE = "arn:aws:iam::" + ACCOUNT + ":role/EventBusDelivery";
     private static final Duration DEADLINE = Duration.ofSeconds(90);
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String HANDLER = """
             exports.handler = async (events, context) => {
               for (const event of [].concat(events)) {

@@ -2,6 +2,7 @@ package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.DelayedTaskScheduler;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.dynamodb.model.AttributeDefinition;
 import io.floci.aws.services.dynamodb.model.KeySchemaElement;
 import io.floci.aws.services.dynamodb.model.KinesisStreamingDestination;
@@ -11,7 +12,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
@@ -59,7 +59,7 @@ class KinesisStreamingForwarderTest {
     @BeforeEach
     void setUp() {
         kinesisService = mock(KinesisService.class);
-        objectMapper = new JsonMapper();
+        objectMapper = JacksonConfig.jsonMapper();
         scheduler = new ManualScheduler();
         forwarder = new KinesisStreamingForwarder(kinesisService, objectMapper, scheduler);
     }

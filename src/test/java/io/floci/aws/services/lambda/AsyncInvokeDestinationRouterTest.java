@@ -1,6 +1,7 @@
 package io.floci.aws.services.lambda;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.eventbridge.EventBridgeService;
@@ -25,7 +26,6 @@ import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
@@ -64,7 +64,7 @@ class AsyncInvokeDestinationRouterTest {
     private static final String TOPIC_ARN = "arn:aws:sns:us-east-1:000000000000:quotes-topic";
     private static final String COLLECTOR_ARN = "arn:aws:lambda:us-east-1:000000000000:function:collector";
 
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @Mock LambdaService lambdaService;
     @Mock EventBridgeService eventBridgeService;

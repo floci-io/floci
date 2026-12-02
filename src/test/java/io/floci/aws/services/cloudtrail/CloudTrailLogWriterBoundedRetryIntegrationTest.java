@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudtrail;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
@@ -8,7 +9,6 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayInputStream;
@@ -267,7 +267,7 @@ class CloudTrailLogWriterBoundedRetryIntegrationTest {
         String body = invokeCloudTrail("GetTrailStatus", String.format("{\"Name\":\"%s\"}", trailName))
                 .then().statusCode(200)
                 .extract().asString();
-        return new JsonMapper().readTree(body);
+        return JacksonConfig.jsonMapper().readTree(body);
     }
 
     private static void createBucket(String name) {
@@ -305,7 +305,7 @@ class CloudTrailLogWriterBoundedRetryIntegrationTest {
     private static final Pattern EVENT_INDEX = Pattern.compile("(\\d+)\\.txt$");
 
     private static List<JsonNode> deliveredRecords(String bucket) throws Exception {
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         List<JsonNode> records = new ArrayList<>();
         for (String key : listLogKeys(bucket)) {
             byte[] gz = given().when().get("/" + bucket + "/" + key)

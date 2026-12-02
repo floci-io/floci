@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.emrserverless.EmrServerlessJobRunService;
 import io.floci.aws.services.emrserverless.EmrServerlessService;
@@ -10,8 +11,8 @@ import io.floci.aws.services.emrserverless.model.UpdateApplicationRequest;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.MapperFeature;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -42,8 +43,9 @@ public class EmrServerlessCfnProvisioner implements CfnResourceProvisioner {
     private static final String TYPE = "AWS::EMRServerless::Application";
     /** What an in-place update is about to change, for {@link #rollbackUpdate} to put back. */
     static final String SNAPSHOT_ATTR = "__FlociEmrServerlessApplicationUpdateSnapshot";
-    private static final ObjectMapper MAPPER = JsonMapper.builder()
-            .findAndAddModules()
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapperBuilder()
+            // Jackson 2 found the parameter-names module on the classpath.
+            .enable(MapperFeature.DETECT_PARAMETER_NAMES)
             .build();
     private static final String INITIAL_CAPACITY = "InitialCapacity";
     /** The settings UpdateApplication takes, which CreateApplication takes too, by their template names. */

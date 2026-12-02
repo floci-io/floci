@@ -2,13 +2,13 @@ package io.floci.aws.services.redshiftdata;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ResolvedServiceCatalog;
 import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
@@ -24,7 +24,7 @@ class RedshiftDataEventPublisherTest {
     @Test
     @SuppressWarnings("unchecked")
     void publishesAwsEnvelopeInResourceAccountAndRegion() throws Exception {
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         EventBridgeService events = mock(EventBridgeService.class);
         ServiceRegistry registry = mock(ServiceRegistry.class);
         when(registry.isServiceEnabled("events")).thenReturn(true);
@@ -61,7 +61,7 @@ class RedshiftDataEventPublisherTest {
         EventBridgeService events = mock(EventBridgeService.class);
         ServiceRegistry registry = mock(ServiceRegistry.class);
         when(registry.isServiceEnabled("events")).thenReturn(true);
-        RedshiftDataEventPublisher publisher = new RedshiftDataEventPublisher(events, new JsonMapper(), registry);
+        RedshiftDataEventPublisher publisher = new RedshiftDataEventPublisher(events, JacksonConfig.jsonMapper(), registry);
         RedshiftDataStatementStore.StoredStatement statement = new RedshiftDataStatementStore.StoredStatement();
         statement.id = "id";
         statement.accountId = "111111111111";
@@ -83,7 +83,7 @@ class RedshiftDataEventPublisherTest {
         when(config.services().eventbridge().enabled()).thenReturn(false);
         ServiceRegistry registry = new ServiceRegistry(new ResolvedServiceCatalog(config));
         EventBridgeService events = mock(EventBridgeService.class);
-        RedshiftDataEventPublisher publisher = new RedshiftDataEventPublisher(events, new JsonMapper(), registry);
+        RedshiftDataEventPublisher publisher = new RedshiftDataEventPublisher(events, JacksonConfig.jsonMapper(), registry);
         RedshiftDataStatementStore.StoredStatement statement = new RedshiftDataStatementStore.StoredStatement();
         statement.id = "id";
         statement.accountId = "111111111111";

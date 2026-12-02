@@ -1,5 +1,6 @@
 package io.floci.aws.services.lambda;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
@@ -7,7 +8,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
@@ -34,7 +34,7 @@ class LambdaPermissionQualifierIntegrationTest {
     private static final String ALIAS   = "LIVE";
     private static final String STMT_ID = "AllowExecutionFromAPIGateway";
 
-    private static final ObjectMapper OM = new JsonMapper();
+    private static final ObjectMapper OM = JacksonConfig.jsonMapper();
 
     private static String addPermissionBody(String principal) {
         return """

@@ -15,13 +15,13 @@ import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.Network;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -1445,7 +1445,7 @@ class VpcNetworkManagerTest {
 
     @Test
     void gatewayPriorityNetworkSerializesGwPriority() throws Exception {
-        String json = new JsonMapper()
+        String json = JacksonConfig.jsonMapper()
                 .writeValueAsString(new VpcNetworkManager.GatewayPriorityNetwork(-1));
         assertTrue(json.contains("\"GwPriority\":-1"), json);
     }

@@ -1,5 +1,6 @@
 package io.floci.aws.services.dynamodb;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
 import org.junit.jupiter.api.MethodOrderer;
@@ -8,8 +9,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
-import tools.jackson.dataformat.cbor.CBORMapper;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -26,8 +25,8 @@ import static org.hamcrest.Matchers.*;
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class DynamoDbCborIntegrationTest {
 
-    private static final ObjectMapper CBOR_MAPPER = new CBORMapper();
-    private static final ObjectMapper JSON_MAPPER = new JsonMapper();
+    private static final ObjectMapper CBOR_MAPPER = JacksonConfig.cborMapper();
+    private static final ObjectMapper JSON_MAPPER = JacksonConfig.jsonMapper();
 
     @Test
     void legacyDynamoDbTargetDoesNotEnterModernCborHandling() throws Exception {

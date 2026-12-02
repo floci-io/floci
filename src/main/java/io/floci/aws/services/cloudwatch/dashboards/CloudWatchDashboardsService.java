@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudwatch.dashboards;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -16,9 +17,9 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectReader;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -68,7 +69,9 @@ public class CloudWatchDashboardsService {
             Comparator.<Map.Entry<String, Dashboard>>comparingLong(entry -> entry.getValue().getLastModified())
                     .thenComparing(Map.Entry::getKey, Comparator.reverseOrder());
 
-    private static final ObjectReader JSON = new JsonMapper()
+    private static final ObjectReader JSON = JacksonConfig.jsonMapperBuilder()
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+            .build()
             .readerFor(JsonNode.class);
 
     private final StorageBackend<String, Dashboard> dashboardStore;

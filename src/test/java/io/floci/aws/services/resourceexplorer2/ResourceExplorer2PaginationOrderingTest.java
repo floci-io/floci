@@ -1,5 +1,6 @@
 package io.floci.aws.services.resourceexplorer2;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
@@ -13,7 +14,6 @@ import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
@@ -48,7 +48,7 @@ class ResourceExplorer2PaginationOrderingTest {
     private final StorageBackend<String, View> viewStore = new InMemoryStorage<>();
     private final StorageBackend<String, String> defaultViewStore = new InMemoryStorage<>();
     private final RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
-    private final ObjectMapper objectMapper = new JsonMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
 
     /** Zero-padded so lexical ARN order matches creation order, keeping the assertions readable. */
     private static String arn(int i) {

@@ -1,6 +1,7 @@
 package io.floci.aws.services.fis;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -17,7 +18,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.lang.reflect.Proxy;
@@ -39,7 +39,7 @@ class FisServicePersistenceTest {
     @Test
     void templatesExperimentsAndSafetyLeverSurviveRestart(@TempDir Path directory) throws Exception {
         FisService first = newService(directory);
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
 
         ObjectNode createdTemplate = first.createExperimentTemplate(REGION, mapper.readTree("""
                 {
@@ -123,7 +123,7 @@ class FisServicePersistenceTest {
     @Test
     void templatesTagsAndIdempotencyRemainAccountIsolatedAcrossRestart(
             @TempDir Path directory) throws Exception {
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         RequestContext requestContext = new RequestContext();
         requestContext.setRegion(REGION);
         Instance<RequestContext> requestContextInstance = requestContextInstance(requestContext);
@@ -177,7 +177,7 @@ class FisServicePersistenceTest {
     }
 
     private FisService newService(FisStores stores, String accountId) {
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         RegionResolver regionResolver = new RegionResolver(REGION, accountId);
         FisCatalog catalog = new FisCatalog(mapper, regionResolver);
         return new FisService(stores, mapper, regionResolver, catalog);

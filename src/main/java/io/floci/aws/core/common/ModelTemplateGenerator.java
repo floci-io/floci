@@ -1,9 +1,9 @@
 package io.floci.aws.core.common;
 
 import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.StringNode;
 
 import java.util.HashSet;
@@ -13,7 +13,9 @@ import java.util.Set;
 
 /** Bounded JSON Schema traversal for API Gateway's sample mapping templates. */
 public final class ModelTemplateGenerator {
-    private static final ObjectMapper JSON = new JsonMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapperBuilder()
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+            .build();
     private static final int MAX_SCHEMA_CHARACTERS = 1_048_576;
     private static final int MAX_NODES = 4_096;
     private static final int MAX_DEPTH = 32;

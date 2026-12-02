@@ -1,10 +1,10 @@
 package io.floci.aws.services.xray;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Instant;
 import java.util.List;
@@ -27,7 +27,7 @@ class XrayIntegrationTest {
     private static final String GRAPH_TRACE_ID = "1-0f0e0d0c-1a2b3c4d5e6f708192a3b4c5";
     /** Inside the retention window: a segment stamped in 1970 is treated as expired. */
     private static final double NOW = Instant.now().getEpochSecond();
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     /** One segment document, as an X-Ray SDK writes it. */
     private static String segment(String id, String name) {

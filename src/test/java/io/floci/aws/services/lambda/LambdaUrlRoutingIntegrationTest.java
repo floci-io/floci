@@ -1,5 +1,6 @@
 package io.floci.aws.services.lambda;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.lambda.model.LambdaFunction;
@@ -12,7 +13,6 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.charset.StandardCharsets;
 
@@ -30,7 +30,7 @@ class LambdaUrlRoutingIntegrationTest {
     private static final String HOST = URL_ID + ".lambda-url.us-east-1.localhost";
     private static final String FUNCTION_ARN = "arn:aws:lambda:us-east-1:000000000000:function:encoded-path";
     private static final String RAW_QUERY = "q=a%2525";
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @InjectMock
     LambdaService lambdaService;

@@ -1,10 +1,10 @@
 package io.floci.aws.services.redshift.proxy;
 
+import io.floci.aws.core.common.JacksonConfig;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.JsonParser;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -16,7 +16,7 @@ import java.util.List;
 import java.util.Map;
 
 final class JsonLinesToCsvConverter {
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String SQLSTATE_INTERNAL = "22P04";
 
     private JsonLinesToCsvConverter() {

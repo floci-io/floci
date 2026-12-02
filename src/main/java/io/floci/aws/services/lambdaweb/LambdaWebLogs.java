@@ -1,13 +1,13 @@
 package io.floci.aws.services.lambdaweb;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
@@ -42,7 +42,7 @@ public class LambdaWebLogs {
             DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss").withZone(ZoneOffset.UTC);
     private static final String LOGS_DROPPED_REASON =
             "Some logs were dropped because the downstream consumer is slower than the logs production rate";
-    private static final ObjectMapper JSON = new JsonMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
 
     private final CloudWatchLogsService logs;
     private final ExecutorService writers = Executors.newVirtualThreadPerTaskExecutor();

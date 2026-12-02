@@ -1,6 +1,7 @@
 package io.floci.aws.services.ec2;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -16,7 +17,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.core.type.TypeReference;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.net.http.HttpResponse;
 import java.nio.file.Files;
@@ -92,7 +92,7 @@ class Ec2CredentialRetirementStorageTest {
                     () -> {
                         Files.delete(obstruction);
                         factory.flushAll();
-                        List<String> persisted = new JsonMapper().readTree(Files.readAllBytes(snapshot))
+                        List<String> persisted = JacksonConfig.jsonMapper().readTree(Files.readAllBytes(snapshot))
                                 .findValuesAsString("accessKeyId");
                         for (SessionCredential session : issued) {
                             assertFalse(persisted.contains(session.getAccessKeyId()));

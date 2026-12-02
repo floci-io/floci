@@ -1,6 +1,7 @@
 package io.floci.aws.services.pipes;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
@@ -17,7 +18,6 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
@@ -42,7 +42,7 @@ import static org.mockito.Mockito.when;
 @ResourceLock(ParallelLocks.PORTS)
 class PipesServiceTest {
 
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String SQS_SOURCE = "arn:aws:sqs:us-east-1:000000000000:source";
     private static final String STANDARD_TARGET = "arn:aws:sqs:us-east-1:000000000000:target";
     private static final String FIFO_TARGET = "arn:aws:sqs:us-east-1:000000000000:target.fifo";
@@ -443,7 +443,7 @@ class PipesServiceTest {
 
     @Test
     void createPipeWithSelfManagedKafkaSourceRequiresTopicParameters() throws Exception {
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         AwsException ex = assertThrows(AwsException.class, () ->
                 pipesService.createPipe("smk-pipe",
                         "smk://localhost:9092",

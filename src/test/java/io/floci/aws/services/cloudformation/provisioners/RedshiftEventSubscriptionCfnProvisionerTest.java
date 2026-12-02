@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -9,7 +10,6 @@ import io.floci.aws.services.redshift.model.EventSubscription;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
@@ -27,7 +27,7 @@ class RedshiftEventSubscriptionCfnProvisionerTest {
 
     private static final String TYPE = "AWS::Redshift::EventSubscription";
     private static final String TOPIC = "arn:aws:sns:us-east-1:000000000000:events";
-    private final ObjectMapper mapper = new JsonMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final RedshiftService redshift = mock(RedshiftService.class);
     private final RedshiftEventSubscriptionCfnProvisioner provisioner =
             new RedshiftEventSubscriptionCfnProvisioner(redshift);

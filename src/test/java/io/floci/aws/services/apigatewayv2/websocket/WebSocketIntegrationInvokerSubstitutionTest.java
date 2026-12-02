@@ -1,11 +1,11 @@
 package io.floci.aws.services.apigatewayv2.websocket;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.apigateway.AwsServiceRouter;
 import io.floci.aws.services.apigateway.VtlTemplateEngine;
 import io.floci.aws.services.lambda.LambdaService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.Collections;
 import java.util.Map;
@@ -26,7 +26,7 @@ class WebSocketIntegrationInvokerSubstitutionTest {
         invoker = new WebSocketIntegrationInvoker(
                 mock(LambdaService.class),
                 mock(AwsServiceRouter.class),
-                new JsonMapper(),
+                JacksonConfig.jsonMapper(),
                 mock(VtlTemplateEngine.class));
     }
 

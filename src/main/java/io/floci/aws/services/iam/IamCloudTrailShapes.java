@@ -1,12 +1,12 @@
 package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.AwsQueryLists;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.VendoredResources;
 import io.floci.aws.core.common.XmlParser;
 import jakarta.ws.rs.core.MultivaluedMap;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -42,7 +42,7 @@ final class IamCloudTrailShapes {
 
     static final String RESOURCE_NAME = "aws/iam-cloudtrail-shapes.json";
 
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final Pattern INTEGER = Pattern.compile("[+-]?\\d+");
 
     /**

@@ -1,5 +1,6 @@
 package io.floci.aws.services.resourceexplorer2;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.storage.InMemoryStorage;
@@ -12,7 +13,6 @@ import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Instant;
 import java.util.HashMap;
@@ -40,7 +40,7 @@ class ResourceExplorer2DefaultViewPersistenceTest {
     @SuppressWarnings("unchecked")
     private final Instance<ResourceProvider> providers = mock(Instance.class);
     private final RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
-    private final ObjectMapper objectMapper = new JsonMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
 
     private ResourceExplorer2Service newInstance() {
         return new ResourceExplorer2Service(

@@ -1,6 +1,7 @@
 package io.floci.aws.services.s3tables;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
@@ -19,7 +20,6 @@ import org.mockito.Mockito;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
@@ -540,7 +540,7 @@ class S3TablesServiceTest {
      * its id, as a flush in the middle of filling them would save it.
      */
     private static void withoutIdKeys(Path snapshot, boolean keepBucketId) throws IOException {
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         JsonNode root = mapper.readTree(snapshot.toFile());
         List<JsonNode> pending = new ArrayList<>(List.of(root));
         while (!pending.isEmpty()) {

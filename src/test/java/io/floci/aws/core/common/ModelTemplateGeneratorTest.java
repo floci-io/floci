@@ -3,7 +3,6 @@ package io.floci.aws.core.common;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -76,7 +75,7 @@ class ModelTemplateGeneratorTest {
 
     @Test
     void boundsGeneratedOutputIndependentlyOfSchemaTraversal() {
-        ObjectNode schema = new JsonMapper().createObjectNode().put("type", "object");
+        ObjectNode schema = JacksonConfig.jsonMapper().createObjectNode().put("type", "object");
         ObjectNode properties = schema.putObject("properties");
         String name = "a".repeat(8_000);
         for (int i = 0; i < 40; i++) {

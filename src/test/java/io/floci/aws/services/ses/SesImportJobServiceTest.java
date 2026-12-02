@@ -1,6 +1,7 @@
 package io.floci.aws.services.ses;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
@@ -13,7 +14,6 @@ import io.floci.aws.services.ses.model.TopicPreference;
 import io.floci.aws.testing.MutableClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
@@ -78,7 +78,7 @@ class SesImportJobServiceTest {
 
     private SesImportJobService newService(Executor workers) {
         return new SesImportJobService(jobStore, s3Service, suppressionService, contactService,
-                JsonMapper.builder()
+                JacksonConfig.jsonMapperBuilder()
                         .findAndAddModules()
                         .build(), Clock.systemUTC(), workers);
     }
@@ -340,7 +340,7 @@ class SesImportJobServiceTest {
         stubObject("a.csv", "alice@example.com,BOUNCE\n");
         // A ticking clock separates the creation stamps, so creation order can beat job-id order.
         SesImportJobService ticking = new SesImportJobService(jobStore, s3Service, suppressionService,
-                contactService, JsonMapper.builder()
+                contactService, JacksonConfig.jsonMapperBuilder()
                 .findAndAddModules()
                 .build(), new MutableClock(), Runnable::run);
         List<String> created = new ArrayList<>();
@@ -494,7 +494,7 @@ class SesImportJobServiceTest {
             return new ByteArrayInputStream("alice@example.com,BOUNCE\n".getBytes(StandardCharsets.UTF_8));
         });
         SesImportJobService threaded = new SesImportJobService(jobStore, s3Service, suppressionService,
-                contactService, JsonMapper.builder()
+                contactService, JacksonConfig.jsonMapperBuilder()
                 .findAndAddModules()
                 .build(), Clock.systemUTC(),
                 task -> new Thread(task).start(), 200);
@@ -568,7 +568,7 @@ class SesImportJobServiceTest {
             }
         };
         SesImportJobService service = new SesImportJobService(recording, s3Service, suppressionService,
-                contactService, JsonMapper.builder()
+                contactService, JacksonConfig.jsonMapperBuilder()
                 .findAndAddModules()
                 .build(), Clock.systemUTC(), Runnable::run);
 
@@ -616,7 +616,7 @@ class SesImportJobServiceTest {
                     throw new AwsException("NotFoundException", "List " + LIST + " not found.", 404);
                 });
         SesImportJobService racing = new SesImportJobService(jobStore, s3Service, suppressionService,
-                deletingService, JsonMapper.builder()
+                deletingService, JacksonConfig.jsonMapperBuilder()
                 .findAndAddModules()
                 .build(), Clock.systemUTC(), Runnable::run);
 
@@ -671,7 +671,7 @@ class SesImportJobServiceTest {
         persisted.putForAccount(ACCOUNT, SesImportJobService.key(REGION, "done"), done);
 
         SesImportJobService restarted = new SesImportJobService(persisted, s3Service, suppressionService,
-                contactService, JsonMapper.builder()
+                contactService, JacksonConfig.jsonMapperBuilder()
                 .findAndAddModules()
                 .build(), Clock.systemUTC(), Runnable::run);
 

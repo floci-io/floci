@@ -1,5 +1,6 @@
 package io.floci.aws.services.pipes;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.DynamoDbRequests;
@@ -14,7 +15,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -37,7 +37,7 @@ class PipesStreamEnrichmentDockerIntegrationTest {
     private static final String ACCOUNT = "000000000000";
     private static final String ROLE = "arn:aws:iam::" + ACCOUNT + ":role/pipe-role";
     private static final Duration DEADLINE = Duration.ofSeconds(90);
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @Inject
     SqsService sqsService;

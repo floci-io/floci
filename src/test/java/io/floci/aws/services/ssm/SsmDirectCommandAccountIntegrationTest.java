@@ -1,6 +1,7 @@
 package io.floci.aws.services.ssm;
 
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -12,7 +13,6 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.core.type.TypeReference;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Instant;
 import java.util.List;
@@ -187,7 +187,7 @@ class SsmDirectCommandAccountIntegrationTest extends SsmCommandIntegrationFixtur
             Response own = call("222222222222", "us-west-2", "AmazonSSMMessageDeliveryService.GetMessages",
                     Map.of("Destination", instance));
             assertEquals(1, own.jsonPath().getList("Messages").size());
-            assertEquals(command, new JsonMapper().readTree(own.jsonPath().getString("Messages[0].Payload")).path("CommandId").asString());
+            assertEquals(command, JacksonConfig.jsonMapper().readTree(own.jsonPath().getString("Messages[0].Payload")).path("CommandId").asString());
         } finally {
             deleteCommand("222222222222", "us-west-2", command, instance);
         }

@@ -13,7 +13,6 @@ import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayInputStream;
@@ -43,7 +42,7 @@ import static org.mockito.Mockito.when;
  */
 class RequestResourceMembersTest {
 
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     /**
      * The types the table gives as lying within a type's format are its narrower ones, which an ARN fitting both is
@@ -234,7 +233,7 @@ class RequestResourceMembersTest {
 
     @Test
     void generatedIdTargetsValidateTheirMemberWireNameAndDiscriminators() throws Exception {
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         ObjectNode document = (ObjectNode) mapper.readTree("""
                 {"namespaces":{"ec2":["ec2"]},"arnFormats":{"ec2":{
                 "instance":"arn:${Partition}:ec2:${Region}:${Account}:instance/${InstanceId}",

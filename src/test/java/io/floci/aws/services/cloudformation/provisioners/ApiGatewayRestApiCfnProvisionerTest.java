@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.apigateway.ApiGatewayService;
 import io.floci.aws.services.apigateway.model.ApiGatewayResource;
 import io.floci.aws.services.apigateway.model.Authorizer;
@@ -18,7 +19,6 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatchers;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -54,8 +54,8 @@ class ApiGatewayRestApiCfnProvisionerTest {
     private final ApiGatewayService api = mock(ApiGatewayService.class);
     private final S3Service s3 = mock(S3Service.class);
     private final ApiGatewayRestApiCfnProvisioner provisioner =
-            new ApiGatewayRestApiCfnProvisioner(api, s3, new JsonMapper());
-    private final ObjectMapper mapper = new JsonMapper();
+            new ApiGatewayRestApiCfnProvisioner(api, s3, JacksonConfig.jsonMapper());
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @Test
     void restApiPublishesIdAndRootResourceId() throws Exception {

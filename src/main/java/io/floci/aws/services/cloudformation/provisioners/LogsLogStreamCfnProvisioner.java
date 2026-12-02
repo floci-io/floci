@@ -1,12 +1,12 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import jakarta.enterprise.context.ApplicationScoped;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.MissingNode;
 import tools.jackson.databind.node.ObjectNode;
@@ -22,7 +22,7 @@ public class LogsLogStreamCfnProvisioner implements CfnResourceProvisioner {
     private static final String NAME_MODE_ATTR = "__FlociLogStreamNameMode";
     private static final String UPDATE_ATTR = "__FlociLogStreamUpdate";
     private static final String CLEANUP_ATTR = "__FlociLogStreamCleanup";
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final CloudWatchLogsService logs;
 

@@ -2,6 +2,7 @@ package io.floci.aws.services.lambda;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestScopes;
@@ -41,7 +42,6 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.stubbing.Answer;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
@@ -90,7 +90,7 @@ import static org.mockito.Mockito.when;
 @QuarkusTest
 class DynamoDbStreamsEventSourcePollerTest {
 
-    private static final ObjectMapper OBJECT_MAPPER = new JsonMapper();
+    private static final ObjectMapper OBJECT_MAPPER = JacksonConfig.jsonMapper();
     private static final String ACCOUNT_ID = "000000000000";
     private static final String AMBIENT_ACCOUNT_ID = "222233334444";
     private static final String BUCKET_OWNER_ACCOUNT_ID = "111122223333";

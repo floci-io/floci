@@ -1,10 +1,10 @@
 package io.floci.aws.services.eventbridgev2;
 
+import io.floci.aws.core.common.JacksonConfig;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.MissingNode;
 
 import javax.crypto.Mac;
@@ -31,7 +31,7 @@ import java.util.regex.Pattern;
  */
 final class WebhookAuthenticator {
     private static final Logger LOG = Logger.getLogger(WebhookAuthenticator.class);
-    private static final ObjectMapper JSON = new JsonMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final Pattern EPOCH_SECONDS = Pattern.compile("[0-9]+");
     private static final String BASIC_SCHEME = "Basic ";
     private static final String MESSAGE_ID_COMPOSITION = "MESSAGE_ID_DOT_TIMESTAMP_DOT_BODY";

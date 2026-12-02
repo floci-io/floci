@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ses.SesConfigurationSetService;
 import io.floci.aws.services.ses.model.EventDestination;
@@ -9,7 +10,6 @@ import jakarta.inject.Inject;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Set;
@@ -21,7 +21,7 @@ public class SesEventDestinationCfnProvisioner implements CfnResourceProvisioner
     private static final String NAME_MODE_ATTR = "__FlociSesEventDestinationNameMode";
     private static final String UPDATE_ATTR = "__FlociSesEventDestinationUpdate";
     private static final String CLEANUP_ATTR = "__FlociSesEventDestinationCleanup";
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private final SesConfigurationSetService configurationSets;
 
     @Inject

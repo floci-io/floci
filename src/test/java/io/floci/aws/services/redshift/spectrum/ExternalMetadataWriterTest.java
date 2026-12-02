@@ -1,5 +1,6 @@
 package io.floci.aws.services.redshift.spectrum;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.glue.GlueService;
 import io.floci.aws.services.glue.model.Column;
 import io.floci.aws.services.glue.model.Partition;
@@ -7,7 +8,6 @@ import io.floci.aws.services.glue.model.StorageDescriptor;
 import io.floci.aws.services.glue.model.Table;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.io.InputStream;
 import java.util.List;
@@ -24,7 +24,7 @@ import static org.mockito.Mockito.mock;
 class ExternalMetadataWriterTest {
     private static final ExternalSchemaBinding BINDING = new ExternalSchemaBinding("000000000000",
             "000000000000:c", "dev", "analytics", "lake", "arn:aws:iam::000000000000:role/R");
-    private final ExternalMetadataWriter writer = new ExternalMetadataWriter(mock(GlueService.class), new JsonMapper());
+    private final ExternalMetadataWriter writer = new ExternalMetadataWriter(mock(GlueService.class), JacksonConfig.jsonMapper());
 
     @Test
     void refreshSqlCallsPrivilegedWriterWithGlueMetadataPayload() {
@@ -78,7 +78,7 @@ class ExternalMetadataWriterTest {
 
         String sql = writer.refreshMskSql(msk);
         JsonNode payload = refreshPayload("msk", sql);
-        JsonNode options = new JsonMapper().readTree(payload.path("esoptions").asString());
+        JsonNode options = JacksonConfig.jsonMapper().readTree(payload.path("esoptions").asString());
 
         assertEquals(10, payload.path("eskind").asInt());
         assertEquals("", payload.path("databasename").asString());
@@ -247,6 +247,6 @@ class ExternalMetadataWriterTest {
         String prefix = "SELECT floci_internal.refresh_external_catalog(E'" + schemaName + "', E'";
         String payloadEnd = "'::jsonb)";
         String escapedJson = sql.substring(prefix.length(), sql.lastIndexOf(payloadEnd));
-        return new JsonMapper().readTree(escapedJson.replace("''", "'").replace("\\\\", "\\"));
+        return JacksonConfig.jsonMapper().readTree(escapedJson.replace("''", "'").replace("\\\\", "\\"));
     }
 }

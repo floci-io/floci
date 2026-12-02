@@ -1,6 +1,7 @@
 package io.floci.aws.services.glue.iceberg;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.glue.GlueService;
 import io.floci.aws.services.glue.model.Database;
@@ -11,7 +12,6 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayInputStream;
@@ -45,7 +45,7 @@ class GlueIcebergCatalogTest {
              {"action":"set-location","location":"s3://lake-bucket/lake/events"}]}
             """;
 
-    private final ObjectMapper mapper = new JsonMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private GlueService glue;
     private S3Service s3;
     private GlueIcebergCatalog catalog;

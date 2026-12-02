@@ -1,9 +1,9 @@
 package io.floci.aws.services.lambdaweb;
 
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
@@ -14,7 +14,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 class LambdaWebPolicyTextTest {
 
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String ROOT = "arn:aws:iam::111122223333:root";
     private static final String ENDPOINTS = "arn:aws:lambda:us-east-1:111122223333:web-function/app/endpoint/*";
     private static final String GRANT = "'Principal':{'AWS':'" + ROOT + "'},'Action':'lambda:InvokeWebFunctionEndpoint',"

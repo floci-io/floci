@@ -1,5 +1,6 @@
 package io.floci.aws.services.emr;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.emr.model.EmrCluster;
 import io.floci.aws.services.emr.model.EmrInstanceFleet;
 import io.floci.aws.services.emr.model.EmrInstanceGroup;
@@ -7,7 +8,6 @@ import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -165,7 +165,7 @@ class EmrTerminatedCapacityIntegrationTest {
 
     @Test
     void legacyTerminatedGroupRetainsItsPreviouslyRunningInstances() throws Exception {
-        EmrInstanceGroup legacy = new JsonMapper().readValue(
+        EmrInstanceGroup legacy = JacksonConfig.jsonMapper().readValue(
                 "{\"state\":\"RUNNING\",\"runningInstanceCount\":2}", EmrInstanceGroup.class);
         assertEquals(0, legacy.getTerminatedInstanceCount());
         assertEquals(2, EmrHandler.listedInstanceCount(legacy, true));
@@ -177,7 +177,7 @@ class EmrTerminatedCapacityIntegrationTest {
     @Test
     void aFleetStoredBeforeItsInstanceTypesWereKeptListsItsInstancesWithoutOne() throws Exception {
         EmrCluster cluster = new EmrCluster();
-        cluster.getInstanceFleets().add(new JsonMapper().readValue(
+        cluster.getInstanceFleets().add(JacksonConfig.jsonMapper().readValue(
                 "{\"instanceFleetType\":\"CORE\",\"targetSpotCapacity\":2,\"provisionedSpotCapacity\":2}",
                 EmrInstanceFleet.class));
 

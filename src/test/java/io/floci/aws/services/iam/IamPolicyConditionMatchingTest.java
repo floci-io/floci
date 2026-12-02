@@ -1,11 +1,11 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.core.JacksonException;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.Collections;
 import java.util.List;
@@ -16,7 +16,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class IamPolicyConditionMatchingTest {
 
-    private final IamPolicyEvaluator evaluator = new IamPolicyEvaluator(new JsonMapper());
+    private final IamPolicyEvaluator evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
 
     @ParameterizedTest
     @CsvSource({"StringEquals,true,true,false", "ForAllValues:StringLikeIfExists,true,true,false",
@@ -167,7 +167,7 @@ class IamPolicyConditionMatchingTest {
         String conditionKey = operator.endsWith("IpAddress") ? "aws:SourceIp" : "aws:SourceArn";
         String policy;
         try {
-            policy = new JsonMapper().writeValueAsString(Map.of(
+            policy = JacksonConfig.jsonMapper().writeValueAsString(Map.of(
                     "Version", "2012-10-17",
                     "Statement", List.of(Map.of("Effect", "Allow", "Action", "s3:GetObject", "Resource", "*",
                             "Condition", Map.of(operator, Map.of(conditionKey, patterns))))));

@@ -1,11 +1,11 @@
 package io.floci.aws.services.cur;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.UsageLine;
 import io.floci.aws.services.ce.PricingRateLookup;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Instant;
 import java.util.HashMap;
@@ -153,7 +153,7 @@ class FocusRowProjectorTest {
 
         // Round-trip through Jackson to verify the FocusRow shape Jackson emits is
         // a plain JSON object (which is what DuckDB's read_json_auto expects).
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         String json = mapper.writeValueAsString(row);
         assertThat(json.contains("\"Tags\":{\"Owner\":\"team-a\",\"CostCenter\":\"1234\"}"),
                 equalTo(true));

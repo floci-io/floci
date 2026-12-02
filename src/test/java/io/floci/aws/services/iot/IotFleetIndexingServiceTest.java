@@ -2,6 +2,7 @@ package io.floci.aws.services.iot;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.iot.IotMqttBrokerService.Connectivity;
 import io.floci.aws.services.iot.model.IotIndexingConfiguration;
@@ -15,7 +16,6 @@ import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.math.BigDecimal;
@@ -82,7 +82,7 @@ class IotFleetIndexingServiceTest {
     private static final String CONNECTIVITY_NOT_ENABLED = "Query includes one or more constraints for Connectivity "
             + "attribute, but Connectivity indexing is not enabled for AWS_Things index";
 
-    private final ObjectMapper mapper = new JsonMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final IotServiceTestSupport iot = new IotServiceTestSupport(REGION, null);
     private final IotMqttBrokerService broker = mock(IotMqttBrokerService.class);
     private final IotFleetIndexingService service =

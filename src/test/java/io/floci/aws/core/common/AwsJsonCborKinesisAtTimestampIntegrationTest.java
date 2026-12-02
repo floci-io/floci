@@ -4,9 +4,7 @@ import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.dataformat.cbor.CBORGenerator;
-import tools.jackson.dataformat.cbor.CBORMapper;
 
 import java.io.ByteArrayOutputStream;
 import java.time.Instant;
@@ -51,8 +49,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 class AwsJsonCborKinesisAtTimestampIntegrationTest {
 
     private static final String CBOR_CONTENT_TYPE = "application/x-amz-cbor-1.1";
-    private static final ObjectMapper JSON = new JsonMapper();
-    private static final ObjectMapper CBOR = new CBORMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
+    private static final ObjectMapper CBOR = JacksonConfig.cborMapper();
 
     @Test
     void atTimestampShardIteratorOverCborFindsAnAlreadyWrittenRecord() throws Exception {

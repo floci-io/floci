@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreControlService;
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreControlService.EndpointLocation;
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreMemoryService;
@@ -15,7 +16,6 @@ import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -86,7 +86,7 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
      * {@code __Floci} attributes.
      */
     static final String IN_PLACE_PRIOR_ATTR = "__FlociBedrockAgentCorePrior";
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final BedrockAgentCoreControlService runtimeService;
     private final BedrockAgentCoreMemoryService memoryService;

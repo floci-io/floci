@@ -9,7 +9,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
@@ -36,7 +35,7 @@ class WebIdentityTokenVerifierTest {
 
     @BeforeEach
     void setUp() {
-        ObjectMapper objectMapper = new JsonMapper();
+        ObjectMapper objectMapper = JacksonConfig.jsonMapper();
         verifier = new WebIdentityTokenVerifier(objectMapper);
         oidcService = new EksOidcService(new StorageFactory(null, null) {
             @Override

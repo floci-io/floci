@@ -1,12 +1,12 @@
 package io.floci.aws.services.eventbridge;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.eventbridge.model.Connection;
 import org.junit.jupiter.api.Test;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.Optional;
 import java.util.Set;
@@ -96,6 +96,6 @@ class EventBridgeConnectionSecretLookupTest {
                                               RegionResolver regions) {
         return new EventBridgeService(new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), connections,
-                new InMemoryStorage<>(), regions, new JsonMapper(), null, null, null, null, null, null);
+                new InMemoryStorage<>(), regions, JacksonConfig.jsonMapper(), null, null, null, null, null, null);
     }
 }

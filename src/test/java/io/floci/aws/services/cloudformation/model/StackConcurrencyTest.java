@@ -1,9 +1,9 @@
 package io.floci.aws.services.cloudformation.model;
 
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -144,7 +144,7 @@ class StackConcurrencyTest {
     /** The persisted shape is unchanged: the same property names, serialized from a consistent snapshot. */
     @Test
     void jacksonRoundTripKeepsTheStoredShape() throws Exception {
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         Stack stack = new Stack();
         stack.setStackName("s");
         StackEvent event = new StackEvent();

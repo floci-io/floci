@@ -4,6 +4,7 @@ import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.RestartContainerCmd;
 import com.github.dockerjava.api.exception.NotFoundException;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.ContainerExecStubs;
@@ -24,7 +25,6 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InOrder;
 import org.mockito.Mockito;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -201,7 +201,7 @@ class TimestreamInfluxDbContainerManagerTest {
 
     @Test
     void parameterGroupMembersMapToInfluxdEnvironmentVariables() throws Exception {
-        Map<String, String> environment = TimestreamInfluxDbContainerManager.engineEnvironment(new JsonMapper().readTree("""
+        Map<String, String> environment = TimestreamInfluxDbContainerManager.engineEnvironment(JacksonConfig.jsonMapper().readTree("""
                 {"fluxLogEnabled":true,"queryConcurrency":10,"influxqlMaxSelectBuckets":5,
                  "storageCacheSnapshotWriteColdDuration":{"durationType":"days","value":2},
                  "httpWriteTimeout":{"durationType":"milliseconds","value":250}}

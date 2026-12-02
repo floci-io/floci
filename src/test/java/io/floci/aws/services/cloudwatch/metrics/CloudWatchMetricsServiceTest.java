@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudwatch.metrics;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -20,7 +21,6 @@ import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigInteger;
 import java.time.Duration;
@@ -36,7 +36,7 @@ class CloudWatchMetricsServiceTest {
 
     private static final String REGION = "us-east-1";
     private static final String NAMESPACE = "MyApp/Metrics";
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private CloudWatchMetricsService service;
 
@@ -138,7 +138,7 @@ class CloudWatchMetricsServiceTest {
     // Alarms stored before StateTransitionedTimestamp existed report their last state update.
     @Test
     void anAlarmStoredWithoutATransitionTimestampReportsItsLastStateUpdate() throws Exception {
-        Alarm legacy = new JsonMapper().readValue(
+        Alarm legacy = JacksonConfig.jsonMapper().readValue(
                 "{\"alarmType\":\"MetricAlarm\",\"alarmName\":\"old\",\"stateUpdatedTimestamp\":123}", Alarm.class);
         assertEquals(0, legacy.getStateTransitionedTimestamp());
         assertEquals(123, legacy.lastTransitionTimestamp());

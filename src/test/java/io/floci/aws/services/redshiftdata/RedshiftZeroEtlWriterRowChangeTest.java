@@ -1,6 +1,7 @@
 package io.floci.aws.services.redshiftdata;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.redshift.RedshiftService;
 import io.floci.aws.services.redshift.RedshiftZeroEtlEndpoints;
 import io.floci.aws.services.redshiftdata.RedshiftZeroEtlWriter.ColumnValue;
@@ -10,7 +11,6 @@ import io.floci.aws.services.redshiftdata.RedshiftZeroEtlWriter.TargetUnavailabl
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessService;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -54,7 +54,7 @@ class RedshiftZeroEtlWriterRowChangeTest {
                         "admin", "secret", "admin"));
         RedshiftDataConnectionFactory factory = mock(RedshiftDataConnectionFactory.class);
         when(factory.open(any())).thenReturn(connection);
-        return new RedshiftZeroEtlWriter(mock(RedshiftService.class), endpoints, factory, new JsonMapper());
+        return new RedshiftZeroEtlWriter(mock(RedshiftService.class), endpoints, factory, JacksonConfig.jsonMapper());
     }
 
     @Test
@@ -188,7 +188,7 @@ class RedshiftZeroEtlWriterRowChangeTest {
     void applyRowChangesSkipsOpeningAConnectionWhenThereAreNoChanges() {
         RedshiftDataConnectionFactory factory = mock(RedshiftDataConnectionFactory.class);
         RedshiftZeroEtlWriter writer = new RedshiftZeroEtlWriter(
-                mock(RedshiftService.class), mock(RedshiftZeroEtlEndpoints.class), factory, new JsonMapper());
+                mock(RedshiftService.class), mock(RedshiftZeroEtlEndpoints.class), factory, JacksonConfig.jsonMapper());
 
         writer.applyRowChanges(ACCOUNT_ID, TARGET_ARN, "analytics", List.of());
 
@@ -199,7 +199,7 @@ class RedshiftZeroEtlWriterRowChangeTest {
     void applyRowChangesStreamSkipsOpeningAConnectionWhenProducerEmitsNothing() {
         RedshiftDataConnectionFactory factory = mock(RedshiftDataConnectionFactory.class);
         RedshiftZeroEtlWriter writer = new RedshiftZeroEtlWriter(
-                mock(RedshiftService.class), mock(RedshiftZeroEtlEndpoints.class), factory, new JsonMapper());
+                mock(RedshiftService.class), mock(RedshiftZeroEtlEndpoints.class), factory, JacksonConfig.jsonMapper());
 
         writer.applyRowChanges(ACCOUNT_ID, TARGET_ARN, "analytics", sink -> { });
 

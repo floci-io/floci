@@ -1,5 +1,6 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.StorageBackend;
@@ -9,7 +10,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.security.KeyFactory;
@@ -43,7 +43,7 @@ class WebIdentityTokenIssuerTest {
     private static final WebIdentityTokenIssuer.CustomClaims CUSTOM_CLAIMS =
             new WebIdentityTokenIssuer.CustomClaims("000000000000", "us-east-1", Map.of());
 
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private StorageBackend<String, WebIdentityTokenKey> keyStore;
     private WebIdentityTokenIssuer issuer;

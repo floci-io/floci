@@ -1,12 +1,12 @@
 package io.floci.aws.services.eks;
 
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.eks.EksAutoModeNodes.Launch;
 import io.floci.aws.services.eks.EksAutoModeNodes.PendingPod;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -41,7 +41,7 @@ final class EksAutoModeNodeClaims {
     static final String MANAGED_BY = "app.kubernetes.io/managed-by";
     static final String MANAGED_BY_VALUE = "eks";
     private static final Logger LOG = Logger.getLogger(EksAutoModeNodeClaims.class);
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String SUFFIX_ALPHABET = "bcdfghjklmnpqrstvwxz2456789";
 
     private EksAutoModeNodeClaims() {

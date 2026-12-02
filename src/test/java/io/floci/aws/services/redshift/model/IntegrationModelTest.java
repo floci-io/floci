@@ -1,7 +1,7 @@
 package io.floci.aws.services.redshift.model;
 
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -14,7 +14,7 @@ class IntegrationModelTest {
     @Test
     void legacyJsonWithCheckpointSequenceNumberLoadsWithEmptyShardSequenceNumbers() throws Exception {
         // A default ObjectMapper, as the storage backends use, so an unknown property fails the load.
-        Integration restored = new JsonMapper().readValue("""
+        Integration restored = JacksonConfig.jsonMapper().readValue("""
                 {"integrationArn":"arn:aws:redshift:us-east-1:111111111111:integration:one",
                  "checkpointSequenceNumber":"000000000000000000042","backfillCompleted":true}
                 """, Integration.class);
@@ -37,7 +37,7 @@ class IntegrationModelTest {
         progress.put("shard-2", "s2");
         assertEquals(Map.of("shard-1", "s1"), integration.getShardSequenceNumbers());
 
-        Integration nulled = new JsonMapper().readValue("{\"shardSequenceNumbers\":null}", Integration.class);
+        Integration nulled = JacksonConfig.jsonMapper().readValue("{\"shardSequenceNumbers\":null}", Integration.class);
         assertTrue(nulled.getShardSequenceNumbers().isEmpty());
     }
 }

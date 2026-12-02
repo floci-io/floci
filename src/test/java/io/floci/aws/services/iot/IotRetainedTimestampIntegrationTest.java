@@ -1,5 +1,6 @@
 package io.floci.aws.services.iot;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.iot.model.IotRetainedMessage;
 import io.floci.aws.testing.IotDataRequests;
@@ -12,7 +13,6 @@ import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.services.iotdataplane.IotDataPlaneClient;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Instant;
 import java.util.List;
@@ -51,7 +51,7 @@ class IotRetainedTimestampIntegrationTest {
         IotService service = mock(IotService.class);
         when(service.getRetainedMessage(retained.getTopic())).thenReturn(retained);
         when(service.listRetainedMessages(null, null)).thenReturn(new IotService.Page<>(List.of(retained), null));
-        IotDataController controller = new IotDataController(service, mock(RegionResolver.class), new JsonMapper());
+        IotDataController controller = new IotDataController(service, mock(RegionResolver.class), JacksonConfig.jsonMapper());
         try (Response response = list ? controller.listRetainedMessages(null, null)
                 : controller.getRetainedMessage(retained.getTopic())) {
             JsonNode node = (JsonNode) response.getEntity();
@@ -66,7 +66,7 @@ class IotRetainedTimestampIntegrationTest {
         String topic = "timestamp/" + UUID.randomUUID();
         String authorization = "AWS4-HMAC-SHA256 Credential=" + account
                 + "/20261023/us-east-1/iotdata/aws4_request, SignedHeaders=host, Signature=test";
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         try (IotDataPlaneClient client = IotDataRequests.iotDataClient(account)) {
             long before = System.currentTimeMillis();
             client.publish(request -> request.topic(topic).qos(qos).retain(true).payload(SdkBytes.fromUtf8String("online")));

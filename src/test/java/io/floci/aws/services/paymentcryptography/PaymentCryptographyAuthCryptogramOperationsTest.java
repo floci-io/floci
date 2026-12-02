@@ -1,6 +1,7 @@
 package io.floci.aws.services.paymentcryptography;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.paymentcryptography.crypto.EmvCrypto;
@@ -9,7 +10,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HexFormat;
@@ -65,7 +65,7 @@ class PaymentCryptographyAuthCryptogramOperationsTest {
 
     private PaymentCryptographyService service;
     private PaymentCryptographyAuthCryptogramOperations cryptogram;
-    private final ObjectMapper mapper = new JsonMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @BeforeEach
     void setUp() {
@@ -79,7 +79,7 @@ class PaymentCryptographyAuthCryptogramOperationsTest {
     /** The session key derivation attributes of the EMV common variant. */
     /** The attributes of the EMV 4.1 tree derivation, which this service refuses. */
     private static JsonNode emv2000() {
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         ObjectNode value = mapper.createObjectNode();
         value.put("PrimaryAccountNumber", PAN);
         value.put("PanSequenceNumber", PSN);
@@ -95,7 +95,7 @@ class PaymentCryptographyAuthCryptogramOperationsTest {
 
     /** The session key derivation attributes of the EMV common variant, for an account number. */
     private static JsonNode emvCommon(String pan) {
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         ObjectNode value = mapper.createObjectNode();
         value.put("PrimaryAccountNumber", pan);
         value.put("PanSequenceNumber", PSN);
@@ -256,7 +256,7 @@ class PaymentCryptographyAuthCryptogramOperationsTest {
     @Test
     void theAmexDerivationIsRefusedRatherThanApproximated() {
         PaymentCryptographyKey key = PaymentCryptographyTestFixtures.createKey(service, "TDES_2KEY", "TR31_E0_EMV_MKEY_APP_CRYPTOGRAMS", "DeriveKey");
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         ObjectNode amex = mapper.createObjectNode();
         amex.put("PrimaryAccountNumber", PAN);
         amex.put("PanSequenceNumber", PSN);
@@ -291,7 +291,7 @@ class PaymentCryptographyAuthCryptogramOperationsTest {
     @Test
     void theSequenceNumberTheModelStatesIsTheOneTheDerivationTakes() {
         PaymentCryptographyKey key = PaymentCryptographyTestFixtures.createKey(service, "TDES_2KEY", "TR31_E0_EMV_MKEY_APP_CRYPTOGRAMS", "DeriveKey");
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         ObjectNode common = mapper.createObjectNode();
         common.put("PrimaryAccountNumber", PAN);
         // The model states that the PAN sequence number is two digits, and the derivation
@@ -481,7 +481,7 @@ class PaymentCryptographyAuthCryptogramOperationsTest {
 
     /** The response attributes of the first ARPC method, which takes the response code. */
     private static JsonNode responseCode(String code) {
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         ObjectNode method = mapper.createObjectNode();
         method.put("AuthResponseCode", code);
         ObjectNode outer = mapper.createObjectNode();
@@ -491,7 +491,7 @@ class PaymentCryptographyAuthCryptogramOperationsTest {
 
     /** The response attributes of the second ARPC method. */
     private static JsonNode cardStatusUpdate(String status, String proprietary) {
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         ObjectNode method = mapper.createObjectNode();
         method.put("CardStatusUpdate", status);
         method.put("ProprietaryAuthenticationData", proprietary);

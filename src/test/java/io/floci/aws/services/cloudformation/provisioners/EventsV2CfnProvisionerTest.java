@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.eventbridgev2.EventBridgeV2Service;
@@ -11,7 +12,6 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Instant;
 import java.util.HashMap;
@@ -43,7 +43,7 @@ class EventsV2CfnProvisionerTest {
             "arn:aws:events:us-east-1:000000000000:subscriber/large/zyxwvutsrqponmlkjihgfedcb";
     private static final Instant NOW = Instant.parse("2026-10-28T12:00:00Z");
     private static final String TARGET = "arn:aws:sqs:us-east-1:000000000000:q";
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final EventBridgeV2Service service = mock(EventBridgeV2Service.class);
     private final EventsV2CfnProvisioner provisioner = new EventsV2CfnProvisioner(service);

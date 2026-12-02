@@ -1,5 +1,6 @@
 package io.floci.aws.services.sns;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.sns.model.Subscription;
@@ -14,7 +15,6 @@ import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -62,7 +62,7 @@ class SnsSqsSubscriptionDlqIntegrationTest {
         assertNotNull(publishMessageId);
         List<Message> deadLetterMessages = sqsService.receiveMessage(dlqUrl, 1, 30, 0, REGION);
         assertEquals(1, deadLetterMessages.size());
-        JsonNode envelope = new JsonMapper().readTree(deadLetterMessages.getFirst().getBody());
+        JsonNode envelope = JacksonConfig.jsonMapper().readTree(deadLetterMessages.getFirst().getBody());
         assertEquals("Notification", envelope.path("Type").asString());
         assertEquals(publishMessageId, envelope.path("MessageId").asString());
         assertEquals(topic.getTopicArn(), envelope.path("TopicArn").asString());
@@ -91,7 +91,7 @@ class SnsSqsSubscriptionDlqIntegrationTest {
         List<Message> deadLetterMessages = sqsService.receiveMessage(dlqUrl, 1, 30, 0, REGION);
         assertEquals(1, deadLetterMessages.size());
         Message deadLetter = deadLetterMessages.getFirst();
-        JsonNode envelope = new JsonMapper().readTree(deadLetter.getBody());
+        JsonNode envelope = JacksonConfig.jsonMapper().readTree(deadLetter.getBody());
         assertEquals(publishMessageId, deadLetter.getMessageGroupId());
         assertNotNull(deadLetter.getMessageDeduplicationId());
         assertEquals(publishMessageId, envelope.path("MessageId").asString());
@@ -120,7 +120,7 @@ class SnsSqsSubscriptionDlqIntegrationTest {
         assertEquals(publishMessageId, deadLetters.get(1).getMessageGroupId());
         assertNotEquals(deadLetters.get(0).getMessageDeduplicationId(),
                 deadLetters.get(1).getMessageDeduplicationId());
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         for (Message deadLetter : deadLetters) {
             assertEquals(publishMessageId, mapper.readTree(deadLetter.getBody()).path("MessageId").asString());
         }

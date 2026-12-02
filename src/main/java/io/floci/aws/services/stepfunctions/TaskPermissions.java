@@ -3,6 +3,7 @@ package io.floci.aws.services.stepfunctions;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamConditionContextResolver;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.RequestChecks;
 import io.floci.aws.core.common.RequestResources;
@@ -23,7 +24,6 @@ import io.floci.aws.services.stepfunctions.model.StateMachine;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 import tools.jackson.databind.node.StringNode;
 
@@ -67,7 +67,7 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
     private static final Set<String> DYNAMODB_BATCHES = Set.of("dynamodb:BatchGetItem", "dynamodb:BatchWriteItem");
     private static final Set<String> DYNAMODB_OPTIMIZED =
             Set.of("putItem", "getItem", "deleteItem", "updateItem", "scan");
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     /**
      * The EMR calls each API makes, in order: a ByName API first lists the cluster's members to find the id, as the
      * CDK's policy for it grants.

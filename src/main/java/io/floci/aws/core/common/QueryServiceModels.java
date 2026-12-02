@@ -2,7 +2,6 @@ package io.floci.aws.core.common;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -33,7 +32,7 @@ final class QueryServiceModels {
     record ServiceModel(Set<String> apiVersions, Set<String> operations) {
     }
 
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private static final Map<String, ServiceModel> SERVICES = VendoredResources.read(RESOURCE_NAME,
             "Query service models", QueryServiceModels::parse);

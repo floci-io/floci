@@ -1,6 +1,7 @@
 package io.floci.aws.services.iam;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -11,7 +12,6 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.core.type.TypeReference;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -109,7 +109,7 @@ class IamSessionRetirementStorageTest {
             Files.delete(obstruction);
             iam.registerLambdaExecutionRoleSession(DEFAULT_ACCOUNT, "ASIANEXTWRITE", "fixture-secret",
                     "arn:aws:iam::000000000000:role/next-write");
-            assertFalse(new JsonMapper().readTree(Files.readAllBytes(snapshot))
+            assertFalse(JacksonConfig.jsonMapper().readTree(Files.readAllBytes(snapshot))
                     .findValuesAsString("accessKeyId").contains(ACCESS_KEY));
             assertTrue(sessions.getForAccount(account, ACCESS_KEY).isEmpty());
         } finally {

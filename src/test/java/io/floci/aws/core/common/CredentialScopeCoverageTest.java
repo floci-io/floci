@@ -5,7 +5,6 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -135,7 +134,7 @@ class CredentialScopeCoverageTest {
 
     /** Every AWS signing name mapped to the request-URI templates its operations declare. */
     private static Map<String, Set<String>> routeTemplatesBySigningName() throws IOException {
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         Map<String, Set<String>> bySigningName = new HashMap<>();
         try (Stream<Path> services = Files.list(BOTOCORE)) {
             for (Path service : services.filter(Files::isDirectory).toList()) {

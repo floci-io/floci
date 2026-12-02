@@ -3,6 +3,7 @@ package io.floci.aws.services.codedeploy;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -32,7 +33,6 @@ import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.dataformat.yaml.YAMLMapper;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -92,7 +92,7 @@ public class CodeDeployService {
         this.ssmCommandService = ssmCommandService;
         this.ec2Service = ec2Service;
         this.mapper = mapper;
-        this.yamlMapper = new YAMLMapper();
+        this.yamlMapper = JacksonConfig.yamlMapper();
         this.regionResolver = regionResolver;
         this.storageFactory = storageFactory;
         this.hookCallbackTimeout = hookCallbackTimeout;

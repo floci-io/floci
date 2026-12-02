@@ -1,12 +1,12 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.testing.CfnStackWaits;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.json.JsonMapper;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
@@ -68,7 +68,7 @@ class IotDomainConfigurationCfnIntegrationTest {
         assertTrue(arn.startsWith("arn:aws:iot:us-east-1:000000000000:domainconfiguration/" + NAME + "/"),
                 "Fn::GetAtt Arn must be the configuration ARN: " + arn);
         assertEquals("CUSTOMER_MANAGED", outputValue(stacks, "DomainType"));
-        JsonNode certificates = new JsonMapper().readTree(outputValue(stacks, "ServerCertificates"));
+        JsonNode certificates = JacksonConfig.jsonMapper().readTree(outputValue(stacks, "ServerCertificates"));
         assertEquals(CERTIFICATE_ARN, certificates.get(0).path("ServerCertificateArn").asString());
         assertEquals("VALID", certificates.get(0).path("ServerCertificateStatus").asString());
 

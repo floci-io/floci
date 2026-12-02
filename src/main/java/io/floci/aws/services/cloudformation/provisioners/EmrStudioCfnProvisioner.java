@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.emr.EmrStudioService;
 import io.floci.aws.services.emr.EmrStudioService.Identity;
@@ -11,7 +12,6 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
@@ -56,7 +56,7 @@ public class EmrStudioCfnProvisioner implements CfnResourceProvisioner {
     static final String MAPPING_SNAPSHOT_ATTR = "__FlociEmrStudioSessionMappingUpdateSnapshot";
     /** The tag keys the template that provisioned the Studio set: the next update drops the ones it omits. */
     static final String TAG_KEYS_ATTR = "__FlociEmrStudioTagKeys";
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final List<String> READ_ONLY = List.of("Arn", "StudioId", "Url");
     /** The settings no Studio API changes, accepted with a warning when an update changes them. */
     private static final List<String> NOT_UPDATED = List.of("IdpAuthUrl", "IdpRelayStateParameterName");

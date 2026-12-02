@@ -1,6 +1,7 @@
 package io.floci.aws.services.s3;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.HybridStorage;
@@ -31,7 +32,6 @@ import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -217,7 +217,7 @@ class S3ServiceTest {
         assertEquals(List.of("awslambda-eu-west-1-tasks"),
                 s3Service.listBuckets().stream().map(Bucket::getName).toList());
 
-        ObjectMapper mapper = JsonMapper.builder()
+        ObjectMapper mapper = JacksonConfig.jsonMapperBuilder()
                 .findAndAddModules()
                 .build();
         Bucket restored = mapper.readValue(mapper.writeValueAsBytes(internal), Bucket.class);
@@ -1226,7 +1226,7 @@ class S3ServiceTest {
         S3Object stored = service.putObject("test-bucket", "original.txt", new byte[]{1}, "text/plain", null);
 
         assertEquals(2, invoker.payloads.size());
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         assertEquals("lambda-notif", mapper.readTree(invoker.payloads.get(0))
                 .path("Records").get(0).path("s3").path("configurationId").asString());
         assertEquals("second-rule", mapper.readTree(invoker.payloads.get(1))
@@ -1292,7 +1292,7 @@ class S3ServiceTest {
 
     private static JsonNode onlyRecordedS3Event(RecordingLambdaInvoker lambdaInvoker) throws IOException {
         assertNotNull(lambdaInvoker.payload, "no S3 event reached the notification target");
-        JsonNode records = new JsonMapper().readTree(lambdaInvoker.payload).path("Records");
+        JsonNode records = JacksonConfig.jsonMapper().readTree(lambdaInvoker.payload).path("Records");
         assertEquals(1, records.size());
         return records.get(0);
     }
@@ -1627,7 +1627,7 @@ class S3ServiceTest {
 
     @Test
     void analyticsAndInventoryConfigurationsSurviveAJacksonRoundTrip() throws Exception {
-        ObjectMapper mapper = JsonMapper.builder()
+        ObjectMapper mapper = JacksonConfig.jsonMapperBuilder()
                 .findAndAddModules()
                 .build();
         Bucket bucket = new Bucket("persisted-configs");
@@ -1643,7 +1643,7 @@ class S3ServiceTest {
     void metricsConfigurationsSurviveAJacksonRoundTrip() throws Exception {
         // Bucket records are persisted as JSON, so the configurations have to come back after a
         // restart, and a record written before the field existed has to still load.
-        ObjectMapper mapper = JsonMapper.builder()
+        ObjectMapper mapper = JacksonConfig.jsonMapperBuilder()
                 .findAndAddModules()
                 .build();
         Bucket bucket = new Bucket("persisted");
@@ -1907,7 +1907,7 @@ class S3ServiceTest {
     void intelligentTieringConfigurationsSurviveAJacksonRoundTrip() throws Exception {
         // Bucket records are persisted as JSON, so the configurations have to come back after a
         // restart, and a record written before the field existed has to still load.
-        ObjectMapper mapper = JsonMapper.builder()
+        ObjectMapper mapper = JacksonConfig.jsonMapperBuilder()
                 .findAndAddModules()
                 .build();
         Bucket bucket = new Bucket("persisted");

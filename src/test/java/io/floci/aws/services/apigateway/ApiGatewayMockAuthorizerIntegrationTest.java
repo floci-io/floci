@@ -1,5 +1,6 @@
 package io.floci.aws.services.apigateway;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
@@ -11,7 +12,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -126,7 +126,7 @@ class ApiGatewayMockAuthorizerIntegrationTest {
                 .body(Map.of("authorizationType", "CUSTOM", "authorizerId", authorizerId))
                 .put(methodPath).then().statusCode(201);
 
-        byte[] payload = new JsonMapper().writeValueAsBytes(Map.of(
+        byte[] payload = JacksonConfig.jsonMapper().writeValueAsBytes(Map.of(
                 "principalId", "test-user",
                 "policyDocument", Map.of("Version", "2012-10-17", "Statement", List.of(Map.of(
                         "Action", "execute-api:Invoke", "Effect", effect, "Resource", "*"))),

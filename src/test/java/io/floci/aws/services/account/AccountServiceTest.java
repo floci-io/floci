@@ -1,6 +1,7 @@
 package io.floci.aws.services.account;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -19,7 +20,6 @@ import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
@@ -44,7 +44,7 @@ import static org.mockito.Mockito.when;
 class AccountServiceTest {
     private static final String ACCOUNT_ID = "123456789012";
     private static final String MANAGEMENT_ACCOUNT_ID = "444455556666";
-    private final ObjectMapper mapper = new JsonMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private AccountService service;
     private OrganizationsService organizations;
 

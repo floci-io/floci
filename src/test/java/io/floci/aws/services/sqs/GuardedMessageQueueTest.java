@@ -1,5 +1,6 @@
 package io.floci.aws.services.sqs;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
@@ -22,7 +23,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.core.type.TypeReference;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.file.Path;
 import java.time.Instant;
@@ -706,7 +706,7 @@ class GuardedMessageQueueTest {
 
             assertThrows(IllegalStateException.class, () -> queue.claimVisibleMessages(1, 900, true, -1, null));
 
-            assertEquals(0, new JsonMapper().readTree(snapshot.toFile()).path(KEY).get(0).path("receiveCount").asInt());
+            assertEquals(0, JacksonConfig.jsonMapper().readTree(snapshot.toFile()).path(KEY).get(0).path("receiveCount").asInt());
             assertEquals(0, queue.peekAll().getFirst().getReceiveCount());
         } finally {
             store.shutdown();
@@ -996,9 +996,9 @@ class GuardedMessageQueueTest {
 
                 assertEquals(0, stored.getReceiveCount());
                 assertArrayEquals(new byte[] {1, 2, 3}, stored.getMessageAttributes().get("binary").getBinaryValue());
-                assertEquals("acknowledged", new JsonMapper().readTree(snapshot.toFile())
+                assertEquals("acknowledged", JacksonConfig.jsonMapper().readTree(snapshot.toFile())
                         .path(rawKey).get(0).path("body").asString());
-                assertEquals("Binary", new JsonMapper().readTree(snapshot.toFile())
+                assertEquals("Binary", JacksonConfig.jsonMapper().readTree(snapshot.toFile())
                         .path(rawKey).get(0).path("messageAttributes").path("binary").path("dataType").asString());
             }
         } finally {

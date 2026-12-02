@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.emr.EmrHandler;
 import io.floci.aws.services.emr.EmrService;
@@ -15,7 +16,6 @@ import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -98,7 +98,7 @@ public class EmrCfnProvisioner implements CfnResourceProvisioner {
     static final String CLUSTER_SHAPE_ATTR = "__FlociEmrClusterInstancesShape";
     /** The resolved mutable settings the stack last applied, which an update is compared with. */
     static final String CLUSTER_APPLIED_ATTR = "__FlociEmrClusterAppliedSettings";
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final List<String> CLUSTER_READ_ONLY = List.of("Id", "MasterPublicDNS");
     /** The cluster properties RunJobFlow takes as the template writes them. */
     private static final List<String> RUN_JOB_FLOW_MEMBERS = List.of("Name", "ReleaseLabel", "LogUri", "ServiceRole",

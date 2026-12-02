@@ -1,9 +1,9 @@
 package io.floci.aws.services.rdsdata;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.math.BigDecimal;
@@ -26,7 +26,7 @@ import static org.mockito.Mockito.when;
 
 class RdsDataFieldMapperTest {
 
-    private final ObjectMapper objectMapper = new JsonMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
 
     @Test
     void mapsCoreDataApiFieldVariants() throws Exception {

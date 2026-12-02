@@ -2,6 +2,7 @@ package io.floci.aws.services.floci.duck;
 
 import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.core.common.docker.DockerHostResolver;
@@ -12,7 +13,6 @@ import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -41,7 +41,7 @@ class FlociDuckClientServiceTest {
 
     @Test
     void executeOmitsNullOutputPath() throws Exception {
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         AtomicReference<JsonNode> requestBody = new AtomicReference<>();
         server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
         server.createContext("/execute", exchange -> {
@@ -76,7 +76,7 @@ class FlociDuckClientServiceTest {
     void s3EndpointUsesListenPortNotAdvertisedPort() throws Exception {
         // docker run -p 4811:4566 -e FLOCI_BASE_URL=http://localhost:4811: 4811 exists only on the
         // host, so the sidecar must call Floci on the port it listens on.
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         AtomicReference<JsonNode> requestBody = new AtomicReference<>();
         server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
         server.createContext("/execute", exchange -> {
@@ -105,7 +105,7 @@ class FlociDuckClientServiceTest {
 
     @Test
     void executeInjectsSessionTokenDdlAndPassesCredentials() throws Exception {
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         AtomicReference<JsonNode> requestBody = new AtomicReference<>();
         server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
         server.createContext("/execute", exchange -> {
@@ -142,7 +142,7 @@ class FlociDuckClientServiceTest {
 
     @Test
     void queryInjectsSessionTokenDdlAndPassesCredentials() throws Exception {
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         AtomicReference<JsonNode> requestBody = new AtomicReference<>();
         server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
         server.createContext("/query", exchange -> {
@@ -193,7 +193,7 @@ class FlociDuckClientServiceTest {
         Map<String, String> regions = Map.of("eu-data", "eu-west-1", "us-data", "us-east-1");
         FlociDuckClient client = new FlociDuckClient(mock(FlociDuckManager.class), config,
                 new ContainerReachableEndpoint(config, mock(DockerHostResolver.class), embeddedDnsServer, null, 4566),
-                new JsonMapper(), bucket -> Optional.ofNullable(regions.get(bucket)));
+                JacksonConfig.jsonMapper(), bucket -> Optional.ofNullable(regions.get(bucket)));
 
         String setup = client.withBucketRegions("SET threads = 1;", "111111111111", "o'secret", "token",
                 "SELECT * FROM read_csv('s3://eu-data/a.csv') JOIN read_csv('s3://us-data/b.csv') USING (id)",

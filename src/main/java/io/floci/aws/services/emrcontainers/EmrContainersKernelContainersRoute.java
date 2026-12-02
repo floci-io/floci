@@ -1,5 +1,6 @@
 package io.floci.aws.services.emrcontainers;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.vertx.core.Future;
 import io.vertx.core.Vertx;
@@ -16,7 +17,6 @@ import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 /**
  * Where an endpoint's gateway asks Floci for the container of a kernel that the endpoint's
@@ -31,7 +31,7 @@ public class EmrContainersKernelContainersRoute {
     static final String PATH = "/_aws/emr-containers/kernel-containers/";
 
     private static final Logger LOG = Logger.getLogger(EmrContainersKernelContainersRoute.class);
-    private static final ObjectMapper JSON = new JsonMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     // A start's body: a kernel's name, a response address, a public key and the kernel's KERNEL_ variables.
     private static final long MAX_BODY = 64 * 1024;
 

@@ -5,9 +5,9 @@ import com.jayway.jsonpath.JsonPath;
 import com.jayway.jsonpath.JsonPathException;
 import com.jayway.jsonpath.spi.json.Jackson3JsonNodeJsonProvider;
 import com.jayway.jsonpath.spi.mapper.Jackson3MappingProvider;
+import io.floci.aws.core.common.JacksonConfig;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
@@ -45,7 +45,7 @@ public class ContextValueResolver {
     private final Configuration jsonPathConfiguration;
 
     public ContextValueResolver() {
-        this(new JsonMapper());
+        this(JacksonConfig.jsonMapper());
     }
 
     public ContextValueResolver(ObjectMapper objectMapper) {

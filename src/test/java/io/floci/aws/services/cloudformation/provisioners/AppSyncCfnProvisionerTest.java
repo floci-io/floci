@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.appsync.AppSyncService;
 import io.floci.aws.services.appsync.AppSyncServiceFixture;
 import io.floci.aws.services.appsync.model.ApiKey;
@@ -23,7 +24,6 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Clock;
@@ -59,7 +59,7 @@ class AppSyncCfnProvisionerTest {
 
     private final AppSyncService appSync = mock(AppSyncService.class);
     private final AppSyncCfnProvisioner provisioner = new AppSyncCfnProvisioner(appSync);
-    private final ObjectMapper mapper = new JsonMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private ProvisionContext ctx() {
         // Identity resolution: these templates carry no intrinsics, and resolveNode's contract for

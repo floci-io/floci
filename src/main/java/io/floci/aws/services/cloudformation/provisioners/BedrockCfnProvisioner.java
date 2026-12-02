@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.bedrock.BedrockService;
 import io.floci.aws.services.bedrock.BedrockTagValidator;
 import io.floci.aws.services.bedrock.model.ApplicationInferenceProfile;
@@ -10,7 +11,6 @@ import jakarta.inject.Inject;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -30,7 +30,7 @@ public class BedrockCfnProvisioner implements CfnResourceProvisioner {
     private static final String NOT_FOUND = "ResourceNotFoundException";
     private static final String PRIOR_TAGS = "__FlociBedrockProfilePriorTags";
     private static final String MANAGED_TAG_KEYS = "__FlociBedrockProfileManagedTagKeys";
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final BedrockService bedrockService;
 

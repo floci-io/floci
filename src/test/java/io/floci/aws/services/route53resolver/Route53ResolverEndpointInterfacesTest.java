@@ -1,6 +1,7 @@
 package io.floci.aws.services.route53resolver;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.NetworkInterface;
@@ -9,7 +10,6 @@ import io.floci.aws.testing.ThreadStates;
 import io.floci.aws.testutil.LogCapture;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Arrays;
@@ -39,7 +39,7 @@ class Route53ResolverEndpointInterfacesTest {
 
     private static final String REGION = "us-east-1";
 
-    private final ObjectMapper objectMapper = new JsonMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private final InMemoryStorage<String, ObjectNode> endpoints = new InMemoryStorage<>();
     private final Ec2Service ec2 = mock(Ec2Service.class);
     private final AtomicInteger eniCount = new AtomicInteger();

@@ -1,13 +1,13 @@
 package io.floci.aws.services.account;
 
+import io.floci.aws.core.common.JacksonConfig;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 /** The valid {@code PutContactInformation} request the primary contact tests start from. */
 final class ContactInformationRequests {
 
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private ContactInformationRequests() {
     }

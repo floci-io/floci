@@ -1,10 +1,10 @@
 package io.floci.aws.testing;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.sqs.SqsService;
 import io.restassured.response.Response;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -30,7 +30,7 @@ public final class StepFunctionsTestClient {
              "Principal":{"Service":"lambda.amazonaws.com"}}]}
             """;
 
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final long POLL_MILLIS = 25;
 
     private final int port;

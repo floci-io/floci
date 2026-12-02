@@ -1,5 +1,6 @@
 package io.floci.aws.services.sns;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.sqs.SqsService;
@@ -13,7 +14,6 @@ import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -36,7 +36,7 @@ class SnsJsonHandlerPublishBatchTest {
     private static final String ACCOUNT = "000000000000";
     private static final String BASE_URL = "http://localhost:4566";
 
-    private final ObjectMapper objectMapper = new JsonMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private SnsService snsService;
     private SqsService sqsService;
     private SnsJsonHandler handler;

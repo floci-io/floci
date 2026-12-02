@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.apigateway.ApiGatewayService;
 import io.floci.aws.services.apigateway.ApiGatewayService.StoredMapping;
 import io.floci.aws.services.apigateway.model.CustomDomain;
@@ -11,7 +12,6 @@ import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
@@ -39,7 +39,7 @@ import java.util.Set;
 public class ApiGatewayV2DomainCfnProvisioner implements CfnResourceProvisioner {
 
     private static final Logger LOG = Logger.getLogger(ApiGatewayV2DomainCfnProvisioner.class);
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String DOMAIN_NAME_TYPE = "AWS::ApiGatewayV2::DomainName";
     private static final String API_MAPPING_TYPE = "AWS::ApiGatewayV2::ApiMapping";
     private static final String NOT_FOUND = "NotFoundException";

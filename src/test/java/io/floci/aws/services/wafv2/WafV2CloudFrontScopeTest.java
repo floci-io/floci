@@ -1,13 +1,13 @@
 package io.floci.aws.services.wafv2;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.wafv2.model.WebAcl;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import tools.jackson.databind.json.JsonMapper;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -35,7 +35,7 @@ class WafV2CloudFrontScopeTest {
         when(storageFactory.create(anyString(), anyString(), any()))
                 .thenAnswer(invocation -> AccountAwareStorageBackend.inMemory("000000000000"));
         regionResolver = spy(new RegionResolver("us-gov-west-1", "000000000000"));
-        service = new WafV2Service(storageFactory, regionResolver, new JsonMapper());
+        service = new WafV2Service(storageFactory, regionResolver, JacksonConfig.jsonMapper());
     }
 
     @Test

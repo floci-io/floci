@@ -3,6 +3,7 @@ package io.floci.aws.services.cognito;
 import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ReservedTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -42,7 +43,6 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.lang.management.ManagementFactory;
 import java.lang.management.ThreadInfo;
@@ -102,7 +102,7 @@ class CognitoServiceTest {
         assertFalse(service.adminGetUser(pool.getId(), "alice").getAttributes().containsKey("custom:undeclared"));
     }
 
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     /** What AWS's DescribeUserPool reports for a pool created without a SignInPolicy. */
     private static final Map<String, Object> DEFAULT_SIGN_IN_POLICY =
             Map.of("AllowedFirstAuthFactors", List.of("PASSWORD"));
@@ -6254,7 +6254,7 @@ class CognitoServiceTest {
             Map<String, Object> authenticated = initiateAuth(admin, pool, client, "USER_PASSWORD_AUTH", params);
             Map<?, ?> tokens = (Map<?, ?>) authenticated.get("AuthenticationResult");
             String accessToken = (String) tokens.get("AccessToken");
-            JsonNode claims = new JsonMapper().readTree(Base64.getUrlDecoder().decode(accessToken.split("\\.")[1]));
+            JsonNode claims = JacksonConfig.jsonMapper().readTree(Base64.getUrlDecoder().decode(accessToken.split("\\.")[1]));
             assertEquals(user.getUsername(), claims.path("sub").asString());
             assertEquals(user.getUsername(), claims.path("username").asString());
 
@@ -6322,7 +6322,7 @@ class CognitoServiceTest {
             }
             Map<?, ?> tokens = (Map<?, ?>) respondToChallenge(admin, pool, client, "PASSWORD_VERIFIER", session, proof).get("AuthenticationResult");
             String accessToken = (String) tokens.get("AccessToken");
-            JsonNode claims = new JsonMapper().readTree(Base64.getUrlDecoder().decode(accessToken.split("\\.")[1]));
+            JsonNode claims = JacksonConfig.jsonMapper().readTree(Base64.getUrlDecoder().decode(accessToken.split("\\.")[1]));
             assertEquals("Fixture", claims.path("username").asString());
             assertEquals(user.getAttributes().get("sub"), claims.path("sub").asString());
         }

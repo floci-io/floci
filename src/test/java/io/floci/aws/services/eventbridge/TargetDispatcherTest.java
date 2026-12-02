@@ -2,6 +2,7 @@ package io.floci.aws.services.eventbridge;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.eventbridge.model.Target;
 import io.floci.aws.services.lambda.LambdaService;
@@ -20,7 +21,6 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.MockMakers;
 import org.mockito.MockedStatic;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -64,7 +64,7 @@ class TargetDispatcherTest {
         EmulatorConfig config = mock(EmulatorConfig.class);
         when(config.baseUrl()).thenReturn(BASE_URL);
         invoker = new EventBridgeInvoker(
-                lambdaService, sqsService, mock(SnsService.class), new JsonMapper(), config);
+                lambdaService, sqsService, mock(SnsService.class), JacksonConfig.jsonMapper(), config);
         clockNow = new AtomicReference<>(T0);
         clock = mock(Clock.class);
         when(clock.instant()).thenAnswer(invocation -> clockNow.get());
@@ -124,7 +124,7 @@ class TargetDispatcherTest {
         EmulatorConfig config = mock(EmulatorConfig.class);
         when(config.baseUrl()).thenReturn(BASE_URL);
         EventBridgeInvoker invoker = new EventBridgeInvoker(
-                lambdaService, sqsService, mock(SnsService.class), new JsonMapper(), config);
+                lambdaService, sqsService, mock(SnsService.class), JacksonConfig.jsonMapper(), config);
         ScheduledExecutorService executor = Executors.newSingleThreadScheduledExecutor();
         TargetDispatcher scheduled = new TargetDispatcher(invoker, sqsService, BASE_URL, Clock.systemUTC(), executor);
         Target target = sqsTarget(null, DLQ_ARN);

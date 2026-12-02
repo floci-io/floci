@@ -1,11 +1,11 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.model.CallerContext;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -23,7 +23,7 @@ class IamStatementPatternValuesTest {
 
     private static final String RESOURCE = "arn:aws:s3:::b/k";
 
-    private final IamPolicyEvaluator evaluator = new IamPolicyEvaluator(new JsonMapper());
+    private final IamPolicyEvaluator evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
 
     private Decision decide(String document) {
         return evaluator.evaluate(

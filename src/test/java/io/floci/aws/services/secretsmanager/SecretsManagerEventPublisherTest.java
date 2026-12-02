@@ -1,13 +1,13 @@
 package io.floci.aws.services.secretsmanager;
 
 import io.floci.aws.core.common.AccountResolver;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudtrail.CloudTrailService;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayDeque;
@@ -23,7 +23,7 @@ class SecretsManagerEventPublisherTest {
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT = "661100000003";
     private static final String ARN = "arn:aws:secretsmanager:us-east-1:661100000003:secret:example";
-    private final ObjectMapper mapper = new JsonMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private CloudTrailService trails;
     private EventBridgeService events;
     private SecretsManagerEventPublisher publisher;

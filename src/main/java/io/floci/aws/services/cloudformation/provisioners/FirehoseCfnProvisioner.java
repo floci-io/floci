@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.firehose.FirehoseService;
 import io.floci.aws.services.firehose.S3DestinationValidator;
@@ -9,7 +10,6 @@ import jakarta.enterprise.context.ApplicationScoped;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -21,7 +21,7 @@ import java.util.Set;
 @ApplicationScoped
 public class FirehoseCfnProvisioner implements CfnResourceProvisioner {
 
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final int DELIVERY_STREAM_NAME_MAX_LENGTH = 64;
     private static final int DEFAULT_BUFFER_SIZE_MB = 5;
     private static final int DEFAULT_BUFFER_INTERVAL_SECONDS = 300;

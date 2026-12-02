@@ -2,6 +2,7 @@ package io.floci.aws.services.apigatewayv2;
 
 import com.sun.net.httpserver.HttpsServer;
 import io.floci.aws.config.FlociCertificateAuthority;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.apigateway.AwsServiceRouter;
 import io.floci.aws.services.apigateway.VtlTemplateEngine;
 import io.floci.aws.services.apigatewayv2.model.Integration;
@@ -23,7 +24,6 @@ import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
@@ -136,7 +136,7 @@ class ApiGatewayHttpsBackendTrustTest {
     // Calls the backend as a WebSocket integration of integrationType, through an invoker built the way CDI builds it.
     private IntegrationResult webSocket(String integrationType, Optional<String> extraCaPath) {
         WebSocketIntegrationInvoker invoker = new WebSocketIntegrationInvoker(mock(LambdaService.class),
-                mock(AwsServiceRouter.class), new JsonMapper(), mock(VtlTemplateEngine.class),
+                mock(AwsServiceRouter.class), JacksonConfig.jsonMapper(), mock(VtlTemplateEngine.class),
                 ExtraCaConfigs.config(false, extraCaPath));
         return invoker.invoke("us-east-1", integration(integrationType), "{}", Map.of(), Map.of(), Map.of());
     }

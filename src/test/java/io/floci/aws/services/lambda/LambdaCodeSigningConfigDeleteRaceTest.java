@@ -1,6 +1,7 @@
 package io.floci.aws.services.lambda;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -12,7 +13,6 @@ import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.file.Path;
@@ -67,8 +67,8 @@ class LambdaCodeSigningConfigDeleteRaceTest {
         LambdaService lambda = new LambdaService(functions, null, new LambdaConcurrencyLimiter(),
                 new WarmPool(), new CodeStore(codePath), new ZipExtractor(), null, regions, null, null,
                 new LambdaTargetResolver(functions, null), null, null, null, null, null, factory,
-                null, null, null, null, new JsonMapper(), configs);
-        ObjectMapper mapper = new JsonMapper();
+                null, null, null, null, JacksonConfig.jsonMapper(), configs);
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         LambdaCodeSigningController attachments = new LambdaCodeSigningController(lambda, regions, mapper);
         LambdaCodeSigningConfigFunctionsController configController =
                 new LambdaCodeSigningConfigFunctionsController(configs, lambda, regions, mapper);
@@ -134,9 +134,9 @@ class LambdaCodeSigningConfigDeleteRaceTest {
         LambdaService lambda = new LambdaService(functions, null, new LambdaConcurrencyLimiter(),
                 new WarmPool(), new CodeStore(codePath), new ZipExtractor(), null, regions, null, null,
                 new LambdaTargetResolver(functions, null), null, null, null, null, null, factory,
-                null, null, null, null, new JsonMapper(), configs);
+                null, null, null, null, JacksonConfig.jsonMapper(), configs);
         LambdaCodeSigningConfigFunctionsController configController =
-                new LambdaCodeSigningConfigFunctionsController(configs, lambda, regions, new JsonMapper());
+                new LambdaCodeSigningConfigFunctionsController(configs, lambda, regions, JacksonConfig.jsonMapper());
 
         CountDownLatch validated = new CountDownLatch(1);
         CountDownLatch releaseCreate = new CountDownLatch(1);

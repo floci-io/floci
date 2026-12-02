@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ecs.EcsJsonHandler;
@@ -35,7 +36,6 @@ import org.mockito.Mockito;
 import org.mockito.invocation.InvocationOnMock;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -94,7 +94,7 @@ class EcsCfnProvisionerTest {
 
     private final EcsService ecs = mock(EcsService.class);
     private final HostVolumePolicy hostVolumePolicy = mock(HostVolumePolicy.class);
-    private final ObjectMapper mapper = new JsonMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final EcsCfnProvisioner provisioner = new EcsCfnProvisioner(ecs,
             new EcsJsonHandler(ecs, mapper, hostVolumePolicy));
 

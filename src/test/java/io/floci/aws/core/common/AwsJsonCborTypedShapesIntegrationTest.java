@@ -22,7 +22,6 @@ import software.amazon.awssdk.services.translate.model.TranslateDocumentResponse
 import tools.jackson.core.JsonToken;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.dataformat.cbor.CBORMapper;
 import tools.jackson.dataformat.cbor.CBORParser;
 
 import java.net.URI;
@@ -44,7 +43,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 class AwsJsonCborTypedShapesIntegrationTest {
 
-    private static final ObjectMapper CBOR = new CBORMapper();
+    private static final ObjectMapper CBOR = JacksonConfig.cborMapper();
     private static final byte[] PAYLOAD = {0, (byte) 255, 1, 127, 0};
 
     @TestHTTPResource("/")

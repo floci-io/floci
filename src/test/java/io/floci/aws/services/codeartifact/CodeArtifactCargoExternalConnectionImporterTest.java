@@ -1,10 +1,10 @@
 package io.floci.aws.services.codeartifact;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.codeartifact.model.CodeArtifactRepository;
 import io.floci.aws.services.codeartifact.model.ExternalConnection;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -64,7 +64,7 @@ class CodeArtifactCargoExternalConnectionImporterTest {
         kellnr = mock(KellnrSidecarClient.class);
         externalConnectionClient = mock(CargoExternalConnectionClient.class);
         importer = new CodeArtifactCargoExternalConnectionImporter(service, kellnr, externalConnectionClient,
-                new JsonMapper());
+                JacksonConfig.jsonMapper());
 
         CodeArtifactRepository repository = new CodeArtifactRepository();
         repository.setExternalConnections(

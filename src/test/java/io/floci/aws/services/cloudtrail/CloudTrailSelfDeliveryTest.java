@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudtrail;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testutil.S3RequestSigner;
@@ -12,7 +13,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.io.ByteArrayInputStream;
 import java.util.ArrayList;
@@ -129,7 +129,7 @@ class CloudTrailSelfDeliveryTest {
         writer.flushNow();
         writer.flushNow();
 
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         List<JsonNode> selfDeliveries = new ArrayList<>();
         for (String key : listKeys(bucket, s3)) {
             if (!key.contains("/CloudTrail/") || !key.endsWith(".json.gz")) {

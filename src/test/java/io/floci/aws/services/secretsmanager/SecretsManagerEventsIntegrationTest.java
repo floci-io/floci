@@ -1,6 +1,7 @@
 package io.floci.aws.services.secretsmanager;
 
 import com.sun.net.httpserver.HttpServer;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.cloudtrail.CloudTrailService;
 import io.floci.aws.services.cloudtrail.model.EventSelector;
@@ -25,7 +26,6 @@ import software.amazon.awssdk.services.secretsmanager.SecretsManagerClient;
 import software.amazon.awssdk.services.secretsmanager.model.ResourceNotFoundException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.net.InetSocketAddress;
 import java.net.URI;
@@ -47,7 +47,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class SecretsManagerEventsIntegrationTest {
     private static final String ACCOUNT = "661100000001";
     private static final String REGION = "eu-west-1";
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @Inject
     CloudTrailService trails;

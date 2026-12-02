@@ -1,11 +1,12 @@
 package io.floci.aws.services.apigatewayv2.proxy;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.apigatewayv2.model.IntegrationSubtype;
 import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 import tools.jackson.databind.node.StringNode;
@@ -34,7 +35,9 @@ public class AwsServiceIntegrationMapper {
     private static final String CONTEXT = "$context.";
     private static final List<String> SOURCE_PREFIXES = List.of("$request.header.", "$request.querystring.",
             REQUEST_PATH + ".", BODY + ".", CONTEXT, STAGE_VARIABLES);
-    private static final ObjectMapper TEMPLATE_READER = new JsonMapper();
+    private static final ObjectMapper TEMPLATE_READER = JacksonConfig.jsonMapperBuilder()
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+            .build();
 
     private final ObjectMapper objectMapper;
     private final ContextValueResolver contextValueResolver;

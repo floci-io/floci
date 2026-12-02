@@ -1,7 +1,7 @@
 package io.floci.aws.testing;
 
+import io.floci.aws.core.common.JacksonConfig;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -47,7 +47,7 @@ public final class HeldWorkerProbes {
     /** How long all probes together may take, which is what a held worker pool would exceed. */
     public static final long PROBE_DEADLINE_SECONDS = 5;
 
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     static {
         if (SCOPES.size() != FourWorkerThreadsProfile.WORKER_THREADS) {

@@ -1,5 +1,6 @@
 package io.floci.aws.services.stepfunctions;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -9,7 +10,6 @@ import io.floci.aws.services.stepfunctions.model.HistoryEvent;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -62,7 +62,7 @@ class StepFunctionsServiceExecutionEventsTest {
         publisher = mock(StepFunctionsEventPublisher.class);
         doAnswer(i -> publishedStatuses.add(i.<Execution>getArgument(0).getStatus()))
                 .when(publisher).emitStatusChange(any());
-        StepFunctionsService service = new StepFunctionsService(factory, region, executor, new JsonMapper(),
+        StepFunctionsService service = new StepFunctionsService(factory, region, executor, JacksonConfig.jsonMapper(),
                 mock(SfnMockLoader.class), publisher);
 
         smStore.put(STANDARD_SM_ARN, stateMachine(STANDARD_SM_ARN, "standard-sm", "STANDARD"));

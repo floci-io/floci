@@ -2,6 +2,7 @@ package io.floci.aws.services.ssm;
 
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.core.command.BuildImageResultCallback;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
@@ -17,7 +18,6 @@ import software.amazon.awssdk.services.ssm.SsmClient;
 import software.amazon.awssdk.services.ssm.model.SsmException;
 import software.amazon.awssdk.services.ssm.model.StartSessionResponse;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.net.URI;
@@ -44,7 +44,7 @@ final class SsmSessionFixture implements AutoCloseable {
     static final String AGENT_VERSION = "3.3.5828.0";
     static final String ACCOUNT = "000000000000";
     static final Region REGION = Region.US_EAST_1;
-    private static final ObjectMapper JSON = new JsonMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
 
     final String name = "ssm-session-" + UUID.randomUUID();
     final DockerClient docker;

@@ -2,6 +2,7 @@ package io.floci.aws.services.scheduler;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.aws.services.ecs.EcsService;
@@ -31,7 +32,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -100,7 +100,7 @@ class ScheduleInvokerTest {
         when(serviceRegistry.isServiceEnabled("redshift-data")).thenReturn(redshiftEnabled && redshiftDataEnabled);
         return new ScheduleInvoker(sqsService, lambdaService, snsService,
                 eventBridgeService, ecsService, stepFunctionsService, redshiftDataService,
-                new JsonMapper(), config, regionResolver, serviceRegistry);
+                JacksonConfig.jsonMapper(), config, regionResolver, serviceRegistry);
     }
 
     /** Delivers one occurrence of a schedule in {@code region} whose target is {@code target}. */
@@ -189,7 +189,7 @@ class ScheduleInvokerTest {
      */
     private static void assertDefaultScheduledEvent(String delivered, String region, String time) throws Exception {
         String exampleId = "49672d39-8c3a-4cc6-8de5-c57b0acf718f";
-        String id = new JsonMapper().readTree(delivered).path("id").asString();
+        String id = JacksonConfig.jsonMapper().readTree(delivered).path("id").asString();
         assertEquals("{\"version\":\"0\",\"id\":\"" + exampleId + "\","
                 + "\"detail-type\":\"Scheduled Event\",\"source\":\"aws.scheduler\","
                 + "\"account\":\"000000000000\",\"time\":\"" + time + "\",\"region\":\"" + region + "\","

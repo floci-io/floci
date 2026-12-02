@@ -2,6 +2,7 @@ package io.floci.aws.services.emrserverless;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AppUiRoute;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -20,7 +21,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.net.URI;
 import java.time.Duration;
@@ -67,7 +67,7 @@ class EmrServerlessAppUisTest {
     private static final ContainerLifecycleManager.EndpointInfo HISTORY_SERVER =
             new ContainerLifecycleManager.EndpointInfo("127.0.0.1", 41808);
 
-    private final ObjectMapper objectMapper = new JsonMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private final FakeDriverRunner runner = new FakeDriverRunner();
     private final FakeHistories histories = new FakeHistories();
     private final Executor threads = task -> Thread.ofPlatform().daemon().start(task);

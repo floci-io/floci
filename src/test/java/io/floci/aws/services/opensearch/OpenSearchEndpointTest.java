@@ -1,11 +1,11 @@
 package io.floci.aws.services.opensearch;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.opensearch.model.Domain;
 import io.floci.aws.services.opensearch.model.VpcOptions;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.List;
 
@@ -24,7 +24,7 @@ class OpenSearchEndpointTest {
         when(service.describeDomain(anyString(), anyString())).thenReturn(domain);
         when(service.describeDomains(anyList(), anyString())).thenReturn(List.of(domain));
         when(service.deleteDomain(anyString(), anyString())).thenReturn(domain);
-        OpenSearchController controller = new OpenSearchController(service, resolver, new JsonMapper());
+        OpenSearchController controller = new OpenSearchController(service, resolver, JacksonConfig.jsonMapper());
 
         String[][] cases = {{"http://host:9200", "host:9200"}, {"HTTPS://host:443", "host:443"},
                 {"host", "host"}, {"http://[::1]:9200", "[::1]:9200"}, {null, ""}, {"", ""}};

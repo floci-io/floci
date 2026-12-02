@@ -1,6 +1,7 @@
 package io.floci.aws.services.stepfunctions;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.aws.services.redshiftdata.RedshiftDataJsonHandler;
 import io.floci.aws.services.redshiftdata.RedshiftDataService;
@@ -9,7 +10,6 @@ import io.floci.aws.services.stepfunctions.model.StateMachine;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
@@ -26,7 +26,7 @@ import static org.mockito.Mockito.when;
 class AslExecutorRedshiftDataSessionsTest {
     @Test
     void listSessionsRendersEveryLifecycleTimestampWithoutChangingTheWireResponse() throws Exception {
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         ServiceRegistry registry = mock(ServiceRegistry.class);
         when(registry.isServiceEnabled("redshift-data")).thenReturn(true);

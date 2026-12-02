@@ -1,10 +1,10 @@
 package io.floci.aws.services.cloudwatch.logs;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudwatch.logs.model.LogEvent;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -43,7 +43,7 @@ import java.util.regex.Pattern;
 final class LogsInsightsQuery {
 
     private static final Logger LOG = Logger.getLogger(LogsInsightsQuery.class);
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final DateTimeFormatter TS_FORMAT =
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS").withZone(ZoneOffset.UTC);
     private static final Pattern NUMBER = Pattern.compile("-?\\d+(\\.\\d+)?");

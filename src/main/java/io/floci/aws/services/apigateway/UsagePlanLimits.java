@@ -1,6 +1,7 @@
 package io.floci.aws.services.apigateway;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.apigateway.model.UsagePlan;
 import io.floci.aws.services.apigateway.model.UsagePlan.ApiStage;
@@ -10,7 +11,6 @@ import io.floci.aws.services.apigateway.model.UsagePlan.Throttle;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -38,7 +38,7 @@ public final class UsagePlanLimits {
             "Can not define fine grain throttling if usage plan throttle is not defined.";
     private static final String QUOTA_OFFSET_NOT_NUMERIC =
             "Usage Plan quota offset must be numeric and less than the number of time units in the period";
-    private static final ObjectMapper JSON = new JsonMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final String STAGE_THROTTLE_INVALID = "Invalid API Stage throttle specified for usageplan";
     private static final String PLAN_THROTTLE_UNDER_FINE_GRAIN =
             "Can not remove usage plan throttling if fine grain throttling is defined for one or more api-stages.";

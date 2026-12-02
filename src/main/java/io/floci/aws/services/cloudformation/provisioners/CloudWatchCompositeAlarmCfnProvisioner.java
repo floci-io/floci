@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
@@ -9,7 +10,6 @@ import jakarta.enterprise.context.ApplicationScoped;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
@@ -24,7 +24,7 @@ public class CloudWatchCompositeAlarmCfnProvisioner implements CfnResourceProvis
     private static final String TYPE = "AWS::CloudWatch::CompositeAlarm";
     private static final String SNAPSHOT = "FlociCompositeAlarmSnapshot";
     private static final String TAG_KEYS = "FlociCompositeAlarmTagKeys";
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private final CloudWatchMetricsService service;
 
     public CloudWatchCompositeAlarmCfnProvisioner(CloudWatchMetricsService service) {

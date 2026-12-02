@@ -1,11 +1,11 @@
 package io.floci.aws.services.route53resolver;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -32,7 +32,7 @@ class Route53ResolverTaggingStorageTest {
     private static final String ARN =
             "arn:aws:route53resolver:us-east-1:" + OWNER + ":resolver-endpoint/" + ID;
 
-    private final ObjectMapper objectMapper = new JsonMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
 
     private Route53ResolverService service(InMemoryStorage<String, ObjectNode> endpointDelegate,
                                            InMemoryStorage<String, ObjectNode> tagStore) {

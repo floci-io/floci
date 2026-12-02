@@ -3,9 +3,7 @@ package io.floci.aws.core.common;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
-import tools.jackson.dataformat.cbor.CBORMapper;
 
 import java.math.BigDecimal;
 
@@ -16,8 +14,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class RpcV2CborCodecTest {
 
-    private static final ObjectMapper JSON = new JsonMapper();
-    private static final ObjectMapper CBOR = new CBORMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
+    private static final ObjectMapper CBOR = JacksonConfig.cborMapper();
     private static final String MODEL = """
             {
               "aliases":{"TestService":"test","TestAlias":"test"},

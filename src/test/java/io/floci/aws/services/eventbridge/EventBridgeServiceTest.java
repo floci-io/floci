@@ -1,6 +1,7 @@
 package io.floci.aws.services.eventbridge;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.InMemoryStorage;
@@ -32,7 +33,6 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
 
 import java.time.Instant;
@@ -57,7 +57,7 @@ import static org.mockito.Mockito.when;
 class EventBridgeServiceTest {
 
     private static final String REGION = "us-east-1";
-    private static final ObjectMapper OBJECT_MAPPER = new JsonMapper();
+    private static final ObjectMapper OBJECT_MAPPER = JacksonConfig.jsonMapper();
     private static final String DEFAULT_BUS = "arn:aws:events:us-east-1:000000000000:event-bus/default";
 
     private EventBridgeService service;
@@ -89,7 +89,7 @@ class EventBridgeServiceTest {
                 new InMemoryStorage<>(),
                 new InMemoryStorage<>(),
                 new RegionResolver("us-east-1", "000000000000"),
-                new JsonMapper(),
+                JacksonConfig.jsonMapper(),
                 null,
                 dispatcherMock,
                 replayDispatcherMock,
@@ -2635,7 +2635,7 @@ class EventBridgeServiceTest {
 
         assertEquals(Map.of("Source", "aws.ssm", "DetailType", "Parameter Store Change",
                 "Detail", "{\"operation\":\"Create\"}",
-                "Resources", new JsonMapper().createArrayNode().add("arn:aws:ssm:us-east-1:000000000000:parameter/a")),
+                "Resources", JacksonConfig.jsonMapper().createArrayNode().add("arn:aws:ssm:us-east-1:000000000000:parameter/a")),
                 entry);
         assertEquals(0, ((ArrayNode) EventBridgeService.serviceEventEntry("s", "d", "{}", null).get("Resources")).size());
         assertEquals(0, ((ArrayNode) EventBridgeService.serviceEventEntry("s", "d", "{}", " ").get("Resources")).size());

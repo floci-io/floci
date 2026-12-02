@@ -1,9 +1,9 @@
 package io.floci.aws.config;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.smallrye.config.WithDefault;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.dataformat.yaml.YAMLMapper;
 
 import java.io.IOException;
 import java.lang.reflect.Method;
@@ -38,7 +38,7 @@ class ImageDefaultsPinnedTest {
     void applicationYmlImageDefaultsNameAnExactVersion() throws IOException {
         List<String> moving = new ArrayList<>();
         for (Path config : CONFIGS) {
-            collectMovingYamlImages(new YAMLMapper().readTree(config.toFile()), config.toString(), moving);
+            collectMovingYamlImages(JacksonConfig.yamlMapper().readTree(config.toFile()), config.toString(), moving);
         }
 
         assertTrue(moving.isEmpty(),

@@ -1,6 +1,7 @@
 package io.floci.aws.services.kinesis;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
@@ -9,7 +10,6 @@ import io.floci.aws.services.kinesis.model.KinesisShard;
 import io.floci.aws.services.kinesis.model.KinesisStream;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.charset.StandardCharsets;
 
@@ -29,7 +29,7 @@ class KinesisServiceAccountTest {
 
     private static final String KEY_S = "us-east-1::s";
     // jsr310 module registered so cloning a shard's Instant (creationTimestamp) round-trips.
-    private final ObjectMapper mapper = JsonMapper.builder()
+    private final ObjectMapper mapper = JacksonConfig.jsonMapperBuilder()
             .findAndAddModules()
             .build();
 

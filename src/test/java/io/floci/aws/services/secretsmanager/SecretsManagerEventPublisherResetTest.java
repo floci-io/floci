@@ -2,6 +2,7 @@ package io.floci.aws.services.secretsmanager;
 
 import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.ContainerTeardown;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.lifecycle.EmulatorInfoController;
@@ -12,7 +13,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayDeque;
@@ -35,7 +35,7 @@ class SecretsManagerEventPublisherResetTest {
     private static final String ACCOUNT = "661100000003";
     private static final String REGION = "us-east-1";
     private static final String ARN = "arn:aws:secretsmanager:us-east-1:661100000003:secret:example";
-    private final ObjectMapper mapper = new JsonMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final CloudTrailService trails = mock(CloudTrailService.class);
     private final EventBridgeService events = mock(EventBridgeService.class);
     private final StorageFactory storage = mock(StorageFactory.class);

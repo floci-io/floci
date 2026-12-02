@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.lambdaweb.LambdaWebResponses;
 import io.floci.aws.services.lambdaweb.LambdaWebService;
@@ -14,7 +15,6 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -38,7 +38,7 @@ public class LambdaWebCfnProvisioner implements CfnResourceProvisioner {
     static final String REVISION = "AWS::Lambda::WebFunctionRevision";
     static final String ENDPOINT = "AWS::Lambda::WebFunctionEndpoint";
     private static final Logger LOG = Logger.getLogger(LambdaWebCfnProvisioner.class);
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final Set<String> ENDPOINT_CREATE_ONLY = Set.of("FunctionName", "EndpointName", "EndpointType", "Regions");
     /** Integer properties. A parameter or mapping value arrives as text, which CloudFormation coerces. */
     private static final Set<String> INTEGER_PROPERTIES =

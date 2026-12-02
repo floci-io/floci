@@ -2,6 +2,7 @@ package io.floci.aws.services.emrserverless;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -26,7 +27,6 @@ import io.floci.aws.testing.MutableClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Clock;
@@ -68,7 +68,7 @@ class EmrServerlessJobRunServiceTest {
     private static final String DIGEST = "sha256:" + "a".repeat(64);
     private static final String OTHER_DIGEST = "sha256:" + "b".repeat(64);
 
-    private final ObjectMapper objectMapper = new JsonMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private EmrServerlessService applications;
     private IamService iamService;
     private AccountAwareStorageBackend<JobRunRecord> store;

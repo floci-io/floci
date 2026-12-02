@@ -7,9 +7,6 @@ import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
-import tools.jackson.dataformat.cbor.CBORMapper;
-import tools.jackson.dataformat.yaml.YAMLMapper;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -129,9 +126,9 @@ import java.util.regex.Pattern;
 final class PassedRoles {
 
     private static final Logger LOG = Logger.getLogger(PassedRoles.class);
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     /** Reads the CBOR bodies the RPC v2 path carries, which name the role in the same member JSON does. */
-    private static final ObjectMapper CBOR_MAPPER = new CBORMapper();
+    private static final ObjectMapper CBOR_MAPPER = JacksonConfig.cborMapper();
     /** The fields of an OpenAPI Path Item that hold its Operation objects, one for each HTTP method. */
     private static final Set<String> OPENAPI_OPERATIONS =
             Set.of("get", "put", "post", "delete", "options", "head", "patch", "trace");
@@ -598,7 +595,7 @@ final class PassedRoles {
 
     /** The YAML reader, made when a definition first needs it rather than when the class is. */
     private static final class YamlHolder {
-        static final ObjectMapper MAPPER = new YAMLMapper();
+        static final ObjectMapper MAPPER = JacksonConfig.yamlMapper();
     }
 
     /**

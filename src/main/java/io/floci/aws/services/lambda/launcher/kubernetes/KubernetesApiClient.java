@@ -1,16 +1,15 @@
 package io.floci.aws.services.lambda.launcher.kubernetes;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JacksonExceptions;
 import io.floci.aws.services.lambda.launcher.InvocationLogTail;
 import jakarta.enterprise.context.ApplicationScoped;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.NullNode;
 import tools.jackson.databind.node.ObjectNode;
-import tools.jackson.dataformat.yaml.YAMLMapper;
 
 import javax.net.ssl.KeyManager;
 import javax.net.ssl.KeyManagerFactory;
@@ -102,7 +101,7 @@ public class KubernetesApiClient {
         }
     };
 
-    private final ObjectMapper mapper = new JsonMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final Object lock = new Object();
     private volatile boolean initialized;
     private URI baseUri;
@@ -360,7 +359,7 @@ public class KubernetesApiClient {
         }
         JsonNode root;
         try (InputStream in = Files.newInputStream(path)) {
-            root = new YAMLMapper().readTree(in);
+            root = JacksonConfig.yamlMapper().readTree(in);
         } catch (JacksonException | IOException e) {
             throw new IllegalStateException("Could not read kubeconfig at " + path + ": " + e.getMessage(), e);
         }

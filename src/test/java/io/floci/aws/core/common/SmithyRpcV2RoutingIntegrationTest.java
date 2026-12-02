@@ -6,9 +6,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
-import tools.jackson.dataformat.cbor.CBORMapper;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -28,8 +26,8 @@ import static org.hamcrest.Matchers.notNullValue;
 @QuarkusTest
 class SmithyRpcV2RoutingIntegrationTest {
 
-    private static final ObjectMapper CBOR_MAPPER = new CBORMapper();
-    private static final ObjectMapper JSON_MAPPER = new JsonMapper();
+    private static final ObjectMapper CBOR_MAPPER = JacksonConfig.cborMapper();
+    private static final ObjectMapper JSON_MAPPER = JacksonConfig.jsonMapper();
 
     @BeforeAll
     static void configureContentTypes() {

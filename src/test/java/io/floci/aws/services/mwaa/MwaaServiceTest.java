@@ -2,6 +2,7 @@ package io.floci.aws.services.mwaa;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -26,7 +27,6 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mockito;
 import tools.jackson.core.type.TypeReference;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
@@ -1734,7 +1734,7 @@ class MwaaServiceTest {
         environment.setFernetKey("fernet-secret");
         environment.setAirflowAdminPassword("admin-secret");
 
-        String json = new JsonMapper().writeValueAsString(environment);
+        String json = JacksonConfig.jsonMapper().writeValueAsString(environment);
 
         assertFalse(json.contains("db-secret"), json);
         assertFalse(json.contains("fernet-secret"), json);

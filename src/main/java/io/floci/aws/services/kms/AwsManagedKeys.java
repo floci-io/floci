@@ -1,11 +1,11 @@
 package io.floci.aws.services.kms;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JacksonExceptions;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
-import tools.jackson.dataformat.yaml.YAMLMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -66,7 +66,7 @@ final class AwsManagedKeys {
                 throw new IllegalStateException(
                         "AWS managed key catalog not found on the classpath: " + CATALOG_RESOURCE_NAME);
             }
-            Catalog catalog = new YAMLMapper().readValue(in, Catalog.class);
+            Catalog catalog = JacksonConfig.yamlMapper().readValue(in, Catalog.class);
             List<AwsManagedKeyDef> defs = new ArrayList<>();
             Set<String> seen = new LinkedHashSet<>();
             Set<String> seenDescriptions = new LinkedHashSet<>();

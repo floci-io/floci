@@ -1,6 +1,7 @@
 package io.floci.aws.services.eventbridgev2;
 
 import io.floci.aws.config.TlsCertificateManager;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.InjectMock;
@@ -28,7 +29,6 @@ import software.amazon.awssdk.services.secretsmanager.model.DescribeSecretRespon
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
-import tools.jackson.dataformat.cbor.CBORMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -48,7 +48,7 @@ import static org.mockito.Mockito.verify;
 class EventBridgeV2EventSourceIntegrationTest {
 
     private static final String ROLE = "arn:aws:iam::000000000000:role/WebhookRole";
-    private static final ObjectMapper CBOR_MAPPER = new CBORMapper();
+    private static final ObjectMapper CBOR_MAPPER = JacksonConfig.cborMapper();
 
     @InjectMock
     TlsCertificateManager certificateManager;

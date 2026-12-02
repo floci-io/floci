@@ -1,12 +1,12 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.Stack;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.concurrent.TimeUnit;
 
@@ -28,7 +28,7 @@ class CloudFormationEventPublisherTest {
 
     private final EventBridgeService eventBridge = mock(EventBridgeService.class);
     private final CloudFormationEventPublisher publisher =
-            new CloudFormationEventPublisher(eventBridge, new JsonMapper());
+            new CloudFormationEventPublisher(eventBridge, JacksonConfig.jsonMapper());
 
     @BeforeEach
     void start() {

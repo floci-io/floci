@@ -1,6 +1,7 @@
 package io.floci.aws.services.eventbridge;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.appsync.GraphqlSidecarClient;
 import io.floci.aws.services.appsync.GraphqlSidecarClient.PlanResult;
@@ -27,7 +28,6 @@ import software.amazon.awssdk.services.eventbridge.model.RuleState;
 import software.amazon.awssdk.services.eventbridge.model.Target;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
@@ -180,7 +180,7 @@ class EventBridgeAppSyncTargetSettingsIntegrationTest {
         putTarget(OPERATION);
         Target original = listedTarget();
         StackResource resource = ruleResource();
-        ObjectNode props = new JsonMapper().createObjectNode().put("Name", rule).put("State", "DISABLED");
+        ObjectNode props = JacksonConfig.jsonMapper().createObjectNode().put("Name", rule).put("State", "DISABLED");
         props.putObject("EventPattern");
         props.putArray("Targets");
         RequestScopes.runAs(ACCOUNT, "us-east-1", () -> provisioner.provision(resource, props, updateContext()));
@@ -201,7 +201,7 @@ class EventBridgeAppSyncTargetSettingsIntegrationTest {
         putTarget(OPERATION);
         Target original = listedTarget();
         StackResource resource = ruleResource();
-        ObjectNode props = new JsonMapper().createObjectNode().put("Name", rule).put("State", "DISABLED");
+        ObjectNode props = JacksonConfig.jsonMapper().createObjectNode().put("Name", rule).put("State", "DISABLED");
         props.putObject("EventPattern");
         props.putArray("Targets").addObject().put("Id", "appsync").put("Arn", ENDPOINT).put("RoleArn", ROLE)
                 .putObject("AppSyncParameters").put("GraphQLOperation", "mutation { replacement }");
@@ -260,7 +260,7 @@ class EventBridgeAppSyncTargetSettingsIntegrationTest {
 
     @Test
     void storedTargetSerializationRetainsTheExactOperation() throws Exception {
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         String stored = "{\"id\":\"appsync\",\"arn\":\"" + ENDPOINT
                 + "\",\"appSyncParameters\":{\"GraphQLOperation\":\"mutation { publish { id } }\"}}";
         // The persisted model and the SDK wire model both have the name Target.

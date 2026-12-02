@@ -20,7 +20,6 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.dataformat.cbor.CBORMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -180,7 +179,7 @@ class ColonRegionRejectionIntegrationTest {
             assertTrue(RequestScopes.callAs(ACCOUNT, region, () -> metrics.describeAlarms(List.of(name), null, region))
                     .isEmpty());
         }
-        ObjectMapper cbor = new CBORMapper();
+        ObjectMapper cbor = JacksonConfig.cborMapper();
         String mediaType = rpcV2 ? "application/cbor" : "application/x-amz-cbor-1.1";
         RequestSpecification request = given().contentType(mediaType).accept(mediaType)
                 .header("Authorization", PartitionMatrix.sigV4Auth(REGION, "monitoring"))

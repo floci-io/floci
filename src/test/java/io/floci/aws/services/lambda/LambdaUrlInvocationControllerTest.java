@@ -1,5 +1,6 @@
 package io.floci.aws.services.lambda;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.services.lambda.model.InvocationType;
@@ -17,7 +18,6 @@ import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -47,7 +47,7 @@ class LambdaUrlInvocationControllerTest {
         RegionResolver regionResolver = mock(RegionResolver.class);
         when(regionResolver.getAccountId()).thenReturn("100000000012");
         return new LambdaUrlInvocationController(
-                lambdaService, regionResolver, new JsonMapper(), new RequestContext());
+                lambdaService, regionResolver, JacksonConfig.jsonMapper(), new RequestContext());
     }
 
     private HttpHeaders headersWith(String contentType) {
@@ -92,7 +92,7 @@ class LambdaUrlInvocationControllerTest {
         when(regionResolver.getAccountId()).thenReturn(accountId);
         RequestContext requestContext = new RequestContext();
         LambdaUrlInvocationController controller = new LambdaUrlInvocationController(
-                lambdaService, regionResolver, new JsonMapper(), requestContext);
+                lambdaService, regionResolver, JacksonConfig.jsonMapper(), requestContext);
 
         HttpHeaders headers = mock(HttpHeaders.class);
         when(headers.getRequestHeaders()).thenReturn(new MultivaluedHashMap<>());
@@ -487,7 +487,7 @@ class LambdaUrlInvocationControllerTest {
 
     private JsonNode readTree(byte[] json) {
         try {
-            return new JsonMapper().readTree(json);
+            return JacksonConfig.jsonMapper().readTree(json);
         } catch (Exception e) {
             throw new RuntimeException(e);
         }

@@ -1,16 +1,16 @@
 package io.floci.aws.services.eventbridge.model;
 
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
 class InputTransformerTest {
 
-    private static final ObjectMapper M = new JsonMapper();
+    private static final ObjectMapper M = JacksonConfig.jsonMapper();
 
     @Test
     void fromJson_parsesPathsMapAndTemplate() throws Exception {

@@ -2,8 +2,8 @@ package io.floci.aws.services.textract;
 
 import io.floci.aws.core.common.AiMockConfigLoader;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Clock;
@@ -35,7 +35,7 @@ class TextractServiceTest {
     @Test
     void getBeforeExpiryStillReturnsTheResult() {
         MutableClock clock = new MutableClock(START);
-        TextractService service = new TextractService(new JsonMapper(), mock(AiMockConfigLoader.class), clock);
+        TextractService service = new TextractService(JacksonConfig.jsonMapper(), mock(AiMockConfigLoader.class), clock);
         String jobId = startJob(service, "DOCUMENT_ANALYSIS");
 
         clock.advance(TextractService.RESULT_RETENTION.minusSeconds(1));
@@ -46,7 +46,7 @@ class TextractServiceTest {
     @Test
     void expiredJobReadsAsInvalid() {
         MutableClock clock = new MutableClock(START);
-        TextractService service = new TextractService(new JsonMapper(), mock(AiMockConfigLoader.class), clock);
+        TextractService service = new TextractService(JacksonConfig.jsonMapper(), mock(AiMockConfigLoader.class), clock);
         String jobId = startJob(service, "TEXT_DETECTION");
 
         clock.advance(TextractService.RESULT_RETENTION.plusSeconds(1));
@@ -65,7 +65,7 @@ class TextractServiceTest {
     }
 
     private static TextractService serviceAt(Instant instant) {
-        return new TextractService(new JsonMapper(), mock(AiMockConfigLoader.class), new MutableClock(instant));
+        return new TextractService(JacksonConfig.jsonMapper(), mock(AiMockConfigLoader.class), new MutableClock(instant));
     }
 
     private static final class MutableClock extends Clock {

@@ -1,6 +1,7 @@
 package io.floci.aws.services.ecs;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.PersistentStorage;
@@ -21,7 +22,6 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.file.Path;
@@ -54,7 +54,7 @@ class EcsJsonHandlerTaskDefinitionPersistenceTest {
     @Test
     void taskDefinitionFieldsSetAfterRegistrationSurviveRestart(@TempDir Path dataDir) throws Exception {
         FileStorageFactory storage = new FileStorageFactory(dataDir);
-        ObjectMapper objectMapper = new JsonMapper();
+        ObjectMapper objectMapper = JacksonConfig.jsonMapper();
 
         // This test exercises persistence round-tripping, not host-volume safety, so the fixed
         // literal sourcePath "/host/data" below needs an explicit opt-in under the new
@@ -113,7 +113,7 @@ class EcsJsonHandlerTaskDefinitionPersistenceTest {
     @Test
     void updateServiceForceNewDeploymentMintsNewDeploymentId(@TempDir Path dataDir) throws Exception {
         FileStorageFactory storage = new FileStorageFactory(dataDir);
-        ObjectMapper objectMapper = new JsonMapper();
+        ObjectMapper objectMapper = JacksonConfig.jsonMapper();
         EcsService service = serviceWithStorage(storage);
         EcsJsonHandler handler = new EcsJsonHandler(service, objectMapper,
                 new HostVolumePolicy(mock(EmulatorConfig.class, RETURNS_DEEP_STUBS)));

@@ -1,5 +1,6 @@
 package io.floci.aws.services.ecr;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.InjectMock;
@@ -16,7 +17,6 @@ import software.amazon.awssdk.services.ecr.model.InvalidParameterException;
 import software.amazon.awssdk.services.ecr.model.LifecyclePolicyNotFoundException;
 import software.amazon.awssdk.services.ecr.model.RepositoryNotFoundException;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
@@ -34,7 +34,7 @@ import static org.mockito.Mockito.when;
 @QuarkusTest
 class EcrLifecyclePolicyValidationIntegrationTest {
 
-    private static final ObjectMapper JSON = new JsonMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final String RULE = """
             {"rulePriority":1,"selection":{"tagStatus":"any","countType":"imageCountMoreThan",
             "countNumber":2},"action":{"type":"expire"}}

@@ -1,6 +1,7 @@
 package io.floci.aws.services.eks;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JacksonExceptions;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
@@ -23,7 +24,6 @@ import org.junit.jupiter.api.Test;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -79,7 +79,7 @@ class EksAddonServiceTest {
 
         // Serialization roundtrip
         EksAddonService.StoredAddon stored = fixture.storage.scan(k -> true).getFirst();
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         EksAddonService.StoredAddon restored = mapper.readValue(
                 mapper.writeValueAsBytes(stored), EksAddonService.StoredAddon.class);
         assertEquals(stored, restored);
@@ -803,7 +803,7 @@ class EksAddonServiceTest {
     // Expectations read the vendored catalog directly, so a regeneration does not rewrite these tests.
     private static JsonNode catalogAddon(String addon) {
         try (InputStream in = EksAddonServiceTest.class.getResourceAsStream("/eks/addon-versions.json")) {
-            for (JsonNode node : new JsonMapper().readTree(in).path("addons")) {
+            for (JsonNode node : JacksonConfig.jsonMapper().readTree(in).path("addons")) {
                 if (addon.equals(node.path("addonName").asString())) {
                     return node;
                 }

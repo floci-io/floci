@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudwatch.metrics;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.cloudwatch.metrics.model.CompositeAlarm;
@@ -10,7 +11,6 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Instant;
 import java.util.List;
@@ -27,7 +27,7 @@ import static org.mockito.Mockito.*;
 class AlarmSnsNotifierTest {
     private static final String REGION = "us-east-1";
     private static final String TOPIC = "arn:aws:sns:us-east-1:000000000000:alarms";
-    private final ObjectMapper mapper = new JsonMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private SnsService sns;
     private CloudWatchMetricsService service;
     private MetricAlarm alarm;

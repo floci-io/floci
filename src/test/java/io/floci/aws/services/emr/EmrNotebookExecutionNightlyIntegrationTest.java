@@ -1,5 +1,6 @@
 package io.floci.aws.services.emr;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.PartitionCleanup;
@@ -19,7 +20,6 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.s3.S3Client;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Duration;
 import java.util.List;
@@ -61,7 +61,7 @@ class EmrNotebookExecutionNightlyIntegrationTest {
     }
 
     private static final String ACCOUNT = "000000000000";
-    private static final ObjectMapper JSON = new JsonMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     // As an earlier run wrote it: the parameters it was given are in a cell of their own.
     private static final String NOTEBOOK = """
             {"nbformat": 4, "nbformat_minor": 5, "metadata": {}, "cells": [

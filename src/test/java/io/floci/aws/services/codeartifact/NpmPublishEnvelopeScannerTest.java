@@ -1,8 +1,8 @@
 package io.floci.aws.services.codeartifact;
 
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -24,7 +24,7 @@ class NpmPublishEnvelopeScannerTest {
     @Test
     void theRealPublishFixtureHashesToItsOwnDistIntegrity() throws Exception {
         Path fixture = Path.of("src/test/resources/codeartifact/npm-publish-fixture.json");
-        JsonNode raw = new JsonMapper().readTree(Files.readAllBytes(fixture));
+        JsonNode raw = JacksonConfig.jsonMapper().readTree(Files.readAllBytes(fixture));
 
         NpmPublishEnvelopeScanner.Envelope envelope = NpmPublishEnvelopeScanner.scan(Files.newInputStream(fixture));
 

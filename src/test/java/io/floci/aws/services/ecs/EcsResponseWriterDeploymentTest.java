@@ -1,9 +1,9 @@
 package io.floci.aws.services.ecs;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.ecs.model.ServiceDeployment;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Instant;
 import java.util.List;
@@ -24,7 +24,7 @@ class EcsResponseWriterDeploymentTest {
         deployment.setTriggeredAlarmNames(List.of("cpu-high"));
         deployment.setAlarmStatus("TRIGGERED");
 
-        JsonNode node = new EcsResponseWriter(mock(EcsService.class), new JsonMapper())
+        JsonNode node = new EcsResponseWriter(mock(EcsService.class), JacksonConfig.jsonMapper())
                 .serviceDeploymentNode(deployment);
 
         assertEquals("revision/previous", node.path("rollback").path("serviceRevisionArn").asString());

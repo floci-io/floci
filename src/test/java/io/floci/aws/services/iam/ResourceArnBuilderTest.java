@@ -3,6 +3,7 @@ package io.floci.aws.services.iam;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsProtocolClaimFilter;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ProtocolClaim;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
@@ -54,7 +55,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -115,7 +115,7 @@ class ResourceArnBuilderTest {
 
     @BeforeEach
     void setUp() {
-        builder = new ResourceArnBuilder(new JsonMapper());
+        builder = new ResourceArnBuilder(JacksonConfig.jsonMapper());
         ctx = mock(ContainerRequestContext.class);
         uriInfo = mock(UriInfo.class);
         queryParams = new MultivaluedHashMap<>();
@@ -1512,7 +1512,7 @@ class ResourceArnBuilderTest {
         @SuppressWarnings("unchecked")
         Instance<StoredResourceArns> instance = mock(Instance.class);
         when(instance.iterator()).thenAnswer(invocation -> List.of(stored).iterator());
-        return new ResourceArnBuilder(new JsonMapper(), instance);
+        return new ResourceArnBuilder(JacksonConfig.jsonMapper(), instance);
     }
 
     /** The finder of the stored ARNs of a namespace, answering one name of one type with one ARN. */
@@ -2277,7 +2277,7 @@ class ResourceArnBuilderTest {
         Instance<RequestPathLabels> labels = mock(Instance.class);
         when(labels.isUnsatisfied()).thenReturn(false);
         when(labels.iterator()).thenAnswer(invocation -> List.of(s3Keys).iterator());
-        return new ResourceArnBuilder(new JsonMapper(), null, labels);
+        return new ResourceArnBuilder(JacksonConfig.jsonMapper(), null, labels);
     }
 
     /** A current request whose path is {@code sentPath}, the path the server received. */

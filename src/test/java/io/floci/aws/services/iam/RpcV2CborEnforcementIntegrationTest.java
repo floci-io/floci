@@ -1,5 +1,6 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
@@ -15,8 +16,6 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
-import tools.jackson.dataformat.cbor.CBORMapper;
 
 import java.io.IOException;
 import java.net.URI;
@@ -39,7 +38,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @TestProfile(IamEnforcementProfile.class)
 class RpcV2CborEnforcementIntegrationTest {
 
-    private static final ObjectMapper CBOR_MAPPER = new CBORMapper();
+    private static final ObjectMapper CBOR_MAPPER = JacksonConfig.cborMapper();
     private static final String ACCOUNT_ID = "000000000000";
 
     @TestHTTPResource("/")
@@ -349,7 +348,7 @@ class RpcV2CborEnforcementIntegrationTest {
 
     private static byte[] cbor(String json) {
         try {
-            return CBOR_MAPPER.writeValueAsBytes(new JsonMapper().readTree(json));
+            return CBOR_MAPPER.writeValueAsBytes(JacksonConfig.jsonMapper().readTree(json));
         } catch (JacksonException e) {
             throw new IllegalArgumentException(e);
         }

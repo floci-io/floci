@@ -3,7 +3,6 @@ package io.floci.aws.core.common;
 import io.floci.aws.core.common.RequestShapeModel.Shape;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -15,7 +14,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class RequestShapeModelTest {
 
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @Test
     void parseReadsOperationsAndEachShapeKind() throws Exception {

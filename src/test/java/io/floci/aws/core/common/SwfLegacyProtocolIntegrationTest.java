@@ -10,7 +10,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
-import tools.jackson.dataformat.cbor.CBORMapper;
 
 import java.util.UUID;
 
@@ -101,7 +100,7 @@ class SwfLegacyProtocolIntegrationTest {
                 .extract().asByteArray();
 
         assertEquals("UnknownOperationException",
-                new CBORMapper().readTree(response).path("__type").asString());
+                JacksonConfig.cborMapper().readTree(response).path("__type").asString());
     }
 
     @Test

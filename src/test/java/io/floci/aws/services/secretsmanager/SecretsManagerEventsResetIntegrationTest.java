@@ -1,6 +1,7 @@
 package io.floci.aws.services.secretsmanager;
 
 import com.sun.net.httpserver.HttpServer;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.cloudtrail.CloudTrailService;
 import io.floci.aws.services.sqs.SqsService;
@@ -20,7 +21,6 @@ import software.amazon.awssdk.services.eventbridge.model.Target;
 import software.amazon.awssdk.services.secretsmanager.SecretsManagerClient;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.net.InetSocketAddress;
 import java.net.URI;
@@ -41,7 +41,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class SecretsManagerEventsResetIntegrationTest {
     private static final String ACCOUNT = "661100000007";
     private static final String REGION = "eu-west-1";
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String PATTERN = "{\"source\":[\"aws.secretsmanager\"],"
             + "\"detail-type\":[\"AWS API Call via CloudTrail\"]}";
 

@@ -1,10 +1,10 @@
 package io.floci.aws.tools.ami;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.DockerPlatforms;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.dataformat.yaml.YAMLMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -28,7 +28,7 @@ public final class AmiImageTool {
     public static final Path DEFAULT_METADATA = Path.of("docker/ec2/ami-images/image-build-metadata.yaml");
     public static final Path DEFAULT_OUTPUT = Path.of("target/ami-images");
     private static final String NETWORKD_WAIT_ONLINE_DROP_IN = "systemd-networkd-wait-online-floci.conf";
-    private static final ObjectMapper YAML = new YAMLMapper();
+    private static final ObjectMapper YAML = JacksonConfig.yamlMapper();
     private static final HttpClient HTTP = HttpClient.newHttpClient();
 
     private AmiImageTool() {}

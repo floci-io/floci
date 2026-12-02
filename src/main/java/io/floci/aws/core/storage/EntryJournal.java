@@ -1,10 +1,10 @@
 package io.floci.aws.core.storage;
 
+import io.floci.aws.core.common.JacksonConfig;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JavaType;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.dataformat.cbor.CBORMapper;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
@@ -81,7 +81,7 @@ final class EntryJournal<E> {
         this.path = path;
         this.entryType = entryType;
         this.entriesType = entriesType;
-        this.mapper = new CBORMapper();
+        this.mapper = JacksonConfig.cborMapper();
     }
 
     // Each append returns whether its record reached the journal file.

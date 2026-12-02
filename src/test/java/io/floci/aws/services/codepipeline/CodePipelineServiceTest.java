@@ -2,6 +2,7 @@ package io.floci.aws.services.codepipeline;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.StorageFactory;
@@ -27,7 +28,6 @@ import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.dataformat.yaml.YAMLMapper;
 
 import java.lang.reflect.InvocationHandler;
@@ -74,7 +74,7 @@ class CodePipelineServiceTest {
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT = "000000000000";
 
-    private final ObjectMapper mapper = new JsonMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final CapturingStorageFactory storage = new CapturingStorageFactory();
     private final LambdaService lambdaService = mock(LambdaService.class);
     private final CodePipelineService service = new CodePipelineService(
@@ -122,7 +122,7 @@ class CodePipelineServiceTest {
 
     @Test
     void applicationYamlDeclaresIndependentProductionAndTestPollingIntervals() throws Exception {
-        YAMLMapper yaml = new YAMLMapper();
+        YAMLMapper yaml = JacksonConfig.yamlMapper();
         JsonNode production = yaml.readTree(Path.of("src/main/resources/application.yml").toFile())
                 .path("floci").path("services").path("codepipeline");
         JsonNode test = yaml.readTree(Path.of("src/test/resources/application.yml").toFile())

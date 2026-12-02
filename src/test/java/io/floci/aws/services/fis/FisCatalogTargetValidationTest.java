@@ -1,12 +1,12 @@
 package io.floci.aws.services.fis;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -33,7 +33,7 @@ class FisCatalogTargetValidationTest {
 
     @BeforeEach
     void setUp() {
-        mapper = new JsonMapper();
+        mapper = JacksonConfig.jsonMapper();
         RegionResolver resolver = new RegionResolver(REGION, ACCOUNT_ID);
         catalog = new FisCatalog(mapper, resolver);
         service = new FisService(FisStores.inMemory(), mapper, resolver, catalog);

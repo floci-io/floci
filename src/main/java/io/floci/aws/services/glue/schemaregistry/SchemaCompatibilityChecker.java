@@ -18,10 +18,10 @@ import io.apicurio.registry.rules.validity.ContentValidator;
 import io.apicurio.registry.rules.validity.JsonSchemaContentValidator;
 import io.apicurio.registry.rules.validity.ProtobufContentValidator;
 import io.apicurio.registry.rules.validity.ValidityLevel;
+import io.floci.aws.core.common.JacksonConfig;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -36,7 +36,7 @@ import java.util.stream.Collectors;
  */
 public final class SchemaCompatibilityChecker {
 
-    private static final ObjectMapper JSON = new JsonMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final Set<String> AVRO_RECORD_PROPERTIES = Set.of(
             "type", "name", "namespace", "doc", "aliases", "fields", "logicalType", "precision", "scale");
     private static final Set<String> AVRO_ENUM_PROPERTIES = Set.of(

@@ -1,9 +1,9 @@
 package io.floci.aws.testing;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.restassured.response.Response;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
@@ -23,7 +23,7 @@ public final class EventRuleQueue implements AutoCloseable {
     private static final String SQS_CONTENT_TYPE = "application/x-amz-json-1.0";
     private static final String EVENTS_CONTENT_TYPE = "application/x-amz-json-1.1";
     private static final String TARGET_ID = "1";
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final String account;
     private final String region;

@@ -1,6 +1,7 @@
 package io.floci.aws.services.appsync;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -11,7 +12,6 @@ import io.floci.aws.services.appsync.model.ApiKey;
 import io.floci.aws.services.appsync.model.GraphqlApi;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import jakarta.enterprise.inject.Instance;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -65,7 +65,7 @@ public final class AppSyncServiceFixture {
                 schemaRegistry,
                 mock(SchemaCreationWorker.class),
                 requestContext,
-                new JsonMapper(),
+                JacksonConfig.jsonMapper(),
                 AccountAwareStorageBackend.inMemory("000000000000"),
                 AccountAwareStorageBackend.inMemory("000000000000"),
                 clock,

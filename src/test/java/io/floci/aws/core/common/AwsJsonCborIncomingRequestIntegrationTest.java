@@ -7,7 +7,6 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -38,7 +37,7 @@ class AwsJsonCborIncomingRequestIntegrationTest {
     @Test
     void gzippedRequestIsDecompressed() throws Exception {
 
-        ObjectMapper jsonMapper = new JsonMapper();
+        ObjectMapper jsonMapper = JacksonConfig.jsonMapper();
         ObjectNode metrics = jsonMapper.createObjectNode();
         metrics.put("Namespace", "Test");
         ArrayNode metricData = metrics.putArray("MetricData");

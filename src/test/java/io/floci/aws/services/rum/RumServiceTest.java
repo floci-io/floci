@@ -1,6 +1,7 @@
 package io.floci.aws.services.rum;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.PersistentStorage;
@@ -10,7 +11,6 @@ import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.file.Path;
 import java.util.List;
@@ -26,7 +26,7 @@ class RumServiceTest {
 
     private static final String REGION = "us-east-1";
     private static final RegionResolver REGION_RESOLVER = new RegionResolver(REGION, "000000000000");
-    private final ObjectMapper objectMapper = new JsonMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private final RumService service = new RumService(new InMemoryStorage<>(), REGION_RESOLVER);
 
     @Test

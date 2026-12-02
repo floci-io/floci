@@ -2,6 +2,7 @@ package io.floci.aws.services.marketplace;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -12,7 +13,6 @@ import jakarta.inject.Inject;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -735,7 +735,7 @@ public class MarketplaceAgreementService implements Resettable {
             if (required) {
                 throw validation(field + " is required.");
             }
-            return new JsonMapper().createArrayNode();
+            return JacksonConfig.jsonMapper().createArrayNode();
         }
         if (!node.isArray()) {
             throw validation(field + " must be an array.");

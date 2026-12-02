@@ -6,7 +6,6 @@ import io.floci.aws.testing.MockQueryRequests;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.MediaType;
 import org.junit.jupiter.api.Test;
-import tools.jackson.dataformat.cbor.CBORMapper;
 
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
@@ -244,7 +243,7 @@ class TagOnCreateTest {
 
     @Test
     void aCborBodysTagsAreRead() throws Exception {
-        byte[] body = new CBORMapper().writeValueAsBytes(Map.of("AlarmName", "a",
+        byte[] body = JacksonConfig.cborMapper().writeValueAsBytes(Map.of("AlarmName", "a",
                 "Tags", List.of(Map.of("Key", "team", "Value", "blue"))));
         Tagging tagging = TagOnCreate.of("cloudwatch:PutMetricAlarm", request("application/cbor", body)).orElseThrow();
         assertEquals(new Tagging("cloudwatch:TagResource", List.of(set(Map.of("team", "blue"))), List.of(), false, true),

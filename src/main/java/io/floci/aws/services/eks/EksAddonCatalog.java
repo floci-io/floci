@@ -1,6 +1,7 @@
 package io.floci.aws.services.eks;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.eks.model.AddonInfo;
 import io.floci.aws.services.eks.model.AddonVersionInfo;
 import io.floci.aws.services.eks.model.Compatibility;
@@ -9,7 +10,6 @@ import jakarta.enterprise.context.ApplicationScoped;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -22,7 +22,7 @@ public class EksAddonCatalog {
 
     private static final Logger LOG = Logger.getLogger(EksAddonCatalog.class);
     private static final String CATALOG_RESOURCE_NAME = "eks/addon-versions.json";
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private volatile List<AddonInfo> addons;
 

@@ -1,11 +1,11 @@
 package io.floci.aws.testutil;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.restassured.specification.RequestSpecification;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
 
 import static io.restassured.RestAssured.given;
@@ -18,7 +18,7 @@ import static io.restassured.RestAssured.given;
  */
 public final class SesMailbox {
 
-    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private SesMailbox() {
     }

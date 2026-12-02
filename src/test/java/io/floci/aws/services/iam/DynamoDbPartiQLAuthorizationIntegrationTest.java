@@ -1,5 +1,6 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.EnforcementFixtures.UserCredentials;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
@@ -17,7 +18,6 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.dataformat.cbor.CBORMapper;
 
 import java.net.URI;
 import java.util.Arrays;
@@ -181,7 +181,7 @@ class DynamoDbPartiQLAuthorizationIntegrationTest {
     }
 
     private JsonNode binary(String key, String statement, String protocol, int status) throws Exception {
-        ObjectMapper cbor = new CBORMapper();
+        ObjectMapper cbor = JacksonConfig.cborMapper();
         String path = "route".equals(protocol) ? "/service/DynamoDB_20120810/operation/ExecuteStatement" : "/";
         String contentType = "amz-target".equals(protocol) ? "application/x-amz-cbor-1.1" : "application/cbor";
         RequestSpecification request = given().port(endpoint.getPort())

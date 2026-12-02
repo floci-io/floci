@@ -1,6 +1,7 @@
 package io.floci.aws.services.lambdamicrovms;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.PersistentStorage;
@@ -11,7 +12,6 @@ import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
@@ -115,7 +115,7 @@ class LambdaMicrovmsServicePersistenceTest {
     void legacyVersionsUseLastKnownInputsWithoutRewritingStorage() throws IOException {
         createAndUpdateVersionedImage();
         Path file = storageDir.resolve("lambda-microvm-images.json");
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         JsonNode stored = mapper.readTree(file.toFile());
         for (JsonNode versions : stored.findValues("versions")) {
             for (JsonNode version : versions) {
@@ -153,7 +153,7 @@ class LambdaMicrovmsServicePersistenceTest {
     void legacyVersionTimeStaysAtCreationAfterParentUpdateAndReload() throws IOException {
         createAndUpdateVersionedImage();
         Path file = storageDir.resolve("lambda-microvm-images.json");
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         JsonNode stored = mapper.readTree(file.toFile());
         for (JsonNode versions : stored.findValues("versions")) {
             for (JsonNode version : versions) {
@@ -194,7 +194,7 @@ class LambdaMicrovmsServicePersistenceTest {
     private static JsonNode versionResponse(LambdaMicrovmsService service, String version) {
         RegionResolver resolver = mock(RegionResolver.class);
         when(resolver.resolveRegion(null)).thenReturn(REGION);
-        LambdaMicrovmsController controller = new LambdaMicrovmsController(service, resolver, new JsonMapper());
+        LambdaMicrovmsController controller = new LambdaMicrovmsController(service, resolver, JacksonConfig.jsonMapper());
         return (JsonNode) controller.getVersion(null, "versioned-image", version).getEntity();
     }
 
@@ -329,7 +329,7 @@ class LambdaMicrovmsServicePersistenceTest {
     void aConnectorStoredBeforeVersionsIsItsFirstVersion() throws IOException {
         String connectorId = createConnector(process());
         Path file = storageDir.resolve("lambda-network-connectors.json");
-        ObjectMapper mapper = new JsonMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         JsonNode stored = mapper.readTree(file.toFile());
         stored.findParents("versions").forEach(node -> ((ObjectNode) node).remove(List.of("versions", "latestVersion")));
         mapper.writeValue(file.toFile(), stored);
