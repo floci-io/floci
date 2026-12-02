@@ -982,7 +982,7 @@ public class EventBridgeV2Service implements Resettable {
             optionalEnum(retryPolicy, "RetryStrategy", Set.of("ALL"), null);
         }
         subscriber.setRetryPolicy(retryPolicy);
-        subscriber.setOnFailureConfiguration(onFailureConfiguration(request));
+        subscriber.setOnFailureConfiguration(onFailureConfiguration(request, region));
         JsonNode logConfiguration = optionalStructure(request, "LogConfiguration");
         if (logConfiguration != null) {
             optionalEnum(logConfiguration, "Level", Set.of("OFF", "ERROR", "INFO"), null);
@@ -1112,12 +1112,15 @@ public class EventBridgeV2Service implements Resettable {
         return transformer;
     }
 
-    private static JsonNode onFailureConfiguration(JsonNode request) {
+    private JsonNode onFailureConfiguration(JsonNode request, String region) {
         JsonNode configuration = optionalStructure(request, "OnFailureConfiguration");
         if (configuration != null) {
             String arn = text(configuration, "Arn");
             if (arn != null && !AwsArnUtils.isArnFor(arn, "sqs")) {
                 throw invalidInput("OnFailureConfiguration.Arn must be the ARN of an Amazon SQS queue.");
+            }
+            if (arn != null) {
+                ServiceEventsConfigurations.checkQueueScope(arn, region, regionResolver.getAccountId());
             }
         }
         return configuration;

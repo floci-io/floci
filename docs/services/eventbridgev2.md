@@ -119,9 +119,12 @@ A matcher Floci does not evaluate, such as `cidr` or `anything-but` with `numeri
   `retryAttempts` and `failedMessages`, which lists `eventId`, `eventGroupId`, `deduplicationId` and
   `timestamp` for each event. A missing function is `RESOURCE_NOT_FOUND` with a `targetRequestId`, any other
   failure is `COMPUTE_EXECUTION_ERROR`. The message attributes are `BUS_ARN`, `SUBSCRIBER_ARN`, `TARGET_ARN`,
-  `ERROR_CODE`, `ERROR_MESSAGE`, `EXHAUSTED_RETRY_CONDITION` and `RETRY_ATTEMPTS`. An `EVENT` invocation
+  `ERROR_CODE`, `ERROR_MESSAGE`, `EXHAUSTED_RETRY_CONDITION` and `RETRY_ATTEMPTS`. A FIFO queue gets the first
+  event's group id and event id as its message group id and deduplication id. An `EVENT` invocation
   that Lambda accepts counts as delivered. Pending retries are kept in memory. A reset, a restart or
   deleting the subscriber drops them.
+- The `OnFailureConfiguration` queue must be in the caller's Region and account, or `CreateSubscriber` and
+  `UpdateSubscriber` answer `InvalidInputException`. A FIFO queue is accepted, and so is a queue that does not exist.
 - A `STOPPED` subscriber receives nothing. `StartingPosition` `POINT_IN_TIME` is stored but delivers
   from the latest event, since events are not retained.
 - The `RoleArn` is checked for shape only; delivery does not assume it.

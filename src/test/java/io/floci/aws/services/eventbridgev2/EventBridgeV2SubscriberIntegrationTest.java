@@ -328,6 +328,27 @@ class EventBridgeV2SubscriberIntegrationTest {
         }
     }
 
+    @Test
+    void aDeadLetterQueueOfAnotherAccountIsRefusedWithTheMeasuredMessage() {
+        String suffix = suffix();
+        try (EventBridgeV2Client events = events()) {
+            String bus = events.createEventBus(request -> request.name("v2-dlq-refused-" + suffix)).eventBusArn();
+
+            InvalidInputException e = assertThrows(InvalidInputException.class, () -> events.createSubscriber(
+                    request -> request.name("refused").eventBusArn(bus)
+                            .invokeConfiguration(invoke -> invoke
+                                    .targetArn("arn:aws:lambda:us-east-1:000000000000:function:v2-handler-" + suffix)
+                                    .roleArn(ROLE))
+                            .onFailureConfiguration(failure -> failure
+                                    .arn("arn:aws:sqs:us-east-1:123456789012:dead"))));
+            assertEquals(400, e.statusCode());
+            assertEquals("OnFailureConfiguration.Arn account '123456789012' must match the caller's account "
+                    + "'000000000000'", e.awsErrorDetails().errorMessage());
+
+            events.deleteEventBus(request -> request.eventBusArn(bus));
+        }
+    }
+
     private static String refused(EventBridgeV2Client events, String bus, String target,
                                   Consumer<InvokeConfiguration.Builder> parameters) {
         InvalidInputException e = assertThrows(InvalidInputException.class, () -> events.createSubscriber(

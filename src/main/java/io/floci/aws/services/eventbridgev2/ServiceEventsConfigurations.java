@@ -81,7 +81,16 @@ final class ServiceEventsConfigurations {
         if (arn == null) {
             return;
         }
-        AwsArnUtils.Arn queue = AwsArnUtils.parse(arn);
+        AwsArnUtils.Arn queue = checkQueueScope(arn, region, accountId);
+        if (queue.resource().endsWith(".fifo")) {
+            throw invalidInput("OnFailureConfiguration.Arn must name a standard SQS queue: FIFO queues are not "
+                    + "supported as EventSource dead-letter queues");
+        }
+    }
+
+    /** Checks that a dead-letter queue lives in the caller's Region and account, Region first. */
+    static AwsArnUtils.Arn checkQueueScope(String queueArn, String region, String accountId) {
+        AwsArnUtils.Arn queue = AwsArnUtils.parse(queueArn);
         if (!queue.region().equals(region)) {
             throw invalidInput("OnFailureConfiguration.Arn region '" + queue.region()
                     + "' must match the caller's region '" + region + "'");
@@ -90,10 +99,7 @@ final class ServiceEventsConfigurations {
             throw invalidInput("OnFailureConfiguration.Arn account '" + queue.accountId()
                     + "' must match the caller's account '" + accountId + "'");
         }
-        if (queue.resource().endsWith(".fifo")) {
-            throw invalidInput("OnFailureConfiguration.Arn must name a standard SQS queue: FIFO queues are not "
-                    + "supported as EventSource dead-letter queues");
-        }
+        return queue;
     }
 
     static void checkPartnerRegion(JsonNode variant, String region) {

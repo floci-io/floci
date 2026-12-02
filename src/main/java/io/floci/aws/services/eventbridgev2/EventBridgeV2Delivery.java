@@ -282,8 +282,13 @@ public class EventBridgeV2Delivery {
         try {
             AwsArnUtils.Arn queue = AwsArnUtils.parse(queueArn);
             String body = deadLetterBody(batch, failure, condition, retries, targetArn);
+            boolean fifo = queue.resource().endsWith(".fifo");
+            JsonNode first = batch.published().get(0).systemMetadata();
+            String groupId = fifo ? first.path("EventGroupId").asText(UUID.randomUUID().toString()) : null;
+            String deduplicationId = fifo ? first.path("aws:EventId").asText(null) : null;
             RequestScopes.callAs(queue.accountId(), queue.region(), () -> sqsService.sendMessage(
-                    AwsArnUtils.arnToQueueUrl(queueArn, baseUrl), body, 0, null, null, attributes, queue.region()));
+                    AwsArnUtils.arnToQueueUrl(queueArn, baseUrl), body, 0, groupId, deduplicationId, attributes,
+                    queue.region()));
         } catch (RuntimeException e) {
             LOG.warnv("EventBridge V2 subscriber {0} failed to dead-letter a batch to {1}: {2}", subscriber.getArn(),
                     queueArn, e.getMessage());

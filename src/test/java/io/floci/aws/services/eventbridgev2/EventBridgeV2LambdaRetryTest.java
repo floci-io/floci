@@ -39,6 +39,7 @@ import java.util.function.IntFunction;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -50,7 +51,7 @@ class EventBridgeV2LambdaRetryTest {
     private static final String ACCOUNT = "000000000000";
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final String FUNCTION = "arn:aws:lambda:us-east-1:000000000000:function:handler";
-    private static final String DEAD_LETTER_QUEUE = "arn:aws:sqs:us-east-1:000000000000:dead";
+    private static final String DEAD_LETTER_QUEUE_PREFIX = "arn:aws:sqs:us-east-1:000000000000:";
     private static final String ROLE = "arn:aws:iam::000000000000:role/EventBusDelivery";
     private static final String INGESTED = "2026-12-01T22:52:52.762Z";
     private static final String COMPUTE_EXECUTION_ERROR_MESSAGE = "The delivery failed. Use this record's error code "
@@ -61,7 +62,8 @@ class EventBridgeV2LambdaRetryTest {
     private static final List<String> ATTRIBUTE_NAMES = List.of("BUS_ARN", "SUBSCRIBER_ARN", "TARGET_ARN", "ERROR_CODE",
             "ERROR_MESSAGE", "EXHAUSTED_RETRY_CONDITION", "RETRY_ATTEMPTS");
 
-    private record Sent(String queueUrl, String body, Map<String, MessageAttributeValue> attributes) {
+    private record Sent(String queueUrl, String body, Map<String, MessageAttributeValue> attributes, String groupId,
+                        String deduplicationId) {
     }
 
     private final List<Duration> waits = new CopyOnWriteArrayList<>();
@@ -74,6 +76,7 @@ class EventBridgeV2LambdaRetryTest {
     private volatile CountDownLatch gate = new CountDownLatch(0);
     private volatile IntFunction<InvokeResult> outcome = attempt -> OK;
     private volatile boolean failFirstSend;
+    private String deadLetterName = "dead";
 
     private ManualClock clock;
     private LambdaService lambdaService;
@@ -385,6 +388,47 @@ class EventBridgeV2LambdaRetryTest {
     }
 
     @Test
+    void standardDeadLetterQueue_getsNeitherGroupIdNorDeduplicationId() {
+        outcome = attempt -> FUNCTION_ERROR;
+        subscribe(null, "{\"MaxRetryAttempts\":0}", true, null);
+
+        put(entry("one", "{\"EventGroupId\":\"group-1\"}"));
+
+        awaitSent(1);
+        assertNull(sent.get(0).groupId());
+        assertNull(sent.get(0).deduplicationId());
+    }
+
+    @Test
+    void fifoDeadLetterQueue_getsTheFirstEventsGroupIdAndEventId() {
+        outcome = attempt -> FUNCTION_ERROR;
+        deadLetterName = "dead.fifo";
+        SubscriberV2 subscriber = subscribe(null, "{\"MaxRetryAttempts\":0}", true, null);
+
+        List<EventBridgeV2Service.PutEventsResult> events = put(entry("one", "{\"EventGroupId\":\"group-1\"}"));
+
+        awaitSent(1);
+        assertEquals("group-1", sent.get(0).groupId());
+        assertEquals(events.get(0).eventId(), sent.get(0).deduplicationId());
+        assertRecord(subscriber, FUNCTION, "COMPUTE_EXECUTION_ERROR", COMPUTE_EXECUTION_ERROR_MESSAGE,
+                "MaximumRetryAttempts", 0, messages(message(events.get(0), "group-1", null, INGESTED, null)));
+    }
+
+    @Test
+    void fifoDeadLetterQueue_withoutAnEventGroupId_getsARandomUuidGroupId() {
+        outcome = attempt -> FUNCTION_ERROR;
+        deadLetterName = "dead.fifo";
+        subscribe(null, "{\"MaxRetryAttempts\":0}", true, null);
+
+        List<EventBridgeV2Service.PutEventsResult> events = put(entry("one", null));
+
+        awaitSent(1);
+        String groupId = sent.get(0).groupId();
+        assertEquals(groupId, UUID.fromString(groupId).toString());
+        assertEquals(events.get(0).eventId(), sent.get(0).deduplicationId());
+    }
+
+    @Test
     void failedDeadLetterSend_isLoggedAndTheNextBatchStillRuns() {
         outcome = attempt -> FUNCTION_ERROR;
         failFirstSend = true;
@@ -405,7 +449,8 @@ class EventBridgeV2LambdaRetryTest {
             throw new AwsException("AWS.SimpleQueueService.NonExistentQueue", "The specified queue does not exist.",
                     400);
         }
-        sent.add(new Sent(call.getArgument(0), call.getArgument(1), call.getArgument(5)));
+        sent.add(new Sent(call.getArgument(0), call.getArgument(1), call.getArgument(5), call.getArgument(3),
+                call.getArgument(4)));
         timeline.add("dead-letter");
         return null;
     }
@@ -428,7 +473,7 @@ class EventBridgeV2LambdaRetryTest {
     private void assertRecord(SubscriberV2 subscriber, String targetArn, String errorCode, String errorMessage,
                               String condition, int retryAttempts, ArrayNode failedMessages) {
         Sent message = sent.get(0);
-        assertEquals("http://floci.test:4566/" + ACCOUNT + "/dead", message.queueUrl());
+        assertEquals("http://floci.test:4566/" + ACCOUNT + "/" + deadLetterName, message.queueUrl());
         JsonNode actual = json(message.body());
         UUID.fromString(actual.path("id").asText());
         ObjectNode expected = MAPPER.createObjectNode();
@@ -514,7 +559,7 @@ class EventBridgeV2LambdaRetryTest {
             request.set("RetryPolicy", json(retryPolicy));
         }
         if (deadLetter) {
-            request.putObject("OnFailureConfiguration").put("Arn", DEAD_LETTER_QUEUE);
+            request.putObject("OnFailureConfiguration").put("Arn", DEAD_LETTER_QUEUE_PREFIX + deadLetterName);
         }
         return service.createSubscriber(request, REGION);
     }

@@ -150,6 +150,50 @@ class EventBridgeV2LambdaDeliveryTest {
     }
 
     @Test
+    void createSubscriber_deadLetterQueueOfAnotherRegionOrAccount_refusedRegionFirst() {
+        assertDeadLetterRefused("OnFailureConfiguration.Arn region 'eu-west-1' must match the caller's region "
+                + "'us-east-1'", "arn:aws:sqs:eu-west-1:000000000000:dead");
+        assertDeadLetterRefused("OnFailureConfiguration.Arn account '123456789012' must match the caller's account "
+                + "'000000000000'", "arn:aws:sqs:us-east-1:123456789012:dead");
+        assertDeadLetterRefused("OnFailureConfiguration.Arn region 'eu-west-1' must match the caller's region "
+                + "'us-east-1'", "arn:aws:sqs:eu-west-1:123456789012:dead");
+    }
+
+    @Test
+    void createSubscriber_theTargetComesBeforeTheDeadLetterQueue() {
+        AwsException e = assertThrows(AwsException.class, () -> service.createSubscriber(json(request("s",
+                invoke("arn:aws:lambda:us-east-1:123456789012:function:f", ""),
+                "arn:aws:sqs:us-east-1:123456789012:dead")), REGION));
+        assertEquals("Target resource account (123456789012) must match the subscriber account (000000000000)",
+                e.getMessage());
+    }
+
+    @Test
+    void createSubscriber_fifoOrMissingDeadLetterQueueOfTheCallersAccount_accepted() {
+        SubscriberV2 subscriber = service.createSubscriber(json(request("s", invoke(FUNCTION, ""),
+                "arn:aws:sqs:us-east-1:000000000000:dead.fifo")), REGION);
+        assertEquals("arn:aws:sqs:us-east-1:000000000000:dead.fifo",
+                subscriber.getOnFailureConfiguration().path("Arn").asText());
+    }
+
+    @Test
+    void updateSubscriber_deadLetterQueueOfAnotherAccount_refusedAndNothingChanges() {
+        SubscriberV2 created = service.createSubscriber(json(request("s", invoke(FUNCTION, ""),
+                "arn:aws:sqs:us-east-1:000000000000:dead")), REGION);
+
+        AwsException e = assertThrows(AwsException.class, () -> service.updateSubscriber(json("{\"SubscriberArn\":\""
+                + created.getArn() + "\",\"OnFailureConfiguration\":{\"Arn\":"
+                + "\"arn:aws:sqs:us-east-1:123456789012:dead\"}}"), REGION));
+        assertEquals("InvalidInputException", e.getErrorCode());
+        assertEquals(400, e.getHttpStatus());
+        assertEquals("OnFailureConfiguration.Arn account '123456789012' must match the caller's account "
+                + "'000000000000'", e.getMessage());
+        assertEquals("arn:aws:sqs:us-east-1:000000000000:dead",
+                service.describeSubscriber(json("{\"SubscriberArn\":\"" + created.getArn() + "\"}"), REGION)
+                        .getOnFailureConfiguration().path("Arn").asText());
+    }
+
+    @Test
     void createSubscriber_wrongParameterBlock_namesTheExpectedOne() {
         assertMessage("SqsParameters is not supported for target " + FUNCTION + ". Expected LambdaParameters", FUNCTION,
                 ",\"SqsParameters\":{}");
@@ -578,6 +622,19 @@ class EventBridgeV2LambdaDeliveryTest {
                 () -> service.createSubscriber(json(request("s", invoke(target, extra))), REGION));
         assertEquals("InvalidInputException", e.getErrorCode());
         assertEquals(message, e.getMessage());
+    }
+
+    private void assertDeadLetterRefused(String message, String queueArn) {
+        AwsException e = assertThrows(AwsException.class, () -> service.createSubscriber(
+                json(request("s", invoke(FUNCTION, ""), queueArn)), REGION));
+        assertEquals("InvalidInputException", e.getErrorCode());
+        assertEquals(400, e.getHttpStatus());
+        assertEquals(message, e.getMessage());
+    }
+
+    private String request(String name, String invokeConfiguration, String deadLetterQueueArn) {
+        return request(name, invokeConfiguration).replaceFirst("}$", ",\"OnFailureConfiguration\":{\"Arn\":\""
+                + deadLetterQueueArn + "\"}}");
     }
 
     private String request(String name, String invokeConfiguration) {
