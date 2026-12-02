@@ -2971,8 +2971,9 @@ names, and for a job submitted from a definition's name alone the latest active 
 includes the revision"), each as Batch resolves it, and a job by its id. Amazon MSK's routes are checked the same way:
 a cluster, a configuration, a replicator, a VPC connection or a topic by the ARN its path or body gives, and an
 `aws:ResourceTag` condition reads the tags MSK holds on a cluster. Amazon MWAA's routes are checked the same way: an
-environment by the name its path gives, and an `aws:ResourceTag` condition reads the tags MWAA holds on it.
-AWS AppSync's routes are checked the
+environment by the name its path gives, and an `aws:ResourceTag` condition reads the tags MWAA holds on it. Amazon
+Detective's routes are checked the same way: a behavior graph by the ARN its body gives, an operation of no resource
+type on `*`. AWS AppSync's routes are checked the
 same way: a GraphQL API by the id its path gives, a custom domain name by its name, a channel namespace by its API's
 id and its name, and a source or merged API association by its id and the id of the API its path names, the source
 API's side (`DisassociateMergedGraphqlApi`) on the `mergedApiAssociation` the Service Reference gives it,
