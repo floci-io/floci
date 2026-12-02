@@ -1,5 +1,6 @@
 package io.floci.aws.services.ec2.net;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.ConnectToNetworkCmd;
 import com.github.dockerjava.api.command.CreateNetworkCmd;
@@ -1440,5 +1441,12 @@ class VpcNetworkManagerTest {
         assertEquals(null,
                 VpcNetworkManager.allocateSubBlock(parent, 16, List.of(parent)),
                 "a fully claimed parent yields nothing rather than an overlapping block");
+    }
+
+    @Test
+    void gatewayPriorityNetworkSerializesGwPriority() throws Exception {
+        String json = new ObjectMapper()
+                .writeValueAsString(new VpcNetworkManager.GatewayPriorityNetwork(-1));
+        assertTrue(json.contains("\"GwPriority\":-1"), json);
     }
 }
