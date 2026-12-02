@@ -277,7 +277,7 @@ public class WalStorage<K, V> implements StorageBackend<K, V> {
      * Reads the store a snapshot and its log hold, replaying the log over the snapshot, and
      * leaves both files as they are: nothing is compacted or deleted.
      */
-    static <K, V> Map<K, V> readContents(Path snapshotPath, Path walPath, TypeReference<Map<K, V>> typeReference) {
+    public static <K, V> Map<K, V> readContents(Path snapshotPath, Path walPath, TypeReference<Map<K, V>> typeReference) {
         WalStorage<K, V> reader = new WalStorage<>(snapshotPath, walPath, typeReference, Long.MAX_VALUE);
         boolean hadLog = Files.exists(walPath);
         try {

@@ -144,7 +144,8 @@ class AutoScalingTargetCleanupStorageTest {
     }
 
     private void closeWithoutCompaction() throws Exception {
-        List<?> stores = (List<?>) field(StorageFactory.class, "walBackends").get(factory);
+        Object base = field(StorageFactory.class, "base").get(factory);
+        List<?> stores = (List<?>) field(io.floci.aws.core.storage.base.StorageFactory.class, "walBackends").get(base);
         for (Object store : stores) {
             ((WalStorage<?, ?>) store).shutdown();
         }
