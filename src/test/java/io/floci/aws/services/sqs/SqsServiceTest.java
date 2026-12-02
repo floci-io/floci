@@ -827,6 +827,41 @@ class SqsServiceTest {
                 List.copyOf(store.scanAllAccountsWithRawKeys().keySet()));
     }
 
+    @Test
+    void getQueueAttributes_queueStoredWithoutAnAccountPrefix_isFoundAndLeftInPlace() {
+        String region = "eu-west-1";
+        InMemoryStorage<String, Queue> raw = new InMemoryStorage<>();
+        Queue stored = prefixedQueue("000000000000", "legacy");
+        raw.put(region + "::/000000000000/legacy", stored);
+        SqsService service = serviceWithStrategy(new AccountAwareStorageBackend<>(raw, null, "000000000000"),
+                new RegionResolver("us-east-1", "000000000000"), EndpointStrategy.FLOCI);
+
+        Map<String, String> attributes = service.getQueueAttributes(
+                BASE_URL + "/000000000000/legacy", List.of("QueueArn"), region);
+
+        assertEquals("arn:aws:sqs:eu-west-1:000000000000:legacy", attributes.get("QueueArn"));
+        assertEquals(Optional.of(stored), raw.get(region + "::/000000000000/legacy"));
+    }
+
+    @Test
+    void messageOperations_queueStoredWithoutAnAccountPrefix_findTheQueue() {
+        String region = "eu-west-1";
+        InMemoryStorage<String, Queue> raw = new InMemoryStorage<>();
+        raw.put(region + "::/000000000000/legacy", prefixedQueue("000000000000", "legacy"));
+        SqsService service = serviceWithStrategy(new AccountAwareStorageBackend<>(raw, null, "000000000000"),
+                new RegionResolver("us-east-1", "000000000000"), EndpointStrategy.FLOCI);
+        String queueUrl = BASE_URL + "/000000000000/legacy";
+
+        service.sendMessage(queueUrl, "hello", 0, region);
+        Message received = service.receiveMessage(queueUrl, 1, 30, 0, region).getFirst();
+        service.changeMessageVisibility(queueUrl, received.getReceiptHandle(), 0, region);
+        Message receivedAgain = service.receiveMessage(queueUrl, 1, 30, 0, region).getFirst();
+        service.deleteMessage(queueUrl, receivedAgain.getReceiptHandle(), region);
+
+        assertEquals("hello", receivedAgain.getBody());
+        assertTrue(service.receiveMessage(queueUrl, 1, 0, 0, region).isEmpty());
+    }
+
     private static Queue prefixedQueue(String accountId, String name) {
         Queue queue = new Queue(name, "http://localhost:4566/sqs/" + accountId + "/" + name);
         queue.setAccountId(accountId);

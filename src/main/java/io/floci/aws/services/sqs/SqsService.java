@@ -2546,13 +2546,15 @@ public class SqsService implements Resettable, ResourceProvider {
      * Looks up a queue by URL, deriving the account from the URL path rather than from request
      * context. This allows background workers (e.g. pollers) to access queues for any account
      * without a live CDI request scope.
+     *
+     * <p>A queue persisted before storage was account-scoped has no account prefix, and the
+     * constructor's re-keying leaves an entry already at {@code region::/<account>/<name>} as it is,
+     * so it is also found for the default account, read in place.
      */
     private Optional<Queue> getQueueByUrl(String storageKey, String queueUrl) {
-        if (queueStore instanceof AccountAwareStorageBackend<Queue> aware) {
-            String accountId = accountFromQueueUrl(normalizeQueueUrl(queueUrl));
-            if (accountId != null) {
-                return aware.getForAccount(accountId, storageKey);
-            }
+        String accountId = accountFromQueueUrl(normalizeQueueUrl(queueUrl));
+        if (accountId != null) {
+            return AccountAwareStorageBackend.readInAccount(queueStore, accountId, storageKey);
         }
         return queueStore.get(storageKey);
     }
