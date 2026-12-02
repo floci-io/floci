@@ -8,6 +8,7 @@ import io.vertx.core.http.HttpClientRequest;
 import io.vertx.core.http.HttpClientResponse;
 import io.vertx.core.http.HttpMethod;
 import io.vertx.core.http.UpgradeRejectedException;
+import io.vertx.core.http.WebSocketClient;
 import io.vertx.ext.web.Router;
 import io.vertx.ext.web.RoutingContext;
 import org.junit.jupiter.api.AfterEach;
@@ -32,6 +33,7 @@ class DataChannelRouterTest {
 
     private final Vertx vertx = Vertx.vertx();
     private final HttpClient client = vertx.createHttpClient();
+    private final WebSocketClient webSockets = vertx.createWebSocketClient();
     private int port;
 
     @BeforeEach
@@ -76,7 +78,7 @@ class DataChannelRouterTest {
 
     private int rejectedUpgradeStatus(String sessionId) {
         ExecutionException failure = assertThrows(ExecutionException.class,
-                () -> await(client.webSocket(port, "localhost", path(sessionId))));
+                () -> await(webSockets.connect(port, "localhost", path(sessionId))));
         return assertInstanceOf(UpgradeRejectedException.class, failure.getCause()).getStatus();
     }
 

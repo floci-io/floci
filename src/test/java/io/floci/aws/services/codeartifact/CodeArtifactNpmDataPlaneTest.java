@@ -1077,7 +1077,7 @@ class CodeArtifactNpmDataPlaneTest {
             queued.putHeader("Authorization", "Bearer good-token");
             queued.send(envelope);
             verify(verdaccioClient, timeout(5_000).times(5)).beginUse(NPM_REPOSITORY_ID);
-            assertTrue(queued.reset());
+            queued.reset();
             verify(verdaccioClient, timeout(5_000)).endUse(NPM_REPOSITORY_ID);
 
             release.countDown();

@@ -3,6 +3,7 @@ package io.floci.aws.services.elbv2;
 import io.floci.aws.config.EmulatorConfig;
 import io.vertx.core.Vertx;
 import io.vertx.core.http.HttpClientOptions;
+import io.vertx.core.http.PoolOptions;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
@@ -41,7 +42,7 @@ class ElbV2DataPlaneConfigTest {
 
         plane.init();
 
-        verify(plane.vertx).createHttpClient(any(HttpClientOptions.class));
+        verify(plane.vertx).createHttpClient(any(HttpClientOptions.class), any(PoolOptions.class));
     }
 
     @ParameterizedTest
@@ -66,7 +67,7 @@ class ElbV2DataPlaneConfigTest {
         plane.init();
 
         ArgumentCaptor<HttpClientOptions> options = ArgumentCaptor.forClass(HttpClientOptions.class);
-        verify(plane.vertx).createHttpClient(options.capture());
+        verify(plane.vertx).createHttpClient(options.capture(), any(PoolOptions.class));
         assertEquals(seconds, options.getValue().getKeepAliveTimeout());
     }
 

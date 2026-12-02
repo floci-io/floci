@@ -20,6 +20,7 @@ import io.vertx.core.http.HttpClient;
 import io.vertx.core.http.HttpMethod;
 import io.vertx.core.http.UpgradeRejectedException;
 import io.vertx.core.http.WebSocket;
+import io.vertx.core.http.WebSocketClient;
 import io.vertx.core.http.WebSocketConnectOptions;
 import io.vertx.core.json.JsonObject;
 import io.vertx.ext.web.Router;
@@ -80,6 +81,7 @@ class SsmMessageGatewayServiceTest {
 
     private final Vertx vertx = Vertx.vertx();
     private final HttpClient client = vertx.createHttpClient();
+    private final WebSocketClient webSockets = vertx.createWebSocketClient();
     private final ObjectMapper mapper = new ObjectMapper();
     private final MutableClock clock = new MutableClock();
     private final IamEnforcementFilter iamEnforcement = mock(IamEnforcementFilter.class);
@@ -453,7 +455,7 @@ class SsmMessageGatewayServiceTest {
     private TestPeer connect(String path, Map<String, String> headers) throws Exception {
         WebSocketConnectOptions options = new WebSocketConnectOptions().setPort(port).setHost("localhost").setURI(path);
         headers.forEach(options::addHeader);
-        return new TestPeer(result(client.webSocket(options)));
+        return new TestPeer(result(webSockets.connect(options)));
     }
 
     private void assertClientReceivesAgentOutput(TestPeer clientPeer, String clientGrant) throws Exception {

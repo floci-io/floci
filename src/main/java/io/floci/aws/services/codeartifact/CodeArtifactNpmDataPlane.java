@@ -181,8 +181,8 @@ public class CodeArtifactNpmDataPlane {
             PackageIdentity identity = packumentTarget.get();
             boolean fullMetadata = !acceptsCorgi(context.request().getHeader("Accept"));
             use.retain();
-            vertx.<ObjectNode>executeBlocking(promise -> promise.complete(mergedPackumentFromEitherSource(tokenScope,
-                    npmRequest, repoId, identity, fullMetadata)), false).onComplete(
+            vertx.<ObjectNode>executeBlocking(() -> mergedPackumentFromEitherSource(tokenScope,
+                    npmRequest, repoId, identity, fullMetadata), false).onComplete(
                     mergeResult -> {
                         if (mergeResult.succeeded() && mergeResult.result() != null) {
                             context.request().resume();
@@ -228,12 +228,12 @@ public class CodeArtifactNpmDataPlane {
         Optional<PackageIdentity> unpublishTarget = nativeUnpublishTarget(context.request().method(),
                 npmRequest.rest());
         use.retain();
-        vertx.<String>executeBlocking(promise -> {
+        vertx.<String>executeBlocking(() -> {
             tarballTarget.ifPresent(target -> {
                 tryImportMissingTarball(tokenScope, npmRequest, repoId, target);
                 blockIfArchived(tokenScope, npmRequest, repoId, target);
             });
-            promise.complete(ensureBackendReady(repoId, npmRequest));
+            return ensureBackendReady(repoId, npmRequest);
         }).onComplete(result -> {
             if (result.failed()) {
                 context.request().resume();
@@ -273,9 +273,9 @@ public class CodeArtifactNpmDataPlane {
 
         void done() {
             if (references.decrementAndGet() == 0) {
-                vertx.<Void>executeBlocking(promise -> {
+                vertx.<Void>executeBlocking(() -> {
                     verdaccioClient.endUse(repoId);
-                    promise.complete();
+                    return null;
                 }, false).onFailure(error -> LOG.warnv(error, "Could not end npm sidecar use for {0}", repoId));
             }
         }
@@ -569,8 +569,8 @@ public class CodeArtifactNpmDataPlane {
                         pipelineDone.run();
                         return;
                     }
-                    vertx.<String>executeBlocking(promise ->
-                                    promise.complete(ensureBackendReady(npmRepositoryId, npmRequest)), false)
+                    vertx.<String>executeBlocking(() ->
+                                    ensureBackendReady(npmRepositoryId, npmRequest), false)
                             .onComplete(readyResult -> {
                                 if (readyResult.failed()) {
                                     finish.run();
@@ -579,9 +579,8 @@ public class CodeArtifactNpmDataPlane {
                                     return;
                                 }
                                 String backendBaseUrl = readyResult.result();
-                                vertx.<RepublishCheck>executeBlocking(promise ->
-                                                promise.complete(checkRepublish(backendBaseUrl, npmRequest, path,
-                                                        scope)),
+                                vertx.<RepublishCheck>executeBlocking(() ->
+                                                checkRepublish(backendBaseUrl, npmRequest, path, scope),
                                                 false)
                                         .onComplete(checkResult -> {
                                             if (context.response().closed()) {
@@ -1073,7 +1072,7 @@ public class CodeArtifactNpmDataPlane {
                     // getting this wrong (stalling every request on this event loop, not just this
                     // one) is high enough that "it happens to be cheap today" is not a reason to
                     // call a synchronized service method straight from a response callback.
-                    vertx.<Void>executeBlocking(promise -> {
+                    vertx.<Void>executeBlocking(() -> {
                         if (needsBytes) {
                             service.recordContainerBackedAssetBytes(scope.region(), domain, scope.owner(),
                                     repository, "npm", identity.namespace(), identity.packageName(),
@@ -1099,7 +1098,7 @@ public class CodeArtifactNpmDataPlane {
                                             identity.packageName(), version,
                                             beforeRevisionByVersion.get(version)));
                         }
-                        promise.complete();
+                        return null;
                     }, false).onComplete(result -> {
                         if (result.failed()) {
                             LOG.warnv(result.cause(), "Could not record npm publish bookkeeping for {0}/{1} "

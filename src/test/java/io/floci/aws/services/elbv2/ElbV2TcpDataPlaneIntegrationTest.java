@@ -233,7 +233,7 @@ class ElbV2TcpDataPlaneIntegrationTest {
     void tcpListenerPassesTlsThroughToTarget() throws Exception {
         CertificateGenerator.GeneratedCertificate certificate = new CertificateGenerator()
                 .generateSelfSignedCertificate("localhost", List.of(), KeyAlgorithm.RSA_2048);
-        replaceBackend(new NetServerOptions().setSsl(true).setPemKeyCertOptions(new PemKeyCertOptions()
+        replaceBackend(new NetServerOptions().setSsl(true).setKeyCertOptions(new PemKeyCertOptions()
                         .setKeyValue(Buffer.buffer(certificate.privateKeyPem()))
                         .setCertValue(Buffer.buffer(certificate.certificatePem()))),
                 socket -> socket.handler(socket::write));

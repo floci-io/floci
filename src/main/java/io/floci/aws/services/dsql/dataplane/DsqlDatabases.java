@@ -13,6 +13,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import java.util.Properties;
 
 /**
  * The database behind each cluster. Which one it is, a PostgreSQL container per cluster or a
@@ -20,6 +21,17 @@ import java.util.Optional;
  */
 @ApplicationScoped
 public class DsqlDatabases {
+
+    // DriverManager hands a caller only a driver that the caller's own class loader defines, and registers
+    // PgJDBC from whichever loader first asks for drivers. Initialising PgJDBC through this class's loader
+    // registers a driver it can use, also when tests and Quarkus each load the application.
+    static {
+        try {
+            Class.forName("org.postgresql.Driver", true, DsqlDatabases.class.getClassLoader());
+        } catch (ClassNotFoundException e) {
+            throw new ExceptionInInitializerError(e);
+        }
+    }
 
     private final DsqlBackend strategy;
 
@@ -124,5 +136,10 @@ public class DsqlDatabases {
     public static Connection superuser(Backend backend) throws SQLException {
         String password = backend.superuserPassword() == null ? "" : backend.superuserPassword();
         return DriverManager.getConnection(backend.jdbcUrl(), backend.superuser(), password);
+    }
+
+    /** A connection to {@code url} through PgJDBC, registered for this class's loader. */
+    public static Connection connect(String url, Properties properties) throws SQLException {
+        return DriverManager.getConnection(url, properties);
     }
 }

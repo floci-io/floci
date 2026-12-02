@@ -12,9 +12,9 @@ import io.quarkus.logging.Log;
 import io.quarkus.test.junit.QuarkusTest;
 import io.smallrye.mutiny.Uni;
 import io.vertx.core.json.JsonObject;
-import io.vertx.mutiny.core.MultiMap;
+import io.vertx.core.MultiMap;
 import io.vertx.mutiny.core.Vertx;
-import io.vertx.mutiny.core.buffer.Buffer;
+import io.vertx.core.buffer.Buffer;
 import io.vertx.mutiny.core.http.HttpServer;
 import io.vertx.mutiny.core.http.HttpServerRequest;
 import io.vertx.mutiny.ext.web.Router;
@@ -106,7 +106,7 @@ class AslExecutorHttpInvokeTest {
                     .onItem().call(() -> {
                         return ctx.response()
                             .putHeader("Content-Type", "application/json")
-                            .end(Buffer.newInstance(JsonObject.of("ok", "true").toBuffer()));
+                            .end(JsonObject.of("ok", "true").toBuffer());
                     })
                     .subscribe().with(_ -> {
                     });
@@ -147,7 +147,7 @@ class AslExecutorHttpInvokeTest {
                     .onItem().delayIt().by(Duration.ofSeconds(2))
                     .onItem().transformToUni(ignore -> ctx.response()
                         .putHeader("Content-Type", "application/json")
-                        .end(Buffer.newInstance(JsonObject.of("ok", "true").toBuffer())))
+                        .end(JsonObject.of("ok", "true").toBuffer()))
                     .subscribe().with(it -> {
                     });
             });
@@ -157,7 +157,7 @@ class AslExecutorHttpInvokeTest {
                     .onItem().delayIt().by(Duration.ofSeconds(2))
                     .onItem().transformToUni(ignore -> ctx.response()
                         .putHeader("Content-Type", "application/json")
-                        .end(Buffer.newInstance(JsonObject.of("access_token", "token").toBuffer())))
+                        .end(JsonObject.of("access_token", "token").toBuffer()))
                     .subscribe().with(it -> {
                     });
             });
@@ -170,7 +170,7 @@ class AslExecutorHttpInvokeTest {
         router.errorHandler(500, ctx -> ctx.response()
             .setStatusCode(500)
             .putHeader("Content-Type", "application/json")
-            .endAndForget(Buffer.newInstance(JsonObject.of("ok", "false").toBuffer()))
+            .endAndForget(JsonObject.of("ok", "false").toBuffer())
         );
         server.requestHandler(router)
             .listenAndAwait(0, "127.0.0.1");

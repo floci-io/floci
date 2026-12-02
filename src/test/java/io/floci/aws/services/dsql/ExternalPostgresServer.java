@@ -37,6 +37,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 public final class ExternalPostgresServer implements AutoCloseable {
 
+    // DriverManager hands out only a driver this class's loader defines; see DsqlDatabases.
+    static {
+        try {
+            Class.forName("org.postgresql.Driver");
+        } catch (ClassNotFoundException e) {
+            throw new ExceptionInInitializerError(e);
+        }
+    }
+
     private static final Logger LOG = Logger.getLogger(ExternalPostgresServer.class);
 
     public static final String IMAGE = "postgres:16-alpine";

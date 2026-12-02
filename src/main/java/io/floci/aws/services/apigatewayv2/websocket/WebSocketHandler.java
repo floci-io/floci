@@ -38,6 +38,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.Predicate;
 
 /**
  * Vert.x-based WebSocket handler for API Gateway v2 WebSocket APIs.
@@ -803,6 +804,19 @@ public class WebSocketHandler {
                 return List.of(authorizationHeader);
             }
             return Collections.emptyList();
+        }
+
+        /** Jakarta REST 4: whether any value of {@code name}, split on {@code valueSeparatorRegex} and trimmed, matches. */
+        @Override
+        public boolean containsHeaderString(String name, String valueSeparatorRegex, Predicate<String> valuePredicate) {
+            for (String value : getRequestHeader(name)) {
+                for (String part : value.split(valueSeparatorRegex)) {
+                    if (valuePredicate.test(part.trim())) {
+                        return true;
+                    }
+                }
+            }
+            return false;
         }
 
         @Override

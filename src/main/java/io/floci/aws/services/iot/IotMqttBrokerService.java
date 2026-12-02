@@ -434,10 +434,12 @@ public class IotMqttBrokerService implements Resettable {
         return true;
     }
 
+    // Vert.x MQTT reports an endpoint that is already closed with an IllegalStateException up to 4.x and an
+    // IllegalArgumentException from 5.0.
     private static void closeEndpoint(ClientSession session) {
         try {
             session.endpoint().close();
-        } catch (IllegalStateException e) {
+        } catch (IllegalStateException | IllegalArgumentException e) {
             LOG.debugv("IoT MQTT client {0} was already closed", session.clientId());
         }
     }
@@ -683,7 +685,7 @@ public class IotMqttBrokerService implements Resettable {
                 endpoint.publish(message.topic(), Buffer.buffer(message.payload()), MqttQoS.AT_LEAST_ONCE, false, false,
                         session.packetId(MqttQoS.AT_LEAST_ONCE), message.properties());
             }
-        } catch (IllegalStateException e) {
+        } catch (IllegalStateException | IllegalArgumentException e) {
             // Only another thread closes the endpoint here: a takeover, DeleteConnection or stop,
             // each of which has already ended the session, so its connected event pairs with that.
             LOG.debugv("IoT MQTT client {0} closed before it was accepted: {1}", clientId, e.getMessage());
@@ -1026,7 +1028,7 @@ public class IotMqttBrokerService implements Resettable {
         try {
             session.endpoint().publish(topic, Buffer.buffer(payload), delivered, false, false, session.packetId(delivered),
                     properties);
-        } catch (IllegalStateException e) {
+        } catch (IllegalStateException | IllegalArgumentException e) {
             LOG.debugv("IoT MQTT client {0} closed before the publish on {1} reached it", session.clientId(), topic);
         }
     }
