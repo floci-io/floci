@@ -62,6 +62,7 @@ public final class JdbcConnections {
     }
 
     private static final class Postgres {
+        // Qualified: PgJDBC's class is also named Driver, which clashes with the imported java.sql.Driver.
         static final Driver DRIVER = new org.postgresql.Driver();
     }
 
@@ -76,6 +77,7 @@ public final class JdbcConnections {
 
         private static Driver newMySqlDriver() {
             try {
+                // Qualified: Connector/J's class is also named Driver, which clashes with the imported java.sql.Driver.
                 return new com.mysql.cj.jdbc.Driver();
             } catch (SQLException e) {
                 throw new ExceptionInInitializerError(e);
