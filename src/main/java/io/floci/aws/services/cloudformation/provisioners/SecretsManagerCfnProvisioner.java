@@ -184,7 +184,7 @@ public class SecretsManagerCfnProvisioner implements CfnResourceProvisioner {
         String region = ctx.region();
         String arn = prior.getArn();
         Secret secret = secretsManagerService.updateSecret(arn, description, kmsKeyId, region);
-        if (description == null && ctx.droppedProperties(props).contains("Description")) {
+        if (description == null && ctx.changes(TYPE, props).dropped().contains("Description")) {
             secret = secretsManagerService.replaceSecretDescription(arn, null, region);
         }
         String secretString = ctx.resolveOptional(props, "SecretString");

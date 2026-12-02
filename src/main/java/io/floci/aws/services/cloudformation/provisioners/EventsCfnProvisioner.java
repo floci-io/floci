@@ -1169,7 +1169,7 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
         boolean updating = ctx.isUpdate() && !CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), attributesBefore);
         Set<String> cleared = new HashSet<>();
         if (updating) {
-            for (String dropped : ctx.droppedProperties(template)) {
+            for (String dropped : ctx.changes(CONNECTION, template).dropped()) {
                 if (CONNECTION_REFUSED_DROPS.contains(dropped)) {
                     throw new AwsException("ValidationError", "Removing " + dropped
                             + " from a Connection is not supported: EventBridge keeps the value it has.", 400);

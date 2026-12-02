@@ -154,7 +154,7 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
         String region = ctx.region();
         // A property the template drops goes back to its create default; one it never declared keeps
         // the value set outside the stack (null: leave as is).
-        Set<String> dropped = ctx.droppedProperties(props);
+        Set<String> dropped = changes.dropped();
         String description = ctx.resolveOptional(props, "Description");
         if (description == null && dropped.contains("Description")) {
             description = "";
