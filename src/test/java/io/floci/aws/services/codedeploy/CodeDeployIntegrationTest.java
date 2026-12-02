@@ -15,6 +15,7 @@ import software.amazon.awssdk.services.codedeploy.CodeDeployClient;
 import software.amazon.awssdk.services.codedeploy.model.DeploymentConfigAlreadyExistsException;
 import software.amazon.awssdk.services.codedeploy.model.DeploymentConfigDoesNotExistException;
 import software.amazon.awssdk.services.codedeploy.model.DeploymentConfigInfo;
+import software.amazon.awssdk.services.codedeploy.model.DeploymentGroupInfo;
 import software.amazon.awssdk.services.codedeploy.model.InvalidTrafficRoutingConfigurationException;
 import software.amazon.awssdk.services.codedeploy.model.TrafficRoutingConfig;
 
@@ -22,6 +23,7 @@ import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -34,6 +36,30 @@ class CodeDeployIntegrationTest {
     @BeforeAll
     static void configureRestAssured() {
         RestAssuredJsonUtils.configureAwsContentTypes();
+    }
+
+    @ParameterizedTest
+    @CsvSource({",Server", "Lambda,Lambda", "ECS,ECS"})
+    void deploymentGroupReadsReturnTheApplicationPlatform(String requestedPlatform, String expectedPlatform) {
+        String app = "group-platform-" + UUID.randomUUID();
+        String group = "production";
+        try (CodeDeployClient client = AwsTestClients.create(
+                CodeDeployClient.builder(), "000000000000", Region.US_EAST_1)) {
+            client.createApplication(request -> request.applicationName(app).computePlatform(requestedPlatform));
+            try {
+                client.createDeploymentGroup(request -> request.applicationName(app).deploymentGroupName(group)
+                        .serviceRoleArn("arn:aws:iam::000000000000:role/codedeploy-role"));
+                DeploymentGroupInfo single = client.getDeploymentGroup(request -> request
+                        .applicationName(app).deploymentGroupName(group)).deploymentGroupInfo();
+                DeploymentGroupInfo batched = client.batchGetDeploymentGroups(request -> request
+                        .applicationName(app).deploymentGroupNames(group)).deploymentGroupsInfo().getFirst();
+                assertAll(
+                        () -> assertEquals(expectedPlatform, single.computePlatformAsString()),
+                        () -> assertEquals(expectedPlatform, batched.computePlatformAsString()));
+            } finally {
+                client.deleteApplication(request -> request.applicationName(app));
+            }
+        }
     }
 
     @Test
