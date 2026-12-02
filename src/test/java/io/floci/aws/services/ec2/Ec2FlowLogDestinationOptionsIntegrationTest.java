@@ -1,11 +1,11 @@
 package io.floci.aws.services.ec2;
 
+import io.floci.aws.testing.Ec2Requests;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 
-import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.not;
@@ -20,13 +20,10 @@ import static org.hamcrest.Matchers.not;
 @QuarkusTest
 class Ec2FlowLogDestinationOptionsIntegrationTest {
 
-    private static final String AUTH =
-            "AWS4-HMAC-SHA256 Credential=test/20260908/us-east-1/ec2/aws4_request";
     private static final String ITEM = "DescribeFlowLogsResponse.flowLogSet.item.destinationOptions";
 
     private static ValidatableResponse ec2(String action, String... formParams) {
-        RequestSpecification request = given().header("Authorization", AUTH)
-                .formParam("Action", action);
+        RequestSpecification request = Ec2Requests.ec2(action, "test", "us-east-1");
         for (int i = 0; i < formParams.length; i += 2) {
             request = request.formParam(formParams[i], formParams[i + 1]);
         }

@@ -2274,8 +2274,8 @@ public class Ec2QueryHandler {
         for (String resourceId : resourceIds) {
             FlowLog fl = flowLogService.createFlowLog(region, resourceId, resourceType, trafficType,
                     logDestinationType, logDestination, logGroupName, deliverLogsPermissionArn, logFormat, maxAgg,
-                    fileFormat, hive == null ? null : Boolean.valueOf(hive),
-                    perHour == null ? null : Boolean.valueOf(perHour));
+                    fileFormat, FlowLogService.booleanOrNull(hive),
+                    FlowLogService.booleanOrNull(perHour));
             if (!flowLogTags.isEmpty()) {
                 service.createTags(region, List.of(fl.getFlowLogId()), flowLogTags);
             }

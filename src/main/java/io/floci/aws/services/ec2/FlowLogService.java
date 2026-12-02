@@ -162,6 +162,11 @@ public class FlowLogService {
                 null, null, null);
     }
 
+    /** Parses a boolean request value; absent or blank is null so the default applies. */
+    public static Boolean booleanOrNull(String value) {
+        return value == null || value.isBlank() ? null : Boolean.valueOf(value.trim());
+    }
+
     /** The file format a flow log reports when none was sent. */
     public static String effectiveFileFormat(String fileFormat) {
         return fileFormat != null && !fileFormat.isBlank() ? fileFormat : "plain-text";

@@ -101,8 +101,8 @@ public class Ec2FlowLogCfnProvisioner implements CfnResourceProvisioner {
                         ? props.get("MaxAggregationInterval").asInt()
                         : DEFAULT_MAX_AGGREGATION_INTERVAL,
                 ctx.resolveOptional(options, "FileFormat"),
-                booleanOrNull(ctx.resolveOptional(options, "HiveCompatiblePartitions")),
-                booleanOrNull(ctx.resolveOptional(options, "PerHourPartition")));
+                FlowLogService.booleanOrNull(ctx.resolveOptional(options, "HiveCompatiblePartitions")),
+                FlowLogService.booleanOrNull(ctx.resolveOptional(options, "PerHourPartition")));
         String flowLogId = fl.getFlowLogId();
         r.setPhysicalId(flowLogId);
         r.getAttributes().put("Id", flowLogId);
@@ -212,8 +212,8 @@ public class Ec2FlowLogCfnProvisioner implements CfnResourceProvisioner {
         rejectIfChanged("DestinationOptions", destinationOptions(existing.getDestinationFileFormat(),
                         existing.getHiveCompatiblePartitions(), existing.getPerHourPartition()),
                 destinationOptions(ctx.resolveOptional(options, "FileFormat"),
-                        booleanOrNull(ctx.resolveOptional(options, "HiveCompatiblePartitions")),
-                        booleanOrNull(ctx.resolveOptional(options, "PerHourPartition"))));
+                        FlowLogService.booleanOrNull(ctx.resolveOptional(options, "HiveCompatiblePartitions")),
+                        FlowLogService.booleanOrNull(ctx.resolveOptional(options, "PerHourPartition"))));
         int requestedInterval = props != null && props.hasNonNull("MaxAggregationInterval")
                 ? props.get("MaxAggregationInterval").asInt()
                 : DEFAULT_MAX_AGGREGATION_INTERVAL;
@@ -227,10 +227,6 @@ public class Ec2FlowLogCfnProvisioner implements CfnResourceProvisioner {
     private static String destinationOptions(String fileFormat, Boolean hive, Boolean perHour) {
         return FlowLogService.effectiveFileFormat(fileFormat) + "/" + Boolean.TRUE.equals(hive) + "/"
                 + Boolean.TRUE.equals(perHour);
-    }
-
-    private static Boolean booleanOrNull(String value) {
-        return value == null || value.isBlank() ? null : Boolean.valueOf(value.trim());
     }
 
     private static String orDefault(String requested, String fallback) {
