@@ -409,7 +409,7 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
         if (update) {
             clearDropped(req, props, ctx, RESOLVER);
             // A UNIT resolver needs its data source (createResolver refuses none): clear it only on a pipeline.
-            if (ctx.droppedProperties(props).contains("DataSourceName")
+            if (ctx.changes(RESOLVER, props).dropped().contains("DataSourceName")
                     && isPipeline(req, apiId, typeName, fieldName)) {
                 req.put("dataSourceName", null);
             }
@@ -668,7 +668,7 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
     private void clearDropped(Map<String, Object> req, JsonNode props, ProvisionContext ctx,
                               String resourceType) {
         Map<String, Object> defaults = DEFAULT_ON_DROP.getOrDefault(resourceType, Map.of());
-        for (String name : ctx.droppedProperties(props)) {
+        for (String name : ctx.changes(resourceType, props).dropped()) {
             if (NEVER_CLEARED.contains(name)) {
                 continue;
             }

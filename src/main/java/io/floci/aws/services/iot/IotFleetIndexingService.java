@@ -156,6 +156,29 @@ public class IotFleetIndexingService {
         return store.get(key(region)).orElse(IotIndexingConfiguration.OFF);
     }
 
+    public ObjectNode getThingConnectivityData(String thingName, JsonNode request, String accountId, String region) {
+        requireObject(request);
+        JsonNode socketInformation = request.path("includeSocketInformation");
+        if (present(socketInformation) && !socketInformation.isBoolean()) {
+            throw serializationError("includeSocketInformation", JsonNodeType.BOOLEAN);
+        }
+        if (!"STATUS".equals(getIndexingConfiguration(region).thing().thingConnectivityIndexingMode())) {
+            throw invalid("connectivity indexing has not been enabled on AWS_Things index. "
+                    + "Please update your indexing configuration and wait for the index to become active.");
+        }
+        iotService.describeThing(thingName, region);
+        ObjectNode response = JsonNodeFactory.instance.objectNode().put("thingName", thingName).put("connected", false);
+        mqttBrokerService.connectivity(accountId, region, thingName).ifPresent(state -> {
+            response.setAll(connectivity(state, thingName));
+            // The REST timestamp is epoch seconds. SearchIndex uses milliseconds.
+            response.put("timestamp", state.timestamp() / 1000.0);
+            if (state.connected()) {
+                response.put("disconnectReason", "NONE");
+            }
+        });
+        return response;
+    }
+
     /** The schema of an enabled index. */
     public String describeIndex(String indexName, String region) {
         String schema = schema(indexName, getIndexingConfiguration(region));

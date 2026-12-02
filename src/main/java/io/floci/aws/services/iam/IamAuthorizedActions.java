@@ -50,7 +50,8 @@ import java.util.Set;
  * {@code apigateway:GET}, {@code apigateway:POST} and so on, and {@code TagResource} is a PUT in v1 and a POST in v2.
  * And it lists the actions an operation needs beside its own only when it sets a value ({@link #companions}): an
  * AssumeRole passing a {@code SourceIdentity}, or made by a session carrying one, needs {@code sts:SetSourceIdentity},
- * as the IAM user guide's page on source identity says.
+ * as the IAM user guide's page on source identity says, and those it needs on every request: a CloudWatch PromQL query
+ * needs {@code cloudwatch:ListMetrics} beside {@code cloudwatch:GetMetricData}.
  *
  * <p>A missing or malformed resource is a build defect, not a runtime condition, so loading fails
  * with {@link IllegalStateException} rather than degrading to an empty map, which would silently put
@@ -123,9 +124,14 @@ public final class IamAuthorizedActions {
      * {@code carried} where the value goes into no key of the session: a Secrets Manager batch read using
      * {@code Filters} needs {@code secretsmanager:ListSecrets}, as the API reference's required permissions say ("If
      * you use filters, you must also have secretsmanager:ListSecrets").
+     *
+     * <p>With {@code always}, every request of the operation needs the action, whatever it sets, and the companion
+     * names no source: a CloudWatch PromQL query needs {@code cloudwatch:ListMetrics} beside
+     * {@code cloudwatch:GetMetricData}, as the user guide's PromQL permissions say ("To execute PromQL queries, you
+     * need both cloudwatch:GetMetricData and cloudwatch:ListMetrics permissions").
      */
     public record Companion(String action, String member, String attribute, String claim, String key,
-                            String carried, boolean callerPolicyWhenChained) {
+                            String carried, boolean callerPolicyWhenChained, boolean always) {
 
         /**
          * Whether the companion's key names each tag its value carries, under the Service Reference's
@@ -215,8 +221,8 @@ public final class IamAuthorizedActions {
     }
 
     /**
-     * The actions {@code operation}, as {@code <namespace>:<Operation>}, needs beside its own when it sets a value;
-     * none for an operation the file gives none.
+     * The actions {@code operation}, as {@code <namespace>:<Operation>}, needs beside its own when it sets a value,
+     * or on every request ({@link Companion#always}); none for an operation the file gives none.
      */
     public static List<Companion> companions(String operation) {
         return Holder.TABLE.companions().getOrDefault(operation, List.of());
@@ -328,6 +334,16 @@ public final class IamAuthorizedActions {
                 String claim = JsonNodes.asText(companion.path("claim"), null);
                 String key = JsonNodes.asText(companion.path("key"), null);
                 String carried = JsonNodes.asText(companion.path("carried"), null);
+                boolean always = JsonNodes.asBoolean(companion.path("always"), false);
+                if (always) {
+                    if (member != null || attribute != null || claim != null || key != null || carried != null) {
+                        throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
+                                + operation.getKey() + " a companion every request needs that also names a source");
+                    }
+                    needed.add(new Companion(actionOf(namespace.getKey(), operation.getKey(), companion.path("action")),
+                            null, null, null, null, null, false, true));
+                    continue;
+                }
                 boolean fromMember = member != null && attribute == null && claim == null;
                 boolean fromProvider = member == null && key != null && (attribute == null) != (claim == null);
                 // A value an identity provider sets is always carried into the session; one a request member sets
@@ -339,7 +355,7 @@ public final class IamAuthorizedActions {
                 }
                 needed.add(new Companion(actionOf(namespace.getKey(), operation.getKey(), companion.path("action")),
                         member, attribute, claim, key, carried,
-                        JsonNodes.asBoolean(companion.path("callerPolicyWhenChained"), false)));
+                        JsonNodes.asBoolean(companion.path("callerPolicyWhenChained"), false), false));
             }
             found.put(namespace.getKey() + ":" + operation.getKey(), List.copyOf(needed));
         }));

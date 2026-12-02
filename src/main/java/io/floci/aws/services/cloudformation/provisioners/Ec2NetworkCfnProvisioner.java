@@ -320,7 +320,7 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
      */
     private void applyTags(StackResource r, boolean reused, String resourceId, List<Tag> current, JsonNode props, ProvisionContext ctx) {
         boolean declared = props != null && props.has("Tags");
-        if (!declared && !ctx.droppedProperties(props).contains("Tags")) {
+        if (!declared && !ctx.changes(r.getResourceType(), props).dropped().contains("Tags")) {
             return;
         }
         Map<String, String> desired = ctx.resolveTags(props, "Tags");
@@ -518,7 +518,7 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
                 () -> undoInPlace(r), () -> {
             applyTags(r, reuse, subnet.getSubnetId(), reuse ? existing.getTags() : List.of(), props, ctx);
             // A flag the previous template declared and this one drops goes back to false, the launch default.
-            String desiredMapPublicIp = mapPublicIpOnLaunch == null && reuse && ctx.droppedProperties(props).contains("MapPublicIpOnLaunch")
+            String desiredMapPublicIp = mapPublicIpOnLaunch == null && reuse && ctx.changes(SUBNET, props).dropped().contains("MapPublicIpOnLaunch")
                     ? "false" : mapPublicIpOnLaunch;
             if (desiredMapPublicIp != null) {
                 if (reuse && ctx.isUpdate() && existing.isMapPublicIpOnLaunch() != Boolean.parseBoolean(desiredMapPublicIp)) {

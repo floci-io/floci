@@ -319,7 +319,7 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
         List<Map<String, Object>> serviceRegistries =
                 parseServiceRegistries(props != null ? props.get("ServiceRegistries") : null, ctx);
 
-        Set<String> dropped = ctx.droppedProperties(props);
+        Set<String> dropped = ctx.changes(SERVICE, props).dropped();
         String priorName = r.getAttributes().get("Name");
         String serviceName = ctx.resolveOptional(props, "ServiceName");
         if (serviceName == null || serviceName.isBlank()) {

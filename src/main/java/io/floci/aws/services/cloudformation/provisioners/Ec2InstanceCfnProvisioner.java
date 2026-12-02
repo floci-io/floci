@@ -165,7 +165,7 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
             boolean metadataOptionsChange = metadataOptionsToApply != null
                     && Ec2CfnMetadataOptions.changes(optionsBefore, metadataOptionsToApply);
             boolean otherChange = reconcileMutableProperties(region, prior, instanceType, securityGroupIds,
-                    userData, ctx.droppedProperties(props).contains("UserData"));
+                    userData, ctx.changes(INSTANCE, props).dropped().contains("UserData"));
             boolean tagsChanged = Ec2Tags.reconcileOwned(ec2Service, region, prior.getInstanceId(),
                     Ec2Tags.ownedKeys(r, DECLARED_TAG_KEYS_ATTR, ctx), desiredTags);
             // The profile and the options are the changes a rollback can undo, so they come after

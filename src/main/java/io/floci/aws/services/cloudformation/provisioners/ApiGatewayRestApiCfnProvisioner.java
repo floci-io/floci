@@ -723,7 +723,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         providerArns(live).forEach(providers::add);
         r.getAttributes().put(AUTHORIZER_SNAPSHOT_ATTR, snapshot.toString());
 
-        Set<String> dropped = ctx.droppedProperties(props);
+        Set<String> dropped = ctx.changes(AUTHORIZER, props).dropped();
         String name = ctx.resolveOptional(props, "Name");
         String type = ctx.resolveOptional(props, "Type");
         String uri = ctx.resolveOptional(props, "AuthorizerUri");
@@ -1135,7 +1135,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         if (deployment != null) {
             changes.put("/deploymentId", deployment);
         }
-        if (description != null || ctx.droppedProperties(props).contains("Description")) {
+        if (description != null || ctx.changes(STAGE, props).dropped().contains("Description")) {
             changes.put("/description", "".equals(description) ? null : description);
         }
         Map<String, String> logs = accessLogSettings(props, ctx);

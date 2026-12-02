@@ -27,9 +27,11 @@ final class OtlpDescriptors {
 
     static final FieldDescriptor RESOURCE_FIELD;
     static final FieldDescriptor SCOPE_METRICS_LIST;
+    static final FieldDescriptor RESOURCE_METRICS_SCHEMA_URL;
 
     static final FieldDescriptor SCOPE_FIELD;
     static final FieldDescriptor METRICS_LIST;
+    static final FieldDescriptor SCOPE_METRICS_SCHEMA_URL;
 
     static final OneofDescriptor METRIC_DATA_ONEOF;
     static final FieldDescriptor GAUGE_FIELD;
@@ -48,6 +50,9 @@ final class OtlpDescriptors {
 
     static final FieldDescriptor NUMBER_POINT_TIME_UNIX_NANO;
     static final FieldDescriptor NUMBER_POINT_ATTRIBUTES;
+    static final FieldDescriptor NUMBER_POINT_AS_DOUBLE;
+    static final FieldDescriptor NUMBER_POINT_AS_INT;
+    static final FieldDescriptor NUMBER_POINT_FLAGS;
     static final FieldDescriptor HISTOGRAM_POINT_TIME_UNIX_NANO;
     static final FieldDescriptor HISTOGRAM_POINT_ATTRIBUTES;
     static final FieldDescriptor EXP_HISTOGRAM_POINT_TIME_UNIX_NANO;
@@ -124,8 +129,10 @@ final class OtlpDescriptors {
 
             RESOURCE_FIELD = resourceMetricsDesc.findFieldByName("resource");
             SCOPE_METRICS_LIST = resourceMetricsDesc.findFieldByName("scope_metrics");
+            RESOURCE_METRICS_SCHEMA_URL = resourceMetricsDesc.findFieldByName("schema_url");
             SCOPE_FIELD = scopeMetricsDesc.findFieldByName("scope");
             METRICS_LIST = scopeMetricsDesc.findFieldByName("metrics");
+            SCOPE_METRICS_SCHEMA_URL = scopeMetricsDesc.findFieldByName("schema_url");
 
             METRIC_DATA_ONEOF = metricDesc.getOneofs().get(0);
             GAUGE_FIELD = metricDesc.findFieldByName("gauge");
@@ -145,6 +152,9 @@ final class OtlpDescriptors {
 
             NUMBER_POINT_TIME_UNIX_NANO = numberPointDesc.findFieldByName("time_unix_nano");
             NUMBER_POINT_ATTRIBUTES = numberPointDesc.findFieldByName("attributes");
+            NUMBER_POINT_AS_DOUBLE = numberPointDesc.findFieldByName("as_double");
+            NUMBER_POINT_AS_INT = numberPointDesc.findFieldByName("as_int");
+            NUMBER_POINT_FLAGS = numberPointDesc.findFieldByName("flags");
             HISTOGRAM_POINT_TIME_UNIX_NANO = histPointDesc.findFieldByName("time_unix_nano");
             HISTOGRAM_POINT_ATTRIBUTES = histPointDesc.findFieldByName("attributes");
             EXP_HISTOGRAM_POINT_TIME_UNIX_NANO = expHistPointDesc.findFieldByName("time_unix_nano");

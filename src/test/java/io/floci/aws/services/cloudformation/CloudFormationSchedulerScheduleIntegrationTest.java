@@ -25,6 +25,8 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
@@ -32,6 +34,7 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertAll;
@@ -245,6 +248,47 @@ class CloudFormationSchedulerScheduleIntegrationTest {
                 .body("Target.Input", equalTo("payload:first"));
         deleteStack(stack);
         sqs.deleteQueue(queue.getQueueUrl(), "us-east-1");
+    }
+
+    @Test
+    void failedInPlaceScheduleGroupUpdateRestoresOriginalTags() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stack = "cfn-schedule-group-tags-rb-" + suffix;
+        String group = "group-tags-rb-" + suffix;
+        String groupTemplate = """
+                {
+                  "Resources": {
+                    "Group": {
+                      "Type": "AWS::Scheduler::ScheduleGroup",
+                      "Properties": {"Name": "%s", "Tags": %s}
+                    }%s
+                  },
+                  "Outputs": {"GroupArn": {"Value": {"Fn::GetAtt": ["Group", "Arn"]}}}
+                }
+                """;
+        String originalTags = """
+                [{"Key":"a","Value":"1"},{"Key":"b","Value":"2"}]
+                """;
+        String updatedTags = """
+                [{"Key":"a","Value":"9"},{"Key":"c","Value":"3"}]
+                """;
+
+        cloudFormation(stack, "CreateStack", groupTemplate.formatted(group, originalTags, ""), Map.of());
+        try {
+            String arn = outputs(stack, "CREATE_COMPLETE").get("GroupArn");
+            String tagsPath = "/tags/" + URLEncoder.encode(arn, StandardCharsets.UTF_8);
+            cloudFormation(stack, "UpdateStack",
+                    groupTemplate.formatted(group, updatedTags, CfnStackWaits.failingResourceAfter("Group")), Map.of());
+            CfnStackWaits.StackState state = CfnStackWaits.awaitTerminal(stack);
+
+            assertAll(
+                    () -> assertEquals("UPDATE_ROLLBACK_COMPLETE", state.status(), state.reason()),
+                    () -> given().urlEncodingEnabled(false).get(tagsPath).then().statusCode(200)
+                            .body("Tags", containsInAnyOrder(Map.of("Key", "a", "Value", "1"),
+                                    Map.of("Key", "b", "Value", "2"))));
+        } finally {
+            deleteStack(stack);
+        }
     }
 
     @Test

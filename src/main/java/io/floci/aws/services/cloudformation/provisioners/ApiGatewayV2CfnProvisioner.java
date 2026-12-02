@@ -870,7 +870,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         String authorizerId;
         if (ctx.isUpdate()) {
             authorizerId = ctx.priorPhysicalId();
-            Set<String> dropped = ctx.droppedProperties(props);
+            Set<String> dropped = ctx.changes(AUTHORIZER, props).dropped();
             if (req.get("authorizerCredentialsArn") != null || dropped.contains("AuthorizerCredentialsArn")) {
                 rememberAuthorizer(r, region, apiId, authorizerId);
                 CfnRollback.guarded(r, ctx, false, () -> { }, () -> rollbackAuthorizerUpdate(r),
@@ -947,7 +947,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
             route = apiGatewayV2Service.createRoute(region, apiId, req);
         } else {
             route = apiGatewayV2Service.updateRoute(region, apiId, r.getPhysicalId(), req);
-            Set<String> dropped = ctx.droppedProperties(props);
+            Set<String> dropped = ctx.changes(ROUTE, props).dropped();
             if (dropped.contains("AuthorizerId") || dropped.contains("Target")) {
                 // UpdateRoute keeps a field it is not given, so a dropped one is cleared here and the
                 // other keeps what the update left, a value set outside the stack included.
@@ -1031,7 +1031,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
                     apiGatewayV2Service.replaceIntegrationSubtype(region, apiId, r.getPhysicalId(), null);
                 }
                 integration = apiGatewayV2Service.updateIntegration(region, apiId, r.getPhysicalId(), req);
-                if (ctx.droppedProperties(props).contains("CredentialsArn")) {
+                if (ctx.changes(INTEGRATION, props).dropped().contains("CredentialsArn")) {
                     apiGatewayV2Service.replaceIntegrationCredentials(region, apiId, r.getPhysicalId(), null);
                 }
             } catch (RuntimeException failure) {
@@ -1154,7 +1154,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         req.put("stageName", stageName);
         req.put("autoDeploy", ctx.resolveOrDefault(props, "AutoDeploy", "false"));
         Map<String, String> stageVariables = parseStageVariables(props, engine);
-        if (stageVariables == null && ctx.droppedProperties(props).contains("StageVariables")) {
+        if (stageVariables == null && ctx.changes(STAGE, props).dropped().contains("StageVariables")) {
             // The service replaces the variables on a non-null map, so an empty one clears them.
             stageVariables = new LinkedHashMap<>();
         }
