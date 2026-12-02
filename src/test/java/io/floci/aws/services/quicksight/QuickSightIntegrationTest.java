@@ -1,8 +1,11 @@
 package io.floci.aws.services.quicksight;
 
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.SignedRestRequests;
+import io.floci.aws.testutil.AwsRequestSigner;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.Response;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.quicksight.QuickSightClient;
@@ -26,6 +29,8 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -310,5 +315,42 @@ class QuickSightIntegrationTest {
             client.deleteDataSet(request -> request.awsAccountId(ACCOUNT).dataSetId(dataSet));
             client.deleteDataSource(request -> request.awsAccountId(ACCOUNT).dataSourceId(source));
         }
+    }
+
+    @Test
+    void responsesSendTheStatusCodeOnlyInTheHttpLine() throws Exception {
+        AwsRequestSigner signer = AwsRequestSigner.signedAs(ACCOUNT, "test", "quicksight").inRegion("eu-west-2");
+        String id = "wire-" + UUID.randomUUID();
+        String namespace = "wire-" + id;
+        String principal = "arn:aws:quicksight:eu-west-2:" + ACCOUNT + ":user/" + namespace + "/" + id;
+        for (String name : List.of(id, "other-" + id)) {
+            assertEquals(201, SignedRestRequests.send(endpoint, signer, "POST",
+                    "/accounts/" + ACCOUNT + "/namespaces/" + namespace + "/users",
+                    "{\"UserName\":\"" + name + "\",\"Email\":\"wire@example.com\",\"IdentityType\":\"QUICKSIGHT\",\"UserRole\":\"READER\"}",
+                    "application/json").statusCode());
+        }
+        assertEquals(List.of("NextToken", "RequestId", "UserList"), members(SignedRestRequests.send(endpoint, signer, "GET",
+                "/accounts/" + ACCOUNT + "/namespaces/" + namespace + "/users?max-results=1", null, null)));
+        assertEquals(List.of("Arn", "CreationStatus", "DashboardId", "RequestId", "VersionArn"), members(SignedRestRequests.send(
+                endpoint, signer, "POST", "/accounts/" + ACCOUNT + "/dashboards/" + id,
+                "{\"Name\":\"Wire\",\"Definition\":{\"Sheets\":[]},\"Permissions\":[{\"Principal\":\"" + principal
+                        + "\",\"Actions\":[\"quicksight:DescribeDashboard\"]}]}", "application/json")));
+        Response described = SignedRestRequests.send(endpoint, signer, "GET",
+                "/accounts/" + ACCOUNT + "/dashboards/" + id, null, null);
+        assertEquals(200, described.statusCode());
+        assertEquals(List.of("Dashboard", "RequestId"), members(described));
+        // A nested Status is part of the resource shape and stays, unlike the request status of the operation.
+        assertEquals("CREATION_SUCCESSFUL", described.jsonPath().getString("Dashboard.Version.Status"));
+        assertEquals(List.of("RequestId"), members(SignedRestRequests.send(endpoint, signer, "DELETE",
+                "/accounts/" + ACCOUNT + "/namespaces/" + namespace + "/users/" + id, null, null)));
+        assertEquals(List.of("Arn", "DashboardId", "RequestId"), members(SignedRestRequests.send(endpoint, signer, "DELETE",
+                "/accounts/" + ACCOUNT + "/dashboards/" + id, null, null)));
+    }
+
+    private static List<String> members(Response response) {
+        Map<String, Object> body = response.jsonPath().getMap("$");
+        List<String> members = new ArrayList<>(body.keySet());
+        members.sort(Comparator.naturalOrder());
+        return members;
     }
 }

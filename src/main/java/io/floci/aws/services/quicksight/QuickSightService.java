@@ -112,7 +112,7 @@ public class QuickSightService implements Resettable, StoredResourceArns {
             }
         }
         resources.putForAccount(account, key, new QuickSightResource(resource));
-        ObjectNode response = response(resourceKind.createStatus).put("Arn", JsonNodes.asText(resource.path("Arn"))).put(idField, id);
+        ObjectNode response = response().put("Arn", JsonNodes.asText(resource.path("Arn"))).put(idField, id);
         if (resourceKind == ResourceKind.DASHBOARD) {
             response.put("CreationStatus", "CREATION_SUCCESSFUL").put("VersionArn", JsonNodes.asText(resource.path("Arn")) + "/version/1");
         } else if (resourceKind == ResourceKind.DATA_SOURCE) {
@@ -126,7 +126,7 @@ public class QuickSightService implements Resettable, StoredResourceArns {
         ObjectNode resource = get(account, kind, id);
         resource.remove("Permissions");
         resource.remove("Definition");
-        return response(200).set(resourceKind.responseField, resource);
+        return response().set(resourceKind.responseField, resource);
     }
 
     public synchronized ObjectNode delete(String account, String kind, String id) {
@@ -138,7 +138,7 @@ public class QuickSightService implements Resettable, StoredResourceArns {
             resources.keysForAccount(account).stream().filter(value -> value.startsWith(prefix))
                     .forEach(value -> resources.deleteForAccount(account, value));
         }
-        return response(200).put("Arn", JsonNodes.asText(resource.path("Arn"))).put(resourceKind.idField, id);
+        return response().put("Arn", JsonNodes.asText(resource.path("Arn"))).put(resourceKind.idField, id);
     }
 
     public synchronized ObjectNode registerUser(String account, String namespace, JsonNode request) {
@@ -158,11 +158,11 @@ public class QuickSightService implements Resettable, StoredResourceArns {
                 .put("Role", JsonNodes.asText(request.path("UserRole"))).put("IdentityType", "QUICKSIGHT")
                 .put("Active", true).put("PrincipalId", UUID.randomUUID().toString());
         resources.putForAccount(account, key(account, "user", id), new QuickSightResource(user));
-        return response(201).set("User", user.deepCopy());
+        return response().set("User", user.deepCopy());
     }
 
     public ObjectNode describeUser(String account, String namespace, String name) {
-        return response(200).set("User", get(account, "user", namespace + "/" + name));
+        return response().set("User", get(account, "user", namespace + "/" + name));
     }
 
     public ObjectNode listUsers(String account, String namespace, int maximum, String token) {
@@ -178,7 +178,7 @@ public class QuickSightService implements Resettable, StoredResourceArns {
         String id = namespace + "/" + name;
         get(account, "user", id);
         resources.deleteForAccount(account, key(account, "user", id));
-        return response(200);
+        return response();
     }
 
     public ObjectNode searchDashboards(String account, JsonNode request) {
@@ -226,7 +226,7 @@ public class QuickSightService implements Resettable, StoredResourceArns {
                 .put("RequestSource", "MANUAL");
         ingestion.set("RowInfo", mapper.createObjectNode().put("RowsIngested", 0).put("RowsDropped", 0).put("TotalRowsInDataset", 0));
         resources.putForAccount(account, ingestionKey, new QuickSightResource(ingestion));
-        return response(201).put("Arn", JsonNodes.asText(ingestion.path("Arn"))).put("IngestionId", id).put("IngestionStatus", "COMPLETED");
+        return response().put("Arn", JsonNodes.asText(ingestion.path("Arn"))).put("IngestionId", id).put("IngestionStatus", "COMPLETED");
     }
 
     public ObjectNode listIngestions(String account, String id, int maximum, String token) {
@@ -241,7 +241,7 @@ public class QuickSightService implements Resettable, StoredResourceArns {
 
     public ObjectNode describeIngestion(String account, String dataSetId, String id) {
         get(account, "dataset", dataSetId);
-        return response(200).set("Ingestion", get(account, "ingestion", dataSetId + "/" + id));
+        return response().set("Ingestion", get(account, "ingestion", dataSetId + "/" + id));
     }
 
     @Override
@@ -297,7 +297,7 @@ public class QuickSightService implements Resettable, StoredResourceArns {
                 .put("lifetime", lifetime).put("redeemed", false);
         session.set("domains", domains);
         sessions.putForAccount(account, token, new QuickSightResource(session));
-        return response(200).put("EmbedUrl", embedBaseUrl + "/embed/" + token + "/dashboards/" + id + "?code=" + token);
+        return response().put("EmbedUrl", embedBaseUrl + "/embed/" + token + "/dashboards/" + id + "?code=" + token);
     }
 
     public synchronized ObjectNode redeem(String token, String code, String id, String origin, String sessionCookie) {
@@ -386,7 +386,7 @@ public class QuickSightService implements Resettable, StoredResourceArns {
         }
         PaginatedResult<ObjectNode> page = Pagination.paginate(found, cursorOf, maximum, token, scope,
                 value -> new AwsException("InvalidNextTokenException", "NextToken is invalid for this request.", 400));
-        ObjectNode result = response(200);
+        ObjectNode result = response();
         result.set(field, mapper.valueToTree(page.items()));
         if (page.nextToken() != null) {
             result.put("NextToken", page.nextToken());
@@ -420,20 +420,18 @@ public class QuickSightService implements Resettable, StoredResourceArns {
     }
 
     private enum ResourceKind {
-        DASHBOARD("dashboard", "DashboardId", "Dashboard", 202),
-        DATA_SET("dataset", "DataSetId", "DataSet", 201),
-        DATA_SOURCE("datasource", "DataSourceId", "DataSource", 202);
+        DASHBOARD("dashboard", "DashboardId", "Dashboard"),
+        DATA_SET("dataset", "DataSetId", "DataSet"),
+        DATA_SOURCE("datasource", "DataSourceId", "DataSource");
 
         private final String path;
         private final String idField;
         private final String responseField;
-        private final int createStatus;
 
-        ResourceKind(String path, String idField, String responseField, int createStatus) {
+        ResourceKind(String path, String idField, String responseField) {
             this.path = path;
             this.idField = idField;
             this.responseField = responseField;
-            this.createStatus = createStatus;
         }
 
         private static ResourceKind fromPath(String path) {
@@ -446,8 +444,8 @@ public class QuickSightService implements Resettable, StoredResourceArns {
         }
     }
 
-    private ObjectNode response(int status) {
-        return mapper.createObjectNode().put("Status", status).put("RequestId", UUID.randomUUID().toString());
+    private ObjectNode response() {
+        return mapper.createObjectNode().put("RequestId", UUID.randomUUID().toString());
     }
 
     private static String required(JsonNode input, String name) {
