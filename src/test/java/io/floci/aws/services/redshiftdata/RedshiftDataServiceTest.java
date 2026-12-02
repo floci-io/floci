@@ -2,6 +2,7 @@ package io.floci.aws.services.redshiftdata;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.services.redshift.spectrum.BackendSql;
 import io.floci.aws.services.redshift.spectrum.SpectrumQueryPreparation;
 import io.floci.aws.services.redshift.spectrum.SpectrumReadException;
@@ -19,7 +20,6 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
@@ -71,7 +71,7 @@ class RedshiftDataServiceTest {
                 new SpectrumSession("000000000000", "000000000000:wh", "dev", List.of(), false)));
 
         factory = mock(RedshiftDataConnectionFactory.class);
-        when(factory.open(any())).thenAnswer(inv -> DriverManager.getConnection(jdbcUrl, "sa", ""));
+        when(factory.open(any())).thenAnswer(inv -> JdbcConnections.open(jdbcUrl, "sa", ""));
 
         preparation = mock(SpectrumQueryPreparation.class);
         executor = new RedshiftDataExecutor(2, 100, 1);
@@ -110,7 +110,7 @@ class RedshiftDataServiceTest {
 
     @Test
     void copyJobListAndShowReadTheCatalogThroughTheDataApi() throws SQLException {
-        try (Connection connection = DriverManager.getConnection(jdbcUrl, "sa", "");
+        try (Connection connection = JdbcConnections.open(jdbcUrl, "sa", "");
                 Statement statement = connection.createStatement()) {
             statement.execute("CREATE TABLE pg_catalog.sys_copy_job (job_id bigint, job_name varchar(128))");
             statement.execute("INSERT INTO pg_catalog.sys_copy_job VALUES (1, 'saved_job')");
@@ -169,7 +169,7 @@ class RedshiftDataServiceTest {
 
     @Test
     void externalFunctionCallsArePreparedInTheStatementsOwnTransaction() throws SQLException {
-        try (Connection connection = DriverManager.getConnection(jdbcUrl, "sa", "");
+        try (Connection connection = JdbcConnections.open(jdbcUrl, "sa", "");
                 Statement statement = connection.createStatement()) {
             statement.execute("CREATE TABLE udf_marker (id int)");
         }
@@ -190,7 +190,7 @@ class RedshiftDataServiceTest {
         assertEquals("FAILED", service.describeStatement(idOf(failed)).path("Status").asString());
         verify(preparation).prepareExternalFunctions(eq(succeeds), argThat(SpectrumSession::inTransaction), any(),
                 eq(List.of()), isNull());
-        try (Connection connection = DriverManager.getConnection(jdbcUrl, "sa", "");
+        try (Connection connection = JdbcConnections.open(jdbcUrl, "sa", "");
                 Statement statement = connection.createStatement();
                 ResultSet rows = statement.executeQuery("SELECT count(*) FROM udf_marker")) {
             assertTrue(rows.next());

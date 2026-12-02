@@ -13,6 +13,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
+import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.services.lambda.launcher.ImageCacheService;
 import io.floci.aws.services.rds.container.RdsBackendEndpointResolver;
 import io.floci.aws.services.rds.container.RdsBackendGate;
@@ -40,7 +41,6 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.Statement;
 import java.time.Duration;
@@ -305,7 +305,7 @@ class RdsBackendEndpointRefreshIntegrationTest {
         properties.setProperty("user", USER);
         properties.setProperty("password", PASSWORD);
         properties.setProperty("sslmode", "disable");
-        try (Connection connection = DriverManager.getConnection(
+        try (Connection connection = JdbcConnections.open(
                 "jdbc:postgresql://127.0.0.1:" + proxyPort + "/" + DATABASE, properties);
              Statement statement = connection.createStatement();
              ResultSet result = statement.executeQuery(

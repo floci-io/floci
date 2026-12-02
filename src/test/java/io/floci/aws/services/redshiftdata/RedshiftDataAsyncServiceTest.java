@@ -2,13 +2,13 @@ package io.floci.aws.services.redshiftdata;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.jdbc.JdbcConnections;
 import org.h2.Driver;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.time.Clock;
@@ -72,7 +72,7 @@ class RedshiftDataAsyncServiceTest {
         RedshiftDataConnectionFactory factory = mock(RedshiftDataConnectionFactory.class);
         Driver.load();
         String jdbcUrl = "jdbc:h2:mem:" + UUID.randomUUID() + ";DB_CLOSE_DELAY=-1";
-        when(factory.open(any())).thenAnswer(invocation -> DriverManager.getConnection(jdbcUrl));
+        when(factory.open(any())).thenAnswer(invocation -> JdbcConnections.open(jdbcUrl));
         RedshiftDataEventPublisher publisher = mock(RedshiftDataEventPublisher.class);
         try (RedshiftDataExecutor executor = new RedshiftDataExecutor(1, 4, 1)) {
             RedshiftDataStatementStore store = new RedshiftDataStatementStore(24, Clock.systemUTC());

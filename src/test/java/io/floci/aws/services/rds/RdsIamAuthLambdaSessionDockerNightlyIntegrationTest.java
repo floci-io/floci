@@ -2,6 +2,7 @@ package io.floci.aws.services.rds;
 
 import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.testutil.SigV4TokenTestHelper;
 import io.quarkus.test.junit.QuarkusTest;
@@ -16,7 +17,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -396,6 +396,6 @@ class RdsIamAuthLambdaSessionDockerNightlyIntegrationTest {
         properties.setProperty("password", password);
         properties.setProperty("sslmode", "disable");
         properties.setProperty("connectTimeout", "5");
-        return DriverManager.getConnection("jdbc:postgresql://127.0.0.1:" + port + "/" + DATABASE, properties);
+        return JdbcConnections.open("jdbc:postgresql://127.0.0.1:" + port + "/" + DATABASE, properties);
     }
 }

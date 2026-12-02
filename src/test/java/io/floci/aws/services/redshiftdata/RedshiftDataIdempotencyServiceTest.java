@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.PersistentStorage;
 import io.floci.aws.core.storage.StorageFactory;
@@ -19,7 +20,6 @@ import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.Statement;
 import java.time.Clock;
@@ -184,7 +184,7 @@ class RedshiftDataIdempotencyServiceTest {
             when(fixture.factory.open(any())).thenAnswer(invocation -> {
                 opened.countDown();
                 assertTrue(release.await(5, TimeUnit.SECONDS));
-                return DriverManager.getConnection(fixture.jdbcUrl);
+                return JdbcConnections.open(fixture.jdbcUrl);
             });
             ObjectNode request = fixture.single("parallel", "INSERT INTO mutations VALUES (1)").put("WithEvent", true);
             request.remove("WaitTimeSeconds");
@@ -459,7 +459,7 @@ class RedshiftDataIdempotencyServiceTest {
                     opened.countDown();
                     assertTrue(release.await(5, TimeUnit.SECONDS));
                 }
-                return DriverManager.getConnection(fixture.jdbcUrl);
+                return JdbcConnections.open(fixture.jdbcUrl);
             });
             ObjectNode request = fixture.single("expiry-active", "INSERT INTO mutations VALUES (1)");
             request.remove("WaitTimeSeconds");
@@ -492,7 +492,7 @@ class RedshiftDataIdempotencyServiceTest {
                     opened.countDown();
                     assertTrue(release.await(5, TimeUnit.SECONDS));
                 }
-                return DriverManager.getConnection(fixture.jdbcUrl);
+                return JdbcConnections.open(fixture.jdbcUrl);
             });
             ObjectNode request = fixture.single("waiting", "INSERT INTO mutations VALUES (1)");
             request.remove("WaitTimeSeconds");
@@ -550,12 +550,12 @@ class RedshiftDataIdempotencyServiceTest {
 
         private Fixture() throws Exception {
             Driver.load();
-            try (Connection connection = DriverManager.getConnection(jdbcUrl); Statement statement = connection.createStatement()) {
+            try (Connection connection = JdbcConnections.open(jdbcUrl); Statement statement = connection.createStatement()) {
                 statement.execute("CREATE TABLE mutations (id INT)");
             }
             when(resolver.resolve(any(), any())).thenReturn(new RedshiftDataResourceResolver.DatabaseTarget(
                     "arn:aws:redshift:us-east-1:000000000000:cluster:wh", "localhost", 5439, "dev", "admin", "password"));
-            when(factory.open(any())).thenAnswer(invocation -> DriverManager.getConnection(jdbcUrl));
+            when(factory.open(any())).thenAnswer(invocation -> JdbcConnections.open(jdbcUrl));
             service = service(statements, receipts);
         }
 
@@ -569,7 +569,7 @@ class RedshiftDataIdempotencyServiceTest {
         }
 
         private int count() throws Exception {
-            try (Connection connection = DriverManager.getConnection(jdbcUrl);
+            try (Connection connection = JdbcConnections.open(jdbcUrl);
                  Statement statement = connection.createStatement();
                  ResultSet rows = statement.executeQuery("SELECT COUNT(*) FROM mutations")) {
                 assertTrue(rows.next());

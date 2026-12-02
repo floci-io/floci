@@ -1,13 +1,13 @@
 package io.floci.aws.services.dsql.dataplane;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.services.dsql.model.DsqlCluster;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
 import java.io.IOException;
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
@@ -21,17 +21,6 @@ import java.util.Properties;
  */
 @ApplicationScoped
 public class DsqlDatabases {
-
-    // DriverManager hands a caller only a driver that the caller's own class loader defines, and registers
-    // PgJDBC from whichever loader first asks for drivers. Initialising PgJDBC through this class's loader
-    // registers a driver it can use, also when tests and Quarkus each load the application.
-    static {
-        try {
-            Class.forName("org.postgresql.Driver", true, DsqlDatabases.class.getClassLoader());
-        } catch (ClassNotFoundException e) {
-            throw new ExceptionInInitializerError(e);
-        }
-    }
 
     private final DsqlBackend strategy;
 
@@ -135,11 +124,11 @@ public class DsqlDatabases {
     /** A superuser connection to the cluster's database, for what the endpoint checks itself. */
     public static Connection superuser(Backend backend) throws SQLException {
         String password = backend.superuserPassword() == null ? "" : backend.superuserPassword();
-        return DriverManager.getConnection(backend.jdbcUrl(), backend.superuser(), password);
+        return JdbcConnections.open(backend.jdbcUrl(), backend.superuser(), password);
     }
 
-    /** A connection to {@code url} through PgJDBC, registered for this class's loader. */
+    /** A connection to {@code url} through PgJDBC. */
     public static Connection connect(String url, Properties properties) throws SQLException {
-        return DriverManager.getConnection(url, properties);
+        return JdbcConnections.open(url, properties);
     }
 }

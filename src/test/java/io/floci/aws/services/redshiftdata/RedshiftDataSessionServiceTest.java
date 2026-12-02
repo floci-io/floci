@@ -3,6 +3,7 @@ package io.floci.aws.services.redshiftdata;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestContext;
+import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.iam.IamService;
 import org.h2.Driver;
@@ -14,7 +15,6 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -140,7 +140,7 @@ class RedshiftDataSessionServiceTest {
     @ValueSource(booleans = {false, true})
     void connectionFailureRetiresTheSessionWithoutReportingCancellation(boolean batch) throws Exception {
         try (Fixture fixture = new Fixture()) {
-            Connection connection = spy(DriverManager.getConnection(fixture.url));
+            Connection connection = spy(JdbcConnections.open(fixture.url));
             doThrow(new SQLException("broken connection", "08006")).when(connection).prepareStatement("SELECT broken");
             when(fixture.factory.open(any())).thenReturn(connection);
             String session = fixture.service.executeStatement(fixture.request("SELECT 1")
@@ -339,7 +339,7 @@ class RedshiftDataSessionServiceTest {
     @Test
     void uncheckedFailureAfterSqlExecutionAbortsTheExplicitTransaction() throws Exception {
         try (Fixture fixture = new Fixture()) {
-            Connection connection = spy(DriverManager.getConnection(fixture.url));
+            Connection connection = spy(JdbcConnections.open(fixture.url));
             when(fixture.factory.open(any())).thenReturn(connection);
             String session = fixture.service.executeStatement(fixture.request("CREATE TABLE changes(id integer)")
                     .put("SessionKeepAliveSeconds", 60), "us-east-1").path("SessionId").asString();
@@ -414,7 +414,7 @@ class RedshiftDataSessionServiceTest {
 
     @Test
     void cleanupFailureIsReportedWithoutSkippingResetOfStatementAndReceiptState() throws Exception {
-        try (Fixture fixture = new Fixture(); Connection connection = spy(DriverManager.getConnection(fixture.url))) {
+        try (Fixture fixture = new Fixture(); Connection connection = spy(JdbcConnections.open(fixture.url))) {
             when(fixture.factory.open(any())).thenReturn(connection);
             ObjectNode request = fixture.request("SELECT 1").put("ClientToken", "cleanup-reset").put("SessionKeepAliveSeconds", 60);
             String id = fixture.service.executeStatement(request, "us-east-1").path("Id").asString();
@@ -430,7 +430,7 @@ class RedshiftDataSessionServiceTest {
 
     @Test
     void terminatingSessionReportsUnexpectedConnectionCleanupFailure() throws Exception {
-        try (Fixture fixture = new Fixture(); Connection connection = spy(DriverManager.getConnection(fixture.url))) {
+        try (Fixture fixture = new Fixture(); Connection connection = spy(JdbcConnections.open(fixture.url))) {
             when(fixture.factory.open(any())).thenReturn(connection);
             String session = fixture.service.executeStatement(fixture.request("SELECT 1")
                     .put("SessionKeepAliveSeconds", 60), "us-east-1").path("SessionId").asString();
@@ -506,7 +506,7 @@ class RedshiftDataSessionServiceTest {
                         "arn:aws:redshift:us-east-1:000000000000:cluster:warehouse", "localhost", 5439,
                         "dev", "admin", "password");
             });
-            when(factory.open(any())).thenAnswer(invocation -> DriverManager.getConnection(url));
+            when(factory.open(any())).thenAnswer(invocation -> JdbcConnections.open(url));
             service = new RedshiftDataService(resolver, factory, statements, mapper, null, executor, null,
                     context, iam, receipts);
         }
@@ -521,7 +521,7 @@ class RedshiftDataSessionServiceTest {
         }
 
         private int count(String table) throws Exception {
-            try (Connection connection = DriverManager.getConnection(url);
+            try (Connection connection = JdbcConnections.open(url);
                  Statement statement = connection.createStatement();
                  ResultSet rows = statement.executeQuery("SELECT COUNT(*) FROM " + table)) {
                 assertTrue(rows.next());

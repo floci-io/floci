@@ -3,6 +3,7 @@ package io.floci.aws.services.rdsdata;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
+import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.services.rds.container.RdsBackendEndpointResolver;
 import io.floci.aws.services.rds.container.RdsBackendGate;
 import io.floci.aws.services.rds.model.DatabaseEngine;
@@ -19,7 +20,6 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.lang.reflect.Proxy;
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -1464,7 +1464,7 @@ class RdsDataServiceTest {
 
         private Connection getConnection() throws SQLException {
             try {
-                return DriverManager.getConnection(jdbcUrl, "sa", "");
+                return JdbcConnections.open(jdbcUrl, "sa", "");
             } catch (SQLException e) {
                 Properties props = new Properties();
                 props.setProperty("user", "sa");

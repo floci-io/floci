@@ -3,6 +3,7 @@ package io.floci.aws.services.redshiftdata;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.SqlParameterParser.ParsedSql;
+import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.testing.ParallelLocks;
 import org.h2.Driver;
 import org.junit.jupiter.api.Test;
@@ -13,7 +14,6 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.util.List;
@@ -52,7 +52,7 @@ class RedshiftDataSqlParametersTest {
     @Test
     void bindsValuesAsStringsAndDatabaseCoerces() throws Exception {
         String url = "jdbc:h2:mem:" + UUID.randomUUID() + ";DB_CLOSE_DELAY=-1;MODE=PostgreSQL";
-        try (Connection c = DriverManager.getConnection(url, "sa", "")) {
+        try (Connection c = JdbcConnections.open(url, "sa", "")) {
             c.createStatement().execute("create table t (id int, name varchar(20))");
             c.createStatement().execute("insert into t values (2, 'bob')");
             ParsedSql parsed =
@@ -70,7 +70,7 @@ class RedshiftDataSqlParametersTest {
     @Test
     void missingParameterValueIsRejected() throws Exception {
         String url = "jdbc:h2:mem:" + UUID.randomUUID() + ";DB_CLOSE_DELAY=-1";
-        try (Connection c = DriverManager.getConnection(url, "sa", "")) {
+        try (Connection c = JdbcConnections.open(url, "sa", "")) {
             c.createStatement().execute("create table t (id int)");
             ParsedSql parsed =
                     RedshiftDataSqlParameters.parse("select * from t where id = :id");

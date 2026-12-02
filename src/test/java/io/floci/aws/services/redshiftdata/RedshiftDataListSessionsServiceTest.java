@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestContext;
+import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.testing.ManualClock;
@@ -14,7 +15,6 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
@@ -46,9 +46,9 @@ class RedshiftDataListSessionsServiceTest {
 
     @Test
     void anotherCallersExpiredConnectionCleanupFailureDoesNotFailListing() throws Exception {
-        try (Fixture fixture = new Fixture(); Connection broken = spy(DriverManager.getConnection(fixture.url))) {
+        try (Fixture fixture = new Fixture(); Connection broken = spy(JdbcConnections.open(fixture.url))) {
             when(fixture.factory.open(any())).thenReturn(broken)
-                    .thenAnswer(invocation -> DriverManager.getConnection(fixture.url));
+                    .thenAnswer(invocation -> JdbcConnections.open(fixture.url));
             fixture.context.setAccessKeyId("other");
             fixture.create("broken");
             doThrow(new SQLException("close failed", "08006")).doCallRealMethod().when(broken).close();
@@ -106,7 +106,7 @@ class RedshiftDataListSessionsServiceTest {
             when(fixture.factory.open(any())).thenAnswer(invocation -> {
                 started.countDown();
                 assertTrue(release.await(10, TimeUnit.SECONDS));
-                return DriverManager.getConnection(fixture.url);
+                return JdbcConnections.open(fixture.url);
             });
             ObjectNode request = fixture.request("warehouse");
             request.remove("WaitTimeSeconds");
@@ -261,7 +261,7 @@ class RedshiftDataListSessionsServiceTest {
                         serverless ? "redshift-serverless" : "redshift", region, "000000000000", resource).toString(),
                         "localhost", 5439, "dev", "admin", "password", null, null, "admin", serverless ? "analytics" : null);
             });
-            when(factory.open(any())).thenAnswer(invocation -> DriverManager.getConnection(url));
+            when(factory.open(any())).thenAnswer(invocation -> JdbcConnections.open(url));
             service = new RedshiftDataService(resolver, factory, new RedshiftDataStatementStore(24, clock), mapper,
                     null, executor, null, context, iam, new RedshiftDataIdempotencyStore(
                     AccountAwareStorageBackend.inMemory("000000000000"), clock), sessions);

@@ -1,6 +1,7 @@
 package io.floci.aws.services.redshiftdata;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.redshift.RedshiftAuditLogPublisher;
@@ -16,7 +17,6 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.time.Clock;
@@ -304,8 +304,8 @@ class RedshiftDataAuditTest {
         private Fixture() throws Exception {
             Driver.load();
             String url = "jdbc:h2:mem:" + UUID.randomUUID();
-            keeper = DriverManager.getConnection(url);
-            when(factory.open(any())).thenAnswer(invocation -> DriverManager.getConnection(url));
+            keeper = JdbcConnections.open(url);
+            when(factory.open(any())).thenAnswer(invocation -> JdbcConnections.open(url));
             Cluster cluster = new Cluster();
             cluster.setClusterIdentifier("warehouse");
             cluster.setLoggingEnabled(true);
