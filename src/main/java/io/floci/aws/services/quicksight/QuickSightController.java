@@ -125,6 +125,23 @@ public class QuickSightController {
         return response(service.describeUser(account, namespace, name));
     }
 
+    @GET
+    @Path("/namespaces/{namespace}/users")
+    public Response listUsers(@PathParam("account") String account, @PathParam("namespace") String namespace,
+                              @QueryParam("max-results") String maximum, @QueryParam("next-token") String token) {
+        requireCallerMayActOnAccount(account);
+        Integer limit = Pagination.parseMaxResults(maximum, "InvalidParameterValueException");
+        return response(service.listUsers(account, namespace, limit == null ? 100 : limit, token));
+    }
+
+    @DELETE
+    @Path("/namespaces/{namespace}/users/{name}")
+    public Response deleteUser(@PathParam("account") String account, @PathParam("namespace") String namespace,
+                               @PathParam("name") String name) {
+        requireCallerMayActOnAccount(account);
+        return response(service.deleteUser(account, namespace, name));
+    }
+
     @PUT
     @Path("/data-sets/{id}/ingestions/{ingestion}")
     public Response createIngestion(@PathParam("account") String account, @PathParam("id") String id,

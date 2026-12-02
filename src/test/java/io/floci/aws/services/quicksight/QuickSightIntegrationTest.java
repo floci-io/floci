@@ -9,14 +9,18 @@ import software.amazon.awssdk.services.quicksight.QuickSightClient;
 import software.amazon.awssdk.services.quicksight.model.AccessDeniedException;
 import software.amazon.awssdk.services.quicksight.model.DashboardSearchFilter;
 import software.amazon.awssdk.services.quicksight.model.GenerateEmbedUrlForRegisteredUserResponse;
+import software.amazon.awssdk.services.quicksight.model.IdentityType;
 import software.amazon.awssdk.services.quicksight.model.InvalidNextTokenException;
 import software.amazon.awssdk.services.quicksight.model.InvalidParameterValueException;
 import software.amazon.awssdk.services.quicksight.model.ListIngestionsResponse;
+import software.amazon.awssdk.services.quicksight.model.ListUsersResponse;
 import software.amazon.awssdk.services.quicksight.model.PhysicalTable;
 import software.amazon.awssdk.services.quicksight.model.ResourceNotFoundException;
 import software.amazon.awssdk.services.quicksight.model.ResourcePermission;
 import software.amazon.awssdk.services.quicksight.model.SearchDashboardsResponse;
 import software.amazon.awssdk.services.quicksight.model.SessionLifetimeInMinutesInvalidException;
+import software.amazon.awssdk.services.quicksight.model.User;
+import software.amazon.awssdk.services.quicksight.model.UserRole;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -176,9 +180,65 @@ class QuickSightIntegrationTest {
         return AwsTestClients.create(QuickSightClient.builder(), ACCOUNT, region);
     }
 
+    @Test
+    void usersListPerPageAndNamespaceAndDeleteRemovesThem() {
+        String suffix = UUID.randomUUID().toString();
+        String namespace = "ns-" + suffix;
+        String otherAccount = "444455556666";
+        try (QuickSightClient client = client(Region.EU_WEST_2);
+                QuickSightClient foreign = AwsTestClients.create(QuickSightClient.builder(), otherAccount, Region.EU_WEST_2)) {
+            register(client, ACCOUNT, namespace, "zeta");
+            register(client, ACCOUNT, namespace, "alpha");
+            register(client, ACCOUNT, "default", "elsewhere-" + suffix);
+            try {
+                ListUsersResponse listed = client.listUsers(request -> request.awsAccountId(ACCOUNT).namespace(namespace));
+                assertEquals(List.of("alpha", "zeta"), listed.userList().stream().map(User::userName).toList());
+                User alpha = listed.userList().getFirst();
+                assertEquals("alpha@" + namespace + ".example.com", alpha.email());
+                assertEquals(UserRole.READER, alpha.role());
+                assertEquals(IdentityType.QUICKSIGHT, alpha.identityType());
+                assertTrue(alpha.active());
+                assertNotNull(alpha.principalId());
+                assertEquals("arn:aws:quicksight:eu-west-2:" + ACCOUNT + ":user/" + namespace + "/alpha", alpha.arn());
+                ListUsersResponse page = client.listUsers(request -> request.awsAccountId(ACCOUNT).namespace(namespace).maxResults(1));
+                assertEquals(List.of("alpha"), page.userList().stream().map(User::userName).toList());
+                assertNotNull(page.nextToken());
+                assertEquals(List.of("zeta"), client.listUsers(request -> request.awsAccountId(ACCOUNT).namespace(namespace)
+                        .maxResults(1).nextToken(page.nextToken())).userList().stream().map(User::userName).toList());
+                assertThrows(InvalidNextTokenException.class, () -> client.listUsers(request -> request.awsAccountId(ACCOUNT)
+                        .namespace("other-" + suffix).nextToken(page.nextToken())));
+                assertThrows(InvalidNextTokenException.class, () -> foreign.listUsers(request -> request.awsAccountId(otherAccount)
+                        .namespace(namespace).nextToken(page.nextToken())));
+                assertThrows(InvalidParameterValueException.class, () -> client.listUsers(request -> request.awsAccountId(ACCOUNT)
+                        .namespace(namespace).maxResults(101)));
+                assertThrows(AccessDeniedException.class, () -> client.listUsers(request -> request.awsAccountId(otherAccount)
+                        .namespace(namespace)));
+                assertTrue(foreign.listUsers(request -> request.awsAccountId(otherAccount).namespace(namespace))
+                        .userList().isEmpty());
+                client.deleteUser(request -> request.awsAccountId(ACCOUNT).namespace(namespace).userName("alpha"));
+                assertEquals(List.of("zeta"), client.listUsers(request -> request.awsAccountId(ACCOUNT).namespace(namespace))
+                        .userList().stream().map(User::userName).toList());
+                assertThrows(ResourceNotFoundException.class, () -> client.describeUser(request -> request.awsAccountId(ACCOUNT)
+                        .namespace(namespace).userName("alpha")));
+                assertThrows(ResourceNotFoundException.class, () -> client.deleteUser(request -> request.awsAccountId(ACCOUNT)
+                        .namespace(namespace).userName("alpha")));
+                assertThrows(ResourceNotFoundException.class, () -> client.deleteUser(request -> request.awsAccountId(ACCOUNT)
+                        .namespace("default").userName("alpha")));
+            } finally {
+                client.deleteUser(request -> request.awsAccountId(ACCOUNT).namespace(namespace).userName("zeta"));
+                client.deleteUser(request -> request.awsAccountId(ACCOUNT).namespace("default").userName("elsewhere-" + suffix));
+            }
+        }
+    }
+
     private String register(QuickSightClient client, String account, String name) {
         return client.registerUser(request -> request.awsAccountId(account).namespace("default").userName(name)
                 .email("reader@example.com").identityType("QUICKSIGHT").userRole("READER")).user().arn();
+    }
+
+    private void register(QuickSightClient client, String account, String namespace, String name) {
+        client.registerUser(request -> request.awsAccountId(account).namespace(namespace).userName(name)
+                .email(name + "@" + namespace + ".example.com").identityType("QUICKSIGHT").userRole("READER"));
     }
 
     private List<DashboardSearchFilter> filters(String principal) {

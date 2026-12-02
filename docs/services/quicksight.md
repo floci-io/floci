@@ -25,6 +25,8 @@ This is a metadata-only subset for local SDK integration tests.
 | `DeleteDataSource` | Deletes a data source |
 | `RegisterUser` | Registers a QuickSight-native reader, author or administrator |
 | `DescribeUser` | Reads a registered user |
+| `ListUsers` | Lists one namespace's users ordered by user name with scoped pagination |
+| `DeleteUser` | Removes a registered user |
 | `CreateIngestion` | Creates a completed metadata-only SPICE ingestion |
 | `ListIngestions` | Lists ingestion records newest first with scoped pagination |
 | `DescribeIngestion` | Reads an ingestion record |

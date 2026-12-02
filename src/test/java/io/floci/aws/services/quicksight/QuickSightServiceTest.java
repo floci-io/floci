@@ -2,6 +2,7 @@ package io.floci.aws.services.quicksight;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.testing.ParallelLocks;
@@ -15,6 +16,8 @@ import tools.jackson.databind.node.ObjectNode;
 import java.net.URI;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -72,6 +75,38 @@ class QuickSightServiceTest {
                 .put("Operator", "StringEquals").put("Value", principal + "-missing");
         AwsException error = assertThrows(AwsException.class, () -> service.searchDashboards(ACCOUNT, request));
         assertEquals("ResourceNotFoundException", error.getErrorCode());
+    }
+
+    @Test
+    void listUsersIsScopedToItsNamespaceAndDeleteRemovesTheUser() {
+        register("beta", "analytics", "AUTHOR");
+        register("alpha", "analytics", "READER");
+        register("gamma", "default", "ADMIN");
+        assertEquals(List.of("alpha", "beta"), names(service.listUsers(ACCOUNT, "analytics", 100, null)));
+        assertEquals(List.of("gamma", "reader"), names(service.listUsers(ACCOUNT, "default", 100, null)));
+        assertEquals(200, service.deleteUser(ACCOUNT, "analytics", "alpha").path("Status").asInt());
+        assertEquals(List.of("beta"), names(service.listUsers(ACCOUNT, "analytics", 100, null)));
+        assertEquals("ResourceNotFoundException",
+                assertThrows(AwsException.class, () -> service.deleteUser(ACCOUNT, "analytics", "alpha")).getErrorCode());
+        assertEquals("ResourceNotFoundException",
+                assertThrows(AwsException.class, () -> service.deleteUser(ACCOUNT, "default", "beta")).getErrorCode());
+    }
+
+    @Test
+    void userListPagesByUserNameAndRefusesForeignAndOversizedRequests() {
+        for (String name : List.of("charlie", "alpha", "bravo")) {
+            register(name, "paged", "READER");
+        }
+        ObjectNode first = service.listUsers(ACCOUNT, "paged", 2, null);
+        assertEquals(List.of("alpha", "bravo"), names(first));
+        String token = JsonNodes.asText(first.path("NextToken"));
+        assertEquals(List.of("charlie"), names(service.listUsers(ACCOUNT, "paged", 2, token)));
+        assertEquals("InvalidNextTokenException",
+                assertThrows(AwsException.class, () -> service.listUsers(ACCOUNT, "other", 2, token)).getErrorCode());
+        assertEquals("InvalidParameterValueException",
+                assertThrows(AwsException.class, () -> service.listUsers(ACCOUNT, "paged", 101, null)).getErrorCode());
+        assertEquals("InvalidParameterValueException",
+                assertThrows(AwsException.class, () -> service.listUsers(ACCOUNT, "paged", 0, null)).getErrorCode());
     }
 
     @Test
@@ -170,6 +205,17 @@ class QuickSightServiceTest {
         request.putObject("ExperienceConfiguration").putObject("Dashboard").put("InitialDashboardId", "one");
         request.putArray("AllowedDomains").add("https://localhost:3443");
         return request;
+    }
+
+    private void register(String name, String namespace, String role) {
+        service.registerUser(ACCOUNT, namespace, mapper.createObjectNode().put("UserName", name)
+                .put("Email", name + "@example.com").put("UserRole", role).put("IdentityType", "QUICKSIGHT"));
+    }
+
+    private static List<String> names(ObjectNode listUsersResponse) {
+        List<String> names = new ArrayList<>();
+        listUsersResponse.path("UserList").forEach(value -> names.add(JsonNodes.asText(value.path("UserName"))));
+        return names;
     }
 
     private String token(String url) {
