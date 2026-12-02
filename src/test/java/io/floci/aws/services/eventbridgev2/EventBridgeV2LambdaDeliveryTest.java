@@ -21,6 +21,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 import java.nio.charset.StandardCharsets;
@@ -68,9 +69,9 @@ class EventBridgeV2LambdaDeliveryTest {
         sqsService = mock(SqsService.class);
         EmulatorConfig config = mock(EmulatorConfig.class);
         when(config.baseUrl()).thenReturn("http://floci.test:4566");
-        delivery = new EventBridgeV2Delivery(sqsService, lambdaService, config);
-        RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
         Clock clock = Clock.fixed(Instant.parse("2026-11-29T12:00:00Z"), ZoneOffset.UTC);
+        delivery = new EventBridgeV2Delivery(sqsService, lambdaService, config, clock, (duration, scope) -> false);
+        RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
         EventBridgeV2EventSources eventSources = new EventBridgeV2EventSources(
                 AccountAwareStorageBackend.inMemory(ACCOUNT), mock(SecretsManagerService.class), regionResolver, clock,
                 "http://floci.test:4566", mock(TlsCertificateManager.class), mock(EventBridgeService.class),
@@ -147,6 +148,94 @@ class EventBridgeV2LambdaDeliveryTest {
     void createSubscriber_theAccountComesBeforeTheParameterBlock() {
         assertMessage("Target resource account (123456789012) must match the subscriber account (000000000000)",
                 "arn:aws:lambda:us-east-1:123456789012:function:f", ",\"SqsParameters\":{}");
+    }
+
+    @Test
+    void createSubscriber_deadLetterQueueOfAnotherRegionOrAccount_refusedRegionFirst() {
+        assertDeadLetterRefused("OnFailureConfiguration.Arn region 'eu-west-1' must match the caller's region "
+                + "'us-east-1'", "arn:aws:sqs:eu-west-1:000000000000:dead");
+        assertDeadLetterRefused("OnFailureConfiguration.Arn account '123456789012' must match the caller's account "
+                + "'000000000000'", "arn:aws:sqs:us-east-1:123456789012:dead");
+        assertDeadLetterRefused("OnFailureConfiguration.Arn region 'eu-west-1' must match the caller's region "
+                + "'us-east-1'", "arn:aws:sqs:eu-west-1:123456789012:dead");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "arn:aws:sqs:us-east-1:000000000000:x/123456789012/victim",
+            "arn:aws:sns:us-east-1:000000000000:topic",
+            "arn:aws:sqs:us-east-1:000000000000:",
+            "dead",
+    })
+    void createSubscriber_deadLetterArnBreakingTheModelPattern_refusedWithThePatternAndNothingStored(String arn) {
+        assertDeadLetterRefused(patternMessage(arn), arn);
+
+        assertTrue(service.listSubscribers(json("{}"), REGION).items().isEmpty());
+    }
+
+    @Test
+    void updateSubscriber_slashedDeadLetterArn_refusedWithThePatternAndNothingChanges() {
+        SubscriberV2 created = service.createSubscriber(json(request("s", invoke(FUNCTION, ""),
+                "arn:aws:sqs:us-east-1:000000000000:dead")), REGION);
+        String slashed = "arn:aws:sqs:us-east-1:000000000000:x/123456789012/victim";
+
+        AwsException e = assertThrows(AwsException.class, () -> service.updateSubscriber(json("{\"SubscriberArn\":\""
+                + created.getArn() + "\",\"OnFailureConfiguration\":{\"Arn\":\"" + slashed + "\"}}"), REGION));
+        assertEquals("InvalidInputException", e.getErrorCode());
+        assertEquals(400, e.getHttpStatus());
+        assertEquals(patternMessage(slashed), e.getMessage());
+        assertEquals("arn:aws:sqs:us-east-1:000000000000:dead",
+                service.describeSubscriber(json("{\"SubscriberArn\":\"" + created.getArn() + "\"}"), REGION)
+                        .getOnFailureConfiguration().path("Arn").asText());
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {81, 76})
+    void createSubscriber_deadLetterQueueNameOverTheLimit_refused(int length) {
+        String arn = "arn:aws:sqs:us-east-1:000000000000:" + "q".repeat(length) + (length == 76 ? ".fifo" : "");
+        assertDeadLetterRefused(patternMessage(arn), arn);
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {80, 75})
+    void createSubscriber_deadLetterQueueNameAtTheLimit_accepted(int length) {
+        String arn = "arn:aws:sqs:us-east-1:000000000000:" + "q".repeat(length) + (length == 75 ? ".fifo" : "");
+        SubscriberV2 subscriber = service.createSubscriber(json(request("s", invoke(FUNCTION, ""), arn)), REGION);
+        assertEquals(arn, subscriber.getOnFailureConfiguration().path("Arn").asText());
+    }
+
+    @Test
+    void createSubscriber_theTargetComesBeforeTheDeadLetterQueue() {
+        AwsException e = assertThrows(AwsException.class, () -> service.createSubscriber(json(request("s",
+                invoke("arn:aws:lambda:us-east-1:123456789012:function:f", ""),
+                "arn:aws:sqs:us-east-1:123456789012:dead")), REGION));
+        assertEquals("Target resource account (123456789012) must match the subscriber account (000000000000)",
+                e.getMessage());
+    }
+
+    @Test
+    void createSubscriber_fifoOrMissingDeadLetterQueueOfTheCallersAccount_accepted() {
+        SubscriberV2 subscriber = service.createSubscriber(json(request("s", invoke(FUNCTION, ""),
+                "arn:aws:sqs:us-east-1:000000000000:dead.fifo")), REGION);
+        assertEquals("arn:aws:sqs:us-east-1:000000000000:dead.fifo",
+                subscriber.getOnFailureConfiguration().path("Arn").asText());
+    }
+
+    @Test
+    void updateSubscriber_deadLetterQueueOfAnotherAccount_refusedAndNothingChanges() {
+        SubscriberV2 created = service.createSubscriber(json(request("s", invoke(FUNCTION, ""),
+                "arn:aws:sqs:us-east-1:000000000000:dead")), REGION);
+
+        AwsException e = assertThrows(AwsException.class, () -> service.updateSubscriber(json("{\"SubscriberArn\":\""
+                + created.getArn() + "\",\"OnFailureConfiguration\":{\"Arn\":"
+                + "\"arn:aws:sqs:us-east-1:123456789012:dead\"}}"), REGION));
+        assertEquals("InvalidInputException", e.getErrorCode());
+        assertEquals(400, e.getHttpStatus());
+        assertEquals("OnFailureConfiguration.Arn account '123456789012' must match the caller's account "
+                + "'000000000000'", e.getMessage());
+        assertEquals("arn:aws:sqs:us-east-1:000000000000:dead",
+                service.describeSubscriber(json("{\"SubscriberArn\":\"" + created.getArn() + "\"}"), REGION)
+                        .getOnFailureConfiguration().path("Arn").asText());
     }
 
     @Test
@@ -410,6 +499,7 @@ class EventBridgeV2LambdaDeliveryTest {
     void invoke_failedInvoke_isLoggedAndTheNextBatchStillSent() {
         SubscriberV2 subscriber = lambdaSubscriber("", null);
         subscriber.setBatchConfiguration(json("{\"MaxBatchSize\":1}"));
+        subscriber.setRetryPolicy(json("{\"MaxRetryAttempts\":0}"));
         when(lambdaService.invoke(any(), any(), any(), any(), any(), any(), any()))
                 .thenThrow(new AwsException("ResourceNotFoundException", "Function not found", 404))
                 .thenReturn(new InvokeResult(200, "Unhandled", new byte[0], null, "request"));
@@ -550,7 +640,7 @@ class EventBridgeV2LambdaDeliveryTest {
     }
 
     private void invokeAll(List<EventBridgeV2Delivery.LambdaBatch> batches) {
-        batches.forEach(delivery::invoke);
+        batches.forEach(batch -> delivery.invoke(batch, new OrderedQueue<>()));
     }
 
     private static List<String> eventsOf(List<EventBridgeV2Delivery.LambdaBatch> batches) {
@@ -577,6 +667,26 @@ class EventBridgeV2LambdaDeliveryTest {
                 () -> service.createSubscriber(json(request("s", invoke(target, extra))), REGION));
         assertEquals("InvalidInputException", e.getErrorCode());
         assertEquals(message, e.getMessage());
+    }
+
+    private static String patternMessage(String arn) {
+        return "1 validation error detected: Value '" + arn + "' at 'onFailureConfiguration.arn' failed to satisfy "
+                + "constraint: Member must satisfy regular expression pattern: arn:aws(-[a-z0-9]+)*:sqs:"
+                + "[a-z][a-z0-9]*(-[a-z0-9]+)*:[0-9]{12}:([A-Za-z0-9_-]{1,80}|[A-Za-z0-9_-]{1,75}\\.fifo)"
+                + "(?![\\s\\S]).*";
+    }
+
+    private void assertDeadLetterRefused(String message, String queueArn) {
+        AwsException e = assertThrows(AwsException.class, () -> service.createSubscriber(
+                json(request("s", invoke(FUNCTION, ""), queueArn)), REGION));
+        assertEquals("InvalidInputException", e.getErrorCode());
+        assertEquals(400, e.getHttpStatus());
+        assertEquals(message, e.getMessage());
+    }
+
+    private String request(String name, String invokeConfiguration, String deadLetterQueueArn) {
+        return request(name, invokeConfiguration).replaceFirst("}$", ",\"OnFailureConfiguration\":{\"Arn\":\""
+                + deadLetterQueueArn + "\"}}");
     }
 
     private String request(String name, String invokeConfiguration) {
