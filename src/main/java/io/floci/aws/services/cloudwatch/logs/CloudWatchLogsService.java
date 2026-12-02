@@ -235,11 +235,13 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
     @Override
     public void clear() {
         clearEveryIndex();
+        issuedRevisionIds.clear();
     }
 
     @Override
     public void afterReset() {
         clearEveryIndex();
+        issuedRevisionIds.clear();
         resetting = false;
     }
 
@@ -1394,23 +1396,25 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
                                             String expectedRevisionId, String region) {
         boolean scoped = resourceArn != null;
         String key = resourcePolicyKey(region, scoped ? scopedKey(resourceArn) : policyName);
-        ResourcePolicy existing = resourcePolicyStore.get(key).orElse(null);
-        if (scoped && existing != null && expectedRevisionId != null
-                && !expectedRevisionId.equals(existing.getRevisionId())) {
-            throw revisionConflict(expectedRevisionId);
+        synchronized (resourcePolicyStore) {
+            ResourcePolicy existing = resourcePolicyStore.get(key).orElse(null);
+            if (scoped && existing != null && expectedRevisionId != null
+                    && !expectedRevisionId.equals(existing.getRevisionId())) {
+                throw revisionConflict(expectedRevisionId, region);
+            }
+            ResourcePolicy policy = new ResourcePolicy();
+            policy.setPolicyName(scoped ? (existing != null ? existing.getPolicyName()
+                    : "ResourcePolicy-" + UUID.randomUUID()) : policyName);
+            policy.setPolicyDocument(policyDocument);
+            policy.setLastUpdatedTime(System.currentTimeMillis());
+            if (scoped) {
+                policy.setResourceArn(resourceArn);
+                policy.setRevisionId(UUID.randomUUID().toString());
+                issuedRevisionIds.add(region + "::" + policy.getRevisionId());
+            }
+            resourcePolicyStore.put(key, policy);
+            return policy;
         }
-        ResourcePolicy policy = new ResourcePolicy();
-        policy.setPolicyName(scoped ? (existing != null ? existing.getPolicyName()
-                : "ResourcePolicy-" + UUID.randomUUID()) : policyName);
-        policy.setPolicyDocument(policyDocument);
-        policy.setLastUpdatedTime(System.currentTimeMillis());
-        if (scoped) {
-            policy.setResourceArn(resourceArn);
-            policy.setRevisionId(UUID.randomUUID().toString());
-            issuedRevisionIds.add(policy.getRevisionId());
-        }
-        resourcePolicyStore.put(key, policy);
-        return policy;
     }
 
     public List<ResourcePolicy> describeResourcePolicies(boolean resourceScope, String resourceArn, String region) {
@@ -1434,12 +1438,14 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
 
     public void deleteResourcePolicyByArn(String resourceArn, String expectedRevisionId, String region) {
         String key = resourcePolicyKey(region, scopedKey(resourceArn));
-        ResourcePolicy policy = resourcePolicyStore.get(key).orElseThrow(() -> new AwsException(
-                "ResourceNotFoundException", "The specified resource policy does not exist.", 400));
-        if (!expectedRevisionId.equals(policy.getRevisionId())) {
-            throw revisionConflict(expectedRevisionId);
+        synchronized (resourcePolicyStore) {
+            ResourcePolicy policy = resourcePolicyStore.get(key).orElseThrow(() -> new AwsException(
+                    "ResourceNotFoundException", "The specified resource policy does not exist.", 400));
+            if (!expectedRevisionId.equals(policy.getRevisionId())) {
+                throw revisionConflict(expectedRevisionId, region);
+            }
+            resourcePolicyStore.delete(key);
         }
-        resourcePolicyStore.delete(key);
     }
 
     private static String scopedKey(String resourceArn) {
@@ -1447,8 +1453,8 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
     }
 
     /** A revision this store never issued is invalid; one it issued and has since superseded is a conflict. */
-    private AwsException revisionConflict(String expectedRevisionId) {
-        if (!issuedRevisionIds.contains(expectedRevisionId)) {
+    private AwsException revisionConflict(String expectedRevisionId, String region) {
+        if (!issuedRevisionIds.contains(region + "::" + expectedRevisionId)) {
             return new AwsException("InvalidParameterException", "Invalid ExpectedRevisionId", 400);
         }
         return new AwsException("OperationAbortedException",

@@ -243,8 +243,8 @@ public class CloudWatchLogsHandler {
         String resourceArn = request.path("resourceArn").asText(null);
         String scope = request.path("policyScope").asText(resourceArn != null ? "RESOURCE" : "ACCOUNT");
         if (!scope.equals("ACCOUNT") && !scope.equals("RESOURCE")) {
-            throw new AwsException("ValidationException", "1 validation error detected: Value '" + scope
-                    + "' at 'policyScope' failed to satisfy constraint: "
+            throw new AwsException("InvalidParameterException",
+                    "1 validation error detected: Value at 'policyScope' failed to satisfy constraint: "
                     + "Member must satisfy enum value set: [ACCOUNT, RESOURCE]", 400);
         }
         ArrayNode policies = objectMapper.createArrayNode();

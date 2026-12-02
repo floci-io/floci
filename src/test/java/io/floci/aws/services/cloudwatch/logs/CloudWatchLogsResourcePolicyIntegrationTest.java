@@ -157,9 +157,12 @@ class CloudWatchLogsResourcePolicyIntegrationTest {
             assertTrue(logs.describeResourcePolicies(request -> request.resourceArn(arn + "-none")
                     .policyScope(PolicyScope.RESOURCE)).resourcePolicies().isEmpty());
 
-            assertEquals("ValidationException", assertThrows(CloudWatchLogsException.class,
-                    () -> logs.describeResourcePolicies(request -> request.policyScope("BOGUS")))
-                    .awsErrorDetails().errorCode());
+            CloudWatchLogsException bogus = assertThrows(CloudWatchLogsException.class,
+                    () -> logs.describeResourcePolicies(request -> request.policyScope("BOGUS")));
+            assertEquals("InvalidParameterException", bogus.awsErrorDetails().errorCode());
+            assertEquals("1 validation error detected: Value at 'policyScope' failed to satisfy constraint: "
+                    + "Member must satisfy enum value set: [ACCOUNT, RESOURCE]",
+                    bogus.awsErrorDetails().errorMessage());
 
             logs.deleteResourcePolicy(request -> request.resourceArn(arn)
                     .expectedRevisionId(resourcePolicyFor(logs, arn).revisionId()));
