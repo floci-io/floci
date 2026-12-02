@@ -57,7 +57,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.OptionalInt;
 import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
@@ -244,6 +243,16 @@ public class Ec2ContainerManager {
         if (helperId == null) {
             return null;
         }
+        InspectContainerResponse helper = protectedHelper(instance, helperId);
+        Map<String, ContainerNetwork> networks = helper.getNetworkSettings().getNetworks();
+        String address = SecurityGroupFirewallManager.firstAddress(networks, ContainerNetwork::getIpAddress)
+                .orElseThrow(() -> new IllegalStateException("EC2 firewall helper has no Docker IP"));
+        return new ProtectedNamespace(helperId, address,
+                SecurityGroupFirewallManager.firstAddress(networks, ContainerNetwork::getGlobalIPv6Address).orElse(null));
+    }
+
+    /** The firewall helper {@code helperId} of {@code instance}, once its labels show Floci made it for this instance. */
+    private InspectContainerResponse protectedHelper(Instance instance, String helperId) {
         InspectContainerResponse helper = dockerClient.inspectContainerCmd(helperId).exec();
         Map<String, String> labels = helper.getConfig().getLabels();
         if (!ALIASES.consistent(helperId, labels)
@@ -253,11 +262,33 @@ public class Ec2ContainerManager {
                 || !ALIASES.matches(labels, LABEL_OWNER, ownerIdentity())) {
             throw new IllegalStateException("EC2 workload network namespace is not Floci protected");
         }
-        Map<String, ContainerNetwork> networks = helper.getNetworkSettings().getNetworks();
-        String address = SecurityGroupFirewallManager.firstAddress(networks, ContainerNetwork::getIpAddress)
-                .orElseThrow(() -> new IllegalStateException("EC2 firewall helper has no Docker IP"));
-        return new ProtectedNamespace(helperId, address,
-                SecurityGroupFirewallManager.firstAddress(networks, ContainerNetwork::getGlobalIPv6Address).orElse(null));
+        return helper;
+    }
+
+    /**
+     * Starts again the firewall helper of a protected instance that a Docker or host restart stopped, with its
+     * default-deny table, so its workload can start in the helper's namespace and its policy can be registered: the
+     * helper outlives a workload stop, so a stopped instance keeps it running too. Nothing happens when security-group
+     * enforcement is off, the instance isn't protected, or its helper runs.
+     *
+     * @throws RuntimeException when the helper can't be inspected or started
+     */
+    void restartStoppedFirewallHelper(Instance instance) {
+        String containerId = instance.getDockerContainerId();
+        if (firewallManager == null || !firewallManager.enabled() || containerId == null) {
+            return;
+        }
+        String helperId = namespaceOwnerId(dockerClient.inspectContainerCmd(containerId).exec());
+        if (helperId == null) {
+            return;
+        }
+        InspectContainerResponse helper = protectedHelper(instance, helperId);
+        if (Boolean.TRUE.equals(helper.getState().getRunning())) {
+            return;
+        }
+        LOG.infov("Starting again the firewall helper of EC2 instance {0}, stopped while Floci was down",
+                instance.getInstanceId());
+        firewallManager.restartNamespace(helperId);
     }
 
     private record ProtectedNamespace(String helperId, String transportAddress, String transportIpv6Address) {}
@@ -1304,21 +1335,22 @@ public class Ec2ContainerManager {
     }
 
     /**
-     * The exit code of an instance's container that Docker reports stopped, or empty when it runs, is gone, or Docker
-     * can't say.
+     * Whether Docker confirms the instance's container exists and is stopped: false when it runs, is gone, or Docker
+     * can't say. {@link ContainerLifecycleManager#probeContainer} reads a container that is gone as stopped too.
      */
-    OptionalInt stoppedContainerExitCode(Instance instance) {
+    boolean containerStopped(Instance instance) {
         String containerId = instance.getDockerContainerId();
-        if (containerId == null || lifecycleManager.probeContainer(containerId) != ContainerLiveness.NOT_RUNNING) {
-            return OptionalInt.empty();
+        if (containerId == null) {
+            return false;
         }
         try {
-            Long exitCode = dockerClient.inspectContainerCmd(containerId).exec().getState().getExitCodeLong();
-            return exitCode == null ? OptionalInt.empty() : OptionalInt.of(exitCode.intValue());
+            return Boolean.FALSE.equals(dockerClient.inspectContainerCmd(containerId).exec().getState().getRunning());
+        } catch (NotFoundException e) {
+            return false;
         } catch (RuntimeException e) {
-            LOG.warnv("Could not read the exit code of EC2 instance {0}''s container: {1}", instance.getInstanceId(),
+            LOG.warnv("Could not tell whether EC2 instance {0}''s container is stopped: {1}", instance.getInstanceId(),
                     e.getMessage());
-            return OptionalInt.empty();
+            return false;
         }
     }
 
