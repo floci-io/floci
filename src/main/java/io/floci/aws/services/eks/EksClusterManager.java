@@ -39,6 +39,7 @@ import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
+import io.floci.aws.core.common.docker.SharedMounts;
 import io.floci.aws.core.common.docker.UserDataPipeline;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageBackend;
@@ -2190,8 +2191,7 @@ public class EksClusterManager
      * node plugin or an external CNI, will fail later in a much more confusing way.
      */
     static final List<String> RSHARE_ENTRYPOINT = List.of("sh", "-c",
-            "mount --make-rshared / || echo 'floci: WARN: mount --make-rshared / failed; "
-                    + "CSI drivers and an external CNI may not work' >&2; exec /bin/k3s \"$@\"");
+            SharedMounts.thenExec("/bin/k3s", "CSI drivers and an external CNI may not work"));
 
     /**
      * {@link #RSHARE_ENTRYPOINT}, preceded by the node's side of the VPC pod network, from what
