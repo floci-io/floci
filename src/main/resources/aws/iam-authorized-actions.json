@@ -379,6 +379,14 @@
       "ListEnvironments"
     ],
     "apigateway": [],
+    "app-integrations": [
+      "ListApplicationAssociations",
+      "ListApplications",
+      "ListDataIntegrationAssociations",
+      "ListDataIntegrations",
+      "ListEventIntegrationAssociations",
+      "ListEventIntegrations"
+    ],
     "appconfig": [
       "CreateApplication",
       "CreateDeploymentStrategy",

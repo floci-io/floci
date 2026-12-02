@@ -153,6 +153,20 @@ class AppIntegrationsServiceTest {
         assertEquals("ResourceNotFoundException", unknown.getErrorCode());
     }
 
+    /** IAM reads an integration's tags by its own ARN alone, as the tag routes find it, never another partition's. */
+    @Test
+    void storedTagsAnswerOnlyAnIntegrationsOwnArn() {
+        EventIntegration event = service.createEventIntegration("orders", null,
+                eventFilter("aws.partner/x"), "bus", Map.of("team", "data"), REGION);
+        DataIntegration data = service.createDataIntegration("orders-data", null, "key/abc",
+                null, null, null, null, Map.of("tier", "gold"), REGION);
+
+        assertEquals(Map.of("team", "data"), service.storedTags(event.getEventIntegrationArn()));
+        assertEquals(Map.of("tier", "gold"), service.storedTags(data.getArn()));
+        assertEquals(Map.of(), service.storedTags(event.getEventIntegrationArn().replace("arn:aws:", "arn:aws-cn:")));
+        assertEquals(Map.of(), service.storedTags(data.getArn().replace("arn:aws:", "arn:aws-cn:")));
+    }
+
     @Test
     void tagWritesAnswerTwoHundredAsTheAwsModelDoes() {
         assertEquals(200, service.tagResourceSuccessStatus());
