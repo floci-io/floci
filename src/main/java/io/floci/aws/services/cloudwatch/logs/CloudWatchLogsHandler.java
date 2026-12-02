@@ -390,12 +390,19 @@ public class CloudWatchLogsHandler {
 
         List<Map<String, Object>> events = new ArrayList<>();
         requireListSize(request.path("logEvents"), "logEvents", 1, 10000);
-        request.path("logEvents").forEach(evt -> {
+        long previousTimestamp = Long.MIN_VALUE;
+        for (JsonNode evt : request.path("logEvents")) {
+            long timestamp = evt.path("timestamp").asLong();
+            if (timestamp < previousTimestamp) {
+                throw new AwsException("InvalidParameterException",
+                        "Log events in a single PutLogEvents request must be in chronological order.", 400);
+            }
+            previousTimestamp = timestamp;
             Map<String, Object> event = new HashMap<>();
-            event.put("timestamp", evt.path("timestamp").asLong());
+            event.put("timestamp", timestamp);
             event.put("message", evt.path("message").asText());
             events.add(event);
-        });
+        }
 
         String nextToken = logsService.putLogEvents(groupName, streamName, events, region);
         ObjectNode response = objectMapper.createObjectNode();
