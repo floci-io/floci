@@ -775,15 +775,35 @@ public class S3Service implements Resettable, ResourceProvider {
                 .toList();
     }
 
-    public PaginatedResult<Bucket> listBuckets(Integer maxBuckets, String continuationToken) {
+    public PaginatedResult<Bucket> listBuckets(Integer maxBuckets, String continuationToken,
+                                               String prefix, String bucketRegion) {
         if (maxBuckets != null && (maxBuckets < 1 || maxBuckets > MAX_LIST_BUCKETS)) {
             throw new AwsException("InvalidArgument",
                     "max-buckets must be between 1 and " + MAX_LIST_BUCKETS + ".", 400);
         }
-        return Pagination.paginate(listBuckets(), Bucket::getName,
+        List<Bucket> buckets = listBuckets().stream()
+                .filter(bucket -> prefix == null || bucket.getName().startsWith(prefix))
+                .filter(bucket -> bucketRegion == null || bucketRegion.isBlank()
+                        || bucketRegion.equals(listedBucketRegion(bucket)))
+                .toList();
+        return Pagination.paginate(buckets, Bucket::getName,
                 maxBuckets == null ? Integer.MAX_VALUE : maxBuckets, continuationToken,
                 "buckets:" + ownerId(),
                 token -> new AwsException("InvalidArgument", "The continuation token provided is incorrect.", 400));
+    }
+
+    /**
+     * The Region {@code ListBuckets} reports for a bucket, and the one its {@code bucket-region} filter
+     * matches against: the Region the bucket records, or the configured default for a bucket stored before
+     * buckets recorded their Region. Reporting and filtering have to agree, or a filtered page lists a
+     * bucket under a Region the caller did not ask for.
+     */
+    String listedBucketRegion(Bucket bucket) {
+        String region = bucket.getRegion();
+        if (region != null && !region.isBlank()) {
+            return region;
+        }
+        return regionResolver == null ? null : regionResolver.getDefaultRegion();
     }
 
     private static boolean isScratchBucket(Bucket bucket) {

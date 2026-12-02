@@ -272,9 +272,15 @@ public class S3Controller {
         try {
             boolean includeRegion = List.of("bucket-region", "continuation-token", "max-buckets", "prefix")
                     .stream().anyMatch(queryParams::containsKey);
+            String prefix = queryParams.getFirst("prefix");
+            String bucketRegion = queryParams.getFirst("bucket-region");
+            if (bucketRegion != null && !bucketRegion.isBlank()) {
+                requireBucketRegion(bucketRegion, regionResolver.getRegion());
+            }
             PaginatedResult<Bucket> page = s3Service.listBuckets(
                     Pagination.parseMaxResults(queryParams.getFirst("max-buckets"), "InvalidArgument"),
-                    queryParams.getFirst("continuation-token"));
+                    queryParams.getFirst("continuation-token"),
+                    prefix, bucketRegion);
             XmlBuilder xml = new XmlBuilder()
                     .raw("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
                     .start("ListAllMyBucketsResult", AwsNamespaces.S3)
@@ -288,8 +294,7 @@ public class S3Controller {
                    .elem("Name", b.getName())
                    .elem("CreationDate", ISO_FORMAT.format(b.getCreationDate()));
                 if (includeRegion) {
-                    String region = b.getRegion();
-                    xml.elem("BucketRegion", region == null || region.isBlank() ? regionResolver.getDefaultRegion() : region);
+                    xml.elem("BucketRegion", s3Service.listedBucketRegion(b));
                 }
                 xml.end("Bucket");
             }
@@ -297,10 +302,32 @@ public class S3Controller {
             if (page.nextToken() != null) {
                 xml.elem("ContinuationToken", page.nextToken());
             }
+            if (prefix != null) {
+                xml.elem("Prefix", prefix);
+            }
             xml.end("ListAllMyBucketsResult");
             return Response.ok(xml.build()).type(MediaType.APPLICATION_XML).build();
         } catch (AwsException e) {
             return xmlErrorResponse(e);
+        }
+    }
+
+    /**
+     * AWS answers a {@code bucket-region} outside the Regions it publishes, and one naming a Region other
+     * than the endpoint the request reached, with {@code InvalidArgument} before it lists anything. The
+     * filter can only narrow what this endpoint's account has, so a mismatch is a caller mistake rather than
+     * an empty page. {@code requestRegion} is the Region {@code AccountContextFilter} resolved for the
+     * request, which for a presigned URL comes from its {@code X-Amz-Credential} because it sends no
+     * {@code Authorization} header. An empty value stays the no-filter the request without it sends.
+     */
+    private void requireBucketRegion(String bucketRegion, String requestRegion) {
+        if (!RegionResolver.isKnownRegion(bucketRegion) && !config.partitions().allowUnknownRegions()) {
+            throw new AwsException("InvalidArgument",
+                    "Argument value " + bucketRegion + " is not a valid AWS Region", 400);
+        }
+        if (!bucketRegion.equals(requestRegion)) {
+            throw new AwsException("InvalidArgument", "Requests with bucket-region specified must be made to"
+                    + " the corresponding regional endpoint", 400);
         }
     }
 
