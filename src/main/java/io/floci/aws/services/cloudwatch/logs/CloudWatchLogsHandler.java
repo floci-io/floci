@@ -110,7 +110,7 @@ public class CloudWatchLogsHandler {
             case "AssociateKmsKey" -> handleAssociateKmsKey(request, region);
             case "DisassociateKmsKey" -> handleDisassociateKmsKey(request, region);
             case "PutResourcePolicy" -> handlePutResourcePolicy(request, region);
-            case "DescribeResourcePolicies" -> handleDescribeResourcePolicies(region);
+            case "DescribeResourcePolicies" -> handleDescribeResourcePolicies(request, region);
             case "DeleteResourcePolicy" -> handleDeleteResourcePolicy(request, region);
             case "PutDestination" -> handlePutDestination(request, region);
             case "PutDestinationPolicy" -> handlePutDestinationPolicy(request, region);
@@ -219,8 +219,13 @@ public class CloudWatchLogsHandler {
 
     private Response handlePutResourcePolicy(JsonNode request, String region) {
         String policyName = request.path("policyName").asText(null);
-        if (policyName == null || policyName.isBlank()) {
-            throw new AwsException("InvalidParameterException", "policyName is required.", 400);
+        String resourceArn = request.path("resourceArn").asText(null);
+        if (resourceArn != null && policyName != null) {
+            throw new AwsException("InvalidParameterException",
+                    "Both policy name and resource arn cannot be specified", 400);
+        }
+        if (resourceArn == null && (policyName == null || policyName.isBlank())) {
+            throw new AwsException("InvalidParameterException", "policyName is required", 400);
         }
         String policyDocument = request.path("policyDocument").asText(null);
         if (policyDocument == null || policyDocument.isBlank()) {
@@ -229,13 +234,14 @@ public class CloudWatchLogsHandler {
 
         ObjectNode response = objectMapper.createObjectNode();
         response.set("resourcePolicy", buildResourcePolicy(
-                logsService.putResourcePolicy(policyName, policyDocument, region)));
+                logsService.putResourcePolicy(policyName, policyDocument, resourceArn,
+                        request.path("expectedRevisionId").asText(null), region)));
         return Response.ok(response).build();
     }
 
-    private Response handleDescribeResourcePolicies(String region) {
+    private Response handleDescribeResourcePolicies(JsonNode request, String region) {
         ArrayNode policies = objectMapper.createArrayNode();
-        logsService.describeResourcePolicies(region).forEach(
+        logsService.describeResourcePolicies("RESOURCE".equals(request.path("policyScope").asText(null)), region).forEach(
                 policy -> policies.add(buildResourcePolicy(policy)));
         ObjectNode response = objectMapper.createObjectNode();
         response.set("resourcePolicies", policies);
@@ -244,8 +250,22 @@ public class CloudWatchLogsHandler {
 
     private Response handleDeleteResourcePolicy(JsonNode request, String region) {
         String policyName = request.path("policyName").asText(null);
+        String resourceArn = request.path("resourceArn").asText(null);
+        String expectedRevisionId = request.path("expectedRevisionId").asText(null);
+        if (resourceArn != null) {
+            if (expectedRevisionId == null) {
+                throw new AwsException("InvalidParameterException",
+                        "expectedRevisionId is required when deleting a resource-scoped policy", 400);
+            }
+            logsService.deleteResourcePolicyByArn(resourceArn, expectedRevisionId, region);
+            return Response.ok(objectMapper.createObjectNode()).build();
+        }
         if (policyName == null || policyName.isBlank()) {
-            throw new AwsException("InvalidParameterException", "policyName is required.", 400);
+            throw new AwsException("InvalidParameterException", "policyName is required", 400);
+        }
+        if (expectedRevisionId != null) {
+            throw new AwsException("InvalidParameterException",
+                    "expectedRevisionId is only valid when resourceArn is specified", 400);
         }
         logsService.deleteResourcePolicy(policyName, region);
         return Response.ok(objectMapper.createObjectNode()).build();
@@ -256,6 +276,10 @@ public class CloudWatchLogsHandler {
         node.put("policyName", policy.getPolicyName());
         node.put("policyDocument", policy.getPolicyDocument());
         node.put("lastUpdatedTime", policy.getLastUpdatedTime());
+        if (policy.getResourceArn() != null) {
+            node.put("resourceArn", policy.getResourceArn());
+            node.put("revisionId", policy.getRevisionId());
+        }
         return node;
     }
 

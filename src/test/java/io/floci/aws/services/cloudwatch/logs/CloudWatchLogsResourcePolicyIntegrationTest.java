@@ -6,6 +6,8 @@ import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudwatchlogs.CloudWatchLogsClient;
 import software.amazon.awssdk.services.cloudwatchlogs.model.InvalidParameterException;
+import software.amazon.awssdk.services.cloudwatchlogs.model.OperationAbortedException;
+import software.amazon.awssdk.services.cloudwatchlogs.model.PolicyScope;
 import software.amazon.awssdk.services.cloudwatchlogs.model.ResourceNotFoundException;
 import software.amazon.awssdk.services.cloudwatchlogs.model.ResourcePolicy;
 
@@ -14,6 +16,9 @@ import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -56,6 +61,60 @@ class CloudWatchLogsResourcePolicyIntegrationTest {
         try (CloudWatchLogsClient logs = client()) {
             assertThrows(InvalidParameterException.class, () -> logs.deleteResourcePolicy(request -> { }));
         }
+    }
+
+    @Test
+    void resourceScopedDeleteRejectsAStaleRevisionAndAcceptsTheCurrentOne() {
+        String arn = "arn:aws:logs:us-east-1:000000000000:log-group:rp-" + UUID.randomUUID();
+        try (CloudWatchLogsClient logs = client()) {
+            logs.putResourcePolicy(request -> request.resourceArn(arn).policyDocument(DOCUMENT));
+            String oldRevision = resourcePolicyFor(logs, arn).revisionId();
+            logs.putResourcePolicy(request -> request.resourceArn(arn).policyDocument(DOCUMENT)
+                    .expectedRevisionId(oldRevision));
+            String newRevision = resourcePolicyFor(logs, arn).revisionId();
+            assertNotEquals(oldRevision, newRevision);
+
+            OperationAbortedException stale = assertThrows(OperationAbortedException.class,
+                    () -> logs.deleteResourcePolicy(request -> request.resourceArn(arn)
+                            .expectedRevisionId(oldRevision)));
+            assertEquals("A conflicting operation is currently in progress against this resource. "
+                    + "Please try again.", stale.awsErrorDetails().errorMessage());
+            assertNotNull(resourcePolicyFor(logs, arn));
+
+            logs.deleteResourcePolicy(request -> request.resourceArn(arn).expectedRevisionId(newRevision));
+            assertNull(resourcePolicyFor(logs, arn));
+        }
+    }
+
+    @Test
+    void resourceScopedPoliciesStayOutOfTheAccountScopedListing() {
+        String arn = "arn:aws:logs:us-east-1:000000000000:log-group:rp-" + UUID.randomUUID();
+        try (CloudWatchLogsClient logs = client()) {
+            logs.putResourcePolicy(request -> request.resourceArn(arn).policyDocument(DOCUMENT));
+            assertTrue(logs.describeResourcePolicies(request -> { }).resourcePolicies().stream()
+                    .noneMatch(p -> arn.equals(p.resourceArn())));
+            logs.deleteResourcePolicy(request -> request.resourceArn(arn)
+                    .expectedRevisionId(resourcePolicyFor(logs, arn).revisionId()));
+        }
+    }
+
+    @Test
+    void deleteResourcePolicyRejectsMismatchedArguments() {
+        String arn = "arn:aws:logs:us-east-1:000000000000:log-group:rp-" + UUID.randomUUID();
+        try (CloudWatchLogsClient logs = client()) {
+            assertThrows(InvalidParameterException.class, () -> logs.deleteResourcePolicy(
+                    request -> request.policyName("p").expectedRevisionId("r")));
+            logs.putResourcePolicy(request -> request.resourceArn(arn).policyDocument(DOCUMENT));
+            assertThrows(InvalidParameterException.class,
+                    () -> logs.deleteResourcePolicy(request -> request.resourceArn(arn)));
+            logs.deleteResourcePolicy(request -> request.resourceArn(arn)
+                    .expectedRevisionId(resourcePolicyFor(logs, arn).revisionId()));
+        }
+    }
+
+    private static ResourcePolicy resourcePolicyFor(CloudWatchLogsClient logs, String arn) {
+        return logs.describeResourcePolicies(request -> request.policyScope(PolicyScope.RESOURCE))
+                .resourcePolicies().stream().filter(p -> arn.equals(p.resourceArn())).findFirst().orElse(null);
     }
 
     private static CloudWatchLogsClient client() {

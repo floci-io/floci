@@ -1389,18 +1389,32 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
 
     // ──────────────────────────── Resource Policies ────────────────────────────
 
-    public ResourcePolicy putResourcePolicy(String policyName, String policyDocument, String region) {
+    public ResourcePolicy putResourcePolicy(String policyName, String policyDocument, String resourceArn,
+                                            String expectedRevisionId, String region) {
+        boolean scoped = resourceArn != null;
+        String key = resourcePolicyKey(region, scoped ? scopedKey(resourceArn) : policyName);
+        ResourcePolicy existing = resourcePolicyStore.get(key).orElse(null);
+        if (scoped && existing != null && expectedRevisionId != null
+                && !expectedRevisionId.equals(existing.getRevisionId())) {
+            throw revisionConflict();
+        }
         ResourcePolicy policy = new ResourcePolicy();
-        policy.setPolicyName(policyName);
+        policy.setPolicyName(scoped ? (existing != null ? existing.getPolicyName()
+                : "ResourcePolicy-" + UUID.randomUUID()) : policyName);
         policy.setPolicyDocument(policyDocument);
         policy.setLastUpdatedTime(System.currentTimeMillis());
-        resourcePolicyStore.put(resourcePolicyKey(region, policyName), policy);
+        if (scoped) {
+            policy.setResourceArn(resourceArn);
+            policy.setRevisionId(UUID.randomUUID().toString());
+        }
+        resourcePolicyStore.put(key, policy);
         return policy;
     }
 
-    public List<ResourcePolicy> describeResourcePolicies(String region) {
+    public List<ResourcePolicy> describeResourcePolicies(boolean resourceScope, String region) {
         List<ResourcePolicy> policies = resourcePolicyStore.scan(
                 key -> key.startsWith(resourcePolicyKeyPrefix(region)));
+        policies.removeIf(p -> (p.getResourceArn() != null) != resourceScope);
         policies.sort(Comparator.comparing(ResourcePolicy::getPolicyName));
         return policies;
     }
@@ -1412,6 +1426,26 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
                     "Policy with name [" + policyName + "] does not exist.", 400);
         }
         resourcePolicyStore.delete(key);
+    }
+
+    /** shortcut: any revision that is not the current one is "stale", AWS also tells never-issued ids apart (InvalidParameterException). */
+    public void deleteResourcePolicyByArn(String resourceArn, String expectedRevisionId, String region) {
+        String key = resourcePolicyKey(region, scopedKey(resourceArn));
+        ResourcePolicy policy = resourcePolicyStore.get(key).orElseThrow(() -> new AwsException(
+                "ResourceNotFoundException", "The specified resource policy does not exist.", 400));
+        if (!expectedRevisionId.equals(policy.getRevisionId())) {
+            throw revisionConflict();
+        }
+        resourcePolicyStore.delete(key);
+    }
+
+    private static String scopedKey(String resourceArn) {
+        return "arn:" + resourceArn.replaceAll(":\\*$", "");
+    }
+
+    private static AwsException revisionConflict() {
+        return new AwsException("OperationAbortedException",
+                "A conflicting operation is currently in progress against this resource. Please try again.", 400);
     }
 
     // ──────────────────────────── Helpers ────────────────────────────
