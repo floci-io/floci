@@ -238,6 +238,9 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
      */
     public void restorePersistedRuntime()
     {
+        if (config != null) {
+            ElbV2DataPlane.validateConfiguration(config.services().elbv2());
+        }
         if (addresses != null) {
             addresses.recoverRelays();
         }

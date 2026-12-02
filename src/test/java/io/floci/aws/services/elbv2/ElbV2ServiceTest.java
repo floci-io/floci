@@ -1213,6 +1213,36 @@ class ElbV2ServiceTest {
                 .get(rule.getRuleArn()).containsKey("env"));
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void restoreRejectsNegativeCeilingBeforeTouchingRuntime(boolean persistedGroup) {
+        SharedStorageFactory storageFactory = new SharedStorageFactory();
+        if (persistedGroup) {
+            ElbV2Service first = serviceWithStorage(storageFactory,
+                    mock(ElbV2DataPlane.class), mock(ElbV2HealthChecker.class));
+            first.createTargetGroup(REGION, "saved-group", "HTTP", "HTTP1", 8080,
+                    "vpc-a", "instance", "HTTP", "traffic-port", true, "/health",
+                    15, 5, 3, 2, "200", "ipv4", Map.of());
+        }
+        ElbV2DataPlane dataPlane = mock(ElbV2DataPlane.class);
+        ElbV2HealthChecker healthChecker = mock(ElbV2HealthChecker.class);
+        ElbV2Service reloaded = serviceWithStorage(storageFactory, dataPlane, healthChecker);
+        EmulatorConfig config = mock(EmulatorConfig.class);
+        EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
+        EmulatorConfig.ElbV2ServiceConfig elbv2 = mock(EmulatorConfig.ElbV2ServiceConfig.class);
+        when(config.services()).thenReturn(services);
+        when(services.elbv2()).thenReturn(elbv2);
+        when(elbv2.maxHealthCheckIntervalMillis()).thenReturn(-1L);
+        reloaded.config = config;
+
+        IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
+                reloaded::restorePersistedRuntime);
+
+        assertEquals("floci.services.elbv2.max-health-check-interval-millis must not be negative",
+                failure.getMessage());
+        verifyNoInteractions(dataPlane, healthChecker);
+    }
+
     @Test
     void initializeStorageDoesNotTouchCollaborators() {
         // #1913: ElbV2DataPlane.binding() calls back into this service, and during @PostConstruct the
