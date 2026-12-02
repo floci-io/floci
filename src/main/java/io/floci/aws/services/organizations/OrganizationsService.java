@@ -1,6 +1,7 @@
 package io.floci.aws.services.organizations;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.ClosedAccountLookup;
 import io.floci.aws.core.common.RegionResolver;
@@ -1371,6 +1372,23 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
         organization.setResourcePolicyContent(content);
         organizations.putForAccount(organization.getMasterAccountId(), organization.getId(), organization);
         return resourcePolicyView(organization);
+    }
+
+    /**
+     * The resource policy of the organization an Organizations ARN names, read in the management account the ARN
+     * names, whichever account asks: the one that delegates its administration to member accounts, naming the
+     * organization's resources it governs; empty for another ARN or an organization with no policy.
+     */
+    public Optional<String> storedResourcePolicy(String arn) {
+        Optional<String> resource = AwsArnUtils.resourceIfArnFor(arn, "organizations");
+        String[] path = resource.map(value -> value.split("/", -1)).orElse(new String[0]);
+        if (path.length < 2 || !path[1].startsWith("o-")) {
+            return Optional.empty();
+        }
+        String management = AwsArnUtils.parse(arn).accountId();
+        return organizations.getForAccount(management, path[1])
+                .filter(organization -> management.equals(organization.getMasterAccountId()))
+                .map(Organization::getResourcePolicyContent);
     }
 
     public ResourcePolicyView describeResourcePolicy(String callerAccountId) {

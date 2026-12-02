@@ -2225,6 +2225,25 @@
         "UpdateSensitivityInspectionTemplate": {"method": "PUT", "requestUri": "/templates/sensitivity-inspections/{id}"}
       }
     },
+    "mwaa": {
+      "credentialScope": "airflow",
+      "apiVersion": "2020-07-01",
+      "accessDeniedStatus": 403,
+      "operations": {
+        "CreateCliToken": {"method": "POST", "requestUri": "/clitoken/{Name}"},
+        "CreateEnvironment": {"method": "PUT", "requestUri": "/environments/{Name}"},
+        "CreateWebLoginToken": {"method": "POST", "requestUri": "/webtoken/{Name}"},
+        "DeleteEnvironment": {"method": "DELETE", "requestUri": "/environments/{Name}"},
+        "GetEnvironment": {"method": "GET", "requestUri": "/environments/{Name}"},
+        "InvokeRestApi": {"method": "POST", "requestUri": "/restapi/{Name}"},
+        "ListEnvironments": {"method": "GET", "requestUri": "/environments"},
+        "ListTagsForResource": {"method": "GET", "requestUri": "/tags/{ResourceArn}"},
+        "PublishMetrics": {"method": "POST", "requestUri": "/metrics/environments/{EnvironmentName}"},
+        "TagResource": {"method": "POST", "requestUri": "/tags/{ResourceArn}"},
+        "UntagResource": {"method": "DELETE", "requestUri": "/tags/{ResourceArn}"},
+        "UpdateEnvironment": {"method": "PATCH", "requestUri": "/environments/{Name}"}
+      }
+    },
     "oam": {
       "credentialScope": "oam",
       "apiVersion": "2022-06-10",

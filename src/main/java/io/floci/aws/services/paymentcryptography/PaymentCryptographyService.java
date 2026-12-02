@@ -1463,19 +1463,8 @@ public class PaymentCryptographyService implements Resettable, StoredResourceArn
      */
     @Override
     public Map<String, String> storedTags(String arn) {
-        if (!AwsArnUtils.isArnFor(arn, SERVICE)) {
-            return Map.of();
-        }
-        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        String account = parsed.accountId();
-        if (account.isEmpty() || !parsed.resource().startsWith("key/")) {
-            return Map.of();
-        }
-        String keyId = parsed.resource().substring("key/".length());
         Map<String, String> held = new LinkedHashMap<>();
-        AccountAwareStorageBackend.readInAccount(keyStore, account, storageKey(parsed.region(), keyId))
-                .or(() -> AccountAwareStorageBackend.readInAccount(keyStore, account, keyId))
-                .filter(key -> arn.equals(key.getArn()))
+        storedKey(arn)
                 .map(PaymentCryptographyKey::getTags)
                 .ifPresent(tags -> tags.forEach((tagKey, value) -> {
                     if (tagKey != null && value != null) {
@@ -1483,6 +1472,31 @@ public class PaymentCryptographyService implements Resettable, StoredResourceArn
                     }
                 }));
         return held;
+    }
+
+    /**
+     * The resource policy of the key {@code arn} names, found as {@link #storedTags} finds it, in the account and
+     * Region the ARN names, whichever account asks; empty for another ARN, a key the service does not hold, or one with
+     * no policy.
+     */
+    public Optional<String> storedResourcePolicy(String arn) {
+        return storedKey(arn).map(PaymentCryptographyKey::getResourcePolicy);
+    }
+
+    /** The key {@code arn} names in the account and Region it names, a pre-Region one read in place. */
+    private Optional<PaymentCryptographyKey> storedKey(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, SERVICE)) {
+            return Optional.empty();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        String account = parsed.accountId();
+        if (account.isEmpty() || !parsed.resource().startsWith("key/")) {
+            return Optional.empty();
+        }
+        String keyId = parsed.resource().substring("key/".length());
+        return AccountAwareStorageBackend.readInAccount(keyStore, account, storageKey(parsed.region(), keyId))
+                .or(() -> AccountAwareStorageBackend.readInAccount(keyStore, account, keyId))
+                .filter(key -> arn.equals(key.getArn()));
     }
 
     /**
