@@ -133,7 +133,19 @@ networks:
 #### Raw message fidelity
 
 Raw MIME messages are parsed with Apache Mime4j and relayed as a
-re-encoded message that preserves the original content:
+re-encoded message that preserves the original content.
+
+The parser caps a message's shape: at most 512 MIME parts (body parts and
+embedded messages, the top level not counted), nesting at most 64 levels deep,
+and at most 16,384 header fields and 1 MB of header bytes across all parts.
+SES documents no such limits, and real mail stays far below them. A raw send
+over one is refused like any message the parser cannot read, with a 400
+`InvalidParameterValue` (`BadRequestException` on v2) "Raw message could not be
+parsed.". Such a message has no headers to read a sender or recipients from, so
+unless the request supplies them the send fails first on the missing `From` or
+`To` header.
+
+What is relayed:
 
 - The first `text/plain` and `text/html` parts become the message body.
 - Attachments are preserved with their filename, content type,

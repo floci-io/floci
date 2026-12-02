@@ -3,11 +3,11 @@ package io.floci.aws.services.eks;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
+import io.floci.aws.core.common.MimeMessages;
 import org.apache.james.mime4j.dom.Entity;
 import org.apache.james.mime4j.dom.Message;
 import org.apache.james.mime4j.dom.Multipart;
 import org.apache.james.mime4j.dom.SingleBody;
-import org.apache.james.mime4j.message.DefaultMessageBuilder;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -148,11 +148,11 @@ public final class EksBootstrapUserData {
         List<JsonNode> found = new ArrayList<>();
         if (userData.contains("Content-Type:") || userData.contains("MIME-Version:") || userData.contains("multipart/")) {
             try {
-                Message message = new DefaultMessageBuilder().parseMessage(
+                Message message = MimeMessages.parse(
                         new ByteArrayInputStream(userData.getBytes(StandardCharsets.UTF_8)));
                 collectNodeConfigs(message, found);
             } catch (Exception ignored) {
-                // Malformed MIME structure in user data is treated as non-multipart content.
+                // Malformed MIME, or MIME over the MimeMessages limits, is treated as non-multipart content.
             }
             if (!found.isEmpty()) {
                 return found;

@@ -58,6 +58,19 @@
                 <artifactId>protobuf-java-util</artifactId>
                 <version>3.25.9</version>
             </dependency>
+            <!-- mime4j 0.8.15 caps the part count, the nesting depth and the header fields of a whole
+                 message; 0.8.12, which the Quarkus BOM manages, caps none of them. SES and EKS user data
+                 parse client-supplied MIME, through the limits in SesMimeLimits. -->
+            <dependency>
+                <groupId>org.apache.james</groupId>
+                <artifactId>apache-mime4j-core</artifactId>
+                <version>0.8.15</version>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.james</groupId>
+                <artifactId>apache-mime4j-dom</artifactId>
+                <version>0.8.15</version>
+            </dependency>
             <!-- Held below 2.65.0: from that release on it is generated for protobuf-java 4 and its
                  classes need com.google.protobuf.GeneratedFile, which protobuf-java 3.25 does not have,
                  so the native build fails initializing apicurio's FileDescriptorUtils. Move it together
