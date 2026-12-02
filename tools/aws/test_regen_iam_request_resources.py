@@ -1568,7 +1568,8 @@ def test_the_vendored_file_is_well_formed():
                    and "endpoint" in json.dumps(entry) for resource in entry["resources"])
     # A state machine's version or alias is checked on the state machine; a Lambda function's is checked qualified.
     assert document["unqualified"] == {"ssm": ["parameter"], "states": ["statemachine"]}
-    assert document["integerVariables"] == {"lambda": {"layerVersion": ["LayerVersion"]}}
+    assert document["integerVariables"] == {"connect": {"customer-managed-view-version": ["ViewVersion"]},
+                                             "lambda": {"layerVersion": ["LayerVersion"]}}
     # Lambda is read whole: a partial ARN names a function, a provisioned concurrency config acts on the version or
     # alias its Qualifier names, the action the reference gives it, and AddPermission's SourceAccount is its source's.
     assert "lambda" in document["namespaces"]

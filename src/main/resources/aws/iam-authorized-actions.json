@@ -2,7 +2,7 @@
   "_source": {
     "generator": "tools/aws/regen_iam_authorized_actions.py",
     "reference": "https://servicereference.us-east-1.amazonaws.com/",
-    "retrieved": "2026-12-03",
+    "retrieved": "2026-12-04",
     "note": "make iam-authorized-actions-verify checks every entry against AWS."
   },
   "authorizedActions": {
@@ -680,6 +680,13 @@
       "ListCodeReviews",
       "ListRepositoryAssociations",
       "ListThirdPartyRepositories"
+    ],
+    "connect": [
+      "CreateInstance",
+      "ListInstances",
+      "SendChatIntegrationEvent",
+      "SendIntegrationEvent",
+      "StartOutboundVoiceContact"
     ],
     "controlcatalog": [
       "ListCommonControls",

@@ -84,6 +84,7 @@ MODELS: dict[str, str] = {
     "cloudfront-keyvaluestore": "cloudfront-keyvaluestore",
     "codeartifact": "codeartifact",
     "codeguru-reviewer": "codeguru-reviewer",
+    "connect": "connect",
     "controlcatalog": "controlcatalog",
     "controltower": "controltower",
     "detective": "detective",
