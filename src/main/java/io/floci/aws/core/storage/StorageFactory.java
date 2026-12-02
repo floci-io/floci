@@ -24,6 +24,7 @@ import java.util.Map;
 @ApplicationScoped
 public class StorageFactory {
 
+    // Qualified here and below: the generic factory in core.storage.base has this class's simple name.
     private final io.floci.aws.core.storage.base.StorageFactory base;
     private final Instance<RequestContext> requestContextInstance;
     private final EmulatorConfig config;

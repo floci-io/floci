@@ -332,6 +332,7 @@ class RdsServiceTest {
                 verify(proxyManager, never()).startProxy(any(), any(), any(), anyBoolean(), anyInt(), any(), anyInt(),
                         any(), any(), any(), any(), any(), any());
             } else {
+                // Qualified here and below: this file also uses the AWS StorageFactory of the same simple name.
                 io.floci.aws.core.storage.base.StorageFactory storage = mock();
                 ContainerTeardown otherContainers = mock();
                 EmulatorInfoController controller = resetController(storage, otherContainers, List.of(rdsService));
