@@ -145,7 +145,8 @@ public final class JsonNodes {
             }
             try {
                 return Double.parseDouble(text);
-            } catch (NumberFormatException e) {
+            } catch (NumberFormatException ignored) {
+                // Text that is not a number reads as the default, as in Jackson 2.
                 return defaultValue;
             }
         }
@@ -194,13 +195,15 @@ public final class JsonNodes {
         if (!isInteger(value)) {
             try {
                 return (int) Double.parseDouble(value);
-            } catch (NumberFormatException e) {
+            } catch (NumberFormatException ignored) {
+                // Text that is not a number reads as the default, as in Jackson 2.
                 return defaultValue;
             }
         }
         try {
             return Integer.parseInt(value);
-        } catch (NumberFormatException e) {
+        } catch (NumberFormatException ignored) {
+            // Text that is not a number reads as the default, as in Jackson 2.
             return defaultValue;
         }
     }
@@ -216,13 +219,15 @@ public final class JsonNodes {
         if (!isInteger(value)) {
             try {
                 return (long) Double.parseDouble(value);
-            } catch (NumberFormatException e) {
+            } catch (NumberFormatException ignored) {
+                // Text that is not a number reads as the default, as in Jackson 2.
                 return defaultValue;
             }
         }
         try {
             return Long.parseLong(value);
-        } catch (NumberFormatException e) {
+        } catch (NumberFormatException ignored) {
+            // Text that is not a number reads as the default, as in Jackson 2.
             return defaultValue;
         }
     }
