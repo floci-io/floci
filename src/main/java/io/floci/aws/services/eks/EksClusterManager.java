@@ -3,6 +3,8 @@ package io.floci.aws.services.eks;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.ExecCreateCmdResponse;
 import com.github.dockerjava.api.command.InspectContainerResponse;
@@ -214,6 +216,15 @@ public class EksClusterManager
     /** The label EKS Auto Mode's nodes carry, given to the cluster's node while compute is on. */
     static final String AUTO_COMPUTE_LABEL_KEY = "eks.amazonaws.com/compute-type"; // partition-literal: a label
     static final String AUTO_COMPUTE_LABEL = AUTO_COMPUTE_LABEL_KEY + "=auto";
+    /** The taint that keeps user pods off the cluster's node while it is only a control plane. */
+    static final String CONTROL_PLANE_TAINT = "node-role.kubernetes.io/control-plane:NoSchedule";
+    private static final String ARCHITECTURE_LABEL = "kubernetes.io/arch";
+    /** The AMI type of the recommended image Auto Mode launches for each architecture. */
+    private static final Map<String, String> AUTO_MODE_AMI_TYPES = Map.of(
+            "amd64", "AL2023_x86_64_STANDARD", "arm64", "AL2023_ARM_64_STANDARD");
+    /** The NodePools Auto Mode builds in, each written from {@code /eks/auto-mode-nodepool-<name>.yaml}. */
+    private static final Set<String> BUILT_IN_POOLS = Set.of("general-purpose", "system");
+    private static final ObjectMapper YAML_MAPPER = new ObjectMapper(new YAMLFactory());
     /** How often a node that keeps exiting is started again within {@link #NODE_RESTART_WINDOW}. */
     static final int MAX_NODE_RESTARTS = 3;
     static final Duration NODE_RESTART_WINDOW = Duration.ofMinutes(10);
@@ -309,6 +320,11 @@ public class EksClusterManager
     private final ConcurrentHashMap<String, Object> clusterRouteLocks = new ConcurrentHashMap<>();
     private final StripedLocks podIdentityForwardLocks = new StripedLocks(256);
     private final StripedLocks joinLocks = new StripedLocks(256);
+    /**
+     * By cluster: its control plane taint is decided and written under one lock, so two node group changes can't
+     * write their decisions in the opposite order to the one they read the node groups in.
+     */
+    private final StripedLocks controlPlaneTaintLocks = new StripedLocks(256);
     /** Instances whose node was removed, never joined again: they are being terminated. */
     private final Set<String> removedInstanceIds = ConcurrentHashMap.newKeySet();
     private record VpcLease(String accountId, String region, String vpcId, String subnetId, String address) {}
@@ -929,7 +945,7 @@ public class EksClusterManager
                 if (nodeLabels != null && !nodeLabels.isBlank()) {
                     serverArgs.add("--kubelet-arg=node-labels=" + nodeLabels);
                 }
-                String taints = buildRegisterWithTaints(nodegroup);
+                String taints = registerWithTaints(cluster, nodegroup);
                 if (taints != null && !taints.isBlank()) {
                     serverArgs.add("--kubelet-arg=register-with-taints=" + taints);
                 }
@@ -1569,6 +1585,8 @@ public class EksClusterManager
             registerAllJoinedNodes(cluster, containerId);
 
             applyComputeLabel(cluster, containerId);
+
+            applyControlPlaneTaint(cluster, containerId);
 
             LOG.infov("Finalized EKS cluster {0} with CA data extracted", cluster.getName());
         } catch (Exception e) {
@@ -4241,6 +4259,168 @@ public class EksClusterManager
 
     Ec2ImageCatalog imageCatalog() {
         return imageCatalog;
+    }
+
+    /**
+     * The node's {@code register-with-taints}: those of {@code nodegroup}, the cluster's first active node group, or
+     * else the control plane's while it runs no user pods ({@link #controlPlaneRefusesPods}). No NodePool can be read
+     * before the node runs, so Auto Mode is judged by the built-in pools the cluster names ({@link #builtInPools}).
+     */
+    String registerWithTaints(Cluster cluster, Nodegroup nodegroup) {
+        if (nodegroup == null && controlPlaneRefusesPods(cluster, builtInPools(cluster))) {
+            return CONTROL_PLANE_TAINT;
+        }
+        return buildRegisterWithTaints(nodegroup);
+    }
+
+    /**
+     * Whether the cluster's node runs no user pods, as an EKS control plane runs none. The node stands in for the nodes
+     * of an active managed node group, and for Auto Mode's nodes unless they run pods themselves, by the cluster's
+     * NodePools {@code pools} ({@link #autoModeNodesRunPods}). A cluster with neither runs user pods on its node
+     * unless Floci is set to leave them {@code Pending}, as EKS does ({@code control-plane-runs-pods-without-nodes}).
+     */
+    boolean controlPlaneRefusesPods(Cluster cluster, List<EksAutoModeNodes.NodePool> pools) {
+        if (!listActiveNodegroups(cluster).isEmpty()) {
+            return false;
+        }
+        return computeOn(cluster) ? autoModeNodesRunPods(cluster, pools)
+                : !config.services().eks().controlPlaneRunsPodsWithoutNodes();
+    }
+
+    /**
+     * Whether the nodes EKS Auto Mode launches for the cluster run user pods: when, for every architecture a NodePool
+     * that takes user pods can launch, the recommended Amazon Linux 2023 image of the cluster's version runs a kubelet
+     * that registers its node ({@code kubeletRegistersNode}). Pods on a node Floci registers itself are scheduled but
+     * never start. A pool whose taints keep pods off unless they tolerate them (the built-in {@code system} pool's
+     * {@code CriticalAddonsOnly}) takes no user pods, and a pool with no {@code kubernetes.io/arch} requirement can
+     * launch either architecture.
+     */
+    boolean autoModeNodesRunPods(Cluster cluster, List<EksAutoModeNodes.NodePool> pools) {
+        for (Map.Entry<String, String> architecture : AUTO_MODE_AMI_TYPES.entrySet()) {
+            boolean launched = pools.stream().anyMatch(pool -> takesUserPods(pool)
+                    && pool.requirements().stream().filter(r -> ARCHITECTURE_LABEL.equals(r.key()))
+                            .allMatch(r -> r.matches(Map.of(ARCHITECTURE_LABEL, architecture.getKey()))));
+            if (launched && !EksAmiReleaseVersions.recommendedImage(imageCatalog, cluster.getVersion(),
+                    architecture.getValue()).map(image -> Boolean.TRUE.equals(image.kubeletRegistersNode))
+                    .orElse(false)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean takesUserPods(EksAutoModeNodes.NodePool pool) {
+        return pool.taints().stream().noneMatch(t -> "NoSchedule".equals(t.effect()) || "NoExecute".equals(t.effect()));
+    }
+
+    /** The built-in NodePools the cluster's Auto Mode compute names, as {@link #computeManifest} writes them. */
+    List<EksAutoModeNodes.NodePool> builtInPools(Cluster cluster) {
+        if (!computeOn(cluster) || cluster.getComputeConfig().nodePools() == null) {
+            return List.of();
+        }
+        ArrayNode items = NODE_MAPPER.createArrayNode();
+        for (String name : cluster.getComputeConfig().nodePools()) {
+            String path = "/eks/auto-mode-nodepool-" + name + ".yaml";
+            if (BUILT_IN_POOLS.contains(name)) {
+                try {
+                    items.add(YAML_MAPPER.readTree(resource(EksClusterManager.class.getResourceAsStream(path), path)));
+                } catch (IOException e) {
+                    throw new UncheckedIOException("Could not read the built-in NodePool " + path, e);
+                }
+            }
+        }
+        return EksAutoModeNodes.nodePools(NODE_MAPPER.createObjectNode().set("items", items));
+    }
+
+    /**
+     * Taints the cluster's running node {@link #CONTROL_PLANE_TAINT} while it refuses user pods, and takes the taint
+     * off otherwise, when that doesn't depend on Auto Mode's NodePools: k3s's {@code register-with-taints} taints a
+     * node only when it registers, so a node group created or deleted on a running cluster, Auto Mode compute turned
+     * off, or a node restored from before (when the cluster is finalized) is set here. While Auto Mode compute is on
+     * and nothing else decides, the taint is left to Auto Mode's pass, which reads the NodePools
+     * ({@link #applyControlPlaneTaint(Cluster, String, List, Map)}).
+     */
+    void applyControlPlaneTaint(Cluster cluster, String containerId) {
+        if (cluster == null || containerId == null
+                || (computeOn(cluster) && listActiveNodegroups(cluster).isEmpty())) {
+            return;
+        }
+        synchronized (controlPlaneTaintLocks.lockFor(controlPlaneTaintKey(cluster))) {
+            applyControlPlaneTaintNow(cluster, containerId);
+        }
+    }
+
+    private void applyControlPlaneTaintNow(Cluster cluster, String containerId) {
+        boolean refuses = controlPlaneRefusesPods(cluster, List.of());
+        try {
+            String node = deriveClusterNodePrivateDnsName(cluster);
+            ContainerExec.Result taints = execInContainerForResult(containerId, new String[]{"kubectl", "get", "node",
+                    node, "-o", "jsonpath={range .spec.taints[*]}{.key}:{.effect}{\"\\n\"}{end}"}, 15);
+            if (taints.exitCode() != 0) {
+                LOG.warnv("Could not read the taints of EKS cluster {0}''s node: {1}", cluster.getName(),
+                        taints.summary());
+                return;
+            }
+            boolean tainted = taints.stdout() != null && taints.stdout().lines().anyMatch(CONTROL_PLANE_TAINT::equals);
+            if (refuses != tainted) {
+                setControlPlaneTaint(cluster, containerId, node, refuses);
+            }
+        } catch (Exception e) {
+            LOG.warnv("Could not set the control plane taint of EKS cluster {0}''s node: {1}", cluster.getName(),
+                    e.getMessage());
+        }
+    }
+
+    /**
+     * As above, for Auto Mode's pass: by the cluster's NodePools {@code pools} it read, and the node as it listed it in
+     * {@code nodesByName}, so the node is written only when its taint should change.
+     */
+    void applyControlPlaneTaint(Cluster cluster, String containerId, List<EksAutoModeNodes.NodePool> pools,
+                                Map<String, JsonNode> nodesByName) {
+        synchronized (controlPlaneTaintLocks.lockFor(controlPlaneTaintKey(cluster))) {
+            applyControlPlaneTaintNow(cluster, containerId, pools, nodesByName);
+        }
+    }
+
+    private void applyControlPlaneTaintNow(Cluster cluster, String containerId, List<EksAutoModeNodes.NodePool> pools,
+                                           Map<String, JsonNode> nodesByName) {
+        try {
+            String name = deriveClusterNodePrivateDnsName(cluster);
+            JsonNode node = nodesByName.get(name);
+            if (node == null || containerId == null) {
+                return;
+            }
+            boolean tainted = false;
+            for (JsonNode taint : node.path("spec").path("taints")) {
+                tainted |= CONTROL_PLANE_TAINT.equals(taint.path("key").asText() + ":" + taint.path("effect").asText());
+            }
+            boolean refuses = controlPlaneRefusesPods(cluster, pools);
+            if (refuses != tainted) {
+                setControlPlaneTaint(cluster, containerId, name, refuses);
+            }
+        } catch (Exception e) {
+            LOG.warnv("Could not set the control plane taint of EKS cluster {0}''s node: {1}", cluster.getName(),
+                    e.getMessage());
+        }
+    }
+
+    private String controlPlaneTaintKey(Cluster cluster) {
+        return resolveClusterAccountId(cluster) + "/" + EksService.clusterKey(clusterRegion(cluster), cluster.getName());
+    }
+
+    private void setControlPlaneTaint(Cluster cluster, String containerId, String node, boolean refuses) {
+        // Adding overwrites a taint with that key already there; removing one that's gone fails, and is logged.
+        String[] command = refuses
+                ? new String[]{"kubectl", "taint", "node", node, CONTROL_PLANE_TAINT, "--overwrite"}
+                : new String[]{"kubectl", "taint", "node", node, CONTROL_PLANE_TAINT + "-"};
+        ContainerExec.Result result = execInContainerForResult(containerId, command, 15);
+        if (result.exitCode() != 0) {
+            LOG.warnv("Could not set the control plane taint of EKS cluster {0}''s node: {1}", cluster.getName(),
+                    result.summary());
+        } else {
+            LOG.infov(refuses ? "EKS cluster {0}''s node runs no user pods: other nodes run them, or none do"
+                    : "EKS cluster {0}''s node runs user pods, standing in for nodes Floci doesn't run", cluster.getName());
+        }
     }
 
     String buildRegisterWithTaints(Nodegroup nodegroup) {
