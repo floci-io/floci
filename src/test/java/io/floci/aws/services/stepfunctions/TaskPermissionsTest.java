@@ -829,6 +829,55 @@ class TaskPermissionsTest {
                         .orElseThrow().permissions());
     }
 
+    private static final Map<String, List<String>> TAGGED =
+            Map.of("aws:RequestTag/team", List.of("data"), "aws:TagKeys", List.of("team"));
+
+    /** {@link #TAGGED} with the create action a tagging action that takes {@code <namespace>:CreateAction} is given. */
+    private static Map<String, List<String>> tagged(String namespace, String operation) {
+        Map<String, List<String>> context = new LinkedHashMap<>(TAGGED);
+        context.put(namespace + ":CreateAction", List.of(operation));
+        return context;
+    }
+
+    /**
+     * The tags a RunTask sends need {@code ecs:TagResource}, with the call that tags as {@code ecs:CreateAction}, on
+     * what the request-resources table gives the call, and RunTask itself is checked with them, as a direct RunTask is.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"ecs:runTask", "ecs:runTask.sync"})
+    void tagsARunTaskSendsNeedTagResource(String tail) throws Exception {
+        assertEquals(List.of(new Permission("ecs:RunTask", TASK_DEFINITION, TAGGED),
+                        new Permission("iam:PassRole", TASK_ROLE, TO_ECS_TASKS),
+                        new Permission("iam:PassRole", EXECUTION_ROLE, TO_ECS_TASKS),
+                        new Permission("ecs:TagResource", TASK_DEFINITION, tagged("ecs", "RunTask"))),
+                TaskPermissions.of(integration(tail),
+                        json("{\"TaskDefinition\":\"orders\",\"Tags\":[{\"Key\":\"team\",\"Value\":\"data\"}]}"),
+                        machine("aws"), null, ecs(), false, new TaskPermissions.ControlServices(null, null, null, null, null),
+                        roles()).orElseThrow().permissions());
+    }
+
+    /** A RunTask ECS answers needs nothing, whatever tags it sends. */
+    @Test
+    void aRunTaskNamingNoDefinitionNeedsNoTagResource() throws Exception {
+        assertEquals(List.of(), TaskPermissions.of(integration("ecs:runTask"),
+                json("{\"Tags\":[{\"Key\":\"team\",\"Value\":\"data\"}]}"), machine("aws"), null, ecs(), false,
+                new TaskPermissions.ControlServices(null, null, null, null, null), roles()).orElseThrow().permissions());
+    }
+
+    /**
+     * The tags a cluster is created with need {@code elasticmapreduce:AddTags}, which takes no create action, on any
+     * resource as {@code RunJobFlow} acts on none, and {@code RunJobFlow} itself is checked with them.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"elasticmapreduce:createCluster", "elasticmapreduce:createCluster.sync"})
+    void tagsAClusterIsCreatedWithNeedAddTags(String tail) throws Exception {
+        assertEquals(List.of(new Permission("elasticmapreduce:RunJobFlow", "*", TAGGED),
+                        new Permission("elasticmapreduce:AddTags", "*", TAGGED)),
+                TaskPermissions.of(integration(tail),
+                        json("{\"Name\":\"c\",\"Tags\":[{\"Key\":\"team\",\"Value\":\"data\"}]}"),
+                        machine("aws")).orElseThrow().permissions());
+    }
+
     /** IAM's role {@code service}, under a path, and the profile holding {@code cluster}; ECS's roles of {@code orders}. */
     private static TaskPermissions.RequestLookups roles() {
         IamService iam = mock(IamService.class);

@@ -554,19 +554,22 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
     }
 
     /**
-     * The ECS call an API makes, checked as the vendored request resources check the same call made directly, on what
-     * its request names, its members read in either casing as the integration recases them: {@code RunTask} on the
+     * The ECS call an API makes, checked as the same call made directly is ({@link #requestChecks}), on what its
+     * request names, its members read in either casing as the integration recases them: {@code RunTask} on the
      * revision ECS resolves its task definition to, a family alone being its latest, and a service on the cluster the
-     * request names, or the default one. {@code ListServices} acts on no resource type. A request that is no object is
-     * answered by the service. The roles the call passes need {@code iam:PassRole}, as the same call's made directly
-     * do: a task definition's task role and execution role, and a role override, which the CDK grants for a
-     * {@code RunTask} task as well.
+     * request names, or the default one. {@code ListServices} acts on no resource type. The roles the call passes need
+     * {@code iam:PassRole}: a task definition's task role and execution role, and a role override, which the CDK grants
+     * for a {@code RunTask} task as well; and the tags a {@code RunTask} sends need {@code ecs:TagResource}, the call
+     * itself being checked with them. A request that is no object, or that names nothing it can reach, is answered by
+     * the service, whatever roles or tags it names.
      */
     private static List<Permission> ecs(String operation, JsonNode input, StateMachine machine,
                                         StoredResourceArns ecs, RequestLookups lookups) {
         JsonNode request = AslExecutor.recaseKeys(MAPPER, input, false);
-        return withPassedRoles(requestPermissions("ecs", operation, request, machine, ecs), "ecs", operation, request,
-                machine, lookups);
+        if (requestPermissions("ecs", operation, request, machine, ecs).isEmpty()) {
+            return List.of();
+        }
+        return requestChecks("ecs:" + operation, request, machine, ecs, lookups);
     }
 
     /**
@@ -625,34 +628,28 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
     }
 
     /**
-     * The EMR calls the API's {@code start} makes, each checked as the vendored request resources check the same
-     * call made directly: the integration finds the cluster by {@code ClusterId} alone, and hands it to each call
-     * in the member that call names it by. {@code RunJobFlow} acts on no resource type, and passes the cluster's roles,
-     * which need {@code iam:PassRole}, as the CDK grants it on the service role, the cluster role and the auto scaling
-     * role. A request naming no cluster is refused by the integration.
+     * The EMR calls the API's {@code start} makes, each checked as the same call made directly is
+     * ({@link #requestChecks}): the integration finds the cluster by {@code ClusterId} alone, and hands it to each call
+     * in the member that call names it by. {@code RunJobFlow} is the task's own request, which acts on no resource
+     * type, passes the cluster's roles, which need {@code iam:PassRole}, as the CDK grants it on the service role, the
+     * cluster role and the auto scaling role, and needs {@code elasticmapreduce:AddTags} for the tags it sends, being
+     * checked with them itself. A request naming no cluster is refused by the integration.
      */
     private static TaskPermissions emr(String api, JsonNode input, StateMachine machine, RequestLookups lookups) {
         String clusterId = text(input.path("ClusterId"));
-        AwsArnUtils.Arn owner = AwsArnUtils.parse(machine.getStateMachineArn());
         List<Permission> permissions = new ArrayList<>();
         for (String operation : EMR_CALLS.getOrDefault(api, List.of())) {
             String namedAs = "elasticmapreduce:" + operation;
-            String action = IamAuthorizedActions.actionFor("elasticmapreduce", operation);
-            if (RequestResources.actsOnNoResource(namedAs)) {
-                permissions.add(new Permission(action, ANY_RESOURCE));
+            if ("RunJobFlow".equals(operation)) {
+                permissions.addAll(requestChecks(namedAs, input, machine, null, lookups));
                 continue;
             }
             if (clusterId == null) {
                 return accessDenied(EMR_PREFIX, List.of());
             }
-            for (String resource : RequestResources.ofBody(namedAs, emrRequest(operation, clusterId),
-                    owner.partition(), owner.region(), owner.accountId(), null)) {
-                permissions.add(new Permission(action, resource));
-            }
+            permissions.addAll(requestChecks(namedAs, emrRequest(operation, clusterId), machine, null, lookups));
         }
-        return accessDenied(EMR_PREFIX, "createCluster".equals(api)
-                ? withPassedRoles(permissions, "elasticmapreduce", "RunJobFlow", input, machine, lookups)
-                : permissions);
+        return accessDenied(EMR_PREFIX, permissions);
     }
 
     /**

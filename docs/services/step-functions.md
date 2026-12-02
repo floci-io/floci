@@ -784,8 +784,17 @@ calls, and it is what the CDK's policies for these two tasks grant.
 `.sync` authorizes the starting call only: a job cannot fail midway through its wait for lack of a
 Describe permission, and the best-effort cancel of an abandoned job is not evaluated either. What the
 CDK grants a `.sync` task beyond that, such as `elasticmapreduce:DescribeStep` or `ecs:DescribeTasks`,
-is accepted but not needed here. `iam:PassRole` is not evaluated for the roles `runTask` or `createCluster`
-pass, nor a tagging action such as `elasticmapreduce:AddTags` for what they tag.
+is accepted but not needed here.
+
+The roles and tags an ECS or EMR API sends are checked from the same generated tables a direct request is.
+`runTask` needs `iam:PassRole`, passed to `ecs-tasks.amazonaws.com`, on its task definition's task role and
+execution role and on a `TaskRoleArn` or `ExecutionRoleArn` override. `createCluster` needs it on its
+`ServiceRole`, the role of its `JobFlowRole` instance profile and its `AutoScalingRole`, each passed to the
+service the generated data names. The `Tags` of a `runTask` need `ecs:TagResource`, with `ecs:CreateAction`
+set to `RunTask`, on the task definition the call is checked on, and the `Tags` of a `createCluster` need
+`elasticmapreduce:AddTags` on `*`, since `RunJobFlow` has no resource type. Both calls are checked with each tag as
+`aws:RequestTag/<key>` and the keys as `aws:TagKeys` too. The generated data gives `AddJobFlowSteps` no role,
+so `addStep` needs no `iam:PassRole`.
 
 An EMR Serverless API is checked as the same request made directly is, from the generated tables, on the
 request the integration sends: `startJobRun` also needs `iam:PassRole` on its `ExecutionRoleArn`, passed to
@@ -801,9 +810,10 @@ its answer: `.waitForTaskToken` on EMR and EMR Serverless and `.sync` on an EMR 
 
 `<prefix>.AccessDeniedException` is Floci's reading for these too and has not been verified against
 AWS; the prefix is the one each integration's other errors carry. EMR's own errors reach a task as
-`EMR.AmazonElasticMapReduceException` unless EMR models them, so AWS may word this one that way. Only
-global condition keys are available to the policies: `ecs:cluster` and the like are absent, so an Allow
-conditioned on them does not apply. With enforcement off nothing here is evaluated.
+`EMR.AmazonElasticMapReduceException` unless EMR models them, so AWS may word this one that way. Apart from
+`iam:PassedToService`, the tag keys and `ecs:CreateAction` above, only global condition keys are available to the
+policies: `ecs:cluster` and the like are absent, so an Allow conditioned on them does not apply. With
+enforcement off nothing here is evaluated.
 
 ## Control tasks under IAM enforcement
 

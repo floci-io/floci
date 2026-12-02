@@ -308,6 +308,68 @@ class StepFunctionsJobTaskIamIntegrationTest {
     }
 
     /**
+     * Tags a task is started with need {@code ecs:TagResource}, with {@code RunTask} as {@code ecs:CreateAction}, as a
+     * direct {@code RunTask} does, and {@code RunTask} itself is checked with them: a role allowed {@code RunTask} alone
+     * is refused and starts nothing.
+     */
+    @Test
+    void tagsARunTaskSendsNeedTagResource() throws Exception {
+        String family = "sfn-jobs-" + UUID.randomUUID();
+        ecs("RegisterTaskDefinition", Map.of("family", family, "containerDefinitions",
+                List.of(Map.of("name", "runner", "image", "floci-test/runner:latest", "memory", 128))))
+                .then().statusCode(200);
+        cleanup.register(() -> {
+            ecs("DeregisterTaskDefinition", Map.of("taskDefinition", family + ":1")).then().statusCode(200);
+            ecs("DeleteTaskDefinitions", Map.of("taskDefinitions", List.of(family + ":1"))).then().statusCode(200);
+        });
+        String cluster = ecsCluster();
+        Map<String, Object> task = task("ecs:runTask", Map.of("Cluster", cluster, "TaskDefinition", family,
+                "Tags", List.of(Map.of("Key", "team", "Value", "data"))));
+        Map<String, Object> runTask = Map.of("Effect", "Allow", "Action", List.of("ecs:RunTask"),
+                "Resource", List.of(taskDefinitionArn(family, 1)), "Condition",
+                Map.of("StringEquals", Map.of("aws:RequestTag/team", "data")));
+
+        Response refused = terminal(start(machine(task, role(STATES_TRUST, policy(List.of(runTask)))), "{}"));
+        assertFailed(refused, "ECS.AccessDeniedException");
+        assertTrue(refused.jsonPath().getString("cause").contains("ecs:TagResource"), refused.asString());
+        assertEquals(List.of(), runningTasks(cluster));
+
+        Response allowed = terminal(start(machine(task, role(STATES_TRUST, policy(List.of(runTask,
+                Map.of("Effect", "Allow", "Action", List.of("ecs:TagResource"), "Resource", List.of(ANY_RESOURCE),
+                        "Condition", Map.of("StringEquals", Map.of("ecs:CreateAction", "RunTask"))))))), "{}"));
+        assertEquals("SUCCEEDED", allowed.jsonPath().getString("status"), allowed.asString());
+        assertEquals(1, runningTasks(cluster).size());
+    }
+
+    /**
+     * Tags a cluster is created with need {@code elasticmapreduce:AddTags}, as a direct {@code RunJobFlow} does, and
+     * {@code RunJobFlow} itself is checked with them: a role allowed {@code RunJobFlow} alone is refused and creates
+     * nothing.
+     */
+    @Test
+    void tagsAClusterIsCreatedWithNeedAddTags() throws Exception {
+        Target untagged = createClusterTarget();
+        Map<String, Object> arguments = new LinkedHashMap<>(untagged.arguments());
+        arguments.put("Tags", List.of(Map.of("Key", "team", "Value", "data")));
+        Target target = new Target(untagged.integration(), untagged.error(), untagged.resourceArn(), arguments,
+                untagged.reached(), untagged.notReached(), untagged.actions());
+
+        Response refused = terminal(start(machine(jsonPathTask(target, null), role(STATES_TRUST, target.grant())), "{}"));
+        assertFailed(refused, target.error());
+        assertTrue(refused.jsonPath().getString("cause").contains("elasticmapreduce:AddTags"), refused.asString());
+        target.notReached().check();
+
+        Response created = terminal(start(machine(jsonPathTask(target, null), role(STATES_TRUST, policy(List.of(
+                Map.of("Effect", "Allow", "Action", List.of("elasticmapreduce:RunJobFlow"),
+                        "Resource", List.of(ANY_RESOURCE),
+                        "Condition", Map.of("StringEquals", Map.of("aws:RequestTag/team", "data"))),
+                Map.of("Effect", "Allow", "Action", List.of("elasticmapreduce:AddTags"),
+                        "Resource", List.of(ANY_RESOURCE)))))), "{}"));
+        assertEquals("SUCCEEDED", created.jsonPath().getString("status"), created.asString());
+        target.reached().check();
+    }
+
+    /**
      * Tags an application is created with need {@code emr-serverless:TagResource} on the application it makes, as a
      * direct {@code CreateApplication} does, and the create itself is checked with them.
      */
