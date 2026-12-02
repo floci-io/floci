@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.storage.StorageJson;
 import io.floci.aws.services.cloudformation.model.ChangeSet;
 import io.floci.aws.services.cloudformation.model.Stack;
 import io.floci.aws.services.cloudformation.model.StackEvent;
@@ -2258,7 +2259,7 @@ class CloudFormationServiceRollbackTest {
 
     /** The stack as {@code PersistentStorage} writes it and reads it back. */
     private static Stack persistedCopy(Stack stack) throws Exception {
-        ObjectMapper mapper = JacksonConfig.jsonMapper();
+        ObjectMapper mapper = StorageJson.mapper();
         return mapper.readValue(mapper.writeValueAsString(stack), Stack.class);
     }
 

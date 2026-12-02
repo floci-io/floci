@@ -1,6 +1,6 @@
 package io.floci.aws.services.opensearch.model;
 
-import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.storage.StorageJson;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
 
@@ -13,7 +13,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class OpenSearchVpcEndpointJacksonRoundTripTest {
 
     /** Same configuration {@code PersistentStorage}, {@code HybridStorage} and {@code WalStorage} use. */
-    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
+    private final ObjectMapper mapper = StorageJson.mapper();
 
     OpenSearchVpcEndpointJacksonRoundTripTest() {
     }

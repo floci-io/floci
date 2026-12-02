@@ -9,6 +9,7 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.StorageJson;
 import io.floci.aws.services.msk.model.BrokerNodeGroupInfo;
 import io.floci.aws.services.msk.model.ClientAuthentication;
 import io.floci.aws.services.msk.model.ClusterState;
@@ -443,7 +444,7 @@ class MskServiceTest {
         MskCluster cluster = mskService.createCluster(request);
         cluster.setContainerId("container-abc");
 
-        ObjectMapper storageMapper = JacksonConfig.jsonMapper();
+        ObjectMapper storageMapper = StorageJson.mapper();
         MskCluster reloaded = storageMapper.readValue(storageMapper.writeValueAsString(cluster), MskCluster.class);
 
         assertEquals(cluster.getBootstrapBrokers(), reloaded.getBootstrapBrokers());
@@ -958,7 +959,7 @@ class MskServiceTest {
         mskService.tagResource(configuration.getArn(), Map.of("Owner", "platform"));
         MskConfiguration tagged = mskService.describeConfiguration(configuration.getArn());
 
-        ObjectMapper storageMapper = JacksonConfig.jsonMapper();
+        ObjectMapper storageMapper = StorageJson.mapper();
         MskConfiguration reloaded = storageMapper.readValue(
                 storageMapper.writeValueAsString(tagged), MskConfiguration.class);
 

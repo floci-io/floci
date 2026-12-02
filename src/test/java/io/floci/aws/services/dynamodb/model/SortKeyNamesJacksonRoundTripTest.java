@@ -1,6 +1,6 @@
 package io.floci.aws.services.dynamodb.model;
 
-import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.storage.StorageJson;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.SerializationFeature;
@@ -26,7 +26,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 class SortKeyNamesJacksonRoundTripTest {
 
     /** Same configuration {@code PersistentStorage}, {@code HybridStorage} and {@code WalStorage} use. */
-    private final ObjectMapper mapper = JacksonConfig.jsonMapperBuilder().enable(SerializationFeature.INDENT_OUTPUT).build();
+    private final ObjectMapper mapper =
+            StorageJson.mapper().rebuild().enable(SerializationFeature.INDENT_OUTPUT).build();
 
     private List<KeySchemaElement> hashAndRangeSchema(String hashName, String rangeName) {
         return List.of(
