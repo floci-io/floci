@@ -1,9 +1,12 @@
 package io.floci.aws.services.ec2;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.model.Container;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerSpec;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.core.storage.StorageJson;
 import io.floci.aws.services.ec2.model.Subnet;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -70,6 +73,85 @@ class VpcAddressRelaysTest {
         assertEquals(Optional.of("10.0.1.20"), relays.address("ep1"));
         assertTrue(relays.holdsSubnet(ACCOUNT, REGION, "subnet-1"));
         assertTrue(relays.holdsVpc(ACCOUNT, REGION, "vpc-1"));
+    }
+
+    @Test
+    void aRelayOfSeveralPortsListensOnEachAtItsOneAddress() {
+        assertEquals("10.0.1.20", relays.serve(relay("lb1", new VpcAddressRelays.Forward(80, 7001),
+                new VpcAddressRelays.Forward(443, 7002)), null));
+
+        verify(builder).withEntrypoint(List.of("sh", "-c"));
+        verify(builder).withCmd(List.of("socat \"${1}\" \"${2}\" & socat \"${3}\" \"${4}\" & wait", "sh",
+                "TCP-LISTEN:80,fork,reuseaddr,nodelay,backlog=4096", "TCP:host.docker.internal:7001,nodelay",
+                "TCP-LISTEN:443,fork,reuseaddr,nodelay,backlog=4096", "TCP:host.docker.internal:7002,nodelay"));
+        verify(ec2).attachContainerToVpc(ACCOUNT, REGION, "vpc-1", "subnet-1", "relay-1", "10.0.1.20");
+        assertTrue(relays.targetsPort(7001));
+        assertTrue(relays.targetsPort(7002));
+        assertFalse(relays.targetsPort(80));
+    }
+
+    @Test
+    void aRelayOfNoPortHoldsItsAddressWithNothingListening() {
+        assertEquals("10.0.1.20", relays.serve(relay("lb1"), null));
+
+        verify(builder).withEntrypoint(List.of("tail"));
+        verify(builder).withCmd(List.of("-f", "/dev/null"));
+        assertEquals(Optional.of("10.0.1.20"), relays.address("lb1"));
+        assertTrue(relays.holdsSubnet(ACCOUNT, REGION, "subnet-1"));
+    }
+
+    @Test
+    void anotherSetOfPortsReplacesTheRelayAtItsAddress() {
+        relays.serve(relay("lb1", new VpcAddressRelays.Forward(80, 7001)), null);
+
+        assertEquals("10.0.1.20", relays.serve(relay("lb1", new VpcAddressRelays.Forward(80, 7001),
+                new VpcAddressRelays.Forward(443, 7002)), null));
+
+        verify(lifecycleManager).removeIfExistsStrict("relay-1");
+        verify(ec2).attachContainerToVpc(ACCOUNT, REGION, "vpc-1", "subnet-1", "relay-2", "10.0.1.20");
+        assertTrue(relays.targetsPort(7002));
+    }
+
+    @Test
+    void aRelayWrittenDownWithASinglePortIsReadAsOneForward() throws Exception {
+        ObjectMapper mapper = StorageJson.mapper();
+        String written = "{\"relay\":{\"id\":\"ep1\",\"accountId\":\"" + ACCOUNT + "\",\"region\":\"" + REGION
+                + "\",\"vpcId\":\"vpc-1\",\"subnetId\":\"subnet-1\",\"port\":5432,"
+                + "\"targetHost\":\"host.docker.internal\",\"targetPort\":7001,\"name\":\"endpoint ep1\"},"
+                + "\"address\":\"10.0.1.20\"}";
+
+        VpcAddressRelays.Placement placement = mapper.readValue(written, VpcAddressRelays.Placement.class);
+
+        assertEquals(new VpcAddressRelays.Placement(relay("ep1", 5432, 7001), "10.0.1.20"), placement);
+    }
+
+    @Test
+    void aRelayOfSeveralPortsReadsBackAsItWasWritten() throws Exception {
+        ObjectMapper mapper = StorageJson.mapper();
+        VpcAddressRelays.Placement placement = new VpcAddressRelays.Placement(relay("lb1",
+                new VpcAddressRelays.Forward(80, 7001), new VpcAddressRelays.Forward(443, 7002)), "10.0.1.20");
+
+        assertEquals(placement, mapper.readValue(mapper.writeValueAsString(placement),
+                VpcAddressRelays.Placement.class));
+        assertEquals(new VpcAddressRelays.Placement(relay("lb1"), "10.0.1.21"), mapper.readValue(
+                mapper.writeValueAsString(new VpcAddressRelays.Placement(relay("lb1"), "10.0.1.21")),
+                VpcAddressRelays.Placement.class));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void storedPlacementsAreKeptByTheRelaysAccountAndId() {
+        AccountAwareStorageBackend<VpcAddressRelays.Placement> store = mock(AccountAwareStorageBackend.class);
+        VpcAddressRelays.Placements placements = VpcAddressRelays.Placements.stored(store);
+        VpcAddressRelays.Placement placement = new VpcAddressRelays.Placement(relay("ep1", 5432, 7001), "10.0.1.20");
+        when(store.scanAllAccounts()).thenReturn(List.of(placement));
+
+        placements.put(placement);
+        placements.remove(placement);
+
+        verify(store).putForAccount(ACCOUNT, "ep1", placement);
+        verify(store).deleteForAccount(ACCOUNT, "ep1");
+        assertEquals(List.of(placement), placements.all());
     }
 
     @Test
@@ -329,6 +411,11 @@ class VpcAddressRelaysTest {
     private static VpcAddressRelays.Relay relay(String id, int port, int targetPort) {
         return new VpcAddressRelays.Relay(id, ACCOUNT, REGION, "vpc-1", "subnet-1", port,
                 "host.docker.internal", targetPort, "endpoint " + id);
+    }
+
+    private static VpcAddressRelays.Relay relay(String id, VpcAddressRelays.Forward... forwards) {
+        return new VpcAddressRelays.Relay(id, ACCOUNT, REGION, "vpc-1", "subnet-1", List.of(forwards),
+                "host.docker.internal", "load balancer " + id);
     }
 
     private static void setField(Container container, String name, Object value) {

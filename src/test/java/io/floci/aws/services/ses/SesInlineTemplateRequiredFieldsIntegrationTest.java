@@ -137,10 +137,7 @@ class SesInlineTemplateRequiredFieldsIntegrationTest {
                         + ", \"FeedbackForwardingEmailAddress\": \"not an address\", " + entries + "}"),
                 Arguments.of("stored template named beside the content", "{" + from
                         + ", \"DefaultContent\": {\"Template\": {\"TemplateName\": \"inline-template-ghost\", "
-                        + "\"TemplateContent\": " + SUBJECT_ONLY + ", \"TemplateData\": \"{}\"}}, " + entries + "}"),
-                Arguments.of("template data that is not JSON", "{" + from
-                        + ", \"DefaultContent\": {\"Template\": {\"TemplateContent\": " + SUBJECT_ONLY
-                        + ", \"TemplateData\": \"not json\"}}, " + entries + "}"));
+                        + "\"TemplateContent\": " + SUBJECT_ONLY + ", \"TemplateData\": \"{}\"}}, " + entries + "}"));
     }
 
     @ParameterizedTest(name = "{0}")

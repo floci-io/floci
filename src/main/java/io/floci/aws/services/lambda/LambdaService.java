@@ -99,7 +99,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
 
     private static final Logger LOG = Logger.getLogger(LambdaService.class);
     static final String RECURSIVE_LOOP_ALLOW = "Allow";
-    private static final String DEFAULT_RECURSIVE_LOOP = "Terminate";
+    public static final String DEFAULT_RECURSIVE_LOOP = "Terminate";
+    private static final List<String> RECURSIVE_LOOP_VALUES = List.of(RECURSIVE_LOOP_ALLOW, DEFAULT_RECURSIVE_LOOP);
 
     /**
      * Qualifier constraint the live service enforces, taken from its own ValidationException
@@ -3849,6 +3850,16 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         return fn.getReservedConcurrentExecutions();
     }
 
+    public static void validateRecursiveLoop(String recursiveLoop) {
+        if (recursiveLoop == null) {
+            throw SmithyValidationErrors.validationException(SmithyValidationErrors.notNull("recursiveLoop"));
+        }
+        if (!RECURSIVE_LOOP_VALUES.contains(recursiveLoop)) {
+            throw SmithyValidationErrors.validationException(
+                    SmithyValidationErrors.notInEnum(recursiveLoop, "recursiveLoop", RECURSIVE_LOOP_VALUES));
+        }
+    }
+
     /**
      * Stores the function's {@code RecursiveLoop} setting. {@code Allow} lifts the bound
      * {@link LambdaInvocationChain} puts on a chain of asynchronous invocations. The record is read
@@ -3856,6 +3867,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
      * DeleteFunction removed.
      */
     public String putFunctionRecursionConfig(String region, String functionName, String recursiveLoop) {
+        validateRecursiveLoop(recursiveLoop);
         LambdaFunction observed = getOwnFunction(region, functionName);
         synchronized (lockForConcurrencyOp(observed.getFunctionArn())) {
             LambdaFunction fn = getFunction(region, observed.getFunctionName());

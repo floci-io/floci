@@ -209,7 +209,11 @@ class ResourceArnBuilderTest {
         @SuppressWarnings("unchecked")
         Instance<DelegationRequestOwnership> delegations = mock(Instance.class);
         when(delegations.isUnsatisfied()).thenReturn(true);
-        return reading(new IamStoredResourceArns(delegations, instance, new RegionResolver("us-east-1", ACCOUNT)));
+        @SuppressWarnings("unchecked")
+        Instance<SAMLProviderService> samlProviders = mock(Instance.class);
+        when(samlProviders.isUnsatisfied()).thenReturn(true);
+        return reading(new IamStoredResourceArns(delegations, instance, samlProviders,
+                new RegionResolver("us-east-1", ACCOUNT)));
     }
 
     private static IamService storeHolding(String userName, String path, String arn) {

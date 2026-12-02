@@ -199,7 +199,7 @@ floci:
       enabled: true
       mock: true
       scram-reconciliation-interval-ms: 5000
-      default-image: "redpandadata/redpanda:latest"
+      default-image: "redpandadata/redpanda:v26.3.1"
     amazonmq:
       enabled: true
       mock: true
@@ -248,7 +248,7 @@ floci:
       mock: false
       proxy-base-port: 7001
       proxy-max-port: 7099
-      default-sql-server-image: "mcr.microsoft.com/mssql/server:2022-latest"
+      default-sql-server-image: "mcr.microsoft.com/mssql/server:2022-CU28-ubuntu-22.04"
       proxy-handshake-timeout-millis: 10000
       proxy-backend-connect-timeout-millis: 5000
       proxy-max-connections: 100
@@ -369,7 +369,7 @@ floci:
       app-port-range-start: 30000
       app-port-range-end: 30999
       max-published-ports-per-instance: 20
-      socat-image: alpine/socat
+      socat-image: "alpine/socat:1.8.1.3"
       volume-block-devices: false
       volume-helper-image: alpine:3.21
       mock: true

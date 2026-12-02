@@ -17,6 +17,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -32,6 +33,7 @@ public class S3TablesService {
     private static final Logger LOG = Logger.getLogger(S3TablesService.class);
     private static final String BUCKET_PREFIX = "bucket/";
     private static final String TABLE_INFIX = "/table/";
+    private static final String NAMESPACE_INFIX = "/namespace/";
     private static final int LIST_PAGE_SIZE = 1000;
     private static final int MAX_TAGS = 50;
     private static final int TAG_KEY_MAX = 128;
@@ -65,6 +67,7 @@ public class S3TablesService {
         }
         TableBucket bucket = new TableBucket(name, arn, now(), regionResolver.getAccountId(),
                 encryptionConfiguration, storageClassConfiguration, tags);
+        bucket.setTableBucketId(newId());
         store.put(key, bucket);
         LOG.infov("Created S3 Tables bucket {0} in region {1}", name, region);
         return bucket;
@@ -78,7 +81,7 @@ public class S3TablesService {
         if (!bucket.getArn().equals(tableBucketArn)) {
             throw notFound("The table bucket does not exist.");
         }
-        return bucket;
+        return withIds(bucket);
     }
 
     public synchronized Object getTableBucketEncryption(String tableBucketArn, String region) {
@@ -90,6 +93,7 @@ public class S3TablesService {
         return store.scan(key -> key.startsWith(region + "::")).stream()
                 .filter(bucket -> prefix == null || bucket.getName().startsWith(prefix))
                 .sorted(Comparator.comparing(TableBucket::getName))
+                .map(this::withIds)
                 .toList();
     }
 
@@ -137,6 +141,9 @@ public class S3TablesService {
             throw conflict("The namespace already exists.");
         }
         Namespace value = new Namespace(namespaceName, now());
+        value.setNamespaceId(newId());
+        value.setTableBucketId(bucket.getTableBucketId());
+        value.setOwnerAccountId(regionResolver.getAccountId());
         bucket.getNamespaces().put(namespaceName, value);
         persist(bucket, region);
         return value;
@@ -181,6 +188,8 @@ public class S3TablesService {
         S3Table table = new S3Table(name, bucket.getArn() + TABLE_INFIX + UUID.randomUUID(), namespaceName, format,
                 versionToken(), metadataLocation(metadata), now(), regionResolver.getAccountId(), metadata,
                 encryptionConfiguration, storageClassConfiguration, tags);
+        table.setNamespaceId(namespace.getNamespaceId());
+        table.setTableBucketId(bucket.getTableBucketId());
         table.setWarehouseLocation(createWarehouse(region));
         namespace.getTables().put(name, table);
         try {
@@ -257,8 +266,8 @@ public class S3TablesService {
 
     /**
      * The ARN of the table a request names by its table bucket's ARN, its namespace and its name, as IAM asks for it
-     * before the handler runs; empty when there is no such table. Reads only: a table without a warehouse yet keeps
-     * it so.
+     * before the handler runs; empty when there is no such table. Saves nothing: a table without a warehouse yet
+     * keeps it so, and ids a bucket stored before ids existed lacks are filled in memory only.
      */
     public synchronized Optional<String> tableArn(String tableBucketArn, String namespaceName, String name,
                                                   String region) {
@@ -328,6 +337,39 @@ public class S3TablesService {
         deleteWarehouse(table.getWarehouseLocation());
         namespace.getTables().remove(name);
         persist(bucket, region);
+    }
+
+    /**
+     * Gives a table bucket, and each namespace and table in it, persisted before they had ids the ids they would
+     * keep: derived from the bucket's ARN and the namespace's name rather than minted, so every read gives the same
+     * one, after a restart too, whether or not a later save stores it. Such a namespace takes its bucket's owner as
+     * its own. A background flush can save a bucket while this fills it, so every read walks the whole bucket, even
+     * one that has its id, and fills only what is missing.
+     */
+    private TableBucket withIds(TableBucket bucket) {
+        if (bucket.getTableBucketId() == null) {
+            bucket.setTableBucketId(derivedId(bucket.getArn()));
+        }
+        for (Namespace namespace : bucket.getNamespaces().values()) {
+            if (namespace.getNamespaceId() == null) {
+                namespace.setNamespaceId(derivedId(bucket.getArn() + NAMESPACE_INFIX + namespace.getName()));
+            }
+            if (namespace.getTableBucketId() == null) {
+                namespace.setTableBucketId(bucket.getTableBucketId());
+            }
+            if (namespace.getOwnerAccountId() == null) {
+                namespace.setOwnerAccountId(bucket.getOwnerAccountId());
+            }
+            for (S3Table table : namespace.getTables().values()) {
+                if (table.getNamespaceId() == null) {
+                    table.setNamespaceId(namespace.getNamespaceId());
+                }
+                if (table.getTableBucketId() == null) {
+                    table.setTableBucketId(bucket.getTableBucketId());
+                }
+            }
+        }
+        return bucket;
     }
 
     /**
@@ -420,6 +462,7 @@ public class S3TablesService {
         }
         sourceNamespace.getTables().remove(name);
         table.setNamespace(targetNamespaceName);
+        table.setNamespaceId(targetNamespace.getNamespaceId());
         table.setName(targetName);
         touch(table);
         targetNamespace.getTables().put(targetName, table);
@@ -729,6 +772,8 @@ public class S3TablesService {
 
     private String now() { return Instant.now().toString(); }
     private String versionToken() { return UUID.randomUUID().toString(); }
+    private String newId() { return UUID.randomUUID().toString(); }
+    private String derivedId(String seed) { return UUID.nameUUIDFromBytes(seed.getBytes(StandardCharsets.UTF_8)).toString(); }
     private AwsException badRequest(String message) { return new AwsException("BadRequestException", message, 400); }
     private AwsException conflict(String message) { return new AwsException("ConflictException", message, 409); }
     private AwsException notFound(String message) { return new AwsException("NotFoundException", message, 404); }

@@ -86,6 +86,19 @@ public class SAMLProviderService {
         return providers.get(arn);
     }
 
+    /**
+     * The tags of the SAML provider the ARN names, read in place in the ARN's account, a pre-multi-account entry of the
+     * default account included, so reading them leaves the store as it is; empty when there is none.
+     */
+    public Map<String, String> heldTags(String arn) {
+        Matcher matcher = ARN.matcher(arn == null ? "" : arn);
+        if (!matcher.matches()) {
+            return Map.of();
+        }
+        return AccountAwareStorageBackend.readInAccount(providers, matcher.group(1), arn)
+                .map(SAMLProvider::getTags).map(Map::copyOf).orElse(Map.of());
+    }
+
     public Optional<SAMLProvider> findForAccount(String accountId, String arn) {
         Matcher matcher = ARN.matcher(arn == null ? "" : arn);
         if (!matcher.matches() || !matcher.group(1).equals(accountId)) {

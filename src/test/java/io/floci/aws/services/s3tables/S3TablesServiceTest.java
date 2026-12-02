@@ -1,19 +1,30 @@
 package io.floci.aws.services.s3tables;
 
 import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
+import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3tables.model.Namespace;
 import io.floci.aws.services.s3tables.model.S3Table;
 import io.floci.aws.services.s3tables.model.TableBucket;
+import io.floci.aws.testing.StorageTestBackends;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.api.io.TempDir;
 import org.mockito.Mockito;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -28,6 +39,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -44,6 +56,7 @@ class S3TablesServiceTest {
             + "or equal to 1]";
     private static final String VALUE_LENGTH = "Value at 'tags' failed to satisfy constraint: Map value must satisfy "
             + "constraint: [Member must have length less than or equal to 256]";
+    private static final Pattern UUID_FORM = Pattern.compile("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");
 
     private S3TablesService service;
     private S3Service s3Service;
@@ -218,6 +231,106 @@ class S3TablesServiceTest {
         assertNotEquals(originalToken, renamed.getVersionToken());
         assertError("NotFoundException", () -> service.getTable(arn, "analytics", "events", REGION));
         assertEquals(renamed, service.getTable(arn, "reporting", "daily_events", REGION));
+    }
+
+    @Test
+    void bucketsNamespacesAndTablesCarryMintedIdsThatTheirChildrenRepeat() {
+        TableBucket bucket = createBucket();
+        String arn = bucket.getArn();
+        Namespace analytics = service.createNamespace(arn, List.of("analytics"), REGION);
+        Namespace staging = service.createNamespace(arn, List.of("staging"), REGION);
+        S3Table table = createTable(arn, "analytics", "events");
+
+        assertTrue(UUID_FORM.matcher(bucket.getTableBucketId()).matches(), bucket.getTableBucketId());
+        assertTrue(UUID_FORM.matcher(analytics.getNamespaceId()).matches(), analytics.getNamespaceId());
+        assertNotEquals(analytics.getNamespaceId(), staging.getNamespaceId());
+        assertEquals(bucket.getTableBucketId(), analytics.getTableBucketId());
+        assertEquals(ACCOUNT_ID, analytics.getOwnerAccountId());
+        assertEquals(analytics.getNamespaceId(), table.getNamespaceId());
+        assertEquals(bucket.getTableBucketId(), table.getTableBucketId());
+        assertEquals(bucket.getTableBucketId(), service.listTableBuckets(null, REGION).getFirst().getTableBucketId());
+        assertEquals(List.of(analytics.getNamespaceId(), staging.getNamespaceId()),
+                service.listNamespaces(arn, null, REGION).stream().map(Namespace::getNamespaceId).toList());
+
+        S3Table moved = service.renameTable(arn, "analytics", "events", "staging", null, table.getVersionToken(), REGION);
+
+        assertEquals(staging.getNamespaceId(), moved.getNamespaceId());
+        assertEquals(staging.getNamespaceId(), service.listTables(arn, null, null, REGION).getFirst().getNamespaceId());
+        service.deleteTable(arn, "staging", "events", REGION);
+        service.deleteNamespace(arn, "staging", REGION);
+        assertNotEquals(staging.getNamespaceId(),
+                service.createNamespace(arn, List.of("staging"), REGION).getNamespaceId());
+    }
+
+    /**
+     * A bucket, namespace and table stored before they had ids read the same ids on every read and after a restart,
+     * whether or not anything saved them in between, and a namespace created in that bucket repeats its id. The
+     * namespace, stored without an owner too, reads its bucket's.
+     */
+    @Test
+    void resourcesStoredBeforeIdsReadTheSameIdsEveryTimeAndAfterARestart(@TempDir Path directory) throws Exception {
+        Path snapshot = directory.resolve("s3tables.json");
+        Path unsaved = directory.resolve("unsaved.json");
+        String arn = "arn:aws:s3tables:" + REGION + ":" + ACCOUNT_ID + ":bucket/" + BUCKET;
+        seed(snapshot, legacyBucket(arn), false);
+        Files.copy(snapshot, unsaved);
+
+        StorageBackend<String, TableBucket> first = openSnapshot(snapshot);
+        List<String> ids;
+        try {
+            S3TablesService reader = persistentService(first);
+            ids = ids(reader, arn);
+            assertEquals(ids, ids(reader, arn));
+            assertTrue(ids.stream().allMatch(id -> UUID_FORM.matcher(id).matches()), ids.toString());
+            assertNotEquals(ids.get(0), ids.get(1));
+            assertEquals(ids.get(0), reader.createNamespace(arn, List.of("staging"), REGION).getTableBucketId());
+            assertEquals(ACCOUNT_ID, reader.getNamespace(arn, "analytics", REGION).getOwnerAccountId());
+        } finally {
+            StorageTestBackends.close(first);
+        }
+
+        for (Path restarted : List.of(snapshot, unsaved)) {
+            StorageBackend<String, TableBucket> backend = openSnapshot(restarted);
+            try {
+                S3TablesService reader = persistentService(backend);
+                assertEquals(ids, ids(reader, arn), restarted.toString());
+                assertEquals(ACCOUNT_ID, reader.getNamespace(arn, "analytics", REGION).getOwnerAccountId());
+            } finally {
+                StorageTestBackends.close(backend);
+            }
+        }
+    }
+
+    /**
+     * A background flush can save a bucket that has its derived id before its namespace and table have theirs. That
+     * bucket reads the ids and the owner that the same bucket saved with no ids reads.
+     */
+    @Test
+    void bucketSavedWithItsIdButNotItsNamespacesAndTablesReadsTheIdsOfOneSavedWithNone(@TempDir Path directory)
+            throws Exception {
+        String arn = "arn:aws:s3tables:" + REGION + ":" + ACCOUNT_ID + ":bucket/" + BUCKET;
+        Path none = directory.resolve("none.json");
+        Path partial = directory.resolve("partial.json");
+        seed(none, legacyBucket(arn), false);
+        List<String> expected;
+        StorageBackend<String, TableBucket> unmigrated = openSnapshot(none);
+        try {
+            expected = ids(persistentService(unmigrated), arn);
+        } finally {
+            StorageTestBackends.close(unmigrated);
+        }
+        TableBucket bucket = legacyBucket(arn);
+        bucket.setTableBucketId(expected.getFirst());
+        seed(partial, bucket, true);
+
+        StorageBackend<String, TableBucket> backend = openSnapshot(partial);
+        try {
+            S3TablesService reader = persistentService(backend);
+            assertEquals(expected, ids(reader, arn));
+            assertEquals(ACCOUNT_ID, reader.getNamespace(arn, "analytics", REGION).getOwnerAccountId());
+        } finally {
+            StorageTestBackends.close(backend);
+        }
     }
 
     @Test
@@ -401,6 +514,94 @@ class S3TablesServiceTest {
         assertEquals("BadRequestException", exception.getErrorCode());
         assertEquals(400, exception.getHttpStatus());
         assertEquals(expectedMessage, exception.getMessage());
+    }
+
+    /** The bucket's id, the namespace's, and the ids its table repeats, as GetTableBucket, GetNamespace and GetTable read them. */
+    private static List<String> ids(S3TablesService reader, String arn) {
+        Namespace namespace = reader.getNamespace(arn, "analytics", REGION);
+        S3Table table = reader.getTable(arn, "analytics", "events", REGION);
+        return List.of(reader.getTableBucket(arn, REGION).getTableBucketId(), namespace.getNamespaceId(),
+                namespace.getTableBucketId(), table.getNamespaceId(), table.getTableBucketId());
+    }
+
+    /** Saves {@code bucket} to {@code snapshot}, then rewrites it as {@link #withoutIdKeys} does. */
+    private static void seed(Path snapshot, TableBucket bucket, boolean keepBucketId) throws IOException {
+        StorageBackend<String, TableBucket> backend = openSnapshot(snapshot);
+        persisted(backend).put(REGION + "::" + BUCKET, bucket);
+        StorageTestBackends.close(backend);
+        withoutIdKeys(snapshot, keepBucketId);
+    }
+
+    /**
+     * Rewrites {@code snapshot} as a Floci from before ids wrote it: without the id keys, not with null ones, and
+     * without a namespace's owner. A bucket is the object holding {@code namespaces}, a namespace the one holding
+     * {@code tables}, and a table the one holding {@code versionToken}. With {@code keepBucketId} the bucket keeps
+     * its id, as a flush in the middle of filling them would save it.
+     */
+    private static void withoutIdKeys(Path snapshot, boolean keepBucketId) throws IOException {
+        ObjectMapper mapper = new ObjectMapper();
+        JsonNode root = mapper.readTree(snapshot.toFile());
+        List<JsonNode> pending = new ArrayList<>(List.of(root));
+        while (!pending.isEmpty()) {
+            JsonNode node = pending.removeLast();
+            if (node instanceof ObjectNode object && !(keepBucketId && object.has("namespaces"))) {
+                object.remove(List.of("tableBucketId", "namespaceId"));
+                if (object.has("tables")) {
+                    object.remove("ownerAccountId");
+                }
+            }
+            node.forEach(pending::add);
+        }
+        mapper.writeValue(snapshot.toFile(), root);
+        String written = Files.readString(snapshot);
+        List<JsonNode> buckets = root.findParents("namespaces");
+        List<JsonNode> namespaces = root.findParents("tables");
+        List<JsonNode> tables = root.findParents("versionToken");
+        assertFalse(buckets.isEmpty() || namespaces.isEmpty() || tables.isEmpty(), written);
+        for (JsonNode bucket : buckets) {
+            assertEquals(keepBucketId, bucket.has("tableBucketId"), written);
+        }
+        for (JsonNode namespace : namespaces) {
+            assertFalse(namespace.has("namespaceId") || namespace.has("tableBucketId")
+                    || namespace.has("ownerAccountId"), written);
+        }
+        for (JsonNode table : tables) {
+            assertFalse(table.has("namespaceId") || table.has("tableBucketId"), written);
+        }
+    }
+
+    private static TableBucket legacyBucket(String arn) {
+        TableBucket bucket = new TableBucket(BUCKET, arn, "2026-01-01T00:00:00Z", ACCOUNT_ID, null, null, Map.of());
+        Namespace namespace = new Namespace("analytics", "2026-01-01T00:00:00Z");
+        S3Table table = new S3Table("events", arn + "/table/" + UUID.randomUUID(), "analytics", "ICEBERG",
+                UUID.randomUUID().toString(), null, "2026-01-01T00:00:00Z", ACCOUNT_ID, null, null, null, Map.of());
+        table.setWarehouseLocation("s3://legacy--table-s3");
+        namespace.getTables().put("events", table);
+        bucket.getNamespaces().put("analytics", namespace);
+        return bucket;
+    }
+
+    private static StorageBackend<String, TableBucket> openSnapshot(Path snapshot) {
+        StorageBackend<String, TableBucket> backend = StorageTestBackends.create("persistent", snapshot, null,
+                new TypeReference<Map<String, TableBucket>>() {}, 60_000);
+        backend.load();
+        return backend;
+    }
+
+    private static AccountAwareStorageBackend<TableBucket> persisted(StorageBackend<String, TableBucket> backend) {
+        return new AccountAwareStorageBackend<>(backend, null, ACCOUNT_ID);
+    }
+
+    private S3TablesService persistentService(StorageBackend<String, TableBucket> backend) {
+        StorageFactory factory = new StorageFactory(null, null) {
+            @Override
+            @SuppressWarnings("unchecked")
+            public <V> AccountAwareStorageBackend<V> create(String serviceName, String fileName,
+                    TypeReference<Map<String, V>> typeReference) {
+                return (AccountAwareStorageBackend<V>) persisted(backend);
+            }
+        };
+        return new S3TablesService(factory, new RegionResolver(REGION, ACCOUNT_ID), s3Service);
     }
 
     private TableBucket createBucket() {

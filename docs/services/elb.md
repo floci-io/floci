@@ -124,11 +124,12 @@ Gateway Load Balancer listeners require omitted `Port` and `Protocol` fields on 
   background work even when name resolution ignores interruption.
 - Backend TLS uses the runtime's supported protocols and ciphers. Floci does not reproduce
   AWS ALB's backend security-policy selection from the frontend listener policy.
-- ALB listeners share the emulator's network address. Stored subnet and security-group
+- ALB listeners share the emulator's network address, unless load balancers have
+  [addresses in a VPC](#addresses-in-a-vpc). Stored subnet and security-group
   associations do not create a load-balancer VPC network boundary or enforce frontend
   ingress and backend egress rules. These listeners cannot yet reproduce NAT allowlisting failures.
 - TCP listeners relay bytes bidirectionally without parsing HTTP or terminating TLS. TLS passthrough requires a TCP listener, with certificates configured at the target, not at the listener. Targets are selected per connection using round-robin among healthy targets, falling back to registered targets when none are healthy. The default TCP idle timeout is 350 seconds, configurable via the `tcp.idle_timeout.seconds` listener attribute (60 to 6000 seconds).
-- TCP listeners require a dedicated local port. Floci still shares its address across load balancers, so a second listener on an in-use TCP port registers successfully and logs a warning, but serves no traffic until the listener holding the port is deleted or moved, and ports reserved by Floci remain unavailable. Address isolation and TLS-terminating NLB listeners are not provided by the TCP proxy.
+- TCP listeners require a dedicated local port on Floci's address. Floci shares its address across load balancers, so a second listener on an in-use TCP port registers successfully and logs a warning, but serves no traffic there until the listener holding the port is deleted or moved, and ports reserved by Floci remain unavailable. With [addresses in a VPC](#addresses-in-a-vpc), every TCP listener is also served at its load balancer's own addresses, where neither limit applies. TLS-terminating NLB listeners are not provided by the TCP proxy.
 - An asynchronous socket-bind failure retains the admitted listeners and retries while they
   remain configured. Retry delays grow from 100 milliseconds to five seconds; a successful
   bind resets the delay. Deleting the last listener or stopping Floci cancels its retry.
@@ -207,7 +208,7 @@ types remain control-plane only.
 |---|---|---|
 | `HTTP` | Parses and forwards HTTP requests; supports WebSocket upgrades. | `instance` resolves an EC2 private address; `ip` uses the registered address. The target-group protocol selects HTTP or HTTPS to the backend. `lambda` invokes the registered function with an ALB event. |
 | `HTTPS` | Terminates TLS with an ACM or IAM certificate, then handles HTTP as above. | Same targets and backend protocol selection as HTTP. |
-| `TCP` | Relays bytes bidirectionally without HTTP parsing or TLS termination (enabling TLS pass-through to the target). Requires a dedicated local port. | `instance` resolves an EC2 private address; `ip` uses the registered address. Selected round-robin per connection. |
+| `TCP` | Relays bytes bidirectionally without HTTP parsing or TLS termination (enabling TLS pass-through to the target). Requires a dedicated local port on Floci's address. | `instance` resolves an EC2 private address; `ip` uses the registered address. Selected round-robin per connection. |
 | `TLS` | Stored; certificate references are checked, but only `HTTPS` enables TLS on the local socket. TLS termination for NLB `TLS` listeners is unsupported (use a `TCP` listener for TLS pass-through). | No NLB TLS backend transport is implemented. |
 | `UDP`, `TCP_UDP` | Stored declarations do not create UDP sockets or UDP forwarding. | Datagram targets are unsupported. |
 | Gateway `GENEVE` | Portless control-plane metadata only. | No GENEVE packet forwarding. |
@@ -330,6 +331,7 @@ aws elbv2 delete-target-group \
 | `FLOCI_SERVICES_ELBV2_ENABLED` | `true` | Enable or disable the ELBv2 service |
 | `FLOCI_SERVICES_ELBV2_BACKEND_KEEP_ALIVE` | `true` | Reuse backend connections for ordinary HTTP forwarding. Set to `false` to open a fresh connection per request. |
 | `FLOCI_SERVICES_ELBV2_BACKEND_KEEP_ALIVE_TIMEOUT_SECONDS` | `60` | Default timeout for unused backend HTTP/1.x connections in the pool, in seconds. Non-negative; `0` disables expiry. A target's `Keep-Alive: timeout=...` overrides this value. |
+| `FLOCI_SERVICES_ELBV2_ADDRESSES_IN_VPC` | `false` | Give each Application and Network Load Balancer an address in each of its subnets, serving every listener, and resolve its DNS name to them. See [Addresses in a VPC](#addresses-in-a-vpc). |
 
 ### Backend connection reuse
 
@@ -389,7 +391,56 @@ healthy and nothing else reports the collision.
 
 Giving each load balancer a `host-header` rule for the hostname it serves is usually enough, and it
 is the same configuration AWS needs. Moving one load balancer to a different listener port also
-works, at the cost of a Floci-only difference from the deployed template.
+works, at the cost of a Floci-only difference from the deployed template. With
+[addresses in a VPC](#addresses-in-a-vpc), clients in the VPC reach each load balancer at its own
+addresses, where none of this is needed.
+
+## Addresses in a VPC
+
+With `FLOCI_SERVICES_ELBV2_ADDRESSES_IN_VPC=true`, each Application and Network Load Balancer gets
+addresses of its own in its VPC, as on AWS, instead of sharing Floci's address:
+
+- Elastic Load Balancing "creates a load balancer node in each zone that you specify", and a load
+  balancer "has one IP address per enabled Availability Zone" (Elastic Load Balancing user guides).
+  Floci serves a node in each of the load balancer's subnets, at an address EC2 leases from that
+  subnet. A `SetSubnets` that leaves a subnet removes its node, and a node in a subnet the load
+  balancer keeps stays at its address.
+- A relay container at each address listens on every listener port of the load balancer and
+  forwards each connection to a socket of that listener's own on Floci. The socket serves the
+  listener alone, so two load balancers can both listen on 443, or any other port, a TCP listener
+  needs no port of its own, and a listener on a port Floci holds itself (its own port, or 443 with
+  TLS on) is served too. An HTTPS listener terminates TLS there with its own certificates, and a
+  request needs no SNI server name or Host header to reach its load balancer.
+- Floci's DNS server answers the load balancer's DNS name with the addresses of its nodes, and a
+  node's own name, `<zone>.<name>` (the user guides' `az.name-id.elb.region.amazonaws.com`), with
+  that node's address. A Route 53 alias record that points at the load balancer resolves to them
+  too, a Network Load Balancer's included. The answers live 60 seconds, as "The DNS entry also
+  specifies the time-to-live (TTL) of 60 seconds" (Elastic Load Balancing User Guide). The
+  addresses are private IPv4 addresses whatever the `Scheme` and `IpAddressType`. A load balancer
+  without listeners has its addresses all the same, and refuses connections at them.
+- A restart of Floci serves each node again at the address it had. While a relay holds an address,
+  `DeleteSubnet` and `DeleteVpc` refuse to remove its subnet and VPC. Deleting the load balancer
+  removes its relays; one Docker does not confirm removed stays, holding its address, until Floci
+  stops or restarts. A state reset removes the relays and closes the listeners' own sockets. A node whose subnet has no address to give is logged and left unserved until
+  the next change to the load balancer, or a restart, serves it.
+- Adding, deleting or moving a listener, or changing it between TCP, HTTP and HTTPS, replaces the
+  load balancer's relays at the same addresses, which ends the connections open through them on its
+  other listeners.
+- A relay is on the VPC's network and on Floci's Docker network (`FLOCI_SERVICES_DOCKER_NETWORK`,
+  else Floci's own), and reaches Floci there. Floci sees the relay as the client, so an Application
+  Load Balancer's `X-Forwarded-For` carries the relay's address rather than the client's.
+
+The addresses are on the VPC's Docker network, so the containers Floci runs in that VPC (EC2
+instances, ECS tasks, Lambda functions, EKS pods) reach them, and so does a host whose container
+addresses are routable, such as Linux. They resolve the name through Floci's DNS server. A client
+that cannot reach the addresses, such as one on a Docker Desktop host, still uses the listener ports
+on Floci's address, as described above.
+
+The setting needs Docker-backed VPC networks (`FLOCI_SERVICES_EC2_VPC_NETWORKS_ENABLED`, on by
+default) and does nothing in mock mode. The relays run EC2's socat image
+(`FLOCI_SERVICES_EC2_SOCAT_IMAGE`). A Gateway Load Balancer gets no addresses, as its GENEVE
+listeners carry no traffic. A load balancer's security groups do not filter traffic to its
+addresses.
 
 ## Application Load Balancer zone policy
 
