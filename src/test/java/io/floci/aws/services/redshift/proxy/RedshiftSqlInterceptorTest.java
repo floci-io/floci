@@ -70,6 +70,34 @@ class RedshiftSqlInterceptorTest {
 
         String bareAlias = "SELECT pg_get_expr(adbin, adrelid) adsrc FROM pg_attrdef";
         assertSame(bareAlias, RedshiftSqlInterceptor.rewrite(bareAlias));
+
+        String constantAlias = "SELECT 1 AS adsrc FROM pg_catalog.pg_attrdef";
+        assertSame(constantAlias, RedshiftSqlInterceptor.rewrite(constantAlias));
+    }
+
+    @Test
+    void anAdsrcColumnOfAnotherTableIsLeftAlone() {
+        for (String sql : new String[] {
+                "SELECT t.adsrc FROM my_table t JOIN pg_attrdef d ON d.adrelid = t.relid",
+                "SELECT t.adsrc FROM my_table t, pg_catalog.pg_attrdef",
+                "SELECT pg_attrdef.adsrc FROM pg_attrdef AS d",
+                "SELECT s.t.adsrc FROM s.t, pg_attrdef"}) {
+            assertSame(sql, RedshiftSqlInterceptor.rewrite(sql), sql);
+        }
+    }
+
+    @Test
+    void anAdsrcReadThroughAnyNameOfPgAttrdefIsReplaced() {
+        assertEquals("SELECT pg_catalog.pg_get_expr(def.adbin, def.adrelid) AS adsrc "
+                        + "FROM pg_catalog.pg_attrdef AS def JOIN my_table t ON t.adsrc IS NULL",
+                RedshiftSqlInterceptor.rewrite(
+                        "SELECT def.adsrc FROM pg_catalog.pg_attrdef AS def JOIN my_table t ON t.adsrc IS NULL"));
+        assertEquals("SELECT pg_catalog.pg_get_expr(pg_attrdef.adbin, pg_attrdef.adrelid) AS adsrc "
+                        + "FROM pg_attrdef WHERE adnum = 1",
+                RedshiftSqlInterceptor.rewrite("SELECT pg_attrdef.adsrc FROM pg_attrdef WHERE adnum = 1"));
+        assertEquals("SELECT pg_catalog.pg_get_expr(pg_catalog.pg_attrdef.adbin, pg_catalog.pg_attrdef.adrelid) "
+                        + "AS adsrc FROM pg_catalog.pg_attrdef",
+                RedshiftSqlInterceptor.rewrite("SELECT pg_catalog.pg_attrdef.adsrc FROM pg_catalog.pg_attrdef"));
     }
 
     @Test

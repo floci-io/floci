@@ -3,6 +3,7 @@ package io.floci.aws.services.redshift.proxy;
 import io.floci.aws.core.common.SqlParameterParser;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -93,7 +94,15 @@ public final class RedshiftSqlInterceptor {
      * {@code pg_get_expr(adbin, adrelid)} returns the same text.
      */
     private static final Pattern ADSRC_PATTERN = Pattern.compile(
-            "(?i)(?<![\\w$.\"])(?:([A-Za-z_][\\w$]*)\\.)?adsrc\\b(?![\\w$\"])");
+            "(?i)(?<![\\w$.\"])((?:[A-Za-z_][\\w$]*\\.){1,2})?adsrc\\b(?![\\w$\"])");
+    /** A use of {@code pg_attrdef} as a table, with the alias it is given, if any, in group 1. */
+    private static final Pattern ATTRDEF_TABLE_PATTERN = Pattern.compile(
+            "(?i)(?<![\\w$.\"])(?:pg_catalog\\.)?pg_attrdef(?![\\w$\".])(?:\\s+(?:AS\\s+)?([A-Za-z_][\\w$]*))?");
+    /** Words that may follow a table in a {@code FROM} list and are not its alias. */
+    private static final Set<String> NOT_AN_ALIAS = Set.of(
+            "WHERE", "JOIN", "LEFT", "RIGHT", "INNER", "OUTER", "FULL", "CROSS", "NATURAL", "ON", "USING",
+            "GROUP", "ORDER", "HAVING", "WINDOW", "LIMIT", "OFFSET", "FETCH", "FOR", "UNION", "INTERSECT",
+            "EXCEPT", "RETURNING", "SET", "TABLESAMPLE");
     /** What precedes a bare {@code adsrc} that names an output column instead of reading one. */
     private static final Pattern ALIAS_LEAD_PATTERN = Pattern.compile("(?is)(?:(?<![\\w$\"])AS|\\))\\s*$");
     /** What precedes a whole select-list item: the list's start or the comma before it. */
@@ -160,6 +169,7 @@ public final class RedshiftSqlInterceptor {
     }
 
     private static String rewriteDefaultSource(String masked) {
+        Set<String> attrdefNames = attrdefQualifiers(masked);
         Matcher m = ADSRC_PATTERN.matcher(masked);
         StringBuilder sb = new StringBuilder(masked.length());
         while (m.find()) {
@@ -167,7 +177,10 @@ public final class RedshiftSqlInterceptor {
             if (m.group(1) == null && ALIAS_LEAD_PATTERN.matcher(before).find()) {
                 continue;
             }
-            String qualifier = m.group(1) == null ? "" : m.group(1) + ".";
+            if (m.group(1) != null && !attrdefNames.contains(m.group(1).toLowerCase(Locale.ROOT))) {
+                continue;
+            }
+            String qualifier = m.group(1) == null ? "" : m.group(1);
             String replacement = "pg_catalog.pg_get_expr(" + qualifier + "adbin, " + qualifier + "adrelid)";
             if (isWholeSelectItem(before, masked.substring(m.end()))) {
                 replacement += " AS adsrc";
@@ -176,6 +189,25 @@ public final class RedshiftSqlInterceptor {
         }
         m.appendTail(sb);
         return sb.toString();
+    }
+
+    /**
+     * The qualifiers, each with its trailing dot and lower-cased, that a column of {@code pg_attrdef} can be read
+     * through in this statement: the alias a use of the table gives it, or its own names where a use has none.
+     */
+    private static Set<String> attrdefQualifiers(String masked) {
+        Set<String> names = new HashSet<>();
+        Matcher m = ATTRDEF_TABLE_PATTERN.matcher(masked);
+        while (m.find()) {
+            String alias = m.group(1);
+            if (alias != null && !NOT_AN_ALIAS.contains(alias.toUpperCase(Locale.ROOT))) {
+                names.add(alias.toLowerCase(Locale.ROOT) + ".");
+            } else {
+                names.add("pg_attrdef.");
+                names.add("pg_catalog.pg_attrdef.");
+            }
+        }
+        return names;
     }
 
     /**
