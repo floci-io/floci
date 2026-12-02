@@ -254,16 +254,16 @@ final class PromQlHistogramSum {
         double otherZeroCountC = 0;
         while (otherThreshold != zeroThreshold) {
             if (zeroThreshold > otherThreshold) {
-                double[] widened = zeroCountForLargerThreshold(other.zeroCount(), 0, zeroThreshold, other.schema(),
-                        other.positiveOffset(), other.positiveBuckets(), null, other.negativeOffset(),
-                        other.negativeBuckets(), null);
+                double[] widened = zeroCountForLargerThreshold(other.zeroCount(), 0, other.zeroThreshold(),
+                        zeroThreshold, other.schema(), other.positiveOffset(), other.positiveBuckets(), null,
+                        other.negativeOffset(), other.negativeBuckets(), null);
                 otherZeroCount = widened[0];
                 otherThreshold = widened[1];
                 otherZeroCountC = widened[2];
             }
             if (otherThreshold > zeroThreshold) {
-                double[] widened = zeroCountForLargerThreshold(zeroCount, zeroCountC, otherThreshold, schema,
-                        positiveOffset, positive, positiveC, negativeOffset, negative, negativeC);
+                double[] widened = zeroCountForLargerThreshold(zeroCount, zeroCountC, zeroThreshold, otherThreshold,
+                        schema, positiveOffset, positive, positiveC, negativeOffset, negative, negativeC);
                 zeroCount = widened[0];
                 zeroThreshold = widened[1];
                 zeroCountC = widened[2];
@@ -274,14 +274,18 @@ final class PromQlHistogramSum {
     }
 
     /**
-     * The zero count a histogram has with a threshold of at least {@code largerThreshold}, as
-     * {@code zeroCountForLargerThreshold} computes it, with the threshold it ends at and the compensation: a bucket
-     * across the threshold with a count widens it to the bucket's far bound.
+     * The zero count a histogram of zero threshold {@code threshold} has with a threshold of at least
+     * {@code largerThreshold}, as {@code zeroCountForLargerThreshold} computes it, with the threshold it ends at and
+     * the compensation: the same threshold changes nothing, and a bucket across a larger one with a count widens it to
+     * the bucket's far bound.
      */
-    static double[] zeroCountForLargerThreshold(double zeroCount, double zeroCountC, double largerThreshold,
-                                                int schema, int positiveOffset, double[] positive,
-                                                double[] positiveC, int negativeOffset, double[] negative,
-                                                double[] negativeC) {
+    static double[] zeroCountForLargerThreshold(double zeroCount, double zeroCountC, double currentThreshold,
+                                                double largerThreshold, int schema, int positiveOffset,
+                                                double[] positive, double[] positiveC, int negativeOffset,
+                                                double[] negative, double[] negativeC) {
+        if (largerThreshold == currentThreshold) {
+            return new double[] {zeroCount, largerThreshold, zeroCountC};
+        }
         double threshold = largerThreshold;
         outer:
         while (true) {

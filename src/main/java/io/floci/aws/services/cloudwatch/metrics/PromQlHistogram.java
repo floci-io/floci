@@ -212,6 +212,101 @@ final class PromQlHistogram {
     }
 
     /**
+     * The histogram at a schema no finer than {@code target}, as Prometheus's {@code CopyToSchema} reduces one: bucket
+     * {@code i} added into bucket {@code ((i - 1) >> delta) + 1}.
+     */
+    PromQlHistogram atSchema(int target) {
+        if (target >= schema) {
+            return this;
+        }
+        int delta = schema - target;
+        int[] positiveStart = {positiveOffset};
+        double[] reducedPositive = reduced(positiveOffset, positive, delta, positiveStart);
+        int[] negativeStart = {negativeOffset};
+        double[] reducedNegative = reduced(negativeOffset, negative, delta, negativeStart);
+        return new PromQlHistogram(target, zeroThreshold, zeroCount, count, sum, positiveStart[0], reducedPositive,
+                negativeStart[0], reducedNegative);
+    }
+
+    private static double[] reduced(int offset, double[] buckets, int delta, int[] start) {
+        if (buckets.length == 0) {
+            return buckets;
+        }
+        int first = ((offset - 1) >> delta) + 1;
+        int last = ((offset + buckets.length - 2) >> delta) + 1;
+        double[] reduced = new double[last - first + 1];
+        for (int i = 0; i < buckets.length; i++) {
+            reduced[((offset + i - 1) >> delta) + 1 - first] += buckets[i];
+        }
+        start[0] = first;
+        return reduced;
+    }
+
+    /**
+     * Whether this histogram follows a counter reset since {@code previous}, as Prometheus's {@code DetectReset} tells
+     * (a histogram here has no counter reset hint): a smaller count, a finer schema, a smaller zero threshold, a zero
+     * bucket that cannot hold or holds less than the previous one would at this threshold, or a bucket, at this
+     * schema and above the zero threshold, holding less than it held.
+     */
+    boolean resetSince(PromQlHistogram previous) {
+        return resetSince(previous, null);
+    }
+
+    /** As {@link #resetSince(PromQlHistogram)}, the previous buckets merged to this schema counted against scan. */
+    boolean resetSince(PromQlHistogram previous, PromQlScan scan) {
+        if (count < previous.count || schema > previous.schema || zeroThreshold < previous.zeroThreshold) {
+            return true;
+        }
+        double[] widened = PromQlHistogramSum.zeroCountForLargerThreshold(previous.zeroCount, 0,
+                previous.zeroThreshold, zeroThreshold, previous.schema, previous.positiveOffset, previous.positive,
+                null, previous.negativeOffset, previous.negative, null);
+        if (widened[1] != zeroThreshold || zeroCount < widened[0]) {
+            return true;
+        }
+        long held = previous.schema > schema ? previous.bytes() : 0;
+        if (scan != null) {
+            scan.hold(0, held);
+        }
+        try {
+            PromQlHistogram coarse = previous.atSchema(schema);
+            return bucketsReset(positiveOffset, positive, coarse.positiveOffset, coarse.positive)
+                    || bucketsReset(negativeOffset, negative, coarse.negativeOffset, coarse.negative);
+        } finally {
+            if (scan != null) {
+                scan.release(0, held);
+            }
+        }
+    }
+
+    /**
+     * Whether a bucket of {@code previous}, both at this schema and past their first buckets within the zero
+     * threshold, holds more than this side's bucket at its index, or holds a count this side has no bucket for, as
+     * Prometheus's {@code detectReset} walks them.
+     */
+    private boolean bucketsReset(int offset, double[] buckets, int previousOffset, double[] previous) {
+        int from = leadingWithin(offset, buckets);
+        int previousFrom = leadingWithin(previousOffset, previous);
+        for (int i = previousFrom; i < previous.length; i++) {
+            long index = (long) previousOffset + i;
+            long at = index - offset;
+            boolean present = at >= from && at < buckets.length;
+            if (present ? buckets[(int) at] < previous[i] : previous[i] != 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** How many leading buckets have their bound away from zero within the zero threshold. */
+    private int leadingWithin(int offset, double[] buckets) {
+        int within = 0;
+        while (within < buckets.length && bound(offset + within, schema) <= zeroThreshold) {
+            within++;
+        }
+        return within;
+    }
+
+    /**
      * Whether {@code other} is the same histogram, as Prometheus's {@code Equals} compares them: the same schema and
      * zero threshold, counts and sum of the same bits, and the same buckets, laid out alike, of the same bits.
      */

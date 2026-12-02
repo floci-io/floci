@@ -743,6 +743,65 @@ class PromQlEngineTest {
     }
 
     @Test
+    void theRateOfAHistogramCounterIsItsExtrapolatedChangeResetsAddedBack() {
+        long t = T0 + 60_000;
+        metrics.ingest(REGION, request(exponential("lat", t - 30_000, 150, new long[] {40, 60}),
+                exponential("restarted", t - 30_000, 150, new long[] {40, 60})).toByteArray());
+        metrics.ingest(REGION, request(exponential("lat", t, 160, new long[] {42, 64}),
+                exponential("restarted", t, 30, new long[] {10, 20})).toByteArray());
+        // A change of 6 over 30 s of a 1 m range, extrapolated over the 30 s before: twice the change.
+        assertEquals("{count:12, sum:20, (1,2]:4, (2,4]:8}", histogram("increase({\"lat\"}[1m])", t));
+        assertEquals(0.2, vector("histogram_count(rate({\"lat\"}[1m]))", t).values().iterator().next(), 1e-12);
+        // A reset after the first sample takes the first as empty: the second histogram is the change.
+        assertEquals("{count:60, sum:60, (1,2]:20, (2,4]:40}", histogram("increase({\"restarted\"}[1m])", t));
+        assertEquals(Map.of("{__temporality__=cumulative}", 1.0), vector("resets({\"restarted\"}[1m])", t));
+        assertEquals(Map.of("{__temporality__=cumulative}", 0.0), vector("resets({\"lat\"}[1m])", t));
+        assertEquals(Map.of("{__temporality__=cumulative}", 1.0), vector("changes({\"lat\"}[1m])", t));
+        // irate is the last change per second, or the last histogram after a reset.
+        assertEquals("{count:0.2, sum:0.3333333333333333, (1,2]:0.06666666666666667, (2,4]:0.13333333333333333}",
+                histogram("irate({\"lat\"}[1m])", t));
+        assertEquals("{count:1, sum:1, (1,2]:0.3333333333333333, (2,4]:0.6666666666666666}",
+                histogram("irate({\"restarted\"}[1m])", t));
+    }
+
+    @Test
+    void aRangeOfFloatsAndHistogramsHasNoRateAndSaysWhy() {
+        long t = T0 + 60_000;
+        // A histogram seen only at the subquery's step T0 - 5 m and a float only at its step T0, of one label set
+        // once __type__ and __temporality__ are dropped: the subquery holds both kinds, the last two of each.
+        metrics.ingest(REGION, request(exponential("lat", T0 - 310_000)).toByteArray());
+        metrics.ingest(REGION, request(Metric.newBuilder().setName("lat").setGauge(Gauge.newBuilder()
+                .addDataPoints(NumberDataPoint.newBuilder().setTimeUnixNano((T0 - 10_000) * 1_000_000L)
+                        .setAsDouble(1)))
+                .build()).toByteArray());
+        String both = "label_replace(label_replace({\"lat\"}, \"__type__\", \"\", \"\", \"\"), \"__temporality__\", "
+                + "\"\", \"\", \"\")[10m:5m]";
+        String warning = "PromQL warning: encountered a mix of histograms and floats for metric name \"lat\" (1:";
+        for (String function : List.of("rate", "increase", "delta", "irate", "idelta")) {
+            PromQlQueries.Result result = queries.instant(function + "(" + both + ")", t, null);
+            assertEquals(List.of(), ((PromQlValue.Vector) result.value()).samples(), function);
+            assertEquals(List.of(warning + (function.length() + 2) + ")"), result.warnings(), function);
+        }
+    }
+
+    @Test
+    void deltaOfHistogramsTakesNoResetAndWarnsThatTheyAreNotGauges() {
+        long t = T0 + 60_000;
+        metrics.ingest(REGION, request(exponential("lat", t - 30_000, 150, new long[] {40, 60})).toByteArray());
+        metrics.ingest(REGION, request(exponential("lat", t, 30, new long[] {10, 20})).toByteArray());
+        PromQlQueries.Result delta = queries.instant("delta({\"lat\"}[1m])", t, null);
+        assertEquals("{count:-140, sum:-240, (1,2]:-60, (2,4]:-80}",
+                ((PromQlValue.Vector) delta.value()).samples().getFirst().histogram().toString());
+        assertEquals(List.of("PromQL warning: this native histogram metric is not a gauge: \"lat\" (1:7)"),
+                delta.warnings());
+        PromQlQueries.Result idelta = queries.instant("idelta({\"lat\"}[1m])", t, null);
+        assertEquals("{count:-70, sum:-120, (1,2]:-30, (2,4]:-40}",
+                ((PromQlValue.Vector) idelta.value()).samples().getFirst().histogram().toString());
+        assertEquals(List.of("PromQL warning: this native histogram metric is not a gauge: \"lat\" (1:8)"),
+                idelta.warnings());
+    }
+
+    @Test
     void aRangeQueryKeepsHistogramSamplesApartFromFloats() {
         long t = T0 + 60_000;
         metrics.ingest(REGION, request(exponential("latency", t)).toByteArray());
@@ -845,6 +904,12 @@ class PromQlEngineTest {
 
     private static Metric exponential(String name, long millis, long[] counts) {
         return exponential(name, millis, 0, 0, counts);
+    }
+
+    private static Metric exponential(String name, long millis, double sum, long[] counts) {
+        Metric metric = exponential(name, millis, 0, 0, counts);
+        return metric.toBuilder().setExponentialHistogram(metric.getExponentialHistogram().toBuilder()
+                .setDataPoints(0, metric.getExponentialHistogram().getDataPoints(0).toBuilder().setSum(sum))).build();
     }
 
     private static Metric exponential(String name, long millis, int scale, int offset, long[] counts) {

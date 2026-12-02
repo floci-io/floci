@@ -97,6 +97,32 @@ class PromQlHistogramTest {
     }
 
     @Test
+    void aCounterResetIsAFallInTheCountOrABucketOrAFinerSchema() {
+        PromQlHistogram earlier = new PromQlHistogram(0, 1e-128, 0, 4, 6, 1, new double[] {1, 3}, 0, new double[0]);
+        PromQlHistogram later = new PromQlHistogram(0, 1e-128, 0, 6, 9, 1, new double[] {2, 4}, 0, new double[0]);
+        assertFalse(later.resetSince(earlier));
+        assertFalse(later.resetSince(later));
+        assertTrue(earlier.resetSince(later));
+        // A bucket across the zero threshold, as an OTLP point can have, is no reset at the same threshold.
+        PromQlHistogram straddling = PromQlHistogram.fromOtlpExponential(0, 0, 2, 1, -426, new long[] {1}, 0,
+                new long[0]);
+        assertFalse(straddling.resetSince(straddling));
+        // The count grew but a bucket fell.
+        assertTrue(new PromQlHistogram(0, 1e-128, 0, 7, 9, 1, new double[] {7, 0}, 0, new double[0])
+                .resetSince(earlier));
+        // A bucket the earlier histogram had a count in is gone.
+        assertTrue(new PromQlHistogram(0, 1e-128, 0, 9, 9, 2, new double[] {9}, 0, new double[0]).resetSince(earlier));
+        // A finer schema than before is a reset; a coarser one compares the earlier buckets merged.
+        assertTrue(earlier.atSchema(0).resetSince(new PromQlHistogram(-1, 1e-128, 0, 4, 6, 1, new double[] {4}, 0,
+                new double[0])));
+        PromQlHistogram fine = new PromQlHistogram(1, 1e-128, 0, 4, 6, 1, new double[] {1, 1, 1, 1}, 0,
+                new double[0]);
+        assertEquals("{count:4, sum:6, (1,2]:2, (2,4]:2}", fine.atSchema(0).toString());
+        assertFalse(new PromQlHistogram(0, 1e-128, 0, 4, 6, 1, new double[] {2, 2}, 0, new double[0])
+                .resetSince(fine));
+    }
+
+    @Test
     void negativeBucketsComeFirstLowestFirstAndAreOpenAbove() {
         PromQlHistogram histogram = PromQlHistogram.fromOtlpExponential(0, 0, 3, -5, 0, new long[0], 0,
                 new long[] {1, 2});
