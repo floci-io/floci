@@ -198,6 +198,23 @@ class GlueS3TablesCatalogIntegrationTest {
     }
 
     @Test
+    void unsupportedFederatedSearchDoesNotReadTheDefaultCatalog() {
+        integrate();
+        glue("CreateDatabase", "{\"DatabaseInput\":{\"Name\":\"sales\"}}").statusCode(200);
+        glue("CreateTable", "{\"DatabaseName\":\"sales\",\"TableInput\":{\"Name\":\"local_orders\"}}")
+                .statusCode(200);
+        try {
+            String catalogId = "s3tablescatalog/" + bucket.getName();
+            glue("SearchTables", "{\"CatalogId\":\"" + catalogId + "\"}").statusCode(400)
+                    .body("__type", equalTo("InvalidInputException"));
+            glue("SearchTables", "{}").statusCode(200).body("TableList.Name", hasItem("local_orders"));
+        } finally {
+            glue("DeleteTable", "{\"DatabaseName\":\"sales\",\"Name\":\"local_orders\"}");
+            glue("DeleteDatabase", "{\"Name\":\"sales\"}");
+        }
+    }
+
+    @Test
     void unknownCatalogCannotDeleteTheDefaultTable() {
         glue("CreateDatabase", "{\"CatalogId\":\"" + ACCOUNT
                 + "\",\"DatabaseInput\":{\"Name\":\"sales\"}}").statusCode(200);

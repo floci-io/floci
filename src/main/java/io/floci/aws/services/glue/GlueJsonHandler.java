@@ -53,7 +53,13 @@ public class GlueJsonHandler {
             "CreateUserDefinedFunction", "UpdateUserDefinedFunction", "DeleteUserDefinedFunction",
             "GetPartition", "GetPartitions", "BatchGetPartition", "GetPartitionIndexes",
             "GetTableVersion", "GetTableVersions", "GetColumnStatisticsForTable",
-            "GetColumnStatisticsForPartition", "GetUserDefinedFunction", "GetUserDefinedFunctions");
+            "GetColumnStatisticsForPartition", "GetUserDefinedFunction", "GetUserDefinedFunctions",
+            "SearchTables", "CreateConnection", "GetConnection", "GetConnections", "UpdateConnection",
+            "DeleteConnection", "TestConnection", "GetDataCatalogEncryptionSettings",
+            "PutDataCatalogEncryptionSettings");
+    private static final Set<String> INVALID_INPUT_ON_MISSING_CATALOG_ACTIONS = Set.of(
+            "CreateDatabase", "SearchTables", "CreateConnection",
+            "GetDataCatalogEncryptionSettings", "PutDataCatalogEncryptionSettings");
 
     private final GlueService glueService;
     private final GlueJobRunService jobRunService;
@@ -498,6 +504,35 @@ public class GlueJsonHandler {
                 List<String> names = request.hasNonNull("ConnectionNameList")
                         ? mapper.convertValue(request.get("ConnectionNameList"), STRING_LIST)
                         : null;
+                String catalogId = JsonNodes.asText(request.path("CatalogId"), null);
+                glueService.validateBatchDeleteConnectionNames(names);
+                boolean defaultCatalog;
+                try {
+                    defaultCatalog = catalogService.isDefaultCatalog(catalogId);
+                } catch (AwsException e) {
+                    if (!"EntityNotFoundException".equals(e.getErrorCode())) {
+                        throw e;
+                    }
+                    defaultCatalog = false;
+                }
+                if (!defaultCatalog) {
+                    String errorCode = "InvalidInputException";
+                    String errorMessage = "Glue BatchDeleteConnection does not support catalog " + catalogId;
+                    try {
+                        catalogService.getCatalog(catalogId, region);
+                    } catch (AwsException e) {
+                        if (!"EntityNotFoundException".equals(e.getErrorCode())) {
+                            throw e;
+                        }
+                        errorCode = e.getErrorCode();
+                        errorMessage = e.getMessage();
+                    }
+                    Map<String, GlueService.ErrorDetail> errors = new LinkedHashMap<>();
+                    for (String name : names) {
+                        errors.put(name, new GlueService.ErrorDetail(errorCode, errorMessage));
+                    }
+                    yield Response.ok(new GlueService.BatchDeleteConnectionResult(List.of(), errors)).build();
+                }
                 yield Response.ok(glueService.batchDeleteConnections(names, region)).build();
             }
             case "TestConnection" -> handleTestConnection(request);
@@ -733,12 +768,13 @@ public class GlueJsonHandler {
             }
             catalogService.getCatalog(catalogId, region);
         } catch (AwsException e) {
-            if ("CreateDatabase".equals(action) && "EntityNotFoundException".equals(e.getErrorCode())) {
+            if (INVALID_INPUT_ON_MISSING_CATALOG_ACTIONS.contains(action)
+                    && "EntityNotFoundException".equals(e.getErrorCode())) {
                 throw new AwsException("InvalidInputException", "Catalog not found: " + catalogId, 400);
             }
             throw e;
         }
-        throw new AwsException("InvalidInputException",
+        throw new AwsException("DeleteConnection".equals(action) ? "EntityNotFoundException" : "InvalidInputException",
                 "Glue " + action + " does not support catalog " + catalogId, 400);
     }
 
