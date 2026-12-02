@@ -142,7 +142,7 @@ class EmrContainersGatewayNightlyIntegrationTest {
         JsonNode kernelspecs = JSON.readTree(specs.body()).path("kernelspecs");
         assertTrue(kernelspecs.has("spark-python-kubernetes"), specs.body());
         assertEquals("Apache Spark with Scala",
-                kernelspecs.at("/spark-scala-kubernetes/spec/display_name").stringValue());
+                kernelspecs.at("/spark-scala-kubernetes/spec/display_name").stringValue(null));
         // As a Jupyter client sends its KERNEL_ variables.
         String kernelId = startKernel(http, gateway, token, """
                 {"name": "spark-python-kubernetes",
@@ -158,13 +158,13 @@ class EmrContainersGatewayNightlyIntegrationTest {
                         """)).build(), HttpResponse.BodyHandlers.ofString());
         assertEquals(201, created.statusCode(), created.body());
         JsonNode notebook = JSON.readTree(created.body());
-        assertEquals(List.of(kernelId, notebook.at("/kernel/id").stringValue()), ids(http, gateway + "/api/kernels",
+        assertEquals(List.of(kernelId, notebook.at("/kernel/id").stringValue(null)), ids(http, gateway + "/api/kernels",
                 token));
-        assertEquals(List.of(notebook.path("id").stringValue()), ids(http, gateway + "/api/sessions", token));
+        assertEquals(List.of(notebook.path("id").stringValue(null)), ids(http, gateway + "/api/sessions", token));
         String another = sessionToken(virtualClusterId, endpointId);
         assertEquals(List.of(), ids(http, gateway + "/api/kernels", another), "another session token of the endpoint");
         assertEquals(List.of(), ids(http, gateway + "/api/sessions", another), "another session token of the endpoint");
-        delete(http, gateway + "/api/sessions/" + notebook.path("id").stringValue(), token);
+        delete(http, gateway + "/api/sessions/" + notebook.path("id").stringValue(null), token);
 
         Messages messages = new Messages();
         WebSocket socket = connect(http, gateway, token, kernelId, messages);
@@ -228,7 +228,7 @@ class EmrContainersGatewayNightlyIntegrationTest {
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(body)).build(), HttpResponse.BodyHandlers.ofString());
         assertEquals(201, started.statusCode(), started.body());
-        return JSON.readTree(started.body()).path("id").stringValue();
+        return JSON.readTree(started.body()).path("id").stringValue(null);
     }
 
     // Opens the kernel's channels WebSocket, its messages going to messages.
@@ -312,8 +312,8 @@ class EmrContainersGatewayNightlyIntegrationTest {
         JsonNode endpoint = await().atMost(ACTIVE_TIMEOUT).pollInterval(Duration.ofSeconds(1))
                 .until(() -> JSON.readTree(emr().get("/virtualclusters/" + virtualClusterId + "/endpoints/"
                         + endpointId).then().statusCode(200).extract().asString()).path("endpoint"),
-                        settled -> !"CREATING".equals(settled.path("state").stringValue()));
-        assertEquals("ACTIVE", endpoint.path("state").stringValue(), endpoint.toString());
+                        settled -> !"CREATING".equals(settled.path("state").stringValue(null)));
+        assertEquals("ACTIVE", endpoint.path("state").stringValue(null), endpoint.toString());
         return endpointId;
     }
 
@@ -356,12 +356,12 @@ class EmrContainersGatewayNightlyIntegrationTest {
     private static String answer(Messages messages, String messageId, String type, String pointer) throws Exception {
         for (String text = messages.received.poll(); text != null; text = messages.received.poll()) {
             JsonNode message = JSON.readTree(text);
-            if (!messageId.equals(message.at("/parent_header/msg_id").stringValue())) {
+            if (!messageId.equals(message.at("/parent_header/msg_id").stringValue(null))) {
                 continue;
             }
-            String kind = message.at("/header/msg_type").stringValue();
+            String kind = message.at("/header/msg_type").stringValue(null);
             if (type.equals(kind)) {
-                return message.at(pointer).stringValue();
+                return message.at(pointer).stringValue(null);
             }
             if ("error".equals(kind)) {
                 fail("the kernel raised: " + message.path("content"));
@@ -376,7 +376,7 @@ class EmrContainersGatewayNightlyIntegrationTest {
                 .header("Authorization", "token " + token).build(), HttpResponse.BodyHandlers.ofString());
         assertEquals(200, listed.statusCode(), listed.body());
         List<String> ids = new ArrayList<>();
-        JSON.readTree(listed.body()).forEach(kernel -> ids.add(kernel.path("id").stringValue()));
+        JSON.readTree(listed.body()).forEach(kernel -> ids.add(kernel.path("id").stringValue(null)));
         return ids;
     }
 
