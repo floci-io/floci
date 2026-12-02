@@ -1444,6 +1444,7 @@ FLOCI_STORAGE_HOST_PERSISTENT_PATH=/absolute/host/path/data
 A PostgreSQL instance or cluster is initialized as RDS initializes one. The bootstrap superuser is `rdsadmin`, the
 role RDS keeps for its own management tasks, and the master user is an ordinary role created as RDS creates it:
 `LOGIN NOSUPERUSER INHERIT CREATEDB CREATEROLE NOREPLICATION VALID UNTIL 'infinity'`, a member of `rds_superuser`
+with ADMIN OPTION, so it can grant `rds_superuser` to other roles
 (RDS User Guide, [Understanding the rds_superuser role](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Appendix.PostgreSQL.CommonDBATasks.Roles.rds_superuser.html)).
 The master owns the `postgres` and `template1` databases and the instance's own database, so the objects it
 owns can be handed to another role with `REASSIGN OWNED BY <master> TO <role>` once the master is a member of

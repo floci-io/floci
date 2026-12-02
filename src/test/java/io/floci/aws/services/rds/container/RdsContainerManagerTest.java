@@ -361,7 +361,7 @@ class RdsContainerManagerTest {
         assertTrue(sql.startsWith("CREATE ROLE \"ad\"\"min\" WITH LOGIN PASSWORD 'it''s';\n"));
         assertTrue(sql.contains("ALTER ROLE \"ad\"\"min\" WITH LOGIN NOSUPERUSER INHERIT CREATEDB CREATEROLE"
                 + " NOREPLICATION NOBYPASSRLS VALID UNTIL 'infinity';"));
-        assertTrue(sql.contains("GRANT rds_superuser TO \"ad\"\"min\";"));
+        assertTrue(sql.contains("GRANT rds_superuser TO \"ad\"\"min\" WITH ADMIN OPTION;"));
         assertTrue(sql.contains("ALTER DATABASE postgres OWNER TO \"ad\"\"min\";"));
         assertTrue(sql.contains("ALTER DATABASE template1 OWNER TO \"ad\"\"min\";"));
         assertTrue(sql.endsWith("ALTER DATABASE \"appdb\" OWNER TO \"ad\"\"min\";\n"));
