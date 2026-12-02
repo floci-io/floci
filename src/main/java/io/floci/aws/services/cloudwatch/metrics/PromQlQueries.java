@@ -149,7 +149,11 @@ public class PromQlQueries {
                     new Matrix(List.copyOf(matrix.series().subList(0, cap)));
             default -> value;
         };
-        List<String> warnings = kept == value ? List.of() : List.of(warning);
+        // The evaluation's warnings, as Prometheus gives them, then the guide's own when the result was cut.
+        List<String> warnings = new ArrayList<>(annotations.warnings());
+        if (kept != value) {
+            warnings.add(warning);
+        }
         return new Result(kept, millis, warnings, annotations.infos(), scan.keep(PromQlScan.bytes(kept)));
     }
 }

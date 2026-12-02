@@ -69,7 +69,9 @@ final class PromQlHistogram {
         double[] positiveBuckets = merged(positiveOffset, positiveCounts, scaleDown, positiveStart);
         int[] negativeStart = new int[1];
         double[] negativeBuckets = merged(negativeOffset, negativeCounts, scaleDown, negativeStart);
-        if (positiveBuckets == null || negativeBuckets == null) {
+        if (positiveBuckets == null || negativeBuckets == null
+                || beyondInfinity(positiveStart[0], positiveBuckets, schema)
+                || beyondInfinity(negativeStart[0], negativeBuckets, schema)) {
             return null;
         }
         // A bucket wholly within the zero threshold is the zero bucket's, as Prometheus folds one in when it widens
@@ -123,12 +125,115 @@ final class PromQlHistogram {
         return buckets;
     }
 
+    /**
+     * Whether buckets reach past the bucket of infinite observations, {@code (MaxFloat64, +Inf]}, whose bounds no
+     * double holds: Floci takes such a point as carrying no sample.
+     */
+    private static boolean beyondInfinity(int offset, double[] buckets, int schema) {
+        long highest = schema >= 0 ? (1024L << schema) + 1 : (1024L >> -schema) + 1;
+        return buckets.length > 0 && (long) offset + buckets.length - 1 > highest;
+    }
+
     private static long shifted(long index, int distance) {
         return distance >= Long.SIZE - 1 ? (index < 0 ? -1 : 0) : index >> distance;
     }
 
     int schema() {
         return schema;
+    }
+
+    int positiveOffset() {
+        return positiveOffset;
+    }
+
+    /** The positive bucket counts from {@link #positiveOffset}, not to be changed. */
+    double[] positiveBuckets() {
+        return positive;
+    }
+
+    int negativeOffset() {
+        return negativeOffset;
+    }
+
+    /** The negative bucket counts from {@link #negativeOffset}, not to be changed. */
+    double[] negativeBuckets() {
+        return negative;
+    }
+
+    // ---------------------------------------------------------------------------------------------- arithmetic
+
+    /** Each component times {@code factor}, as Prometheus's {@code Mul} does. */
+    PromQlHistogram scaled(double factor) {
+        double[] scaledPositive = positive.clone();
+        for (int i = 0; i < scaledPositive.length; i++) {
+            scaledPositive[i] *= factor;
+        }
+        double[] scaledNegative = negative.clone();
+        for (int i = 0; i < scaledNegative.length; i++) {
+            scaledNegative[i] *= factor;
+        }
+        return new PromQlHistogram(schema, zeroThreshold, zeroCount * factor, count * factor, sum * factor,
+                positiveOffset, scaledPositive, negativeOffset, scaledNegative);
+    }
+
+    /** Each component over {@code divisor}, as Prometheus's {@code Div} does: by zero, the buckets are dropped. */
+    PromQlHistogram divided(double divisor) {
+        if (divisor == 0) {
+            return new PromQlHistogram(schema, zeroThreshold, zeroCount / divisor, count / divisor, sum / divisor,
+                    0, new double[0], 0, new double[0]);
+        }
+        double[] dividedPositive = positive.clone();
+        for (int i = 0; i < dividedPositive.length; i++) {
+            dividedPositive[i] /= divisor;
+        }
+        double[] dividedNegative = negative.clone();
+        for (int i = 0; i < dividedNegative.length; i++) {
+            dividedNegative[i] /= divisor;
+        }
+        return new PromQlHistogram(schema, zeroThreshold, zeroCount / divisor, count / divisor, sum / divisor,
+                positiveOffset, dividedPositive, negativeOffset, dividedNegative);
+    }
+
+    /** This histogram and {@code other} added, as Prometheus's {@code Add} adds them ({@link PromQlHistogramSum}). */
+    PromQlHistogram plus(PromQlHistogram other) {
+        return plus(other, null);
+    }
+
+    /** As {@link #plus(PromQlHistogram)}, the arrays it builds counted against {@code scan}, when not null. */
+    PromQlHistogram plus(PromQlHistogram other, PromQlScan scan) {
+        PromQlHistogramSum sum = PromQlHistogramSum.of(this, scan);
+        sum.add(other);
+        return sum.value();
+    }
+
+    /** {@code other} taken from this histogram, as Prometheus's {@code Sub} does: its negation added. */
+    PromQlHistogram minus(PromQlHistogram other, PromQlScan scan) {
+        return plus(other.scaled(-1), scan);
+    }
+
+    /**
+     * Whether {@code other} is the same histogram, as Prometheus's {@code Equals} compares them: the same schema and
+     * zero threshold, counts and sum of the same bits, and the same buckets, laid out alike, of the same bits.
+     */
+    boolean sameAs(PromQlHistogram other) {
+        return schema == other.schema && zeroThreshold == other.zeroThreshold
+                && Double.doubleToRawLongBits(count) == Double.doubleToRawLongBits(other.count)
+                && Double.doubleToRawLongBits(sum) == Double.doubleToRawLongBits(other.sum)
+                && Double.doubleToRawLongBits(zeroCount) == Double.doubleToRawLongBits(other.zeroCount)
+                && sameBuckets(positiveOffset, positive, other.positiveOffset, other.positive)
+                && sameBuckets(negativeOffset, negative, other.negativeOffset, other.negative);
+    }
+
+    private static boolean sameBuckets(int offset, double[] buckets, int otherOffset, double[] otherBuckets) {
+        if (buckets.length != otherBuckets.length || buckets.length > 0 && offset != otherOffset) {
+            return false;
+        }
+        for (int i = 0; i < buckets.length; i++) {
+            if (Double.doubleToRawLongBits(buckets[i]) != Double.doubleToRawLongBits(otherBuckets[i])) {
+                return false;
+            }
+        }
+        return true;
     }
 
     double zeroThreshold() {
@@ -155,9 +260,11 @@ final class PromQlHistogram {
     @Override
     public String toString() {
         StringBuilder text = new StringBuilder("{count:").append(goG(count)).append(", sum:").append(goG(sum));
-        forEachBucket((rule, lower, upper, bucketCount) -> text.append(", ")
+        BucketVisitor append = (rule, lower, upper, bucketCount) -> text.append(", ")
                 .append(rule == 1 || rule == 3 ? '[' : '(').append(goG(lower)).append(',').append(goG(upper))
-                .append(rule == 0 || rule == 3 ? ']' : ')').append(':').append(goG(bucketCount)));
+                .append(rule == 0 || rule == 3 ? ']' : ')').append(':').append(goG(bucketCount));
+        // As String writes them: a zero bucket of any count but zero, where the API lists only one above zero.
+        forEachBucket(append, zeroCount != 0);
         return text.append('}').toString();
     }
 
@@ -204,6 +311,10 @@ final class PromQlHistogram {
      * negative buckets, the zero bucket, then the positive buckets, a bound within the zero threshold moved to it.
      */
     void forEachBucket(BucketVisitor visitor) {
+        forEachBucket(visitor, zeroCount > 0);
+    }
+
+    private void forEachBucket(BucketVisitor visitor, boolean withZeroBucket) {
         for (int i = negative.length - 1; i >= 0; i--) {
             if (negative[i] != 0) {
                 int index = negativeOffset + i;
@@ -215,7 +326,7 @@ final class PromQlHistogram {
                 visitor.bucket(rule(lower, upper), lower, upper, negative[i]);
             }
         }
-        if (zeroCount > 0) {
+        if (withZeroBucket) {
             visitor.bucket(3, -zeroThreshold, zeroThreshold, zeroCount);
         }
         for (int i = 0; i < positive.length; i++) {

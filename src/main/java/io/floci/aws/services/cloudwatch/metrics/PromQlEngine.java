@@ -99,6 +99,9 @@ final class PromQlEngine {
             scan.write((long) vector.samples().size() * PromQlScan.COMPUTED_SAMPLE_BYTES);
             for (Sample sample : vector.samples()) {
                 scan.labels(sample.labels());
+                if (sample.histogram() != null) {
+                    scan.histogram(sample.histogram());
+                }
             }
         }
         return value;
@@ -240,6 +243,10 @@ final class PromQlEngine {
                     series = new PromQlPoints();
                     points.put(sample.labels(), series);
                 }
+                if (sample.histogram() != null) {
+                    // As is a histogram they keep.
+                    scan.histogram(sample.histogram());
+                }
                 series.add(time, sample.value(), sample.histogram());
             }
             if (time > Long.MAX_VALUE - step) {
@@ -266,10 +273,10 @@ final class PromQlEngine {
         }
         List<Sample> negated = new ArrayList<>();
         for (Sample sample : ((Vector) operand).samples()) {
-            if (sample.histogram() == null) {
-                // A histogram sample takes no part in arithmetic here.
-                negated.add(new Sample(withoutName(sample.labels()), sample.millis(), -sample.value()));
-            }
+            // A histogram negated, as Prometheus negates one: each component times -1.
+            negated.add(sample.histogram() == null
+                    ? new Sample(withoutName(sample.labels()), sample.millis(), -sample.value())
+                    : new Sample(withoutName(sample.labels()), sample.millis(), 0, sample.histogram().scaled(-1)));
         }
         return new Vector(unique(negated));
     }
@@ -283,10 +290,10 @@ final class PromQlEngine {
             return new Scalar(isComparison(op) ? (result == null ? 0 : 1) : result);
         }
         if (lhs instanceof Vector left && rhs instanceof Scalar right) {
-            return new Vector(vectorScalar(op, left, right.value(), false, binary.returnBool(), t));
+            return new Vector(vectorScalar(binary, left, right.value(), false, t));
         }
         if (lhs instanceof Scalar left && rhs instanceof Vector right) {
-            return new Vector(vectorScalar(op, right, left.value(), true, binary.returnBool(), t));
+            return new Vector(vectorScalar(binary, right, left.value(), true, t));
         }
         Vector left = (Vector) lhs;
         Vector right = (Vector) rhs;
@@ -294,8 +301,56 @@ final class PromQlEngine {
             case "and" -> and(left, right, binary.matching());
             case "or" -> or(left, right, binary.matching());
             case "unless" -> unless(left, right, binary.matching());
-            default -> vectorVector(op, left, right, binary.matching(), binary.returnBool());
+            default -> vectorVector(binary, left, right);
         });
+    }
+
+    /**
+     * A binary operator on two vector elements, either of which may be a histogram, as Prometheus's
+     * {@code vectorElemBinop} applies it (v3.16): a histogram may be added to or taken from another, compared with
+     * {@code ==} or {@code !=}, multiplied by a float or divided by one; any other pairing, {@code incompatible},
+     * gives no element at all, {@code bool} or not, and names the incompatible types in {@code info}. A histogram it
+     * builds is counted against the query as it is built.
+     */
+    record Element(double value, PromQlHistogram histogram, boolean keep, String info) {
+
+        boolean incompatible() {
+            return info != null;
+        }
+    }
+
+    private Element element(String op, double lhs, double rhs, PromQlHistogram lhsHistogram,
+                            PromQlHistogram rhsHistogram) {
+        if (lhsHistogram == null && rhsHistogram == null) {
+            Double value = apply(op, lhs, rhs);
+            return new Element(value == null ? 0 : value, null, value != null, null);
+        }
+        if (lhsHistogram == null) {
+            return "*".equals(op) ? built(rhsHistogram.scaled(lhs)) : incompatible("float", op, "histogram");
+        }
+        if (rhsHistogram == null) {
+            return switch (op) {
+                case "*" -> built(lhsHistogram.scaled(rhs));
+                case "/" -> built(lhsHistogram.divided(rhs));
+                default -> incompatible("histogram", op, "float");
+            };
+        }
+        return switch (op) {
+            case "+" -> built(lhsHistogram.plus(rhsHistogram, scan));
+            case "-" -> built(lhsHistogram.minus(rhsHistogram, scan));
+            case "==" -> new Element(0, lhsHistogram, lhsHistogram.sameAs(rhsHistogram), null);
+            case "!=" -> new Element(0, lhsHistogram, !lhsHistogram.sameAs(rhsHistogram), null);
+            default -> incompatible("histogram", op, "histogram");
+        };
+    }
+
+    private Element built(PromQlHistogram histogram) {
+        return new Element(0, PromQlAggregations.held(histogram, scan), true, null);
+    }
+
+    private static Element incompatible(String lhsType, String op, String rhsType) {
+        return new Element(0, null, false, "incompatible sample types encountered for binary operator "
+                + PromQlParameters.quote(op) + ": " + lhsType + " " + op + " " + rhsType);
     }
 
     /**
@@ -335,23 +390,29 @@ final class PromQlEngine {
         };
     }
 
-    private List<Sample> vectorScalar(String op, Vector vector, double scalar, boolean swap, boolean returnBool,
-                                      long t) {
+    private List<Sample> vectorScalar(Binary binary, Vector vector, double scalar, boolean swap, long t) {
+        String op = binary.op();
+        boolean returnBool = binary.returnBool();
         List<Sample> result = new ArrayList<>();
         for (Sample sample : vector.samples()) {
             scan.work();
-            if (sample.histogram() != null) {
-                // A histogram sample takes no part in arithmetic or comparisons here.
-                continue;
-            }
             double left = swap ? scalar : sample.value();
             double right = swap ? sample.value() : scalar;
-            Double value = apply(op, left, right);
-            boolean keep = value != null;
-            double out = value == null ? 0 : value;
+            PromQlHistogram leftHistogram = swap ? null : sample.histogram();
+            PromQlHistogram rightHistogram = swap ? sample.histogram() : null;
+            Element element = element(op, left, right, leftHistogram, rightHistogram);
+            if (element.incompatible()) {
+                // As Prometheus's VectorscalarBinop: no element, and the note, about the operation.
+                annotations.info(element.info(), binary);
+                continue;
+            }
+            boolean keep = element.keep();
+            double out = element.value();
+            PromQlHistogram histogram = element.histogram();
             if (isComparison(op) && swap) {
                 // A scalar on the left of a comparison still yields the vector element's value.
                 out = right;
+                histogram = rightHistogram;
             }
             if (returnBool) {
                 out = keep ? 1 : 0;
@@ -360,13 +421,16 @@ final class PromQlEngine {
             if (keep) {
                 SortedMap<String, String> labels = dropsName(op) || returnBool ? withoutName(sample.labels())
                         : sample.labels();
-                result.add(new Sample(labels, t, out));
+                result.add(new Sample(labels, t, out, histogram));
             }
         }
         return dropsName(op) || returnBool ? unique(result) : result;
     }
 
-    private List<Sample> vectorVector(String op, Vector lhs, Vector rhs, Matching matching, boolean returnBool) {
+    private List<Sample> vectorVector(Binary binary, Vector lhs, Vector rhs) {
+        String op = binary.op();
+        Matching matching = binary.matching();
+        boolean returnBool = binary.returnBool();
         if (lhs.samples().isEmpty() || rhs.samples().isEmpty()) {
             // Nothing can match, as Prometheus short-circuits before looking for duplicates.
             return List.of();
@@ -376,7 +440,13 @@ final class PromQlEngine {
         List<Sample> one = oneToMany ? lhs.samples() : rhs.samples();
         long[] charged = {0};
         try {
-            return vectorVector(op, many, one, oneToMany, matching, returnBool, charged);
+            String[] info = new String[1];
+            List<Sample> result = vectorVector(op, many, one, oneToMany, matching, returnBool, charged, info);
+            if (info[0] != null) {
+                // The last incompatible pairing, as Prometheus's VectorBinop returns it, about the operation.
+                annotations.info(info[0], binary);
+            }
+            return result;
         } finally {
             scan.release(0, charged[0]);
         }
@@ -384,7 +454,7 @@ final class PromQlEngine {
 
     /** Matches {@code many} with {@code one}, holding the signatures it keeps while it runs, counted in charged. */
     private List<Sample> vectorVector(String op, List<Sample> many, List<Sample> one, boolean oneToMany,
-                                      Matching matching, boolean returnBool, long[] charged) {
+                                      Matching matching, boolean returnBool, long[] charged, String[] info) {
         Map<SortedMap<String, String>, Sample> ones = new HashMap<>();
         for (Sample sample : one) {
             scan.work();
@@ -403,17 +473,23 @@ final class PromQlEngine {
             scan.work();
             SortedMap<String, String> signature = signature(sample.labels(), matching);
             Sample other = ones.get(signature);
-            if (other == null || sample.histogram() != null || other.histogram() != null) {
-                // A histogram sample takes no part in arithmetic or comparisons here.
+            if (other == null) {
                 continue;
             }
             double left = oneToMany ? other.value() : sample.value();
             double right = oneToMany ? sample.value() : other.value();
-            Double value = apply(op, left, right);
-            boolean keep = value != null;
-            double out = value == null ? 0 : value;
+            Element element = element(op, left, right, oneToMany ? other.histogram() : sample.histogram(),
+                    oneToMany ? sample.histogram() : other.histogram());
+            if (element.incompatible()) {
+                info[0] = element.info();
+                continue;
+            }
+            boolean keep = element.keep();
+            double out = element.value();
+            PromQlHistogram histogram = element.histogram();
             if (returnBool) {
                 out = keep ? 1 : 0;
+                histogram = null;
             } else if (!keep) {
                 continue;
             }
@@ -437,7 +513,7 @@ final class PromQlEngine {
                     throw execution("multiple matches for labels: grouping labels must ensure unique matches");
                 }
             }
-            result.add(new Sample(labels, sample.millis(), out));
+            result.add(new Sample(labels, sample.millis(), out, histogram));
         }
         return unique(result);
     }

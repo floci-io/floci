@@ -136,9 +136,12 @@ final class PromQlScan implements AutoCloseable {
     private long heldSamples;
     private long heldBytes;
     private long written;
-    /** The label sets the query has counted, each once however many series, samples or vectors carry it. */
-    private final Set<SortedMap<String, String>> counted = Collections.newSetFromMap(new IdentityHashMap<>());
-    private final List<SortedMap<String, String>> countedInOrder = new ArrayList<>();
+    /**
+     * The label sets and histograms the query has counted, each once however many series, samples or vectors carry
+     * it.
+     */
+    private final Set<Object> counted = Collections.newSetFromMap(new IdentityHashMap<>());
+    private final List<Object> countedInOrder = new ArrayList<>();
     private final PromQlRegex.Budget regexes;
     private final Map<String, Pattern> patterns = new HashMap<>();
     private final long maxBytes;
@@ -328,9 +331,18 @@ final class PromQlScan implements AutoCloseable {
      * evaluation builds ({@link #write}).
      */
     void labels(SortedMap<String, String> labels) {
-        if (counted.add(labels)) {
-            countedInOrder.add(labels);
-            write(ENTRY_BYTES + labelBytes(labels));
+        count(labels, labelBytes(labels));
+    }
+
+    /** Counts a histogram the query holds, once however many samples carry it, as {@link #labels} counts a set. */
+    void histogram(PromQlHistogram histogram) {
+        count(histogram, histogram.bytes());
+    }
+
+    private void count(Object held, long bytes) {
+        if (counted.add(held)) {
+            countedInOrder.add(held);
+            write(ENTRY_BYTES + bytes);
         }
     }
 

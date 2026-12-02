@@ -548,8 +548,7 @@ final class PromQlCalls {
 
     private static List<Sample> rangeFunction(PromQlEngine engine, String name, PromQlExpr arg, long t) {
         return switch (name) {
-            case "avg_over_time" -> overTime(engine, arg, t, series -> PromQlAggregations.mean(series.values()));
-            case "sum_over_time" -> overTime(engine, arg, t, series -> PromQlAggregations.sum(series.values()));
+            case "avg_over_time", "sum_over_time" -> addedOverTime(engine, arg, t, "sum_over_time".equals(name));
             case "count_over_time" -> allOverTime(engine, arg, t, series -> series.samples());
             case "min_over_time" -> overTime(engine, arg, t, 1, true,
                     series -> PromQlAggregations.extreme(series.values(), false));
@@ -631,6 +630,32 @@ final class PromQlCalls {
                     }
                     result.add(new Sample(PromQlEngine.withoutName(series.labels()), t,
                             reduce.applyAsDouble(series)));
+                }
+            }
+            return PromQlEngine.unique(result);
+        });
+    }
+
+    /**
+     * {@code sum_over_time} or {@code avg_over_time} of each series: of its floats, or of its histograms; a series of
+     * both has none, with Prometheus's warning, about the range.
+     */
+    private static List<Sample> addedOverTime(PromQlEngine engine, PromQlExpr arg, long t, boolean sum) {
+        return reduced(engine, arg, t, range -> {
+            List<Sample> result = new ArrayList<>();
+            for (Series series : range) {
+                engine.scan().work();
+                SortedMap<String, String> labels = PromQlEngine.withoutName(series.labels());
+                if (series.size() > 0 && series.histograms().length > 0) {
+                    engine.annotations().warning("encountered a mix of histograms and floats for metric name "
+                            + PromQlParameters.quote(metricName(series)), arg);
+                } else if (series.size() > 0) {
+                    result.add(new Sample(labels, t, sum ? PromQlAggregations.sum(series.values())
+                            : PromQlAggregations.mean(series.values())));
+                } else {
+                    List<PromQlHistogram> histograms = List.of(series.histograms());
+                    result.add(new Sample(labels, t, 0, sum ? PromQlAggregations.histogramSum(histograms, engine.scan())
+                            : PromQlAggregations.histogramMean(histograms, engine.scan())));
                 }
             }
             return PromQlEngine.unique(result);

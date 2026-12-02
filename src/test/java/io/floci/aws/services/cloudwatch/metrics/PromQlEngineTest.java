@@ -633,14 +633,14 @@ class PromQlEngineTest {
     @Test
     void countValuesCountsAHistogramsTextBeforeWritingIt() {
         long t = T0 + 60_000;
-        long[] counts = new long[2_000];
+        long[] counts = new long[1_000];
         Arrays.fill(counts, 1);
         metrics.ingest(REGION, request(exponential("wide", t, counts)).toByteArray());
         PromQlScan.Limits guide = PromQlScan.Limits.GUIDE;
         PromQlQueries small = queries(new PromQlScan.Limits(guide.maxSeriesPerWindow(), guide.maxSamplesPerWindow(),
-                guide.executionTimeout(), guide.nanoTime(), guide.maxSamplesInMemory(), 250_000, new AtomicLong()));
+                guide.executionTimeout(), guide.nanoTime(), guide.maxSamplesInMemory(), 120_000, new AtomicLong()));
         assertEquals(1, ((PromQlValue.Vector) small.instant("count({\"wide\"})", t, null).value()).samples().size());
-        // Its text, about 160,000 characters, takes about 320 kB.
+        // Its text, about 80,000 characters, takes about 160 kB.
         assertThrows(PromQlException.class, () -> small.instant("count_values(\"v\", {\"wide\"})", t, null));
     }
 
@@ -676,6 +676,70 @@ class PromQlEngineTest {
             });
         }
         assertEquals(0, pool.get());
+    }
+
+    @Test
+    void histogramsAreAddedSubtractedScaledAndComparedAsPrometheusDoes() {
+        long t = T0 + 60_000;
+        metrics.ingest(REGION, request(exponential("latency", t)).toByteArray());
+        assertEquals("{count:8, sum:12, (1,2]:2, (2,4]:6}", histogram("{\"latency\"} * 2", t));
+        assertEquals("{count:8, sum:12, (1,2]:2, (2,4]:6}", histogram("2 * {\"latency\"}", t));
+        assertEquals("{count:2, sum:3, (1,2]:0.5, (2,4]:1.5}", histogram("{\"latency\"} / 2", t));
+        assertEquals("{count:8, sum:12, (1,2]:2, (2,4]:6}", histogram("{\"latency\"} + {\"latency\"}", t));
+        assertEquals("{count:0, sum:0}", histogram("{\"latency\"} - {\"latency\"}", t));
+        assertEquals("{count:-4, sum:-6, (1,2]:-1, (2,4]:-3}", histogram("-{\"latency\"}", t));
+        // == compares two histograms, and keeps the left one with its name.
+        PromQlValue.Sample equal = ((PromQlValue.Vector) queries.instant("{\"latency\"} == {\"latency\"}", t, null)
+                .value()).samples().getFirst();
+        assertEquals("latency", equal.labels().get("__name__"));
+        assertEquals(Map.of("{__temporality__=cumulative}", 1.0),
+                vector("{\"latency\"} == bool {\"latency\"}", t));
+        // A histogram and a float do not add, nor do two histograms compare by size, bool or not, as Prometheus notes.
+        PromQlQueries.Result scalar = queries.instant("{\"latency\"} + 1", t, null);
+        assertEquals(List.of(), ((PromQlValue.Vector) scalar.value()).samples());
+        assertEquals(List.of("PromQL info: incompatible sample types encountered for binary operator \"+\": histogram "
+                + "+ float (1:1)"), scalar.infos());
+        assertEquals(Map.of(), vector("{\"latency\"} < bool {\"latency\"}", t));
+        assertEquals(Map.of(), vector("1 < bool {\"latency\"}", t));
+        PromQlQueries.Result mixed = queries.instant("{\"latency\"} + on () vector(1)", t, null);
+        assertEquals(List.of(), ((PromQlValue.Vector) mixed.value()).samples());
+        assertEquals(List.of("PromQL info: incompatible sample types encountered for binary operator \"+\": histogram "
+                + "+ float (1:1)"), mixed.infos());
+    }
+
+    @Test
+    void histogramsAreSummedAndAveragedAcrossSeriesAndOverTime() {
+        long t = T0 + 60_000;
+        metrics.ingest(REGION, request(exponential("latency", t), exponential("other", t)).toByteArray());
+        metrics.ingest(REGION, request(exponential("latency", t - 30_000)).toByteArray());
+        assertEquals("{count:8, sum:12, (1,2]:2, (2,4]:6}",
+                histogram("sum({\"latency\"} or label_replace({\"other\"}, \"x\", \"y\", \"\", \"\"))", t));
+        assertEquals("{count:4, sum:6, (1,2]:1, (2,4]:3}",
+                histogram("avg({\"latency\"} or label_replace({\"other\"}, \"x\", \"y\", \"\", \"\"))", t));
+        assertEquals("{count:8, sum:12, (1,2]:2, (2,4]:6}", histogram("sum_over_time({\"latency\"}[1m])", t));
+        assertEquals("{count:4, sum:6, (1,2]:1, (2,4]:3}", histogram("avg_over_time({\"latency\"}[1m])", t));
+        // A group of floats and histograms has no sum, as Prometheus warns.
+        PromQlQueries.Result mixed = queries.instant("sum({\"latency\"} or {\"requests\"})", t, null);
+        assertEquals(List.of(), ((PromQlValue.Vector) mixed.value()).samples());
+        assertEquals(List.of("PromQL warning: encountered a mix of histograms and floats for aggregation (1:5)"),
+                mixed.warnings());
+    }
+
+    @Test
+    void theBucketsBetweenTwoHistogramsAreCountedBeforeTheirSumBuildsThem() {
+        long t = T0 + 60_000;
+        // One bucket each at schema 8, 200,000 buckets apart: their sum spans every bucket between.
+        metrics.ingest(REGION, request(exponential("near", t, 8, 0, new long[] {1}),
+                exponential("far", t, 8, 200_000, new long[] {1})).toByteArray());
+        PromQlScan.Limits guide = PromQlScan.Limits.GUIDE;
+        AtomicLong pool = new AtomicLong();
+        PromQlQueries small = queries(new PromQlScan.Limits(guide.maxSeriesPerWindow(), guide.maxSamplesPerWindow(),
+                guide.executionTimeout(), guide.nanoTime(), guide.maxSamplesInMemory(), 4_000_000, pool));
+        String both = "{\"near\"} or label_replace({\"far\"}, \"x\", \"y\", \"\", \"\")";
+        assertEquals(2, ((PromQlValue.Vector) small.instant(both, t, null).value()).samples().size());
+        // The sum is about 1.6 MB, but building it takes about 6.4 MB of buckets and compensation, past 4 MB.
+        assertEquals(422, assertThrows(PromQlException.class, () -> small.instant("sum(" + both + ")", t, null))
+                .status());
     }
 
     @Test
@@ -718,6 +782,13 @@ class PromQlEngineTest {
                 + "parameter"), result.warnings());
         assertInstanceOf(PromQlValue.Scalar.class, queries.instant("1 + 1", T0, null).value());
         assertInstanceOf(PromQlValue.Text.class, queries.instant("\"text\"", T0, null).value());
+    }
+
+    /** The text of the one histogram sample a query gives. */
+    private String histogram(String query, long t) {
+        List<PromQlValue.Sample> samples = ((PromQlValue.Vector) queries.instant(query, t, null).value()).samples();
+        assertEquals(1, samples.size(), samples.toString());
+        return samples.getFirst().histogram().toString();
     }
 
     private List<PromQlValue.Series> range(String query, long start, long end) {
@@ -773,7 +844,12 @@ class PromQlEngineTest {
     }
 
     private static Metric exponential(String name, long millis, long[] counts) {
-        ExponentialHistogramDataPoint.Buckets.Builder buckets = ExponentialHistogramDataPoint.Buckets.newBuilder();
+        return exponential(name, millis, 0, 0, counts);
+    }
+
+    private static Metric exponential(String name, long millis, int scale, int offset, long[] counts) {
+        ExponentialHistogramDataPoint.Buckets.Builder buckets = ExponentialHistogramDataPoint.Buckets.newBuilder()
+                .setOffset(offset);
         long count = 0;
         for (long bucket : counts) {
             buckets.addBucketCounts(bucket);
@@ -782,7 +858,7 @@ class PromQlEngineTest {
         return Metric.newBuilder().setName(name).setExponentialHistogram(ExponentialHistogram.newBuilder()
                 .setAggregationTemporality(AggregationTemporality.AGGREGATION_TEMPORALITY_CUMULATIVE)
                 .addDataPoints(ExponentialHistogramDataPoint.newBuilder().setTimeUnixNano(millis * 1_000_000L)
-                        .setScale(0).setCount(count).setSum(6).setPositive(buckets))).build();
+                        .setScale(scale).setCount(count).setSum(6).setPositive(buckets))).build();
     }
 
     private static Metric gauge(String name, List<NumberDataPoint> points) {
