@@ -566,37 +566,9 @@ final class PromQlCalls {
                 }
                 return result;
             });
-            case "changes" -> overTime(engine, arg, t, series -> {
-                int changes = 0;
-                for (int i = 1; i < series.size(); i++) {
-                    double previous = series.values()[i - 1];
-                    double current = series.values()[i];
-                    if (current != previous && !(Double.isNaN(current) && Double.isNaN(previous))) {
-                        changes++;
-                    }
-                }
-                return changes;
-            });
-            case "resets" -> overTime(engine, arg, t, series -> {
-                int resets = 0;
-                for (int i = 1; i < series.size(); i++) {
-                    if (series.values()[i] < series.values()[i - 1]) {
-                        resets++;
-                    }
-                }
-                return resets;
-            });
-            case "irate", "idelta" -> overTime(engine, arg, t, 2, series -> {
-                int last = series.size() - 1;
-                double current = series.values()[last];
-                double previous = series.values()[last - 1];
-                double difference = "irate".equals(name) && current < previous ? current : current - previous;
-                if ("idelta".equals(name)) {
-                    return difference;
-                }
-                long interval = series.millis()[last] - series.millis()[last - 1];
-                return interval == 0 ? Double.NaN : difference / (interval / 1000.0);
-            });
+            case "changes", "resets" -> allOverTime(engine, arg, t,
+                    series -> transitions(engine, series, "resets".equals(name)));
+            case "irate", "idelta" -> instant(engine, arg, t, "irate".equals(name));
             case "deriv" -> overTime(engine, arg, t, 2, true, series -> regression(series, series.millis()[0])[0]);
             default -> throw new IllegalStateException("not a function: " + name);
         };
@@ -690,9 +662,121 @@ final class PromQlCalls {
     }
 
     /**
+     * {@code changes} or {@code resets} over a series' samples in time order, floats and histograms, as Prometheus
+     * counts them (v3.16): a float to a float that differs or falls, a histogram to one that differs or follows a
+     * counter reset ({@link PromQlHistogram#resetSince}), and a float to a histogram or back, each time.
+     */
+    private static double transitions(PromQlEngine engine, Series series, boolean resets) {
+        int count = 0;
+        int nextFloat = 0;
+        int nextHistogram = 0;
+        boolean first = true;
+        double previousValue = 0;
+        PromQlHistogram previousHistogram = null;
+        while (nextFloat < series.size() || nextHistogram < series.histograms().length) {
+            boolean takeFloat = nextHistogram >= series.histograms().length || nextFloat < series.size()
+                    && series.millis()[nextFloat] < series.histogramMillis()[nextHistogram];
+            double value = takeFloat ? series.values()[nextFloat++] : 0;
+            PromQlHistogram histogram = takeFloat ? null : series.histograms()[nextHistogram++];
+            if (!first) {
+                // A pair of histograms compares every bucket: the clock is read at each pair.
+                engine.scan().work();
+                if (previousHistogram == null && histogram == null) {
+                    boolean changed = resets ? value < previousValue
+                            : value != previousValue && !(Double.isNaN(value) && Double.isNaN(previousValue));
+                    count += changed ? 1 : 0;
+                } else if (previousHistogram == null || histogram == null) {
+                    count++;
+                } else {
+                    count += (resets ? histogram.resetSince(previousHistogram, engine.scan())
+                            : !histogram.sameAs(previousHistogram)) ? 1 : 0;
+                }
+            }
+            first = false;
+            previousValue = value;
+            previousHistogram = histogram;
+        }
+        return count;
+    }
+
+    /**
+     * {@code irate} and {@code idelta}: the change between a series' last two samples, as Prometheus's
+     * {@code instantValue} takes it (v3.16), floats or histograms; {@code irate} takes a fall, or a histogram's counter
+     * reset, as a counter starting again, and per second. Two of different kinds have none, with Prometheus's
+     * warning, as {@code idelta} of histograms warns that they are not gauges.
+     */
+    private static List<Sample> instant(PromQlEngine engine, PromQlExpr arg, long t, boolean rate) {
+        return reduced(engine, arg, t, range -> {
+            List<Sample> result = new ArrayList<>();
+            for (Series series : range) {
+                engine.scan().work();
+                if (series.samples() < 2) {
+                    continue;
+                }
+                // The last two samples, of either kind, by time.
+                long[] times = new long[2];
+                double[] values = new double[2];
+                PromQlHistogram[] histograms = new PromQlHistogram[2];
+                lastTwo(series, times, values, histograms);
+                double seconds = (times[1] - times[0]) / 1000.0;
+                if (seconds == 0) {
+                    continue;
+                }
+                SortedMap<String, String> labels = PromQlEngine.withoutName(series.labels());
+                if (histograms[0] == null && histograms[1] == null) {
+                    double difference = rate && values[1] < values[0] ? values[1] : values[1] - values[0];
+                    result.add(new Sample(labels, t, rate ? difference / seconds : difference));
+                } else if (histograms[0] != null && histograms[1] != null) {
+                    if (!rate) {
+                        notGauge(engine, series, arg);
+                    }
+                    PromQlHistogram difference = rate && histograms[1].resetSince(histograms[0], engine.scan())
+                            ? histograms[1] : histograms[1].minus(histograms[0], engine.scan());
+                    PromQlHistogram value = rate ? difference.divided(seconds) : difference;
+                    result.add(new Sample(labels, t, 0, PromQlAggregations.held(value, engine.scan())));
+                } else {
+                    mixed(engine, series, arg);
+                }
+            }
+            return PromQlEngine.unique(result);
+        });
+    }
+
+    /** A series' last two samples by time, floats and histograms together. */
+    private static void lastTwo(Series series, long[] times, double[] values, PromQlHistogram[] histograms) {
+        int floats = series.size();
+        int histogramCount = series.histograms().length;
+        int nextFloat = floats - 1;
+        int nextHistogram = histogramCount - 1;
+        for (int slot = 1; slot >= 0; slot--) {
+            boolean takeFloat = nextHistogram < 0 || nextFloat >= 0
+                    && series.millis()[nextFloat] > series.histogramMillis()[nextHistogram];
+            if (takeFloat) {
+                times[slot] = series.millis()[nextFloat];
+                values[slot] = series.values()[nextFloat--];
+            } else {
+                times[slot] = series.histogramMillis()[nextHistogram];
+                histograms[slot] = series.histograms()[nextHistogram--];
+            }
+        }
+    }
+
+    private static void mixed(PromQlEngine engine, Series series, PromQlExpr arg) {
+        engine.annotations().warning("encountered a mix of histograms and floats for metric name "
+                + PromQlParameters.quote(metricName(series)), arg);
+    }
+
+    /** A histogram here has no counter reset hint, so none is a gauge histogram, which delta and idelta warn of. */
+    private static void notGauge(PromQlEngine engine, Series series, PromQlExpr arg) {
+        engine.annotations().warning("this native histogram metric is not a gauge: "
+                + PromQlParameters.quote(metricName(series)), arg);
+    }
+
+    /**
      * {@code rate}, {@code increase} and {@code delta}: the change over the samples in range, counter resets added
      * back for a counter, extrapolated to the range's boundaries as Prometheus's {@code extrapolatedRate} does, and
-     * for {@code rate} per second of the range.
+     * for {@code rate} per second of the range; of floats or of histograms, a series of both having none, with
+     * Prometheus's warning.
      */
     private static List<Sample> extrapolated(PromQlEngine engine, PromQlExpr arg, long t, String name) {
         boolean counter = !"delta".equals(name);
@@ -710,42 +794,116 @@ final class PromQlCalls {
             default -> throw new IllegalStateException("not a range: " + arg);
         }
         long start = end - rangeMillis;
-        return overTime(engine, arg, t, 2, series -> {
-            int last = series.size() - 1;
-            double result = series.values()[last] - series.values()[0];
-            if (counter) {
-                double previous = series.values()[0];
-                for (int i = 1; i < series.size(); i++) {
-                    double current = series.values()[i];
-                    if (current < previous) {
-                        result += previous;
+        boolean rate = "rate".equals(name);
+        return reduced(engine, arg, t, range -> {
+            List<Sample> result = new ArrayList<>();
+            for (Series series : range) {
+                engine.scan().work();
+                SortedMap<String, String> labels = PromQlEngine.withoutName(series.labels());
+                int histograms = series.histograms().length;
+                if (series.size() > 0 && histograms > 0) {
+                    mixed(engine, series, arg);
+                } else if (histograms >= 2) {
+                    PromQlHistogram change = histogramChange(engine, series, counter, arg);
+                    double factor = factor(series.histogramMillis(), start, end, rangeMillis, rate, counter,
+                            series.histograms()[0].count(), change.count());
+                    result.add(new Sample(labels, t, 0, PromQlAggregations.held(change.scaled(factor),
+                            engine.scan())));
+                } else if (series.size() >= 2) {
+                    int last = series.size() - 1;
+                    double change = series.values()[last] - series.values()[0];
+                    if (counter) {
+                        double previous = series.values()[0];
+                        for (int i = 1; i < series.size(); i++) {
+                            double current = series.values()[i];
+                            if (current < previous) {
+                                change += previous;
+                            }
+                            previous = current;
+                        }
                     }
-                    previous = current;
+                    result.add(new Sample(labels, t, change * factor(series.millis(), start, end, rangeMillis, rate,
+                            counter, series.values()[0], change)));
                 }
             }
-            double toStart = (series.millis()[0] - start) / 1000.0;
-            double toEnd = (end - series.millis()[last]) / 1000.0;
-            double sampled = (series.millis()[last] - series.millis()[0]) / 1000.0;
-            double average = sampled / last;
-            double threshold = average * 1.1;
-            if (toStart >= threshold) {
-                toStart = average / 2;
-            }
-            if (counter && result > 0 && series.values()[0] >= 0) {
-                double toZero = sampled * (series.values()[0] / result);
-                if (toZero < toStart) {
-                    toStart = toZero;
-                }
-            }
-            if (toEnd >= threshold) {
-                toEnd = average / 2;
-            }
-            double factor = (sampled + toStart + toEnd) / sampled;
-            if ("rate".equals(name)) {
-                factor /= rangeMillis / 1000.0;
-            }
-            return result * factor;
+            return PromQlEngine.unique(result);
         });
+    }
+
+    /**
+     * What a change over samples at {@code millis} is multiplied by to extrapolate it to the range's boundaries, as
+     * Prometheus's {@code extrapolatedRate} computes it: a gap to a boundary up to 1.1 times the average interval is
+     * extrapolated over, a longer one only by half an interval, and a counter no further back than it would take to
+     * fall to zero, its first value, a float's or a histogram's count, against its change; per second for a rate.
+     */
+    private static double factor(long[] millis, long start, long end, long rangeMillis, boolean rate, boolean counter,
+                                 double first, double change) {
+        int last = millis.length - 1;
+        double toStart = (millis[0] - start) / 1000.0;
+        double toEnd = (end - millis[last]) / 1000.0;
+        double sampled = (millis[last] - millis[0]) / 1000.0;
+        double average = sampled / last;
+        double threshold = average * 1.1;
+        if (toStart >= threshold) {
+            toStart = average / 2;
+        }
+        if (counter && change > 0 && first >= 0) {
+            double toZero = sampled * (first / change);
+            if (toZero < toStart) {
+                toStart = toZero;
+            }
+        }
+        if (toEnd >= threshold) {
+            toEnd = average / 2;
+        }
+        double factor = sampled != 0 ? (sampled + toStart + toEnd) / sampled : 1;
+        if (rate) {
+            factor /= rangeMillis / 1000.0;
+        }
+        return factor;
+    }
+
+    /**
+     * The change of a series' histograms over the range, as Prometheus's {@code histogramRate} takes it (v3.16): the
+     * last at the coarsest schema of the range less the first, for a counter the first taken as empty when the second
+     * follows a reset, and each histogram before a reset added back; {@code delta} takes no reset and warns that the
+     * histograms are not gauges.
+     */
+    private static PromQlHistogram histogramChange(PromQlEngine engine, Series series, boolean counter,
+                                                   PromQlExpr arg) {
+        PromQlHistogram[] points = series.histograms();
+        PromQlHistogram previous = points[0];
+        PromQlHistogram last = points[points.length - 1];
+        if (counter && points[1].resetSince(previous, engine.scan())) {
+            previous = new PromQlHistogram(points[1].schema(), 0, 0, 0, 0, 0, new double[0], 0, new double[0]);
+        }
+        int minSchema = Math.min(last.schema(), previous.schema());
+        if (counter) {
+            for (int i = 1; i < points.length - 1; i++) {
+                minSchema = Math.min(minSchema, points[i].schema());
+            }
+        }
+        // The last histogram's buckets merged to the coarsest schema are counted while they are taken from.
+        long merged = last.schema() > minSchema ? last.bytes() : 0;
+        engine.scan().hold(0, merged);
+        PromQlHistogram change;
+        try {
+            change = last.atSchema(minSchema).minus(previous, engine.scan());
+        } finally {
+            engine.scan().release(0, merged);
+        }
+        if (counter) {
+            for (int i = 1; i < points.length; i++) {
+                engine.scan().work();
+                if (points[i].resetSince(previous, engine.scan())) {
+                    change = change.plus(previous, engine.scan());
+                }
+                previous = points[i];
+            }
+        } else {
+            notGauge(engine, series, arg);
+        }
+        return change;
     }
 
     /**

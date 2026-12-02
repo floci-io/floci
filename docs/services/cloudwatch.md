@@ -690,11 +690,23 @@ with `bool` too, and Prometheus's `incompatible sample types encountered for bin
 says so. `sum` and `avg` add histograms with Kahan compensation, `avg` falling back to a running mean
 when the sum overflows, and so do `sum_over_time` and `avg_over_time`; a group or a range of both
 floats and histograms has no result, with Prometheus's warning (`PromQL warning: encountered a mix of
-histograms and floats for aggregation`) in the response's `warnings`. `rate` and the other functions
-over a histogram's range, and `histogram_quantile`, come in a later part; until then they leave
-histogram samples out. Histogram behavior follows Prometheus's latest release, 3.16, whose histogram
-behavior the guide describes, such as the `ignored histogram` annotation that 3.0 does not have; a
-histogram's counter reset hint, which only that release's warnings read, is not kept.
+histograms and floats for aggregation`) in the response's `warnings`.
+
+`rate`, `increase` and `delta` over a histogram's range take its last histogram, at the coarsest
+schema of the range, less its first, extrapolated as a float's change is, the count standing in for
+the value; for `rate` and `increase` each histogram before a counter reset is added back, a reset
+being a fall in the count, the zero bucket or a bucket, or a finer schema, as Prometheus detects one;
+an OTLP data point's start time is not read, as Prometheus reads start times only behind its
+experimental `st-storage` feature.
+`irate` and `idelta` take the last two samples, `resets` and `changes` count over floats and
+histograms in time order, and a range of both kinds has no `rate` or `irate`, with Prometheus's
+`encountered a mix of histograms and floats` warning. A histogram keeps no counter reset hint, which
+the guide's "every histogram, including delta histograms" also says, so `rate` treats each as a
+counter, and `delta` and `idelta`, which expect gauge histograms, give Prometheus's `this native
+histogram metric is not a gauge` warning. `histogram_quantile`, `histogram_fraction`,
+`histogram_stddev` and `histogram_stdvar` come in a later part. Histogram behavior follows
+Prometheus's latest release, 3.16, whose histogram behavior the guide describes, such as the
+`ignored histogram` annotation that 3.0 does not have.
 
 Selectors follow Prometheus 3: a metric name or label name may be quoted, which a name with a dot has
 to be (`{"http.server.active_requests", "@resource.service.name"="myservice"}`), and a matcher is
