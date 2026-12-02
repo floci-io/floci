@@ -573,24 +573,6 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
     }
 
     /**
-     * {@code permissions} and, when they are any, {@code iam:PassRole} on each role the request passes, as the same
-     * request made directly is checked ({@link RequestChecks#passedRoles}). A request needing no permission is left
-     * to its service, whatever roles it names.
-     */
-    private static List<Permission> withPassedRoles(List<Permission> permissions, String namespace, String operation,
-                                                    JsonNode request, StateMachine machine, RequestLookups lookups) {
-        if (permissions.isEmpty() || !request.isObject()) {
-            return permissions;
-        }
-        AwsArnUtils.Arn owner = AwsArnUtils.parse(machine.getStateMachineArn());
-        List<Permission> checked = new ArrayList<>(permissions);
-        RequestChecks.passedRoles(namespace + ":" + operation, request, owner.partition(),
-                        owner.region(), owner.accountId(), lookups.roles())
-                .forEach(check -> checked.add(new Permission(check.action(), check.resource(), check.context())));
-        return checked;
-    }
-
-    /**
      * The checks the same request made directly needs, in the state machine's partition, Region and account
      * ({@link RequestChecks#of}): the operation's action on each resource the request names, {@code stored} finding the
      * ones only its service knows, or on any resource when it names none; {@code iam:PassRole} on each role it passes;
@@ -715,17 +697,21 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
     }
 
     /**
-     * The check the vendored request resources give the same call made directly ({@link #requestPermissions}),
-     * {@code stored} finding the stack or the stack set a name names; on any resource when the request names none,
-     * whatever its input is, as a direct request naming none is checked. The service role a stack operation names and
-     * a StackSet's administration role need {@code iam:PassRole}, as they do made directly.
+     * The checks the same call made directly gets ({@link #requestChecks}), {@code stored} finding the stack or the
+     * stack set a name names; on any resource when the request names none, whatever its input is, as a direct request
+     * naming none is checked. The service role a stack operation names and a StackSet's administration role need
+     * {@code iam:PassRole}, and the tags a stack or stack set operation sends need {@code cloudformation:TagResource},
+     * the operation itself being checked with them, as they do made directly. An input that is no object names
+     * nothing, and is checked on any resource alone.
      */
     private static TaskPermissions cloudFormation(String operation, JsonNode input, StateMachine machine,
                                                   StoredResourceArns stored, RequestLookups lookups) {
-        List<Permission> permissions = requestPermissions("cloudformation", operation, input, machine, stored);
-        return accessDenied(CLOUDFORMATION_PREFIX, withPassedRoles(permissions.isEmpty()
-                ? List.of(new Permission(IamAuthorizedActions.actionFor("cloudformation", operation), ANY_RESOURCE))
-                : permissions, "cloudformation", operation, input, machine, lookups));
+        if (!input.isObject()) {
+            return accessDenied(CLOUDFORMATION_PREFIX, List.of(new Permission(
+                    IamAuthorizedActions.actionFor("cloudformation", operation), ANY_RESOURCE)));
+        }
+        return accessDenied(CLOUDFORMATION_PREFIX, requestChecks("cloudformation:" + operation, input, machine, stored,
+                lookups));
     }
 
     /**

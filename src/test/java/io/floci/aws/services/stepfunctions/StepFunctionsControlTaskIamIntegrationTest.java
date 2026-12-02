@@ -302,6 +302,38 @@ class StepFunctionsControlTaskIamIntegrationTest {
         target.reached().check();
     }
 
+    /**
+     * Tags a stack is created with need {@code cloudformation:TagResource} on the stack, with {@code CreateStack} as
+     * {@code cloudformation:CreateAction}, as a direct {@code CreateStack} does, and {@code CreateStack} itself is
+     * checked with them: a role allowed {@code CreateStack} alone is refused and creates nothing.
+     */
+    @Test
+    void tagsAStackIsCreatedWithNeedTagResource() throws Exception {
+        Target untagged = target("aws-sdk:cloudformation:createStack");
+        Map<String, Object> arguments = new LinkedHashMap<>(untagged.arguments());
+        arguments.put("Tags", List.of(Map.of("Key", "team", "Value", "data")));
+        Target target = new Target(untagged.integration(), untagged.machineName(), arguments, untagged.action(),
+                untagged.resourceArn(), untagged.error(), untagged.serviceError(), untagged.reached(),
+                untagged.notReached(), untagged.passedRole(), untagged.companions());
+        Map<String, Object> createStack = Map.of("Effect", "Allow", "Action", List.of(target.action()),
+                "Resource", List.of(target.resourceArn()),
+                "Condition", Map.of("StringEquals", Map.of("aws:RequestTag/team", "data")));
+
+        Response refused = terminal(start(machine("sfn-control-" + UUID.randomUUID(), jsonPathTask(target, null),
+                role(STATES_TRUST, target.grantWith(createStack))), "{}"));
+        assertFailed(refused, target.error());
+        assertTrue(refused.jsonPath().getString("cause").contains("cloudformation:TagResource"), refused.asString());
+        target.notReached().check();
+
+        Response allowed = terminal(start(machine("sfn-control-" + UUID.randomUUID(), jsonPathTask(target, null),
+                role(STATES_TRUST, policy(List.of(createStack, Map.of("Effect", "Allow",
+                        "Action", List.of("cloudformation:TagResource"), "Resource", List.of(target.resourceArn()),
+                        "Condition", Map.of("StringEquals", Map.of("cloudformation:CreateAction", "CreateStack"))))))),
+                "{}"));
+        assertAnsweredByTheService(allowed, target);
+        target.reached().check();
+    }
+
     /** {@code target} naming a service role when it is a stack it creates, which the others already pass. */
     private Target passingARole(Target target) {
         if (!"aws-sdk:cloudformation:createStack".equals(target.integration())) {

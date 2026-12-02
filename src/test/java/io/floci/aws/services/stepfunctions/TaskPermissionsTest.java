@@ -20,6 +20,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -876,6 +877,56 @@ class TaskPermissionsTest {
                 TaskPermissions.of(integration(tail),
                         json("{\"Name\":\"c\",\"Tags\":[{\"Key\":\"team\",\"Value\":\"data\"}]}"),
                         machine("aws")).orElseThrow().permissions());
+    }
+
+    /**
+     * The tags a stack or stack set operation sends need {@code cloudformation:TagResource}, with the operation as
+     * {@code cloudformation:CreateAction}, on the stack or stack set it acts on, or the change set it makes, and the
+     * operation itself is checked with them, as the same request made directly is.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "createStack|{\"StackName\":\"s\"}|stack/s/id|stack/s/id",
+            "updateStack|{\"StackName\":\"s\"}|stack/s/id|stack/s/id",
+            "createChangeSet|{\"StackName\":\"new\",\"ChangeSetName\":\"c\"}|stack/new/*|changeSet/c/*",
+            "updateStackSet|{\"StackSetName\":\"ss\"}|stackset/ss:id|stackset/ss:id"})
+    void tagsAStackOperationSendsNeedTagResource(String api, String request, String resource, String taggedResource)
+            throws Exception {
+        String operation = AslExecutor.capitalizeFirst(api);
+        String arn = "arn:aws:cloudformation:eu-west-1:" + ACCOUNT + ":" + resource;
+        String taggedArn = "arn:aws:cloudformation:eu-west-1:" + ACCOUNT + ":" + taggedResource;
+        ObjectNode tagged = (ObjectNode) json(request);
+        tagged.putArray("Tags").addObject().put("Key", "team").put("Value", "data");
+        List<Permission> permissions = control("aws-sdk:cloudformation:" + api, tagged.toString(), stacks(), null, null,
+                false).permissions();
+
+        assertEquals(new Permission("cloudformation:" + operation, arn, TAGGED), permissions.getFirst());
+        assertEquals(new Permission("cloudformation:TagResource", taggedArn, tagged("cloudformation", operation)),
+                permissions.getLast());
+        assertTrue(permissions.stream().noneMatch(permission -> permission.conditionKeys().isEmpty()
+                && permission.action().equals("cloudformation:" + operation)), permissions.toString());
+    }
+
+    /** A stack set created with tags tags the stack set it makes. */
+    @Test
+    void tagsAStackSetIsCreatedWithNeedTagResourceOnTheStackSet() throws Exception {
+        List<Permission> permissions = control("aws-sdk:cloudformation:createStackSet",
+                "{\"StackSetName\":\"n\",\"PermissionModel\":\"SERVICE_MANAGED\","
+                        + "\"Tags\":[{\"Key\":\"team\",\"Value\":\"data\"}]}").permissions();
+
+        assertEquals(List.of(new Permission("cloudformation:CreateStackSet", "*", TAGGED),
+                new Permission("cloudformation:TagResource",
+                        "arn:aws:cloudformation:eu-west-1:" + ACCOUNT + ":stackset/n:*",
+                        tagged("cloudformation", "CreateStackSet"))), permissions);
+    }
+
+    /** A stack operation sending no tags needs no tagging action. */
+    @ParameterizedTest
+    @ValueSource(strings = {"createStack", "updateStack", "createChangeSet"})
+    void aStackOperationSendingNoTagsNeedsNoTagResource(String api) throws Exception {
+        assertTrue(control("aws-sdk:cloudformation:" + api, "{\"StackName\":\"s\",\"Tags\":[]}", stacks(), null,
+                null, false).permissions().stream()
+                .noneMatch(permission -> permission.action().equals("cloudformation:TagResource")));
     }
 
     /** IAM's role {@code service}, under a path, and the profile holding {@code cluster}; ECS's roles of {@code orders}. */

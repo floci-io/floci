@@ -845,6 +845,16 @@ none) is on `*`, as are `validateTemplate`, `listStacks`, `listExports`, `create
 `describeOrganizationsAccess` and `activateOrganizationsAccess`, which have no resource type. An API the handler
 does not serve is evaluated the same way, and CloudFormation then answers it with `UnknownAction`.
 
+The roles and tags a Scheduler or CloudFormation API sends are checked from the same generated tables a direct
+request is. `createSchedule` and `updateSchedule` need `iam:PassRole` on their `Target`'s `RoleArn`, passed to
+`scheduler.amazonaws.com`. A stack operation needs it on the `RoleARN` it names, and `createStackSet` and
+`updateStackSet` on the administration role, the default `AWSCloudFormationStackSetAdministrationRole` of a
+self-managed StackSet naming none among them, each passed to `cloudformation.amazonaws.com`. The `Tags` of
+`createStack`, `updateStack`, `createChangeSet`, `createStackSet` and `updateStackSet` need
+`cloudformation:TagResource`, with `cloudformation:CreateAction` set to the operation, on the stack or stack set
+it acts on, the stack set a `createStackSet` makes or the change set a `createChangeSet` makes, and the operation
+itself is checked with each tag as `aws:RequestTag/<key>` and the keys as `aws:TagKeys`. A schedule takes no tags.
+
 `states:InvokeHTTPEndpoint` has no resource type in the Service Authorization Reference, and the CDK grants
 it on `*`, while the Developer Guide's example scopes it to the state machine, so the state machine is what is
 evaluated: both policies allow it. The task gives `states:HTTPEndpoint` and `states:HTTPMethod`, both of which
@@ -877,8 +887,7 @@ An activity task is not evaluated: the CDK's own task needs no permission for it
 `<prefix>.AccessDeniedException` and `States.Http.AccessDeniedException` are Floci's reading and have not
 been verified against AWS; a nested task with `Credentials` reports a refused action as
 `StepFunctions.AWSStepFunctionsException` or `Sfn.SfnException` instead, so a state machine catching this should
-name both. `iam:PassRole` is not evaluated for the roles a schedule or a stack names, and only
-the condition keys above and global ones are available to the policies. With enforcement off nothing here is
+name both. Only the condition keys above, `iam:PassedToService` and global ones are available to the policies. With enforcement off nothing here is
 evaluated.
 
 ## Distributed Map S3 calls under IAM enforcement
