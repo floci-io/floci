@@ -1,5 +1,6 @@
 package io.floci.aws.services.textract;
 import io.floci.aws.core.common.AwsErrorResponse;
+import io.floci.aws.core.common.JsonNodes;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
@@ -47,7 +48,7 @@ public class TextractJsonHandler {
     }
     private String getStringField(JsonNode node, String field) {
         JsonNode value = node == null ? null : node.get(field);
-        return (value != null && !value.isNull()) ? value.asString() : null;
+        return (value != null && !value.isNull()) ? JsonNodes.asText(value) : null;
     }
     /**
      * Extracts an optional "Bucket/Name" mock-response lookup key from an S3Object-backed
@@ -67,6 +68,6 @@ public class TextractJsonHandler {
         if (bucket == null || !bucket.isString() || name == null || !name.isString()) {
             return null;
         }
-        return bucket.asString() + "/" + name.asString();
+        return JsonNodes.asText(bucket) + "/" + JsonNodes.asText(name);
     }
 }

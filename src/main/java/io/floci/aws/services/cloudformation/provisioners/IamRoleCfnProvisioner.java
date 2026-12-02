@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.iam.IamRequestShapes;
 import io.floci.aws.services.iam.IamService;
@@ -439,11 +440,11 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
         } catch (JacksonException e) {
             throw new IllegalStateException("Invalid IAM role duration rollback snapshot", e);
         }
-        IamRole role = iamService.updateRole(snapshot.path("name").asString(), null,
-                snapshot.path("duration").asInt(), snapshot.path("id").asString());
+        IamRole role = iamService.updateRole(JsonNodes.asText(snapshot.path("name")), null,
+                JsonNodes.asInt(snapshot.path("duration"), 0), JsonNodes.asText(snapshot.path("id")));
         // Tags are put back from the snapshot the update took, like the duration: the touched keys
         // that the role had get their prior value again, and one the update added is removed.
-        reconcileTags(snapshot.path("name").asString(), CfnRollback.snapshotTagKeys(snapshot),
+        reconcileTags(JsonNodes.asText(snapshot.path("name")), CfnRollback.snapshotTagKeys(snapshot),
                 CfnRollback.snapshotTags(snapshot));
         // Duration rollback must not report success for trust or policy changes it did not undo.
         if (!snapshot.path("otherConfiguration").equals(otherConfiguration(role))) {
@@ -451,7 +452,7 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
         }
         resource.getAttributes().clear();
         snapshot.path("attributes").properties().forEach(attribute ->
-                resource.getAttributes().put(attribute.getKey(), attribute.getValue().asString()));
+                resource.getAttributes().put(attribute.getKey(), JsonNodes.asText(attribute.getValue())));
         return true;
     }
 

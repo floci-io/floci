@@ -1,6 +1,7 @@
 package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -57,7 +58,7 @@ final class DynamoDbAttributeValueValidator {
         if (flag == null) {
             return false;
         }
-        return flag.isString() ? !"true".equalsIgnoreCase(flag.stringValue()) : !flag.asBoolean();
+        return flag.isString() ? !"true".equalsIgnoreCase(flag.stringValue(null)) : !JsonNodes.asBoolean(flag, false);
     }
 
     private static String problemOf(JsonNode value) {
@@ -65,7 +66,7 @@ final class DynamoDbAttributeValueValidator {
             return FALSE_NULL;
         }
         if (value.path("N").isString()) {
-            String problem = DynamoDbNumberUtils.itemNumberProblem(value.get("N").asString());
+            String problem = DynamoDbNumberUtils.itemNumberProblem(JsonNodes.asText(value.get("N")));
             if (problem != null) {
                 return problem;
             }
@@ -89,7 +90,7 @@ final class DynamoDbAttributeValueValidator {
         }
         if ("NS".equals(setType)) {
             for (JsonNode member : members) {
-                String problem = member.isString() ? DynamoDbNumberUtils.itemNumberProblem(member.asString()) : null;
+                String problem = member.isString() ? DynamoDbNumberUtils.itemNumberProblem(JsonNodes.asText(member)) : null;
                 if (problem != null) {
                     return problem;
                 }
@@ -117,7 +118,7 @@ final class DynamoDbAttributeValueValidator {
     }
 
     private static String joined(List<JsonNode> members, String separator, Function<String, String> format) {
-        return members.stream().map(member -> format.apply(member.asString())).collect(Collectors.joining(separator));
+        return members.stream().map(member -> format.apply(JsonNodes.asText(member))).collect(Collectors.joining(separator));
     }
 
     // DynamoDB quotes a string as Rust's Debug format does.
@@ -329,7 +330,7 @@ final class DynamoDbAttributeValueValidator {
         if (!encoded.isString()) {
             throw serializationEx("only base-64-encoded strings are convertible to bytes");
         }
-        String text = encoded.asString();
+        String text = JsonNodes.asText(encoded);
         if (text.length() % 4 != 0) {
             throw serializationEx("Base64 encoded length is expected a multiple of 4 bytes but found: " + text.length());
         }

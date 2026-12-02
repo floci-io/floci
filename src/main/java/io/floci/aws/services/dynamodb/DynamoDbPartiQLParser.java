@@ -1,6 +1,7 @@
 package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 
@@ -1262,7 +1263,7 @@ public class DynamoDbPartiQLParser {
 
     private static String displayBound(JsonNode node) {
         String type = node.propertyNames().iterator().next();
-        String text = node.get(type).asString();
+        String text = JsonNodes.asText(node.get(type));
         return switch (type) {
             case "N" -> new BigDecimal(text).toString();
             case "B" -> "[" + text + "]";
@@ -2219,9 +2220,9 @@ public class DynamoDbPartiQLParser {
         JsonNode p = parameters.get(paramIdx++);
         String type = DynamoDbAttributeValueValidator.typeOf(p);
         return switch (type) {
-            case "S"    -> new PVal.Str(p.get("S").asString());
-            case "N"    -> new PVal.Num(p.get("N").asString());
-            case "BOOL" -> new PVal.Bool(p.get("BOOL").asBoolean());
+            case "S"    -> new PVal.Str(JsonNodes.asText(p.get("S")));
+            case "N"    -> new PVal.Num(JsonNodes.asText(p.get("N")));
+            case "BOOL" -> new PVal.Bool(JsonNodes.asBoolean(p.get("BOOL"), false));
             case "NULL" -> new PVal.Null();
             default     -> new PVal.Av(type, p);
         };

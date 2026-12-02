@@ -1,5 +1,6 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.core.common.JsonNodes;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
@@ -67,7 +68,7 @@ public class SAMLTrustPolicyEvaluator {
                 return false;
             }
             Map<String, List<String>> context = context(claims, roleSessionName, roleTags);
-            String version = root.path("Version").asString(null);
+            String version = JsonNodes.asText(root.path("Version"), null);
             if (statements.isArray()) {
                 boolean allowed = false;
                 for (JsonNode statement : statements) {
@@ -122,11 +123,11 @@ public class SAMLTrustPolicyEvaluator {
 
     private boolean action(JsonNode node, String action) {
         if (node.isString()) {
-            return matches(node.asString(), action);
+            return matches(JsonNodes.asText(node), action);
         }
         if (node.isArray()) {
             for (JsonNode value : node) {
-                if (value.isString() && matches(value.asString(), action)) {
+                if (value.isString() && matches(JsonNodes.asText(value), action)) {
                     return true;
                 }
             }
@@ -140,15 +141,15 @@ public class SAMLTrustPolicyEvaluator {
     private boolean principal(JsonNode node, String providerArn) {
         JsonNode federated = node.isObject() ? node.get("Federated") : null;
         if (federated == null) {
-            return "*".equals(node.asString());
+            return "*".equals(JsonNodes.asText(node));
         }
         if (federated.isString()) {
-            return "*".equals(federated.asString()) || providerArn.equals(federated.asString());
+            return "*".equals(JsonNodes.asText(federated)) || providerArn.equals(JsonNodes.asText(federated));
         }
         if (federated.isArray()) {
             for (JsonNode value : federated) {
                 if (value.isString()
-                        && ("*".equals(value.asString()) || providerArn.equals(value.asString()))) {
+                        && ("*".equals(JsonNodes.asText(value)) || providerArn.equals(JsonNodes.asText(value)))) {
                     return true;
                 }
             }

@@ -489,7 +489,7 @@ public class SsoOidcService implements Resettable {
         if (!value.isString()) {
             throw new SsoOidcException("invalid_request", field + " must be a string", 400);
         }
-        return value.stringValue();
+        return value.stringValue(null);
     }
 
     private static List<String> optionalStringList(JsonNode request, String field, String semanticError) {
@@ -502,11 +502,11 @@ public class SsoOidcService implements Resettable {
         }
         LinkedHashSet<String> values = new LinkedHashSet<>();
         for (JsonNode item : node) {
-            if (!item.isString() || item.stringValue().isBlank()) {
+            if (!item.isString() || item.stringValue(null).isBlank()) {
                 String description = field + " must contain non-empty strings";
                 throw new SsoOidcException(semanticError, description, 400);
             }
-            values.add(item.stringValue());
+            values.add(item.stringValue(null));
         }
         return new ArrayList<>(values);
     }

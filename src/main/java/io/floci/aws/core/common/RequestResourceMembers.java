@@ -547,7 +547,7 @@ final class RequestResourceMembers {
                 JsonNode suffixes = document.path("mintedSuffixes").path(namespace.getKey());
                 Map<String, ArnFormat> types = new LinkedHashMap<>(formats.getOrDefault(namespace.getKey(), Map.of()));
                 namespace.getValue().properties().forEach(type -> {
-                    String format = type.getValue().asString("");
+                    String format = JsonNodes.asText(type.getValue(), "");
                     if (!format.startsWith("arn:${Partition}:") || types.containsKey(type.getKey())) {
                         throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + "'s "
                                 + type.getKey() + " no ARN format, or two");
@@ -559,7 +559,7 @@ final class RequestResourceMembers {
                     types.put(type.getKey(), new ArnFormat(format, pattern(format, alternates),
                             unqualified.contains(type.getKey()), minted.contains(type.getKey()),
                             integers.isEmpty() ? null : pattern(format, integers),
-                            suffixes.path(type.getKey()).asString(null),
+                            JsonNodes.asText(suffixes.path(type.getKey()), null),
                             names(document.path("narrowerFormats").path(namespace.getKey()).path(type.getKey()))));
                 });
                 formats.put(namespace.getKey(), Map.copyOf(types));
@@ -577,7 +577,7 @@ final class RequestResourceMembers {
             namespace.getValue().properties().forEach(type -> {
                 if (!types.contains(type.getKey()) || !type.getValue().isArray() || type.getValue().isEmpty()
                         || !type.getValue().valueStream().allMatch(alternate -> alternate.isString()
-                        && alternate.asString().startsWith("arn:${Partition}:"))) {
+                        && JsonNodes.asText(alternate).startsWith("arn:${Partition}:"))) {
                     throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + "'s "
                             + type.getKey() + " the alternate formats " + type.getValue()
                             + ", no type of its namespace with an ARN format or no ARN formats");
@@ -609,7 +609,7 @@ final class RequestResourceMembers {
             namespace.getValue().properties().forEach(type -> {
                 if (!types.containsKey(type.getKey())
                         || !ONE_VARIABLE.matcher(types.get(type.getKey()).format().split(":", 6)[5]).matches()
-                        || !type.getValue().isString() || !MINTED_SUFFIX.matcher(type.getValue().asString()).matches()) {
+                        || !type.getValue().isString() || !MINTED_SUFFIX.matcher(JsonNodes.asText(type.getValue())).matches()) {
                     throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + "'s "
                             + type.getKey() + " the minted suffix " + type.getValue()
                             + ", no type whose format ends in its one variable or no separator and characters");
@@ -632,7 +632,7 @@ final class RequestResourceMembers {
                     throw new IllegalStateException(RESOURCE_NAME + " has malformed resource tag keys");
                 }
                 type.getValue().forEach(key -> {
-                    String prefix = key.asString("");
+                    String prefix = JsonNodes.asText(key, "");
                     if ((!prefix.matches("[a-z0-9-]+:(?i:ResourceTag)/")
                             && !prefix.equals(namespace.getKey() + ":" + type.getKey() + "-tag/")
                             && !prefix.equalsIgnoreCase(namespace.getKey() + ":" + type.getKey() + "Tag/"))
@@ -670,7 +670,7 @@ final class RequestResourceMembers {
             operation.getValue().path("actions").propertyStream()
                     .forEach(action -> byAction.put(action.getKey(), new ArrayList<>()));
             for (JsonNode resource : operation.getValue().path("resources")) {
-                String action = resource.path("action").asString(null);
+                String action = JsonNodes.asText(resource.path("action"), null);
                 if (byAction.isEmpty() != (action == null) || action != null && !byAction.containsKey(action)) {
                     throw new IllegalStateException(RESOURCE_NAME + " checks a resource of " + operation.getKey()
                             + " as " + action + ", none of the actions it records for the operation");
@@ -690,7 +690,7 @@ final class RequestResourceMembers {
             List<Resource> made = new ArrayList<>();
             for (JsonNode resource : operation.getValue().path("makes")) {
                 if (!resource.isObject() || resource.size() != 2 || !resource.has("type") || !resource.has("fill")
-                        || types.contains(resource.get("type").asString())) {
+                        || types.contains(JsonNodes.asText(resource.get("type")))) {
                     throw new IllegalStateException(RESOURCE_NAME + " makes " + resource + " for " + operation.getKey()
                             + ", no type's variables of a create acting on none or on other types alone");
                 }
@@ -701,8 +701,8 @@ final class RequestResourceMembers {
             }
             JsonNode target = operation.getValue().path("targets");
             if (!target.isMissingNode()) {
-                String member = target.path("member").asString("");
-                String query = target.path("query").asString("");
+                String member = JsonNodes.asText(target.path("member"), "");
+                String query = JsonNodes.asText(target.path("query"), "");
                 if (!member.matches("[A-Za-z][A-Za-z0-9_]*\\[\\]")
                         || !LOCATED_MEMBER.matcher(query).matches()
                         || !target.path("prefixes").isObject() || target.path("prefixes").isEmpty()) {
@@ -712,7 +712,7 @@ final class RequestResourceMembers {
                 Set<String> allowed = names(operation.getValue().path("types"));
                 target.path("prefixes").properties().forEach(entry -> {
                     ArnFormat format = formats.getOrDefault(namespace, Map.of()).get(entry.getKey());
-                    String prefix = entry.getValue().asString("");
+                    String prefix = JsonNodes.asText(entry.getValue(), "");
                     if (!allowed.contains(entry.getKey()) || format == null || prefix.isEmpty()
                             || VARIABLE.matcher(format.format()).results().map(match -> match.group(1))
                                     .filter(variable -> !Set.of("Partition", "Region", "Account").contains(variable))
@@ -736,7 +736,7 @@ final class RequestResourceMembers {
             Map<Member, String> queryMembers = new LinkedHashMap<>();
             operation.getValue().path("ec2Query").properties().forEach(member -> {
                 String path = member.getKey();
-                String wire = member.getValue().asString("");
+                String wire = JsonNodes.asText(member.getValue(), "");
                 if (!namespace.equals("ec2") || !path.matches("[A-Za-z][A-Za-z0-9_]*(\\[\\])?")
                         || !LOCATED_MEMBER.matcher(wire).matches()) {
                     throw new IllegalStateException(RESOURCE_NAME + " has invalid EC2 Query member: " + path);
@@ -750,11 +750,11 @@ final class RequestResourceMembers {
             Map<String, String> where = new LinkedHashMap<>();
             operation.getValue().path("located").properties().forEach(member -> {
                 if (!LOCATED_MEMBER.matcher(member.getKey()).matches()
-                        || !LOCATION.matcher(member.getValue().asString("")).matches()) {
+                        || !LOCATION.matcher(JsonNodes.asText(member.getValue(), "")).matches()) {
                     throw new IllegalStateException(RESOURCE_NAME + " locates " + operation.getKey() + "'s "
                             + member.getKey() + " at " + member.getValue() + ", no label of a path or query parameter");
                 }
-                where.put(member.getKey(), member.getValue().asString());
+                where.put(member.getKey(), JsonNodes.asText(member.getValue()));
             });
             if (!where.isEmpty()) {
                 located.put(operation.getKey(), Map.copyOf(where));
@@ -773,12 +773,12 @@ final class RequestResourceMembers {
                 Map<String, String> members = new LinkedHashMap<>();
                 client.getValue().properties().forEach(member -> {
                     if (!CLIENT.matcher(client.getKey()).matches() || !LOCATED_MEMBER.matcher(member.getKey()).matches()
-                            || !LOCATION.matcher(member.getValue().asString("")).matches()) {
+                            || !LOCATION.matcher(JsonNodes.asText(member.getValue(), "")).matches()) {
                         throw new IllegalStateException(RESOURCE_NAME + " locates " + operation.getKey() + "'s "
                                 + member.getKey() + " at " + member.getValue() + " for " + client.getKey()
                                 + ", no client's label of a path or query parameter");
                     }
-                    members.put(member.getKey(), member.getValue().asString());
+                    members.put(member.getKey(), JsonNodes.asText(member.getValue()));
                 });
                 if (members.isEmpty()) {
                     throw new IllegalStateException(RESOURCE_NAME + " locates none of " + operation.getKey()
@@ -795,7 +795,7 @@ final class RequestResourceMembers {
                         + " unread on no member of its body");
             }
             for (JsonNode member : unreadNode) {
-                if (!member.isString() || !BODY_PATH.matcher(member.asString()).matches()) {
+                if (!member.isString() || !BODY_PATH.matcher(JsonNodes.asText(member)).matches()) {
                     throw new IllegalStateException(RESOURCE_NAME + " leaves " + operation.getKey() + "'s " + member
                             + " unread, no member of a request's body");
                 }
@@ -831,8 +831,8 @@ final class RequestResourceMembers {
             Map<String, ArnFormat> kinds = formats.getOrDefault(namespace.getKey(), Map.of());
             Map<String, TagParent> children = new LinkedHashMap<>();
             namespace.getValue().properties().forEach(type -> {
-                String parent = type.getValue().path("type").asString("");
-                String arn = type.getValue().path("arn").asString("");
+                String parent = JsonNodes.asText(type.getValue().path("type"), "");
+                String arn = JsonNodes.asText(type.getValue().path("arn"), "");
                 ArnFormat child = kinds.get(type.getKey());
                 if (child == null || !kinds.containsKey(parent) || parent.equals(type.getKey())
                         || !arn.startsWith("arn:${Partition}:") || !variableNames(child.format())
@@ -864,8 +864,8 @@ final class RequestResourceMembers {
                 ArnFormat inner = kinds.get(type.getKey());
                 Map<String, TagParent> keys = new LinkedHashMap<>();
                 type.getValue().properties().forEach(key -> {
-                    String container = key.getValue().path("type").asString("");
-                    String arn = key.getValue().path("arn").asString("");
+                    String container = JsonNodes.asText(key.getValue().path("type"), "");
+                    String arn = JsonNodes.asText(key.getValue().path("arn"), "");
                     if (inner == null || !kinds.containsKey(container) || container.equals(type.getKey())
                             || !key.getKey().equalsIgnoreCase(namespace.getKey() + ":" + container + "Tag/")
                             || !arn.startsWith("arn:${Partition}:")
@@ -912,17 +912,17 @@ final class RequestResourceMembers {
 
     private static StatementRequest statementRequest(String statement, JsonNode request, JsonNode actions,
                                                      Map<String, Map<String, ArnFormat>> formats) {
-        String action = request.path("action").asString("");
+        String action = JsonNodes.asText(request.path("action"), "");
         Set<String> types = Set.copyOf(actions.path(action).valueStream().map(JsonNode::asString).toList());
         Map<String, ArnFormat> namespaceFormats = formats.getOrDefault(
                 action.substring(0, Math.max(0, action.indexOf(':'))), Map.of());
         List<StatementResource> resources = new ArrayList<>();
         for (JsonNode resource : request.path("resources")) {
-            String type = resource.path("type").asString("");
+            String type = JsonNodes.asText(resource.path("type"), "");
             ArnFormat format = namespaceFormats.get(type);
             Map<String, String> fill = new LinkedHashMap<>();
             resource.path("fill").properties()
-                    .forEach(variable -> fill.put(variable.getKey(), variable.getValue().asString("")));
+                    .forEach(variable -> fill.put(variable.getKey(), JsonNodes.asText(variable.getValue(), "")));
             if (!types.contains(type) || format == null || fill.entrySet().stream().anyMatch(entry ->
                     entry.getValue().isEmpty() || !format.format().contains("${" + entry.getKey() + "}"))) {
                 throw new IllegalStateException(RESOURCE_NAME + " gives " + statement + " " + resource + " for "
@@ -934,7 +934,7 @@ final class RequestResourceMembers {
             throw new IllegalStateException(RESOURCE_NAME + " gives " + statement + " " + request
                     + ", no recorded action on resources");
         }
-        return new StatementRequest(action, List.copyOf(resources), request.path("partitioned").asBoolean(false));
+        return new StatementRequest(action, List.copyOf(resources), JsonNodes.asBoolean(request.path("partitioned"), false));
     }
 
     /** Each resource type's member-named condition keys, by namespace, refusing a type or ARN type with no format. */
@@ -954,13 +954,13 @@ final class RequestResourceMembers {
                 }
                 Map<String, ResourceKey> keys = new LinkedHashMap<>();
                 type.getValue().properties().forEach(key -> {
-                    String member = key.getValue().path("member").asString("");
+                    String member = JsonNodes.asText(key.getValue().path("member"), "");
                     JsonNode arn = key.getValue().path("arn");
                     if (!key.getKey().startsWith(namespace.getKey() + ":") || member.isEmpty()
-                            || !arn.isMissingNode() && !known.containsKey(arn.asString(""))) {
+                            || !arn.isMissingNode() && !known.containsKey(JsonNodes.asText(arn, ""))) {
                         throw new IllegalStateException(RESOURCE_NAME + " has malformed resource keys");
                     }
-                    keys.put(key.getKey(), new ResourceKey(member, arn.isMissingNode() ? null : arn.asString()));
+                    keys.put(key.getKey(), new ResourceKey(member, arn.isMissingNode() ? null : JsonNodes.asText(arn)));
                 });
                 types.put(type.getKey(), Map.copyOf(keys));
             });
@@ -975,13 +975,13 @@ final class RequestResourceMembers {
      */
     private static Forwarded forwarded(String operation, JsonNode use, List<String> types,
                                        Map<String, ArnFormat> formats, JsonNode actions) {
-        String action = use.path("action").asString("");
+        String action = JsonNodes.asText(use.path("action"), "");
         JsonNode facts = actions.path(action);
-        String type = facts.path("type").asString("");
-        String of = use.path("of").asString("");
-        String member = use.path("member").asString("");
-        String endpoint = use.path("endpoint").asString("");
-        String viaService = facts.has("viaService") ? facts.path("viaService").asString("") : null;
+        String type = JsonNodes.asText(facts.path("type"), "");
+        String of = JsonNodes.asText(use.path("of"), "");
+        String member = JsonNodes.asText(use.path("member"), "");
+        String endpoint = JsonNodes.asText(use.path("endpoint"), "");
+        String viaService = facts.has("viaService") ? JsonNodes.asText(facts.path("viaService"), "") : null;
         if (!use.isObject() || use.size() != 4 || !facts.isObject() || type.isEmpty() || !types.contains(of)
                 || !formats.containsKey(of) || !LOCATED_MEMBER.matcher(member).matches() || endpoint.isEmpty()
                 || viaService != null
@@ -1003,7 +1003,7 @@ final class RequestResourceMembers {
         }
         JsonNode apis = row.path("apis");
         if (!apis.isArray() || apis.isEmpty()
-                || !apis.valueStream().allMatch(api -> api.isString() && API.matcher(api.asString()).matches())) {
+                || !apis.valueStream().allMatch(api -> api.isString() && API.matcher(JsonNodes.asText(api)).matches())) {
             throw new IllegalStateException(RESOURCE_NAME + " reads a resource of " + operation + " for " + apis
                     + ", which is no list of protocols with their API versions");
         }
@@ -1017,7 +1017,7 @@ final class RequestResourceMembers {
                     + resource.path("made") + ", which is not true");
         }
         boolean made = resource.has("made");
-        String endpoint = resource.has("endpoint") ? resource.path("endpoint").asString("") : null;
+        String endpoint = resource.has("endpoint") ? JsonNodes.asText(resource.path("endpoint"), "") : null;
         if (endpoint != null && endpoint.isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " serves a resource of " + operation
                     + " on no endpoint prefix");
@@ -1037,7 +1037,7 @@ final class RequestResourceMembers {
         }
         if (resource.has("through")) {
             List<String> types = resource.path("types").valueStream().map(JsonNode::asString).toList();
-            Member through = fillMember(operation, resource.path("through").asString(""));
+            Member through = fillMember(operation, JsonNodes.asText(resource.path("through"), ""));
             if (types.isEmpty() || !formats.keySet().containsAll(types) || resource.properties()
                     .stream().map(Map.Entry::getKey).anyMatch(key -> !THROUGH_KEYS.contains(key))) {
                 throw new IllegalStateException(RESOURCE_NAME + " names a resource of " + operation + " through "
@@ -1057,10 +1057,10 @@ final class RequestResourceMembers {
                 throw new IllegalStateException(RESOURCE_NAME + " reads an ARN for " + operation
                         + " and finds its resource by " + resource.path("find") + " too");
             }
-            return new Resource(types, arnMember(operation, resource.path("arn").asString("")), Map.of(), Map.of(),
+            return new Resource(types, arnMember(operation, JsonNodes.asText(resource.path("arn"), "")), Map.of(), Map.of(),
                     Map.of(), Map.of(), null, Map.of(), made, endpoint);
         }
-        String type = resource.path("type").asString("");
+        String type = JsonNodes.asText(resource.path("type"), "");
         ArnFormat format = formats.get(type);
         if (format == null || !resource.path("fill").isObject()) {
             throw new IllegalStateException(RESOURCE_NAME + " names a " + type + " for " + operation
@@ -1073,7 +1073,7 @@ final class RequestResourceMembers {
                 throw new IllegalStateException(RESOURCE_NAME + " fills " + variable.getKey() + " for " + operation
                         + ", no variable of " + type + "'s format");
             }
-            fill.put(variable.getKey(), fillMember(operation, variable.getValue().asString("")));
+            fill.put(variable.getKey(), fillMember(operation, JsonNodes.asText(variable.getValue(), "")));
         });
         Map<String, String> fixed = new LinkedHashMap<>();
         // A fixed value may be empty: AWS writes a CodeArtifact package with no namespace with its namespace empty.
@@ -1083,11 +1083,11 @@ final class RequestResourceMembers {
                 throw new IllegalStateException(RESOURCE_NAME + " fixes " + variable.getKey() + " for " + operation
                         + ", no variable of " + type + "'s format that no member fills, or to no text");
             }
-            fixed.put(variable.getKey(), variable.getValue().asString());
+            fixed.put(variable.getKey(), JsonNodes.asText(variable.getValue()));
         });
         List<Member> find = new ArrayList<>();
         for (JsonNode member : resource.path("find")) {
-            find.add(foundMember(operation, member.asString("")));
+            find.add(foundMember(operation, JsonNodes.asText(member, "")));
         }
         if (resource.has("find") && (!resource.path("find").isArray() || find.isEmpty() || !fill.isEmpty()
                 || (find.size() > 1 && find.stream().anyMatch(Member::list))
@@ -1118,15 +1118,15 @@ final class RequestResourceMembers {
         }
         Map<String, String> arnOf = new LinkedHashMap<>();
         resource.path("arnOf").properties().forEach(member -> {
-            ArnFormat named = formats.get(member.getValue().asString(""));
+            ArnFormat named = formats.get(JsonNodes.asText(member.getValue(), ""));
             if (!readAsOne(operation, member.getKey(), filled) || named == null
                     || !ONE_VARIABLE.matcher(named.format().split(":", 6)[5]).matches()) {
                 throw new IllegalStateException(RESOURCE_NAME + " reads " + member.getKey() + " for " + operation
                         + " as an ARN of " + member.getValue() + ", no type named by one variable");
             }
-            arnOf.put(member.getKey(), member.getValue().asString());
+            arnOf.put(member.getKey(), JsonNodes.asText(member.getValue()));
         });
-        Member account = resource.has("account") ? member(operation, resource.path("account").asString("")) : null;
+        Member account = resource.has("account") ? member(operation, JsonNodes.asText(resource.path("account"), "")) : null;
         if (account != null && (account.list() || !format.format().contains("${Account}"))) {
             throw new IllegalStateException(RESOURCE_NAME + " takes " + type + "'s account for " + operation
                     + " from " + account.name() + ", no member of one account or a type of none");
@@ -1137,8 +1137,8 @@ final class RequestResourceMembers {
             throw new IllegalStateException(RESOURCE_NAME + " reads " + type + " for " + operation
                     + " from a partial ARN " + resource.path("partialArn") + ", not true for a type its members fill");
         }
-        Member path = resource.has("path") ? member(operation, resource.path("path").asString("")) : null;
-        Member renames = resource.has("renames") ? member(operation, resource.path("renames").asString("")) : null;
+        Member path = resource.has("path") ? member(operation, JsonNodes.asText(resource.path("path"), "")) : null;
+        Member renames = resource.has("renames") ? member(operation, JsonNodes.asText(resource.path("renames"), "")) : null;
         if ((path != null || renames != null) && (fill.size() != 1 || (renames != null && path == null)
                 || (path != null && path.list()) || (renames != null && renames.list())
                 || PATHED_ONLY.stream().anyMatch(resource::has))) {
@@ -1173,12 +1173,12 @@ final class RequestResourceMembers {
     private static Resource statementResource(String operation, JsonNode resource, Map<String, ArnFormat> formats) {
         List<String> types = resource.path("types").valueStream().map(JsonNode::asString).toList();
         Map<String, String> names = new LinkedHashMap<>();
-        resource.path("names").properties().forEach(name -> names.put(name.getKey(), name.getValue().asString("")));
+        resource.path("names").properties().forEach(name -> names.put(name.getKey(), JsonNodes.asText(name.getValue(), "")));
         Set<String> variables = types.stream().filter(formats::containsKey)
                 .flatMap(type -> VARIABLE.matcher(formats.get(type).format()).results().map(match -> match.group(1)))
                 .filter(variable -> !Set.of("Partition", "Region", "Account").contains(variable))
                 .collect(Collectors.toSet());
-        String verb = resource.path("verb").asString("");
+        String verb = JsonNodes.asText(resource.path("verb"), "");
         if (types.isEmpty() || !formats.keySet().containsAll(types) || !names.keySet().equals(variables)
                 || names.containsValue("") || verb.isEmpty() || resource.properties().stream()
                         .map(Map.Entry::getKey).anyMatch(key -> !STATEMENT_KEYS.contains(key))) {
@@ -1188,7 +1188,7 @@ final class RequestResourceMembers {
         }
         return new Resource(types, null, Map.of(), Map.of(), Map.of(), Map.of(), null, Map.of(), false, List.of(),
                 null, null, false, Map.of(), Map.of(), Map.of(), false,
-                fillMember(operation, resource.path("statement").asString("")), verb, Map.copyOf(names));
+                fillMember(operation, JsonNodes.asText(resource.path("statement"), "")), verb, Map.copyOf(names));
     }
 
     /**
@@ -1202,7 +1202,7 @@ final class RequestResourceMembers {
         }
         Map<String, String> found = new LinkedHashMap<>();
         defaults.properties().forEach(entry -> {
-            ArnFormat named = formats.get(entry.getValue().asString(""));
+            ArnFormat named = formats.get(JsonNodes.asText(entry.getValue(), ""));
             String variable = fill.entrySet().stream().filter(filled -> filled.getValue().path().equals(entry.getKey()))
                     .map(Map.Entry::getKey).findFirst().orElse(null);
             if (named == null || variable == null || !ONE_VARIABLE.matcher(named.format().split(":", 6)[5]).matches()
@@ -1211,7 +1211,7 @@ final class RequestResourceMembers {
                         + entry.getKey() + " for " + operation + "'s " + type
                         + ", no member filling the one variable of that type's format");
             }
-            found.put(entry.getKey(), entry.getValue().asString());
+            found.put(entry.getKey(), JsonNodes.asText(entry.getValue()));
         });
         if (found.isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " names no defaults for " + operation + "'s " + type);
@@ -1233,11 +1233,11 @@ final class RequestResourceMembers {
                     + " by a default of no one member and type");
         }
         Map.Entry<String, JsonNode> entry = pair.properties().iterator().next();
-        if (!formats.containsKey(entry.getValue().asString("")) || (filled != null && !filled.contains(entry.getKey()))) {
+        if (!formats.containsKey(JsonNodes.asText(entry.getValue(), "")) || (filled != null && !filled.contains(entry.getKey()))) {
             throw new IllegalStateException(RESOURCE_NAME + " names " + type + " for " + operation + " by the default of "
                     + entry.getValue() + " " + entry.getKey() + " names, no type or no member it fills");
         }
-        return Map.of(entry.getKey(), entry.getValue().asString());
+        return Map.of(entry.getKey(), JsonNodes.asText(entry.getValue()));
     }
 
     /**
@@ -1256,15 +1256,15 @@ final class RequestResourceMembers {
                 throw new IllegalStateException(RESOURCE_NAME + " names a " + type + " for " + operation
                         + " when or unless " + member.getKey() + " has no values");
             }
-            values.put(member.getKey(), member.getValue().valueStream().map(value -> value.isNull() ? "" : value.asString())
+            values.put(member.getKey(), member.getValue().valueStream().map(value -> value.isNull() ? "" : JsonNodes.asText(value))
                     .toList());
         });
         return Map.copyOf(values);
     }
 
     private static Created created(String operation, JsonNode created, Map<String, ArnFormat> formats) {
-        String type = created.path("type").asString("");
-        String parent = created.path("parent").asString("");
+        String type = JsonNodes.asText(created.path("type"), "");
+        String parent = JsonNodes.asText(created.path("parent"), "");
         Matcher child = formats.containsKey(type) ? RESOURCE_PART.matcher(formats.get(type).format()) : null;
         Matcher under = formats.containsKey(parent) ? RESOURCE_PART.matcher(formats.get(parent).format()) : null;
         boolean nested = child != null && under != null && child.matches() && under.matches()
@@ -1277,7 +1277,7 @@ final class RequestResourceMembers {
                     + " under a " + parent + ", no parent of it");
         }
         String appended = child.group(2).substring(under.group(2).length());
-        return new Created(type, parent, member(operation, created.path("arn").asString("")), under.group(1),
+        return new Created(type, parent, member(operation, JsonNodes.asText(created.path("arn"), "")), under.group(1),
                 child.group(1), appended.substring(0, appended.indexOf("${")));
     }
 
@@ -1357,13 +1357,13 @@ final class RequestResourceMembers {
                 throw new IllegalStateException(RESOURCE_NAME + " integerVariables has no formats for " + namespace.getKey());
             }
             namespace.getValue().properties().forEach(type -> {
-                String format = formats.path(namespace.getKey()).path(type.getKey()).asString("");
+                String format = JsonNodes.asText(formats.path(namespace.getKey()).path(type.getKey()), "");
                 Set<String> variables = VARIABLE.matcher(format).results().map(match -> match.group(1))
                         .filter(name -> !Set.of("Partition", "Region", "Account").contains(name))
                         .collect(Collectors.toSet());
                 JsonNode names = type.getValue();
                 if (!names.isArray() || names.isEmpty() || !names.valueStream().allMatch(
-                        name -> name.isString() && variables.contains(name.asString()))) {
+                        name -> name.isString() && variables.contains(JsonNodes.asText(name)))) {
                     throw new IllegalStateException(RESOURCE_NAME + " integerVariables names no variables for "
                             + namespace.getKey() + ":" + type.getKey());
                 }

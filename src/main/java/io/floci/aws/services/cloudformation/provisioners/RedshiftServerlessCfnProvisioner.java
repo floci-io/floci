@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessService;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessService.NamespaceUpdateSnapshot;
@@ -124,10 +125,10 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
             try {
                 JsonNode snapshot = MAPPER.readTree(raw);
                 service.restoreNamespaceUpdate(MAPPER.treeToValue(snapshot.path("state"), NamespaceUpdateSnapshot.class),
-                        snapshot.path("region").asString());
+                        JsonNodes.asText(snapshot.path("region")));
                 resource.getAttributes().clear();
                 snapshot.path("attributes").properties().iterator().forEachRemaining(entry ->
-                        resource.getAttributes().put(entry.getKey(), entry.getValue().asString()));
+                        resource.getAttributes().put(entry.getKey(), JsonNodes.asText(entry.getValue())));
                 return true;
             } catch (JacksonException e) {
                 throw new IllegalStateException("Could not read the Redshift Serverless namespace update snapshot", e);
@@ -280,8 +281,8 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
     private WorkgroupSettings settings(JsonNode props, ProvisionContext ctx) {
         List<ConfigParameter> configParameters = new ArrayList<>();
         JsonNode configNode = props != null ? ctx.engine().resolveNode(props.get("ConfigParameters")) : null;
-        if (configNode != null && configNode.isString() && !configNode.stringValue().isBlank()) {
-            configNode = parseConfigParametersAttribute(configNode.stringValue());
+        if (configNode != null && configNode.isString() && !configNode.stringValue(null).isBlank()) {
+            configNode = parseConfigParametersAttribute(configNode.stringValue(null));
         }
         if (configNode != null && configNode.isArray()) {
             for (JsonNode entry : configNode) {

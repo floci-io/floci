@@ -2,6 +2,7 @@ package io.floci.aws.services.lambda;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.lambda.model.FunctionEventInvokeConfig;
@@ -209,7 +210,7 @@ public class AsyncInvokeDestinationRouter {
             try {
                 JsonNode node = objectMapper.readTree(result.getPayload());
                 if (node.hasNonNull("errorMessage")) {
-                    message = node.get("errorMessage").asString();
+                    message = JsonNodes.asText(node.get("errorMessage"));
                 }
             } catch (Exception ignored) {
                 // Non-JSON payloads fall back to the function error below.

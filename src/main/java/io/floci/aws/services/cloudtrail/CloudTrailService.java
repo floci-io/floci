@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.ServicePrincipals;
@@ -913,19 +914,19 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
         if (selectors == null || selectors.isEmpty()) {
             return !entry.trail().hasCustomEventSelectors();
         }
-        String recordType = record.path("readOnly").asBoolean() ? "ReadOnly" : "WriteOnly";
+        String recordType = JsonNodes.asBoolean(record.path("readOnly"), false) ? "ReadOnly" : "WriteOnly";
         return selectors.stream().anyMatch(selector -> !Boolean.FALSE.equals(selector.includeManagementEvents())
                 && (selector.readWriteType() == null || "All".equalsIgnoreCase(selector.readWriteType())
                     || recordType.equalsIgnoreCase(selector.readWriteType()))
                 && (selector.excludeManagementEventSources() == null
-                    || !selector.excludeManagementEventSources().contains(record.path("eventSource").asString())));
+                    || !selector.excludeManagementEventSources().contains(JsonNodes.asText(record.path("eventSource")))));
     }
 
     private static boolean matchesManagementField(AdvancedFieldSelector field, ObjectNode record) {
         String value = switch (field.field()) {
             case "eventCategory", "eventSource", "eventName", "readOnly", "eventType" ->
-                    record.path(field.field()).asString();
-            case "userIdentity.arn" -> record.path("userIdentity").path("arn").asString();
+                    JsonNodes.asText(record.path(field.field()));
+            case "userIdentity.arn" -> JsonNodes.asText(record.path("userIdentity").path("arn"));
             default -> null;
         };
         return matchesFieldValue(field, value);

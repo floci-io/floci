@@ -3,6 +3,7 @@ package io.floci.aws.services.pipes;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.kafka.KafkaHeaderDto;
@@ -199,7 +200,7 @@ public class PipesPoller implements Resettable {
         Set<String> matchedMessageIds = new HashSet<>();
         for (JsonNode node : filtered) {
             if (node.has("messageId")) {
-                matchedMessageIds.add(node.get("messageId").asString());
+                matchedMessageIds.add(JsonNodes.asText(node.get("messageId")));
             }
         }
 
@@ -240,7 +241,7 @@ public class PipesPoller implements Resettable {
                 messagesById.put(msg.getMessageId(), msg);
             }
             for (JsonNode record : filtered) {
-                String messageId = record.get("messageId").asString();
+                String messageId = JsonNodes.asText(record.get("messageId"));
                 if (invokeWithDlq(pipe, record.toString(), region)) {
                     Message msg = messagesById.get(messageId);
                     if (msg != null) {
@@ -348,7 +349,7 @@ public class PipesPoller implements Resettable {
         DynamoDbStreamReader.Stream stream = DynamoDbStreamReader.Stream.of(pipe.getSource());
         JsonNode sp = pipe.getSourceParameters();
         boolean latest = sp != null
-                && "LATEST".equals(sp.path("DynamoDBStreamParameters").path("StartingPosition").asString());
+                && "LATEST".equals(JsonNodes.asText(sp.path("DynamoDBStreamParameters").path("StartingPosition")));
         // A delete stops polling before it forgets, so a poll it raced finds no timer for its pipe's lifetime and
         // cannot start progress again, nor touch a pipe recreated under the same ARN.
         DynamoDbProgress progress = dynamoDbProgress.computeIfAbsent(pipeKey(pipe), key -> timerIds.containsKey(key)
@@ -732,7 +733,7 @@ public class PipesPoller implements Resettable {
         for (String key : List.of("SqsQueueParameters", "KinesisStreamParameters", "DynamoDBStreamParameters")) {
             JsonNode dlq = sp.path(key).path("DeadLetterConfig").path("Arn");
             if (!dlq.isMissingNode() && dlq.isString()) {
-                return dlq.asString();
+                return JsonNodes.asText(dlq);
             }
         }
         return null;
@@ -741,7 +742,7 @@ public class PipesPoller implements Resettable {
     private int getBatchSize(Pipe pipe, String sourceParamKey) {
         JsonNode sp = pipe.getSourceParameters();
         if (sp != null && sp.has(sourceParamKey)) {
-            return sp.path(sourceParamKey).path("BatchSize").asInt(DEFAULT_BATCH_SIZE);
+            return JsonNodes.asInt(sp.path(sourceParamKey).path("BatchSize"), DEFAULT_BATCH_SIZE);
         }
         return DEFAULT_BATCH_SIZE;
     }
@@ -866,9 +867,9 @@ public class PipesPoller implements Resettable {
     }
 
     private static String kafkaRecordIdentity(JsonNode record) {
-        return record.path("topic").asString() + ":"
-                + record.path("partition").asString() + ":"
-                + record.path("offset").asString();
+        return JsonNodes.asText(record.path("topic")) + ":"
+                + JsonNodes.asText(record.path("partition")) + ":"
+                + JsonNodes.asText(record.path("offset"));
     }
 
     private static String kafkaRecordIdentity(KafkaRecordDto record) {

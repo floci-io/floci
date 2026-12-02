@@ -74,7 +74,7 @@ final class EventBridgeV2RequestShapes {
         JsonNode hmac = request.path("Configuration").path(WebhookEventsConfigurations.WEBHOOK)
                 .path("AuthConfiguration").path(WebhookEventsConfigurations.HMAC);
         String secret = WebhookEventsConfigurations.hmacSecretValue(hmac);
-        if (secret == null || secret.equals(hmac.path("SecretValue").stringValue())) {
+        if (secret == null || secret.equals(hmac.path("SecretValue").stringValue(null))) {
             return request;
         }
         ObjectNode copy = (ObjectNode) request.deepCopy();

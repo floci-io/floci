@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.FlociCertificateAuthority;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.resource.SupportedResourceType;
@@ -184,7 +185,7 @@ class DynamoDbFacadeTest {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(invocation -> {
             JsonNode node = invocation.getArgument(0);
-            return node == null ? null : node.asString();
+            return node == null ? null : JsonNodes.asText(node);
         });
         when(engine.resolveNode(any())).thenAnswer(invocation -> invocation.getArgument(0));
         return new ProvisionContext(engine, region, accountId, "stack");

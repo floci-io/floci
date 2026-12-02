@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
@@ -640,7 +641,7 @@ public final class CfnRollback {
     /** A snapshotted string, or null when the field is absent or JSON null. */
     public static String snapshotText(JsonNode snapshot, String field) {
         JsonNode value = snapshot.get(field);
-        return value == null || value.isNull() ? null : value.asString();
+        return value == null || value.isNull() ? null : JsonNodes.asText(value);
     }
 
     /**
@@ -660,7 +661,7 @@ public final class CfnRollback {
     /** The tag keys {@link #putTagSnapshot} recorded as managed by the update. */
     public static List<String> snapshotTagKeys(JsonNode snapshot) {
         List<String> keys = new ArrayList<>();
-        snapshot.path("tagKeys").forEach(key -> keys.add(key.asString()));
+        snapshot.path("tagKeys").forEach(key -> keys.add(JsonNodes.asText(key)));
         return keys;
     }
 
@@ -682,7 +683,7 @@ public final class CfnRollback {
     /** The tags {@link #putTagSnapshot} recorded, which are what the rollback puts back. */
     public static Map<String, String> snapshotTags(JsonNode snapshot) {
         Map<String, String> tags = new LinkedHashMap<>();
-        snapshot.path("tags").properties().forEach(tag -> tags.put(tag.getKey(), tag.getValue().stringValue()));
+        snapshot.path("tags").properties().forEach(tag -> tags.put(tag.getKey(), tag.getValue().stringValue(null)));
         return tags;
     }
 
@@ -701,8 +702,8 @@ public final class CfnRollback {
         }
         // Deleted before the resource names the prior id again, so a failed delete leaves the
         // resource naming the created entity and deleting the stack still removes it.
-        deleteInRegion.accept(createdId, snapshot.path("region").asString());
-        String priorId = snapshot.path("priorId").asString();
+        deleteInRegion.accept(createdId, JsonNodes.asText(snapshot.path("region")));
+        String priorId = JsonNodes.asText(snapshot.path("priorId"));
         resource.setPhysicalId(priorId);
         if (idAttribute != null) {
             resource.getAttributes().put(idAttribute, priorId);

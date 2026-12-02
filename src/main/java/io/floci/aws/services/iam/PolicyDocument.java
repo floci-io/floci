@@ -1,5 +1,6 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.core.common.JsonNodes;
 import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
@@ -56,7 +57,7 @@ public final class PolicyDocument {
             return false;
         }
         if (principal.isString()) {
-            return WILDCARD.equals(principal.asString());
+            return WILDCARD.equals(JsonNodes.asText(principal));
         }
         if (principal.isArray()) {
             return holdsEveryone(principal);
@@ -94,11 +95,11 @@ public final class PolicyDocument {
             return false;
         }
         if (node.isString()) {
-            return WILDCARD.equals(node.asString());
+            return WILDCARD.equals(JsonNodes.asText(node));
         }
         if (node.isArray()) {
             for (JsonNode item : node) {
-                if (WILDCARD.equals(item.asString())) {
+                if (WILDCARD.equals(JsonNodes.asText(item))) {
                     return true;
                 }
             }

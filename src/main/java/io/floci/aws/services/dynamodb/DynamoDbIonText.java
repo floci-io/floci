@@ -1,5 +1,6 @@
 package io.floci.aws.services.dynamodb;
 
+import io.floci.aws.core.common.JsonNodes;
 import tools.jackson.databind.JsonNode;
 
 import java.math.BigDecimal;
@@ -65,7 +66,7 @@ final class DynamoDbIonText {
             case "S" -> appendString(out, content);
             case "N" -> appendDecimal(out, content);
             case "B" -> appendBlob(out, content);
-            case "BOOL" -> out.append(content.asBoolean());
+            case "BOOL" -> out.append(JsonNodes.asBoolean(content, false));
             case "NULL" -> out.append("null");
             case "SS" -> appendList(out.append("$dynamodb_SS::"), content, DynamoDbIonText::appendString);
             case "NS" -> appendList(out.append("$dynamodb_NS::"), content, DynamoDbIonText::appendDecimal);
@@ -99,7 +100,7 @@ final class DynamoDbIonText {
 
     private static void appendString(StringBuilder out, JsonNode text) {
         out.append('"');
-        appendEscaped(out, text.asString(), '"');
+        appendEscaped(out, JsonNodes.asText(text), '"');
         out.append('"');
     }
 
@@ -130,7 +131,7 @@ final class DynamoDbIonText {
     }
 
     private static void appendDecimal(StringBuilder out, JsonNode number) {
-        BigDecimal value = new BigDecimal(number.asString()).stripTrailingZeros();
+        BigDecimal value = new BigDecimal(JsonNodes.asText(number)).stripTrailingZeros();
         if (value.signum() < 0) {
             out.append('-');
         }
@@ -151,6 +152,6 @@ final class DynamoDbIonText {
     }
 
     private static void appendBlob(StringBuilder out, JsonNode base64) {
-        out.append("{{").append(base64.asString()).append("}}");
+        out.append("{{").append(JsonNodes.asText(base64)).append("}}");
     }
 }

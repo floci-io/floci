@@ -1,6 +1,7 @@
 package io.floci.aws.services.bedrockagentcorecontrol;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.DELETE;
@@ -54,7 +55,7 @@ public class BedrockAgentCoreResourcePolicyController {
                 throw new AwsException("ValidationException", "policy is required", 400);
             }
             ObjectNode out = objectMapper.createObjectNode();
-            out.put("policy", service.put(resourceArn, request.get("policy").asString()));
+            out.put("policy", service.put(resourceArn, JsonNodes.asText(request.get("policy"))));
             return Response.status(201).entity(out).build();
         } catch (Exception e) {
             return error(e, "putting resource policy");

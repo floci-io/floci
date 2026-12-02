@@ -1,6 +1,7 @@
 package io.floci.aws.services.paymentcryptography;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import tools.jackson.databind.JsonNode;
 
 import java.util.Iterator;
@@ -31,7 +32,7 @@ final class PaymentCryptographyAttributes {
             return "";
         }
         JsonNode declared = request.get(member);
-        return declared == null || declared.isNull() ? "" : declared.asString("");
+        return declared == null || declared.isNull() ? "" : JsonNodes.asText(declared, "");
     }
 
     /**

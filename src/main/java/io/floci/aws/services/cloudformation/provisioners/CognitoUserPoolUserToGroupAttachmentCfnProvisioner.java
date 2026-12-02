@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cognito.CognitoService;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -142,7 +143,7 @@ public class CognitoUserPoolUserToGroupAttachmentCfnProvisioner implements CfnRe
     private static String[] membershipParts(Map<String, String> attributes, String physicalId) {
         JsonNode recorded = memberships(attributes).get(physicalId);
         if (recorded != null && recorded.isArray() && recorded.size() == 3) {
-            return new String[] {recorded.get(0).asString(), recorded.get(1).asString(), recorded.get(2).asString()};
+            return new String[] {JsonNodes.asText(recorded.get(0)), JsonNodes.asText(recorded.get(1)), JsonNodes.asText(recorded.get(2))};
         }
         String[] parts = physicalId.split("\\|", -1);
         if (parts.length < 3) {

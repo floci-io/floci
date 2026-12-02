@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.lambda.LambdaArnUtils;
 import io.floci.aws.services.lambdamicrovms.LambdaMicrovmsService;
@@ -131,9 +132,9 @@ public class LambdaMicrovmsCfnProvisioner implements CfnResourceProvisioner {
                     + resource.getLogicalId(), e);
         }
         LambdaMicrovmsService.NetworkConnector restored = microvmsService.updateConnector(
-                snapshot.path("region").asString(), snapshot.path("arn").asString(),
+                JsonNodes.asText(snapshot.path("region")), JsonNodes.asText(snapshot.path("arn")),
                 textList(snapshot.path("subnetIds")), textList(snapshot.path("securityGroupIds")),
-                snapshot.path("operatorRole").asString(null), snapshot.path("networkProtocol").asString(null),
+                JsonNodes.asText(snapshot.path("operatorRole"), null), JsonNodes.asText(snapshot.path("networkProtocol"), null),
                 textList(snapshot.path("associatedComputeResourceTypes")));
         // The restore is an update too, so it makes the next version.
         putLatestVersion(resource, restored);
@@ -230,7 +231,7 @@ public class LambdaMicrovmsCfnProvisioner implements CfnResourceProvisioner {
 
     private static List<String> textList(JsonNode node) {
         List<String> out = new ArrayList<>();
-        node.forEach(item -> out.add(item.asString()));
+        node.forEach(item -> out.add(JsonNodes.asText(item)));
         return out;
     }
 

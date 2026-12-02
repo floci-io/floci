@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.s3vectors.S3VectorsService;
 import io.floci.aws.services.s3vectors.model.VectorBucket;
@@ -110,7 +111,7 @@ public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
                     throw validation("NonFilterableMetadataKeys must be a list of strings.");
                 }
                 for (JsonNode key : metadataKeys) {
-                    keys.add(key.isString() ? key.stringValue() : null);
+                    keys.add(key.isString() ? key.stringValue(null) : null);
                 }
             }
             index = service.createIndex(bucketName, name, dimension, dataType, distanceMetric,
@@ -251,7 +252,7 @@ public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
             return false;
         }
         Map<String, String> tags = new LinkedHashMap<>();
-        readJson(snapshot).properties().iterator().forEachRemaining(entry -> tags.put(entry.getKey(), entry.getValue().asString()));
+        readJson(snapshot).properties().iterator().forEachRemaining(entry -> tags.put(entry.getKey(), JsonNodes.asText(entry.getValue())));
         String region = AwsArnUtils.parse(resource.getPhysicalId()).region();
         boolean index = "AWS::S3Vectors::Index".equals(resource.getResourceType());
         String[] parts = arnParts(resource.getPhysicalId(), index);

@@ -3,6 +3,7 @@ package io.floci.aws.services.bedrockagentcore;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsEventStreamWriter;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
@@ -106,12 +107,12 @@ public class BedrockAgentCoreHarnessService {
         }
         for (int i = messages.size() - 1; i >= 0; i--) {
             JsonNode message = messages.get(i);
-            if (!ROLE_USER.equalsIgnoreCase(message.path("role").asString(""))) {
+            if (!ROLE_USER.equalsIgnoreCase(JsonNodes.asText(message.path("role"), ""))) {
                 continue;
             }
             StringBuilder text = new StringBuilder();
             for (JsonNode block : message.path("content")) {
-                String blockText = block.path("text").asString("");
+                String blockText = JsonNodes.asText(block.path("text"), "");
                 if (!blockText.isEmpty()) {
                     text.append(blockText);
                 }

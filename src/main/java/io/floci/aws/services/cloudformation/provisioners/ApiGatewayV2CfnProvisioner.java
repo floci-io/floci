@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2OpenApiImporter;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
 import io.floci.aws.services.apigatewayv2.model.Api;
@@ -503,7 +504,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
             return;
         }
         if (identitySource.isString()) {
-            request.put("identitySource", identitySource.asString());
+            request.put("identitySource", JsonNodes.asText(identitySource));
             return;
         }
         request.put("identitySource", openApiStringList(identitySource, "authorizer identitySource"));
@@ -516,11 +517,11 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
             return;
         }
         if (value.isString()) {
-            request.put(requestKey, value.asString());
+            request.put(requestKey, JsonNodes.asText(value));
         } else if (value.isBoolean()) {
             request.put(requestKey, value.booleanValue());
         } else if (value.isIntegralNumber()) {
-            request.put(requestKey, value.intValue());
+            request.put(requestKey, JsonNodes.intValue(value));
         } else {
             throw invalidOpenApiSecurity(definitionKey + " has an invalid value");
         }
@@ -538,7 +539,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
             if (!element.isString()) {
                 throw invalidOpenApiSecurity(fieldName + " must be an array of strings");
             }
-            values.add(element.asString());
+            values.add(JsonNodes.asText(element));
         }
         return values;
     }
@@ -776,7 +777,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         if (!resolved.isObject()) {
             return out;
         }
-        resolved.properties().forEach(e -> out.put(e.getKey(), e.getValue().asString("")));
+        resolved.properties().forEach(e -> out.put(e.getKey(), JsonNodes.asText(e.getValue(), "")));
         return out;
     }
 
@@ -797,14 +798,14 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
             JsonNode v = e.getValue();
             if (v.isArray()) {
                 List<String> list = new ArrayList<>();
-                v.forEach(item -> list.add(item.asString()));
+                v.forEach(item -> list.add(JsonNodes.asText(item)));
                 out.put(camel, list);
             } else if (v.isBoolean()) {
                 out.put(camel, v.booleanValue());
             } else if (v.isNumber()) {
                 out.put(camel, v.numberValue());
             } else if (!v.isNull()) {
-                out.put(camel, v.asString());
+                out.put(camel, JsonNodes.asText(v));
             }
         });
         return out;
@@ -821,13 +822,13 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
             return List.of();
         }
         if (resolved.isString()) {
-            return List.of(resolved.asString());
+            return List.of(JsonNodes.asText(resolved));
         }
         if (!resolved.isArray()) {
             return List.of();
         }
         List<String> values = new ArrayList<>();
-        resolved.forEach(v -> values.add(v.asString()));
+        resolved.forEach(v -> values.add(JsonNodes.asText(v)));
         return values;
     }
 
@@ -921,8 +922,8 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
             return false;
         }
         Authorizer prior = objectMapper.convertValue(snapshot.required("authorizer"), Authorizer.class);
-        apiGatewayV2Service.restoreAuthorizer(snapshot.required("region").asString(),
-                snapshot.required("apiId").asString(), prior);
+        apiGatewayV2Service.restoreAuthorizer(JsonNodes.asText(snapshot.required("region")),
+                JsonNodes.asText(snapshot.required("apiId")), prior);
         resource.getAttributes().remove(AUTHORIZER_SNAPSHOT);
         return true;
     }
@@ -1101,28 +1102,28 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
                     resource.getLogicalId(), e.getMessage());
             return false;
         }
-        apiGatewayV2Service.replaceIntegrationConnection(snapshot.path("region").asString(),
-                snapshot.path("apiId").asString(), resource.getPhysicalId(),
+        apiGatewayV2Service.replaceIntegrationConnection(JsonNodes.asText(snapshot.path("region")),
+                JsonNodes.asText(snapshot.path("apiId")), resource.getPhysicalId(),
                 textOrNull(snapshot, "connectionType"), textOrNull(snapshot, "connectionId"));
-        apiGatewayV2Service.replaceIntegrationSettings(snapshot.path("region").asString(),
-                snapshot.path("apiId").asString(), resource.getPhysicalId(),
+        apiGatewayV2Service.replaceIntegrationSettings(JsonNodes.asText(snapshot.path("region")),
+                JsonNodes.asText(snapshot.path("apiId")), resource.getPhysicalId(),
                 textOrNull(snapshot, "integrationMethod"), textOrNull(snapshot, "templateSelectionExpression"),
-                snapshot.path("timeoutInMillis").asInt(), stringMapOrNull(snapshot.path("requestParameters")),
+                JsonNodes.asInt(snapshot.path("timeoutInMillis"), 0), stringMapOrNull(snapshot.path("requestParameters")),
                 responseParametersOrNull(snapshot.path("responseParameters")),
                 stringMapOrNull(snapshot.path("requestTemplates")));
         if (snapshot.has("integrationSubtype")) {
-            apiGatewayV2Service.replaceIntegrationSubtype(snapshot.path("region").asString(),
-                    snapshot.path("apiId").asString(), resource.getPhysicalId(),
+            apiGatewayV2Service.replaceIntegrationSubtype(JsonNodes.asText(snapshot.path("region")),
+                    JsonNodes.asText(snapshot.path("apiId")), resource.getPhysicalId(),
                     textOrNull(snapshot, "integrationSubtype"));
         }
         if (snapshot.has("credentialsArn")) {
-            apiGatewayV2Service.replaceIntegrationCredentials(snapshot.path("region").asString(),
-                    snapshot.path("apiId").asString(), resource.getPhysicalId(),
+            apiGatewayV2Service.replaceIntegrationCredentials(JsonNodes.asText(snapshot.path("region")),
+                    JsonNodes.asText(snapshot.path("apiId")), resource.getPhysicalId(),
                     textOrNull(snapshot, "credentialsArn"));
         }
         // Spent only once the restore succeeded, so a restore that throws can be tried again.
         resource.getAttributes().remove(CfnRollback.INTEGRATION_CONNECTION_SNAPSHOT_ATTR);
-        return !snapshot.path("otherFieldChanged").asBoolean();
+        return !JsonNodes.asBoolean(snapshot.path("otherFieldChanged"), false);
     }
 
     private static Map<String, String> stringMapOrNull(JsonNode node) {
@@ -1130,7 +1131,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
             return null;
         }
         Map<String, String> out = new LinkedHashMap<>();
-        node.properties().iterator().forEachRemaining(e -> out.put(e.getKey(), e.getValue().asString()));
+        node.properties().iterator().forEachRemaining(e -> out.put(e.getKey(), JsonNodes.asText(e.getValue())));
         return out;
     }
 
@@ -1310,12 +1311,12 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
                     resource.getLogicalId(), e.getMessage());
             return false;
         }
-        String region = snapshot.path("region").asString();
+        String region = JsonNodes.asText(snapshot.path("region"));
         Map<String, String> tags = new LinkedHashMap<>();
-        snapshot.path("tags").properties().forEach(e -> tags.put(e.getKey(), e.getValue().asString()));
+        snapshot.path("tags").properties().forEach(e -> tags.put(e.getKey(), JsonNodes.asText(e.getValue())));
         if (snapshot.path("name").isString()) {
             apiGatewayV2Service.updateVpcLink(region, resource.getPhysicalId(),
-                    Map.of("name", snapshot.path("name").asString()));
+                    Map.of("name", JsonNodes.asText(snapshot.path("name"))));
         }
         reconcileVpcLinkTags(region, resource.getPhysicalId(), tags);
         // Spent only once the restore succeeded, so a restore that throws can be tried again.
@@ -1330,7 +1331,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
     // ── Local copies of shared utilities (still used by staying monolith types) ──
 
     private static String textOrNull(JsonNode node, String field) {
-        return node != null && node.hasNonNull(field) ? node.path(field).asString() : null;
+        return node != null && node.hasNonNull(field) ? JsonNodes.asText(node.path(field)) : null;
     }
 
     private List<String> resolveStringListOrEmpty(JsonNode props, String source,
@@ -1343,7 +1344,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
             return List.of();
         }
         List<String> values = new ArrayList<>();
-        resolved.forEach(v -> values.add(v.asString()));
+        resolved.forEach(v -> values.add(JsonNodes.asText(v)));
         return values;
     }
 
@@ -1365,7 +1366,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
             return null;
         }
         Map<String, String> out = new LinkedHashMap<>();
-        resolved.properties().iterator().forEachRemaining(e -> out.put(e.getKey(), e.getValue().asString()));
+        resolved.properties().iterator().forEachRemaining(e -> out.put(e.getKey(), JsonNodes.asText(e.getValue())));
         return out;
     }
 
@@ -1387,7 +1388,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         resolved.properties().iterator().forEachRemaining(statusCode -> {
             Map<String, String> mappings = new LinkedHashMap<>();
             statusCode.getValue().path("ResponseParameters").forEach(parameter ->
-                    mappings.put(parameter.path("Destination").asString(), parameter.path("Source").asString()));
+                    mappings.put(JsonNodes.asText(parameter.path("Destination")), JsonNodes.asText(parameter.path("Source"))));
             out.put(statusCode.getKey(), mappings);
         });
         return out;

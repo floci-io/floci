@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.ReservedTags;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.eks.EksService;
@@ -196,7 +197,7 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
         List<String> enabled = new ArrayList<>();
         JsonNode types = resolved.path("ClusterLogging").path("EnabledTypes");
         types.forEach(entry -> {
-            String type = entry.path("Type").asString("");
+            String type = JsonNodes.asText(entry.path("Type"), "");
             if (type.isBlank()) {
                 throw new AwsException("ValidationError",
                         "AWS::EKS::Cluster Logging.ClusterLogging.EnabledTypes entry has no Type", 400);
@@ -596,7 +597,7 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
 
     private void restore(StackResource r, JsonNode snapshot, String keysAttr) {
         List<String> touched = new ArrayList<>();
-        snapshot.path("touched").forEach(key -> touched.add(key.asString()));
+        snapshot.path("touched").forEach(key -> touched.add(JsonNodes.asText(key)));
         converge(CfnRollback.snapshotText(snapshot, "arn"), CfnRollback.snapshotTags(snapshot), touched);
         String name = CfnRollback.snapshotText(snapshot, "name");
         if (name != null && (snapshot.has("endpoint") || snapshot.has("logging") || snapshot.has("authenticationMode")
@@ -604,7 +605,7 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
             eksService.restoreClusterConfig(name,
                     snapshot.has("endpoint") ? MAPPER.convertValue(snapshot.get("endpoint"), ResourcesVpcConfig.class) : null,
                     snapshot.has("logging") ? MAPPER.convertValue(snapshot.get("logging"), Logging.class) : null,
-                    snapshot.has("authenticationMode") ? snapshot.get("authenticationMode").asString() : null,
+                    snapshot.has("authenticationMode") ? JsonNodes.asText(snapshot.get("authenticationMode")) : null,
                     snapshot.has("upgradePolicy")
                             ? MAPPER.convertValue(snapshot.get("upgradePolicy"), UpgradePolicy.class) : null);
         }

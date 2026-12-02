@@ -41,7 +41,7 @@ final class IotRequestBody {
         if (!node.isString()) {
             throw serializationError(path, JsonNodeType.STRING);
         }
-        return node.stringValue();
+        return node.stringValue(null);
     }
 
     /** A member of the wrong JSON type fails before any validation, as AWS fails to deserialize it. */

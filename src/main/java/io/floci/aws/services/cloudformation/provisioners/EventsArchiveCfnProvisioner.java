@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.eventbridge.model.Archive;
@@ -226,16 +227,16 @@ public class EventsArchiveCfnProvisioner implements CfnResourceProvisioner {
             throw new IllegalStateException("Could not read the archive update snapshot for "
                     + resource.getLogicalId(), e);
         }
-        eventBridgeService.updateArchive(snapshot.path("name").asString(),
+        eventBridgeService.updateArchive(JsonNodes.asText(snapshot.path("name")),
                 textOrEmpty(snapshot.path("description")),
                 textOrEmpty(snapshot.path("eventPattern")),
-                snapshot.path("retentionDays").asInt(),
-                snapshot.path("region").asString());
+                JsonNodes.asInt(snapshot.path("retentionDays"), 0),
+                JsonNodes.asText(snapshot.path("region")));
         resource.getAttributes().remove(CfnRollback.ARCHIVE_UPDATE_SNAPSHOT_ATTR);
         return true;
     }
 
     private static String textOrEmpty(JsonNode value) {
-        return value.isString() ? value.stringValue() : "";
+        return value.isString() ? value.stringValue(null) : "";
     }
 }

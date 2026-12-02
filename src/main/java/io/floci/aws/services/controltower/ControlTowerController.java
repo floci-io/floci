@@ -336,6 +336,6 @@ public class ControlTowerController {
         if (value == null || !value.isString()) {
             throw new AwsException("ValidationException", field + " must be a string.", 400);
         }
-        return value.stringValue();
+        return value.stringValue(null);
     }
 }

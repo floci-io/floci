@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.iot.IotAuthorizerService;
 import io.floci.aws.services.iot.model.IotAuthorizer;
@@ -98,7 +99,7 @@ public class IotAuthorizerCfnProvisioner implements CfnResourceProvisioner {
             // so an empty PEM chosen by Fn::If is not refused; a literal "" still is.
             for (Map.Entry<String, JsonNode> key : keys.properties()) {
                 boolean literal = props.path("TokenSigningPublicKeys").path(key.getKey()).isString();
-                if (literal || !"".equals(key.getValue().stringValue())) {
+                if (literal || !"".equals(key.getValue().stringValue(null))) {
                     present.set(key.getKey(), key.getValue());
                 }
             }
@@ -301,11 +302,11 @@ public class IotAuthorizerCfnProvisioner implements CfnResourceProvisioner {
             throw new IllegalStateException("Could not read the authorizer update snapshot for "
                     + resource.getLogicalId(), e);
         }
-        String region = snapshot.path("region").asString();
-        IotAuthorizer restored = authorizerService.updateAuthorizer(snapshot.path("name").asString(),
+        String region = JsonNodes.asText(snapshot.path("region"));
+        IotAuthorizer restored = authorizerService.updateAuthorizer(JsonNodes.asText(snapshot.path("name")),
                 snapshot.path("body"), region);
         Map<String, String> tags = new LinkedHashMap<>();
-        snapshot.path("tags").properties().forEach(tag -> tags.put(tag.getKey(), tag.getValue().asString()));
+        snapshot.path("tags").properties().forEach(tag -> tags.put(tag.getKey(), JsonNodes.asText(tag.getValue())));
         reconcileTags(restored, tags);
         resource.getAttributes().remove(CfnRollback.AUTHORIZER_UPDATE_SNAPSHOT_ATTR);
         return true;

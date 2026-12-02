@@ -108,7 +108,7 @@ public class LambdaDataSourceInvoker implements AppSyncDataSourceInvoker {
         }
         try {
             JsonNode errorMessage = strictPayloadReader.readTree(response).path("errorMessage");
-            return errorMessage.isString() ? errorMessage.stringValue() : response;
+            return errorMessage.isString() ? errorMessage.stringValue(null) : response;
         } catch (JacksonException ignored) {
             // A function that failed with something other than JSON: the text is all there is to report.
             return response;

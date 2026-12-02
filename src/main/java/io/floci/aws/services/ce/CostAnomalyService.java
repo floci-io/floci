@@ -2,6 +2,7 @@ package io.floci.aws.services.ce;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -68,13 +69,13 @@ public class CostAnomalyService implements Resettable, StoredResourceArns {
         validateMonitor(input);
         ObjectNode tags = tags(request, false);
         String account = monitors.accountId();
-        String type = input.path("MonitorType").stringValue();
-        String dimension = input.path("MonitorDimension").asString();
+        String type = input.path("MonitorType").stringValue(null);
+        String dimension = JsonNodes.asText(input.path("MonitorDimension"));
         long count = monitors.scanForAccount(account, key -> true).stream()
                 .map(value -> value.path("definition"))
-                .filter(value -> type.equals(value.path("MonitorType").asString()))
+                .filter(value -> type.equals(JsonNodes.asText(value.path("MonitorType"))))
                 .filter(value -> !"DIMENSIONAL".equals(type)
-                        || "SERVICE".equals(dimension) == "SERVICE".equals(value.path("MonitorDimension").asString()))
+                        || "SERVICE".equals(dimension) == "SERVICE".equals(JsonNodes.asText(value.path("MonitorDimension"))))
                 .count();
         if (count >= ("CUSTOM".equals(type) ? 500 : 1)) {
             throw new AwsException("LimitExceededException", "The account's monitor limit has been reached.", 400);
@@ -181,7 +182,7 @@ public class CostAnomalyService implements Resettable, StoredResourceArns {
         ObjectNode response = mapper.createObjectNode();
         ArrayNode output = response.putArray("ResourceTags");
         resourceTags.properties().forEach(entry -> output.addObject()
-                .put("Key", entry.getKey()).put("Value", entry.getValue().stringValue()));
+                .put("Key", entry.getKey()).put("Value", entry.getValue().stringValue(null)));
         return response;
     }
 
@@ -235,7 +236,7 @@ public class CostAnomalyService implements Resettable, StoredResourceArns {
         AccountAwareStorageBackend.readInAccount(monitors, account, arn)
                 .or(() -> AccountAwareStorageBackend.readInAccount(subscriptions, account, arn))
                 .ifPresent(resource -> resource.path("tags").properties()
-                        .forEach(tag -> tags.put(tag.getKey(), tag.getValue().asString(""))));
+                        .forEach(tag -> tags.put(tag.getKey(), JsonNodes.asText(tag.getValue(), ""))));
         return tags;
     }
 
@@ -267,15 +268,15 @@ public class CostAnomalyService implements Resettable, StoredResourceArns {
         int maxResults = 100;
         if (present(request, "MaxResults")) {
             JsonNode value = request.get("MaxResults");
-            if (!value.isIntegralNumber() || !value.canConvertToInt() || value.intValue() < 1) {
+            if (!value.isIntegralNumber() || !JsonNodes.canConvertToInt(value) || JsonNodes.intValue(value) < 1) {
                 throw invalid("MaxResults must be a positive integer.");
             }
-            maxResults = value.intValue();
+            maxResults = JsonNodes.intValue(value);
         }
         String token = present(request, "NextPageToken") ? text(request, "NextPageToken", 8192) : null;
         int pageSize = Math.min(maxResults, Math.max(definitions.size(), 1));
         PaginatedResult<ObjectNode> page = Pagination.paginate(definitions,
-                value -> value.path(arnKey).asString(), pageSize, token, Integer.MAX_VALUE, Integer.MAX_VALUE,
+                value -> JsonNodes.asText(value.path(arnKey)), pageSize, token, Integer.MAX_VALUE, Integer.MAX_VALUE,
                 "InvalidNextTokenException", "NextPageToken");
         ObjectNode response = mapper.createObjectNode();
         response.putArray(responseKey).addAll(page.items());
@@ -380,7 +381,7 @@ public class CostAnomalyService implements Resettable, StoredResourceArns {
         if (!value.isNumber()) {
             throw invalid("Threshold must be a nonnegative number.");
         }
-        BigDecimal amount = thresholdValue(value.asString());
+        BigDecimal amount = thresholdValue(JsonNodes.asText(value));
         ObjectNode result = mapper.createObjectNode();
         ObjectNode dimensions = result.putObject("Dimensions");
         dimensions.put("Key", "ANOMALY_TOTAL_IMPACT_ABSOLUTE");
@@ -510,7 +511,7 @@ public class CostAnomalyService implements Resettable, StoredResourceArns {
 
     private boolean contains(JsonNode values, String value) {
         for (JsonNode item : values) {
-            if (value.equals(item.stringValue())) {
+            if (value.equals(item.stringValue(null))) {
                 return true;
             }
         }
@@ -526,10 +527,10 @@ public class CostAnomalyService implements Resettable, StoredResourceArns {
 
     private static String text(JsonNode parent, String name, int maximum) {
         JsonNode value = parent == null ? null : parent.get(name);
-        if (value == null || !value.isString() || value.stringValue().length() > maximum) {
+        if (value == null || !value.isString() || value.stringValue(null).length() > maximum) {
             throw invalid(name + " must be a string of at most " + maximum + " characters.");
         }
-        return value.stringValue();
+        return value.stringValue(null);
     }
 
     private static List<String> strings(JsonNode parent, String name, int maximum, int stringMaximum) {
@@ -539,10 +540,10 @@ public class CostAnomalyService implements Resettable, StoredResourceArns {
         }
         List<String> result = new ArrayList<>();
         for (JsonNode element : value) {
-            if (!element.isString() || element.stringValue().length() > stringMaximum) {
+            if (!element.isString() || element.stringValue(null).length() > stringMaximum) {
                 throw invalid(name + " must contain strings of at most " + stringMaximum + " characters.");
             }
-            result.add(element.stringValue());
+            result.add(element.stringValue(null));
         }
         return result;
     }

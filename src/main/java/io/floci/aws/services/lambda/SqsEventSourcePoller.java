@@ -3,6 +3,7 @@ package io.floci.aws.services.lambda;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.services.lambda.model.EventSourceMapping;
 import io.floci.aws.services.lambda.model.InvocationType;
@@ -435,14 +436,14 @@ public class SqsEventSourcePoller implements Resettable {
             Set<String> failedIds = new HashSet<>();
             for (JsonNode item : failures) {
                 JsonNode id = item.get("itemIdentifier");
-                if (id == null || id.isNull() || id.asString().isEmpty()) {
+                if (id == null || id.isNull() || JsonNodes.asText(id).isEmpty()) {
                     return failWholeBatch(esm, receivedIds, "entry has a missing, null or empty itemIdentifier");
                 }
-                if (!receivedIds.contains(id.asString())) {
+                if (!receivedIds.contains(JsonNodes.asText(id))) {
                     return failWholeBatch(esm, receivedIds,
-                            "itemIdentifier " + id.asString() + " is not in the received batch");
+                            "itemIdentifier " + JsonNodes.asText(id) + " is not in the received batch");
                 }
-                failedIds.add(id.asString());
+                failedIds.add(JsonNodes.asText(id));
             }
             return failedIds;
         } catch (Exception e) {

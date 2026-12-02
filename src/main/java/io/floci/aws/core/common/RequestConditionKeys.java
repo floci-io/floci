@@ -26,7 +26,7 @@ final class RequestConditionKeys {
 
     static boolean takes(String action, String key) {
         for (JsonNode taken : TABLE.path("actions").path(action)) {
-            if (key.equals(taken.asString())) {
+            if (key.equals(JsonNodes.asText(taken))) {
                 return true;
             }
         }
@@ -36,7 +36,7 @@ final class RequestConditionKeys {
     /** The dotted paths of the request members that carry {@code key} for {@code action}; empty when none. */
     static List<String> members(String action, String key) {
         List<String> members = new ArrayList<>();
-        TABLE.path("members").path(action).path(key).forEach(member -> members.add(member.asString()));
+        TABLE.path("members").path(action).path(key).forEach(member -> members.add(JsonNodes.asText(member)));
         return members;
     }
 
@@ -50,12 +50,12 @@ final class RequestConditionKeys {
     /** The protocol a namespace's requests are sent in, as botocore gives it ({@code rest-xml}); null without one. */
     static String protocol(String namespace) {
         JsonNode protocol = TABLE.path("protocols").path(namespace);
-        return protocol.isString() ? protocol.asString() : null;
+        return protocol.isString() ? JsonNodes.asText(protocol) : null;
     }
 
     /** The botocore shape of the request member at {@code member} of {@code action}; null when the table has none. */
     static String shape(String action, String member) {
         JsonNode shape = TABLE.path("memberShapes").path(action).path(member);
-        return shape.isString() ? shape.asString() : null;
+        return shape.isString() ? JsonNodes.asText(shape) : null;
     }
 }

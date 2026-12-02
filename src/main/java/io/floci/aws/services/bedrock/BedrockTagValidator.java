@@ -33,8 +33,8 @@ public final class BedrockTagValidator {
                 throw invalid(errorCode, propertyName + " items require string "
                         + keyProperty + " and " + valueProperty + ".");
             }
-            String keyText = key.stringValue();
-            String valueText = value.stringValue();
+            String keyText = key.stringValue(null);
+            String valueText = value.stringValue(null);
             if (!BedrockTagKeyValueRules.validKey(keyText)) {
                 throw invalid(errorCode, propertyName + " item " + keyProperty + " is invalid.");
             }

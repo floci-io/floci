@@ -1,6 +1,7 @@
 package io.floci.aws.services.stepfunctions;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.aws.core.common.StoredResourceArns;
@@ -80,10 +81,9 @@ public class SdkManagementTaskInvoker {
                             : response.getEntity() instanceof String json ? mapper.readTree(json)
                             : mapper.valueToTree(response.getEntity());
                     if (response.getStatus() >= 400) {
-                        String code = body.path("__type").asString("ServiceException");
+                        String code = JsonNodes.asText(body.path("__type"), "ServiceException");
                         code = code.substring(code.lastIndexOf('#') + 1);
-                        throw new AwsException(code, body.path("message").asString(
-                                body.path("Message").asString("Service request failed")), response.getStatus());
+                        throw new AwsException(code, JsonNodes.asText(body.path("message"), JsonNodes.asText(body.path("Message"), "Service request failed")), response.getStatus());
                     }
                     JsonNode result = "ecs".equals(integration.service())
                             ? AslExecutor.recaseKeys(mapper, body, true, DICTIONARIES) : body;
@@ -128,11 +128,11 @@ public class SdkManagementTaskInvoker {
                         throw new AwsException("InvalidParameterValueException",
                                 "Pagination for Lambda mapping SDK tasks is not supported by Floci.", 400);
                     }
-                    yield lambda.listEventSourceMappings(input.path("FunctionName").asString(null),
-                            input.path("EventSourceArn").asString(null));
+                    yield lambda.listEventSourceMappings(JsonNodes.asText(input.path("FunctionName"), null),
+                            JsonNodes.asText(input.path("EventSourceArn"), null));
                 }
                 case "updateEventSourceMapping" -> {
-                    String uuid = lambdaRequest(input).path("UUID").asString(null);
+                    String uuid = JsonNodes.asText(lambdaRequest(input).path("UUID"), null);
                     if (uuid == null || uuid.isBlank()) {
                         throw new AwsException("InvalidParameterValueException", "Uuid is required.", 400);
                     }

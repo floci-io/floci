@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
@@ -130,11 +131,11 @@ public final class ReplacementCleanup {
      */
     static boolean rollback(StackResource r, Deleter deleter) {
         ObjectNode cleanup = read(r);
-        String undeleted = cleanup == null ? null : cleanup.path("undeletedReplacement").asString(null);
+        String undeleted = cleanup == null ? null : JsonNodes.asText(cleanup.path("undeletedReplacement"), null);
         if (undeleted != null) {
             JsonNode owed = null;
             for (JsonNode entry : cleanup.path("displaced")) {
-                if (undeleted.equals(entry.path("physicalId").asString(null))) {
+                if (undeleted.equals(JsonNodes.asText(entry.path("physicalId"), null))) {
                     owed = entry;
                 }
             }
@@ -143,13 +144,13 @@ public final class ReplacementCleanup {
                 write(r, cleanup);
                 return true;
             }
-            return deleteReplacement(r, cleanup, deleter, owed.path("resourceType").asString(r.getResourceType()),
+            return deleteReplacement(r, cleanup, deleter, JsonNodes.asText(owed.path("resourceType"), r.getResourceType()),
                     undeleted);
         }
-        if (cleanup == null || cleanup.path("priorPhysicalId").asString(null) == null) {
+        if (cleanup == null || JsonNodes.asText(cleanup.path("priorPhysicalId"), null) == null) {
             return false;
         }
-        String prior = cleanup.path("priorPhysicalId").asString();
+        String prior = JsonNodes.asText(cleanup.path("priorPhysicalId"));
         String replacement = r.getPhysicalId();
         r.setPhysicalId(prior);
         Iterator<String> keys = r.getAttributes().keySet().iterator();
@@ -159,8 +160,8 @@ public final class ReplacementCleanup {
             }
         }
         cleanup.path("priorAttributes").properties().iterator()
-                .forEachRemaining(e -> r.getAttributes().put(e.getKey(), e.getValue().asString()));
-        boolean replacementPreexisting = cleanup.path("replacementPreexisting").asBoolean(false);
+                .forEachRemaining(e -> r.getAttributes().put(e.getKey(), JsonNodes.asText(e.getValue())));
+        boolean replacementPreexisting = JsonNodes.asBoolean(cleanup.path("replacementPreexisting"), false);
         cleanup.remove("priorPhysicalId");
         cleanup.remove("priorAttributes");
         cleanup.remove("replacementPreexisting");
@@ -222,8 +223,8 @@ public final class ReplacementCleanup {
     /** Current rollback work, distinct from deletes a skipped earlier attempt still owes. */
     static boolean hasRollbackState(StackResource r) {
         ObjectNode cleanup = read(r);
-        return cleanup != null && (cleanup.path("priorPhysicalId").asString(null) != null
-                || cleanup.path("undeletedReplacement").asString(null) != null);
+        return cleanup != null && (JsonNodes.asText(cleanup.path("priorPhysicalId"), null) != null
+                || JsonNodes.asText(cleanup.path("undeletedReplacement"), null) != null);
     }
 
     static boolean hasReplacement(StackResource r) {
@@ -239,7 +240,7 @@ public final class ReplacementCleanup {
             return owed;
         }
         for (JsonNode entry : cleanup.path("displaced")) {
-            String physicalId = entry.path("physicalId").asString(null);
+            String physicalId = JsonNodes.asText(entry.path("physicalId"), null);
             if (physicalId != null) {
                 owed.add(physicalId);
             }
@@ -259,7 +260,7 @@ public final class ReplacementCleanup {
             return null;
         }
         JsonNode next = nextOwed(cleanup.path("displaced"), liveEntityId(r), "Retain".equals(r.getUpdateReplacePolicy()));
-        return next == null ? null : next.path("physicalId").asString(null);
+        return next == null ? null : JsonNodes.asText(next.path("physicalId"), null);
     }
 
     /**
@@ -270,12 +271,12 @@ public final class ReplacementCleanup {
     private static JsonNode nextOwed(JsonNode displaced, String currentPhysicalId, boolean retain) {
         JsonNode next = null;
         for (JsonNode entry : displaced) {
-            String physicalId = entry.path("physicalId").asString(null);
+            String physicalId = JsonNodes.asText(entry.path("physicalId"), null);
             if (physicalId == null || physicalId.equals(currentPhysicalId)
-                    || (retain && entry.path("retainable").asBoolean(false))) {
+                    || (retain && JsonNodes.asBoolean(entry.path("retainable"), false))) {
                 continue;
             }
-            if (next == null || entry.path("cleanupAttempts").asInt(0) < next.path("cleanupAttempts").asInt(0)) {
+            if (next == null || JsonNodes.asInt(entry.path("cleanupAttempts"), 0) < JsonNodes.asInt(next.path("cleanupAttempts"), 0)) {
                 next = entry;
             }
         }
@@ -297,7 +298,7 @@ public final class ReplacementCleanup {
         ArrayNode displaced = cleanup.withArray("displaced");
         ArrayNode kept = MAPPER.createArrayNode();
         for (JsonNode entry : displaced) {
-            if (entry.path("cleanupAttempts").asInt(0) < MAX_ATTEMPTS) {
+            if (JsonNodes.asInt(entry.path("cleanupAttempts"), 0) < MAX_ATTEMPTS) {
                 kept.add(entry);
             }
         }
@@ -331,16 +332,16 @@ public final class ReplacementCleanup {
         ArrayNode remaining = MAPPER.createArrayNode();
         for (JsonNode node : displaced) {
             ObjectNode entry = (ObjectNode) node;
-            String physicalId = entry.path("physicalId").asString(null);
+            String physicalId = JsonNodes.asText(entry.path("physicalId"), null);
             if (physicalId == null || physicalId.equals(liveEntityId)
-                    || (retain && entry.path("retainable").asBoolean(false))) {
+                    || (retain && JsonNodes.asBoolean(entry.path("retainable"), false))) {
                 continue;
             }
-            int entryAttempts = entry.path("cleanupAttempts").asInt(0);
+            int entryAttempts = JsonNodes.asInt(entry.path("cleanupAttempts"), 0);
             if (entryAttempts < MAX_ATTEMPTS) {
                 try {
-                    deleter.delete(entry.path("resourceType").asString(r.getResourceType()), physicalId,
-                            entry.path("region").asString(null));
+                    deleter.delete(JsonNodes.asText(entry.path("resourceType"), r.getResourceType()), physicalId,
+                            JsonNodes.asText(entry.path("region"), null));
                     continue;
                 } catch (RuntimeException deleteFailure) {
                     entryAttempts++;
@@ -358,8 +359,8 @@ public final class ReplacementCleanup {
         // The result names the entity with the fewest attempts, the one the engine's retries are
         // still for and the one cleanupPhysicalId announced, so both events point at the same thing.
         JsonNode next = nextOwed(remaining, liveEntityId, retain);
-        return new UpdateCleanupResult(true, false, next.path("physicalId").asString(null),
-                next.path("cleanupAttempts").asInt(0), next.path("cleanupFailureReason").asString(null));
+        return new UpdateCleanupResult(true, false, JsonNodes.asText(next.path("physicalId"), null),
+                JsonNodes.asInt(next.path("cleanupAttempts"), 0), JsonNodes.asText(next.path("cleanupFailureReason"), null));
     }
 
     private static String liveEntityId(StackResource r) {
@@ -367,7 +368,7 @@ public final class ReplacementCleanup {
     }
 
     private static String firstDisplaced(ArrayNode displaced) {
-        return displaced.isEmpty() ? null : displaced.get(0).path("physicalId").asString(null);
+        return displaced.isEmpty() ? null : JsonNodes.asText(displaced.get(0).path("physicalId"), null);
     }
 
     /**
@@ -396,18 +397,18 @@ public final class ReplacementCleanup {
             return;
         }
         ObjectNode target = readOrEmpty(into);
-        if (target.path("region").asString(null) == null && source.path("region").asString(null) != null) {
-            target.put("region", source.path("region").asString());
+        if (JsonNodes.asText(target.path("region"), null) == null && JsonNodes.asText(source.path("region"), null) != null) {
+            target.put("region", JsonNodes.asText(source.path("region")));
         }
         ArrayNode displaced = target.withArray("displaced");
         for (JsonNode entry : source.path("displaced")) {
-            String physicalId = entry.path("physicalId").asString(null);
+            String physicalId = JsonNodes.asText(entry.path("physicalId"), null);
             if (physicalId == null || physicalId.equals(into.getPhysicalId())) {
                 continue;
             }
             boolean present = false;
             for (JsonNode existing : displaced) {
-                if (physicalId.equals(existing.path("physicalId").asString(null))) {
+                if (physicalId.equals(JsonNodes.asText(existing.path("physicalId"), null))) {
                     present = true;
                     break;
                 }
@@ -423,7 +424,7 @@ public final class ReplacementCleanup {
                                      boolean retainable) {
         ArrayNode displaced = cleanup.withArray("displaced");
         for (JsonNode entry : displaced) {
-            if (physicalId.equals(entry.path("physicalId").asString(null))) {
+            if (physicalId.equals(JsonNodes.asText(entry.path("physicalId"), null))) {
                 return;
             }
         }
@@ -439,7 +440,7 @@ public final class ReplacementCleanup {
         ArrayNode displaced = cleanup.withArray("displaced");
         List<JsonNode> kept = new ArrayList<>();
         for (JsonNode entry : displaced) {
-            if (!physicalId.equals(entry.path("physicalId").asString(null))) {
+            if (!physicalId.equals(JsonNodes.asText(entry.path("physicalId"), null))) {
                 kept.add(entry);
             }
         }
@@ -448,11 +449,11 @@ public final class ReplacementCleanup {
     }
 
     private static String region(ObjectNode cleanup) {
-        return cleanup.path("region").asString(null);
+        return JsonNodes.asText(cleanup.path("region"), null);
     }
 
     private static void write(StackResource r, ObjectNode cleanup) {
-        if (cleanup.path("displaced").size() == 0 && cleanup.path("priorPhysicalId").asString(null) == null) {
+        if (cleanup.path("displaced").size() == 0 && JsonNodes.asText(cleanup.path("priorPhysicalId"), null) == null) {
             drop(r);
             return;
         }

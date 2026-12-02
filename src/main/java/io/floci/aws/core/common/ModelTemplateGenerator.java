@@ -117,7 +117,7 @@ public final class ModelTemplateGenerator {
                 }
             }
             if (schema.has("$ref")) {
-                String reference = schema.path("$ref").asString();
+                String reference = JsonNodes.asText(schema.path("$ref"));
                 if (!reference.startsWith("#/")) {
                     throw unsupported("Only finite local JSON Pointer references are supported.");
                 }
@@ -140,7 +140,7 @@ public final class ModelTemplateGenerator {
             if (declaredType != null && !declaredType.isString()) {
                 throw unsupported("Model templates require a single supported JSON type at each value.");
             }
-            String type = declaredType == null ? "" : declaredType.stringValue();
+            String type = declaredType == null ? "" : declaredType.stringValue(null);
             if (declaredType == null && schema.has("properties")) {
                 type = "object";
             } else if (declaredType == null && schema.has("items")) {

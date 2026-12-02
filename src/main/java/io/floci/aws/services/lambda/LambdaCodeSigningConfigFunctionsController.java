@@ -1,6 +1,7 @@
 package io.floci.aws.services.lambda;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.lambda.model.CodeSigningConfig;
@@ -158,7 +159,7 @@ public class LambdaCodeSigningConfigFunctionsController {
     }
 
     private static String text(ObjectNode body, String field) {
-        return body == null || !body.hasNonNull(field) ? null : body.get(field).asString();
+        return body == null || !body.hasNonNull(field) ? null : JsonNodes.asText(body.get(field));
     }
 
     private CodeSigningConfig.AllowedPublishers allowedPublishers(ObjectNode body) {

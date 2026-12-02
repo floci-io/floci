@@ -67,7 +67,7 @@ public class AwsRestJsonErrorHeaderFilter implements ContainerResponseFilter {
             return Optional.ofNullable(error.type());
         }
         if (entity instanceof JsonNode node && node.hasNonNull("__type")) {
-            return Optional.of(node.path("__type").asString());
+            return Optional.of(JsonNodes.asText(node.path("__type")));
         }
         return Optional.empty();
     }

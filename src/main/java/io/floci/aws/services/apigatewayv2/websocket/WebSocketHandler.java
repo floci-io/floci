@@ -3,6 +3,7 @@ package io.floci.aws.services.apigatewayv2.websocket;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.apigateway.ApiGatewayExecuteApiHostFilter;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
@@ -597,7 +598,7 @@ public class WebSocketHandler {
                 try {
                     JsonNode responseJson = objectMapper.readTree(result.body());
                     if (responseJson.has("body")) {
-                        String responseBody = responseJson.get("body").asString();
+                        String responseBody = JsonNodes.asText(responseJson.get("body"));
                         safeWriteTextMessage(ws, responseBody, finalConnectionId);
                     } else {
                         // If no "body" field, send the entire body as-is

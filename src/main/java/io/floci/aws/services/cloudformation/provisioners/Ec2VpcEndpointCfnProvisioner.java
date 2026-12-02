@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.VpcEndpoint;
@@ -56,7 +57,7 @@ public class Ec2VpcEndpointCfnProvisioner implements CfnResourceProvisioner {
                 : null;
         JsonNode addressTypeNode = ctx.engine().resolveNodeOmittingNoValue(props.get("IpAddressType"));
         String ipAddressType = addressTypeNode == null || addressTypeNode.isNull() || addressTypeNode.isMissingNode()
-                ? null : addressTypeNode.asString();
+                ? null : JsonNodes.asText(addressTypeNode);
         if ("not-specified".equals(ipAddressType)) {
             ipAddressType = null;
         }

@@ -1,6 +1,7 @@
 package io.floci.aws.services.lambda;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
@@ -72,7 +73,7 @@ public class LambdaRecursionConfigController {
                     "Could not parse request body into json: " + e.getOriginalMessage(), 400);
         }
         JsonNode value = request == null ? null : request.get(RECURSIVE_LOOP);
-        return value == null || value.isNull() ? null : value.asString();
+        return value == null || value.isNull() ? null : JsonNodes.asText(value);
     }
 
     private Response response(String recursiveLoop) {

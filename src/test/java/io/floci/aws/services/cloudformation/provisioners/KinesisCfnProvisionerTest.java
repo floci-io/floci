@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.kinesis.KinesisService;
@@ -46,7 +47,7 @@ class KinesisCfnProvisionerTest {
         engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(i -> {
             JsonNode node = i.getArgument(0);
-            return node == null || node.isMissingNode() || node.isNull() ? null : node.asString();
+            return node == null || node.isMissingNode() || node.isNull() ? null : JsonNodes.asText(node);
         });
         when(engine.resolveNode(any())).thenAnswer(i -> i.getArgument(0));
         when(kinesis.listTagsForStream(anyString(), anyString())).thenReturn(Map.of());

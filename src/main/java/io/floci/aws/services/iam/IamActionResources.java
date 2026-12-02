@@ -1,6 +1,7 @@
 package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -128,11 +129,11 @@ public final class IamActionResources {
         }
         Set<String> readOnlyActions = new HashSet<>();
         for (JsonNode action : readOnly) {
-            if (!actions.containsKey(action.asString(""))) {
+            if (!actions.containsKey(JsonNodes.asText(action, ""))) {
                 throw new IllegalStateException(RESOURCE_NAME + " lists " + action
                         + " as read-only, which is not one of its actions");
             }
-            readOnlyActions.add(action.asString());
+            readOnlyActions.add(JsonNodes.asText(action));
         }
         return new Catalog(actions, formats, Set.copyOf(readOnlyActions));
     }
@@ -150,7 +151,7 @@ public final class IamActionResources {
             }
             List<String> read = new ArrayList<>(values.size());
             for (JsonNode value : values) {
-                String text = value.asString("");
+                String text = JsonNodes.asText(value, "");
                 if (text.isBlank()) {
                     throw new IllegalStateException(RESOURCE_NAME + " has a blank entry under "
                             + field + "." + entry.getKey());

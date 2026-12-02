@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.elbv2.ElbV2HealthChecker;
 import io.floci.aws.services.elbv2.ElbV2Service;
@@ -797,7 +798,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
 
     /** The Region a record was provisioned in, else {@code fallback}, else the listener ARN's. */
     private static String recordRegion(JsonNode record, String listenerArn, String fallback) {
-        String recorded = record == null ? null : record.path("region").asString(null);
+        String recorded = record == null ? null : JsonNodes.asText(record.path("region"), null);
         if (recorded != null) {
             return recorded;
         }
@@ -908,10 +909,10 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         }
         JsonNode m = ctx.engine().resolveNode(props.get("Matcher"));
         if (m.hasNonNull("HttpCode")) {
-            return m.path("HttpCode").asString();
+            return JsonNodes.asText(m.path("HttpCode"));
         }
         if (m.hasNonNull("GrpcCode")) {
-            return m.path("GrpcCode").asString();
+            return JsonNodes.asText(m.path("GrpcCode"));
         }
         return null;
     }
@@ -925,7 +926,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         if (resolved.isArray()) {
             for (JsonNode c : resolved) {
                 if (c.hasNonNull("CertificateArn")) {
-                    result.add(c.path("CertificateArn").asString());
+                    result.add(JsonNodes.asText(c.path("CertificateArn")));
                 }
             }
         }
@@ -945,10 +946,10 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
             Action action = new Action();
             action.setType(textOrNull(item, "Type"));
             if (item.hasNonNull("Order")) {
-                action.setOrder(item.path("Order").asInt());
+                action.setOrder(JsonNodes.asInt(item.path("Order"), 0));
             }
             if (item.hasNonNull("TargetGroupArn")) {
-                action.setTargetGroupArn(item.path("TargetGroupArn").asString());
+                action.setTargetGroupArn(JsonNodes.asText(item.path("TargetGroupArn")));
             }
             JsonNode forward = item.path("ForwardConfig");
             if (forward.isObject()) {
@@ -958,10 +959,10 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
                     for (JsonNode t : tgs) {
                         Action.TargetGroupTuple tuple = new Action.TargetGroupTuple();
                         if (t.hasNonNull("TargetGroupArn")) {
-                            tuple.setTargetGroupArn(t.path("TargetGroupArn").asString());
+                            tuple.setTargetGroupArn(JsonNodes.asText(t.path("TargetGroupArn")));
                         }
                         if (t.hasNonNull("Weight")) {
-                            tuple.setWeight(t.path("Weight").asInt());
+                            tuple.setWeight(JsonNodes.asInt(t.path("Weight"), 0));
                         }
                         tuples.add(tuple);
                     }
@@ -970,10 +971,10 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
                 JsonNode stickiness = forward.path("TargetGroupStickinessConfig");
                 if (stickiness.isObject()) {
                     if (stickiness.hasNonNull("Enabled")) {
-                        action.setStickinessEnabled(stickiness.path("Enabled").asBoolean());
+                        action.setStickinessEnabled(JsonNodes.asBoolean(stickiness.path("Enabled"), false));
                     }
                     if (stickiness.hasNonNull("DurationSeconds")) {
-                        action.setStickinessDurationSeconds(stickiness.path("DurationSeconds").asInt());
+                        action.setStickinessDurationSeconds(JsonNodes.asInt(stickiness.path("DurationSeconds"), 0));
                     }
                 }
             }
@@ -1076,13 +1077,13 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
     }
 
     private static String textOrNull(JsonNode node, String field) {
-        return node != null && node.hasNonNull(field) ? node.path(field).asString() : null;
+        return node != null && node.hasNonNull(field) ? JsonNodes.asText(node.path(field)) : null;
     }
 
     private static List<String> toStringList(JsonNode node) {
         List<String> result = new ArrayList<>();
         if (node != null && node.isArray()) {
-            node.forEach(v -> result.add(v.asString()));
+            node.forEach(v -> result.add(JsonNodes.asText(v)));
         }
         return result;
     }

@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.pipes.PipesService;
 import io.floci.aws.services.pipes.model.DesiredState;
@@ -234,8 +235,8 @@ public class PipesCfnProvisioner implements CfnResourceProvisioner {
      * replacement orphaned and the prior pipe standing, and the stack reports the failure.
      */
     private void restoreRenamedPipe(StackResource resource, JsonNode cleanup) {
-        String priorPipeName = cleanup.path("priorPipeName").asString(null);
-        String region = cleanup.path("region").asString(null);
+        String priorPipeName = JsonNodes.asText(cleanup.path("priorPipeName"), null);
+        String region = JsonNodes.asText(cleanup.path("region"), null);
         Pipe priorPipe = pipeOnFile(priorPipeName, region);
         if (priorPipe == null) {
             throw new IllegalStateException("Cannot roll back resource " + resource.getLogicalId()
@@ -270,7 +271,7 @@ public class PipesCfnProvisioner implements CfnResourceProvisioner {
             // Already deleted out of band: there is nothing left to remove and nothing to identify.
             return;
         }
-        long createdAtEpochMilli = cleanup.path("replacementCreatedAtEpochMilli").asLong(-1);
+        long createdAtEpochMilli = JsonNodes.asLong(cleanup.path("replacementCreatedAtEpochMilli"), -1);
         if (replacement.getCreationTime() == null
                 || replacement.getCreationTime().toEpochMilli() != createdAtEpochMilli) {
             throw new IllegalStateException("Refusing to delete pipe " + replacementPipeName
@@ -289,7 +290,7 @@ public class PipesCfnProvisioner implements CfnResourceProvisioner {
      * added does not survive the rollback.
      */
     private void restoreSnapshottedPipe(StackResource resource, JsonNode snapshot) {
-        String region = snapshot.get("region").asString();
+        String region = JsonNodes.asText(snapshot.get("region"));
         String desiredState = snapshotText(snapshot, "desiredState");
         Pipe restored = pipesService.restorePipe(resource.getPhysicalId(),
                 snapshotText(snapshot, "target"),
@@ -303,7 +304,7 @@ public class PipesCfnProvisioner implements CfnResourceProvisioner {
                 region);
         Map<String, String> tags = new HashMap<>();
         snapshot.path("tags").properties().iterator().forEachRemaining(
-                tag -> tags.put(tag.getKey(), tag.getValue().asString()));
+                tag -> tags.put(tag.getKey(), JsonNodes.asText(tag.getValue())));
         reconcileTags(restored, tags, region);
         resource.getAttributes().remove(CfnRollback.PIPE_UPDATE_SNAPSHOT_ATTR);
     }
@@ -316,7 +317,7 @@ public class PipesCfnProvisioner implements CfnResourceProvisioner {
 
     private static String snapshotText(JsonNode snapshot, String property) {
         JsonNode value = snapshotValue(snapshot, property);
-        return value == null ? null : value.asString();
+        return value == null ? null : JsonNodes.asText(value);
     }
 
     /**
@@ -380,13 +381,13 @@ public class PipesCfnProvisioner implements CfnResourceProvisioner {
             return null;
         }
         JsonNode cleanup = renameCleanup(resource);
-        return cleanup == null ? null : cleanup.path("priorPipeName").asString(null);
+        return cleanup == null ? null : JsonNodes.asText(cleanup.path("priorPipeName"), null);
     }
 
     @Override
     public boolean hasReplacementUpdate(StackResource resource) {
         JsonNode cleanup = renameCleanup(resource);
-        return cleanup != null && cleanup.path("priorPipeName").asString(null) != null;
+        return cleanup != null && JsonNodes.asText(cleanup.path("priorPipeName"), null) != null;
     }
 
     @Override
@@ -405,8 +406,8 @@ public class PipesCfnProvisioner implements CfnResourceProvisioner {
         if (cleanup == null) {
             return UpdateCleanupResult.notApplicable();
         }
-        String priorPipeName = cleanup.path("priorPipeName").asString(null);
-        String region = cleanup.path("region").asString(null);
+        String priorPipeName = JsonNodes.asText(cleanup.path("priorPipeName"), null);
+        String region = JsonNodes.asText(cleanup.path("region"), null);
         if (priorPipeName == null || priorPipeName.equals(resource.getPhysicalId())) {
             return new UpdateCleanupResult(true, true, priorPipeName, 0, null);
         }
@@ -414,8 +415,8 @@ public class PipesCfnProvisioner implements CfnResourceProvisioner {
             return new UpdateCleanupResult(true, true, priorPipeName, 0, null);
         }
 
-        int attempts = cleanup.path("cleanupAttempts").asInt(0);
-        String failureReason = cleanup.path("cleanupFailureReason").asString(null);
+        int attempts = JsonNodes.asInt(cleanup.path("cleanupAttempts"), 0);
+        String failureReason = JsonNodes.asText(cleanup.path("cleanupFailureReason"), null);
         if (attempts >= 3) {
             return new UpdateCleanupResult(true, false, priorPipeName, attempts, failureReason);
         }
@@ -505,8 +506,8 @@ public class PipesCfnProvisioner implements CfnResourceProvisioner {
         }
         for (JsonNode entry : tagsNode) {
             JsonNode resolved = ctx.engine().resolveNode(entry);
-            String key = resolved.path("Key").asString(null);
-            String value = resolved.path("Value").asString("");
+            String key = JsonNodes.asText(resolved.path("Key"), null);
+            String value = JsonNodes.asText(resolved.path("Value"), "");
             if (key != null) {
                 out.put(key, value);
             }

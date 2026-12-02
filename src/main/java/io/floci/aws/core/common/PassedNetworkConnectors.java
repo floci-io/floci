@@ -85,14 +85,14 @@ final class PassedNetworkConnectors {
             }
             List<Member> members = new ArrayList<>();
             for (JsonNode connector : entry.path("connectors")) {
-                String path = connector.path("member").asString("");
+                String path = JsonNodes.asText(connector.path("member"), "");
                 List<PassedRoleMembers.Step> steps = PassedRoleMembers.steps(path);
                 if (steps == null) {
                     throw new IllegalStateException(RESOURCE_NAME + " reads " + operation.getKey() + " at " + path
                             + ", which is no member path");
                 }
                 members.add(new Member(path, steps, connector.hasNonNull("whenAbsent")
-                        ? connector.get("whenAbsent").asString() : null));
+                        ? JsonNodes.asText(connector.get("whenAbsent")) : null));
             }
             table.put(operation.getKey(), List.copyOf(members));
         });

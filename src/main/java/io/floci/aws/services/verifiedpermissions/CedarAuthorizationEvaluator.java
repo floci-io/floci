@@ -1,5 +1,6 @@
 package io.floci.aws.services.verifiedpermissions;
 
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.verifiedpermissions.model.EntityIdentifier;
 import io.floci.aws.services.verifiedpermissions.model.Policy;
 import io.floci.aws.services.verifiedpermissions.model.PolicyTemplate;
@@ -98,7 +99,7 @@ public class CedarAuthorizationEvaluator {
         }
         if (entitiesDefinition.has("cedarJson")) {
             try {
-                JsonNode parsed = objectMapper.readTree(entitiesDefinition.path("cedarJson").asString());
+                JsonNode parsed = objectMapper.readTree(JsonNodes.asText(entitiesDefinition.path("cedarJson")));
                 if (!parsed.isArray()) {
                     throw VerifiedPermissionsService.validation("entities.cedarJson must encode an array.");
                 }
@@ -143,9 +144,9 @@ public class CedarAuthorizationEvaluator {
                 if (memberOf.isArray()) {
                     memberOf.forEach(parent -> {
                         String parentType = parent.hasNonNull("type")
-                                ? qualifiedActionType(namespace.getKey(), parent.get("type").asString())
+                                ? qualifiedActionType(namespace.getKey(), JsonNodes.asText(parent.get("type")))
                                 : actionType;
-                        parents.add(cedarEntity(new EntityIdentifier(parentType, parent.path("id").asString())));
+                        parents.add(cedarEntity(new EntityIdentifier(parentType, JsonNodes.asText(parent.path("id")))));
                     });
                 }
                 out.add(entity);
@@ -164,7 +165,7 @@ public class CedarAuthorizationEvaluator {
 
     private static String uidKey(JsonNode uid) {
         JsonNode inner = uid.has("__entity") ? uid.get("__entity") : uid;
-        return inner.path("type").asString() + "\u0000" + inner.path("id").asString();
+        return JsonNodes.asText(inner.path("type")) + "\u0000" + JsonNodes.asText(inner.path("id"));
     }
 
     private static boolean isGroupClaim(String name) {
@@ -244,14 +245,14 @@ public class CedarAuthorizationEvaluator {
         }
         Map.Entry<String, JsonNode> member = union.properties().iterator().next();
         return switch (member.getKey()) {
-            case "boolean" -> objectMapper.getNodeFactory().booleanNode(member.getValue().asBoolean());
-            case "long" -> objectMapper.getNodeFactory().numberNode(member.getValue().asLong());
-            case "string" -> objectMapper.getNodeFactory().textNode(member.getValue().asString());
+            case "boolean" -> objectMapper.getNodeFactory().booleanNode(JsonNodes.asBoolean(member.getValue(), false));
+            case "long" -> objectMapper.getNodeFactory().numberNode(JsonNodes.asLong(member.getValue(), 0L));
+            case "string" -> objectMapper.getNodeFactory().textNode(JsonNodes.asText(member.getValue()));
             case "entityIdentifier" -> explicitEntity(identifier(member.getValue(), "entityIdentifier"));
-            case "ipaddr" -> extension("ip", member.getValue().asString());
-            case "decimal" -> extension("decimal", member.getValue().asString());
-            case "datetime" -> extension("datetime", member.getValue().asString());
-            case "duration" -> extension("duration", member.getValue().asString());
+            case "ipaddr" -> extension("ip", JsonNodes.asText(member.getValue()));
+            case "decimal" -> extension("decimal", JsonNodes.asText(member.getValue()));
+            case "datetime" -> extension("datetime", JsonNodes.asText(member.getValue()));
+            case "duration" -> extension("duration", JsonNodes.asText(member.getValue()));
             case "set" -> {
                 if (!member.getValue().isArray()) {
                     throw VerifiedPermissionsService.validation("set must be an array.");

@@ -247,7 +247,7 @@ public final class RequestShapeCheck {
 
     private static void checkBoolean(JsonNode value, Messages messages) {
         if (value.isString()) {
-            String text = value.stringValue();
+            String text = value.stringValue(null);
             if (!"true".equalsIgnoreCase(text) && !"false".equalsIgnoreCase(text)) {
                 throw refusal(messages, messages.invalidBoolean());
             }

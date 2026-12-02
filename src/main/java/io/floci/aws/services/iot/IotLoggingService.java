@@ -71,6 +71,6 @@ public class IotLoggingService {
         if (!node.isBoolean()) {
             throw serializationError(member, JsonNodeType.BOOLEAN);
         }
-        return node.booleanValue();
+        return node.booleanValue(false);
     }
 }

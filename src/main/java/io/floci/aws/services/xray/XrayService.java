@@ -3,6 +3,7 @@ package io.floci.aws.services.xray;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.Resettable;
@@ -118,7 +119,7 @@ public class XrayService implements Resettable {
             }
             String problem = validationProblem(node);
             if (problem != null) {
-                unprocessed.add(new UnprocessedSegment(node.path("id").asString(""), "InvalidSegment", problem));
+                unprocessed.add(new UnprocessedSegment(JsonNodes.asText(node.path("id"), ""), "InvalidSegment", problem));
                 continue;
             }
             store(node, document, region);
@@ -130,15 +131,15 @@ public class XrayService implements Resettable {
         if (!node.isObject()) {
             return "The segment document must be a JSON object.";
         }
-        String traceId = node.path("trace_id").asString("");
+        String traceId = JsonNodes.asText(node.path("trace_id"), "");
         if (!TRACE_ID.matcher(traceId).matches()) {
             return "trace_id must be a 96 bit hex identifier, got " + traceId + ".";
         }
-        String id = node.path("id").asString("");
+        String id = JsonNodes.asText(node.path("id"), "");
         if (!SEGMENT_ID.matcher(id).matches()) {
             return "id must be a 64 bit hex identifier, got " + id + ".";
         }
-        if (node.path("name").asString("").isEmpty()) {
+        if (JsonNodes.asText(node.path("name"), "").isEmpty()) {
             return "name is required.";
         }
         if (!node.path("start_time").isNumber()) {
@@ -150,7 +151,7 @@ public class XrayService implements Resettable {
             if (!node.path("end_time").isNumber()) {
                 return "end_time must be a number of epoch seconds.";
             }
-            if (node.path("end_time").asDouble() < node.path("start_time").asDouble()) {
+            if (JsonNodes.asDouble(node.path("end_time"), 0.0) < JsonNodes.asDouble(node.path("start_time"), 0.0)) {
                 return "end_time is before start_time.";
             }
         }
@@ -158,9 +159,9 @@ public class XrayService implements Resettable {
     }
 
     private void store(JsonNode document, String raw, String region) {
-        String traceId = document.path("trace_id").asString();
-        double start = document.path("start_time").asDouble();
-        double end = document.has("end_time") ? document.path("end_time").asDouble() : start;
+        String traceId = JsonNodes.asText(document.path("trace_id"));
+        double start = JsonNodes.asDouble(document.path("start_time"), 0.0);
+        double end = document.has("end_time") ? JsonNodes.asDouble(document.path("end_time"), 0.0) : start;
         Trace trace = traces.get(storageKey(region, traceId)).orElse(null);
         if (trace == null) {
             trace = new Trace();
@@ -174,7 +175,7 @@ public class XrayService implements Resettable {
         // The list a reader holds must not change under it: summaries and BatchGetTraces walk the
         // documents of a stored trace while segments keep arriving, so this builds the new list
         // and swaps it in rather than editing the one already published.
-        String segmentId = document.path("id").asString();
+        String segmentId = JsonNodes.asText(document.path("id"));
         List<String> documents = new ArrayList<>();
         for (String stored : trace.getDocuments()) {
             if (!segmentId.equals(segmentIdOf(stored))) {
@@ -183,13 +184,13 @@ public class XrayService implements Resettable {
         }
         documents.add(raw);
         trace.setDocuments(documents);
-        if (document.path("fault").asBoolean(false)) {
+        if (JsonNodes.asBoolean(document.path("fault"), false)) {
             trace.setFault(true);
         }
-        if (document.path("error").asBoolean(false)) {
+        if (JsonNodes.asBoolean(document.path("error"), false)) {
             trace.setError(true);
         }
-        if (document.path("throttle").asBoolean(false)) {
+        if (JsonNodes.asBoolean(document.path("throttle"), false)) {
             trace.setThrottle(true);
         }
         traces.put(storageKey(region, traceId), trace);
@@ -348,7 +349,7 @@ public class XrayService implements Resettable {
     /** The id a stored document carries, so a client retrying a segment replaces it instead of adding it. */
     private String segmentIdOf(String document) {
         try {
-            return objectMapper.readTree(document).path("id").asString("");
+            return JsonNodes.asText(objectMapper.readTree(document).path("id"), "");
         } catch (Exception expected) {
             return "";
         }
@@ -488,11 +489,11 @@ public class XrayService implements Resettable {
     }
 
     private static String ruleName(JsonNode request) {
-        String name = request.path("RuleName").asString("");
+        String name = JsonNodes.asText(request.path("RuleName"), "");
         if (!name.isEmpty()) {
             return name;
         }
-        String arn = request.path("RuleARN").asString("");
+        String arn = JsonNodes.asText(request.path("RuleARN"), "");
         if (arn.isEmpty()) {
             throw validation("RuleName or RuleARN is required.");
         }
@@ -530,7 +531,7 @@ public class XrayService implements Resettable {
         long lastModification = rules.scan(key -> key.startsWith(region + "::")).stream()
                 .mapToLong(SamplingRule::getModifiedAt).max().orElse(0L);
         for (JsonNode document : documents) {
-            String ruleName = document.path("RuleName").asString("");
+            String ruleName = JsonNodes.asText(document.path("RuleName"), "");
             if (ruleName.isEmpty()) {
                 throw validation("SamplingStatisticsDocuments entries need a RuleName.");
             }
@@ -557,7 +558,7 @@ public class XrayService implements Resettable {
             throw validation("TelemetryRecords is required.");
         }
         LOG.debugv("Accepted {0} telemetry records from {1}", records.size(),
-                request.path("Hostname").asString("an unnamed host"));
+                JsonNodes.asText(request.path("Hostname"), "an unnamed host"));
         return records.size();
     }
 
@@ -631,15 +632,15 @@ public class XrayService implements Resettable {
         if (!value.isNumber()) {
             throw validation(member + " must be a number.");
         }
-        return value.asInt();
+        return JsonNodes.asInt(value, 0);
     }
 
     private static double requiredRate(JsonNode node, String member) {
         JsonNode value = node.path(member);
-        if (!value.isNumber() || value.asDouble() < 0.0 || value.asDouble() > 1.0) {
+        if (!value.isNumber() || JsonNodes.asDouble(value, 0.0) < 0.0 || JsonNodes.asDouble(value, 0.0) > 1.0) {
             throw validation(member + " must be a number between 0 and 1.");
         }
-        return value.asDouble();
+        return JsonNodes.asDouble(value, 0.0);
     }
 
     // ---------------------------------------------------------------- helpers
@@ -690,7 +691,7 @@ public class XrayService implements Resettable {
     }
 
     private static String requiredText(JsonNode node, String member) {
-        String value = node.path(member).asString("");
+        String value = JsonNodes.asText(node.path(member), "");
         if (value.isEmpty()) {
             throw validation(member + " is required.");
         }
@@ -702,7 +703,7 @@ public class XrayService implements Resettable {
         JsonNode object = node.path(member);
         if (object.isObject()) {
             object.properties().iterator().forEachRemaining(entry -> values.put(entry.getKey(),
-                    entry.getValue().asString()));
+                    JsonNodes.asText(entry.getValue())));
         }
         return values;
     }

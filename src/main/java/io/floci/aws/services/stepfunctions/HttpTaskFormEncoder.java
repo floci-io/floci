@@ -1,5 +1,6 @@
 package io.floci.aws.services.stepfunctions;
 
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.auth.SigV4Canonicalization;
 import tools.jackson.databind.JsonNode;
 
@@ -27,9 +28,9 @@ final class HttpTaskFormEncoder {
                 throw new IllegalArgumentException("ArrayFormat must be a supported string value");
             }
             try {
-                format = ArrayFormat.valueOf(configuredFormat.stringValue());
+                format = ArrayFormat.valueOf(configuredFormat.stringValue(null));
             } catch (IllegalArgumentException e) {
-                throw new IllegalArgumentException("Unsupported ArrayFormat: " + configuredFormat.stringValue());
+                throw new IllegalArgumentException("Unsupported ArrayFormat: " + configuredFormat.stringValue(null));
             }
         }
         if (body.isMissingNode() || body.isNull()) {
@@ -58,7 +59,7 @@ final class HttpTaskFormEncoder {
                     if (element.isContainer()) {
                         throw new IllegalArgumentException("Floci COMMAS arrays currently require scalar values");
                     }
-                    values.add(SigV4Canonicalization.uriEncode(element.isNull() ? "" : element.asString()));
+                    values.add(SigV4Canonicalization.uriEncode(element.isNull() ? "" : JsonNodes.asText(element)));
                 }
                 pairs.add(SigV4Canonicalization.uriEncode(key) + "=" + values);
                 return;
@@ -73,7 +74,7 @@ final class HttpTaskFormEncoder {
             }
         } else {
             pairs.add(SigV4Canonicalization.uriEncode(key) + "="
-                    + SigV4Canonicalization.uriEncode(value.isNull() ? "" : value.asString()));
+                    + SigV4Canonicalization.uriEncode(value.isNull() ? "" : JsonNodes.asText(value)));
         }
     }
 }

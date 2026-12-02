@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
@@ -224,7 +225,7 @@ public class LambdaUdfInvoker {
             JsonNode response = JSON.readTree(payload == null ? new byte[0] : payload);
             // Lambda handlers following the AWS Python docs often return json.dumps(body), which arrives as a JSON string
             if (response != null && response.isString()) {
-                response = JSON.readTree(response.stringValue());
+                response = JSON.readTree(response.stringValue(null));
             }
             if (response == null || !response.isObject()) {
                 throw new SpectrumSqlException(FUNCTION_ERROR, "The Lambda function " + function.lambdaFunction()
@@ -241,7 +242,7 @@ public class LambdaUdfInvoker {
         if (!response.path("success").isBoolean() || !response.path("success").booleanValue()) {
             JsonNode message = response.get("error_msg");
             throw new SpectrumSqlException(FUNCTION_ERROR, "The Lambda function " + function.lambdaFunction()
-                    + " reported a failure: " + (message != null && message.isString() ? message.stringValue()
+                    + " reported a failure: " + (message != null && message.isString() ? message.stringValue(null)
                             : "no error_msg"));
         }
         JsonNode results = response.get("results");
@@ -250,7 +251,7 @@ public class LambdaUdfInvoker {
                     + " returned no results array");
         }
         if (results.size() != expected || !response.path("num_records").isIntegralNumber()
-                || response.path("num_records").asLong(-1) != expected) {
+                || JsonNodes.asLong(response.path("num_records"), -1) != expected) {
             throw new SpectrumSqlException(FUNCTION_ERROR, "The Lambda function " + function.lambdaFunction()
                     + " returned " + results.size() + " results (num_records " + response.path("num_records")
                     + ") for " + expected + " records");
@@ -270,7 +271,7 @@ public class LambdaUdfInvoker {
                 JsonNode body = JSON.readTree(payload);
                 JsonNode message = body == null ? null : body.get("errorMessage");
                 if (message != null && message.isString()) {
-                    return message.stringValue();
+                    return message.stringValue(null);
                 }
             } catch (JacksonException expected) {
                 // the body of a function error is whatever the runtime wrote; the error type below still says why

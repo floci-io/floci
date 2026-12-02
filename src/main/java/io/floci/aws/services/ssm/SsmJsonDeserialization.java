@@ -22,7 +22,7 @@ final class SsmJsonDeserialization {
         String token = switch (node.getNodeType()) {
             case STRING -> "STRING_VALUE";
             case NUMBER -> "NUMBER_VALUE";
-            case BOOLEAN -> node.booleanValue() ? "TRUE_VALUE" : "FALSE_VALUE";
+            case BOOLEAN -> node.booleanValue(false) ? "TRUE_VALUE" : "FALSE_VALUE";
             default -> node.getNodeType().name();
         };
         String message = switch (node.getNodeType()) {

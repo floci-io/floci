@@ -1,5 +1,6 @@
 package io.floci.aws.services.iot.rules;
 
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.iot.rules.RuleSql.Aliased;
 import io.floci.aws.services.iot.rules.RuleSql.ArrayLiteral;
 import io.floci.aws.services.iot.rules.RuleSql.Call;
@@ -187,7 +188,7 @@ public final class RuleSqlEvaluator {
             return null;
         }
         String[] segments = context.topic().split("/", -1);
-        long index = position.value().asLong();
+        long index = JsonNodes.asLong(position.value(), 0L);
         return index < 1 || index > segments.length ? null : StringNode.valueOf(segments[(int) index - 1]);
     }
 
@@ -224,9 +225,9 @@ public final class RuleSqlEvaluator {
             return null;
         }
         if (value.isString()) {
-            return value.stringValue();
+            return value.stringValue(null);
         }
-        return value.isContainer() ? value.toString() : value.asString();
+        return value.isContainer() ? value.toString() : JsonNodes.asText(value);
     }
 
     private JsonNode compare(Comparison comparison, RuleSqlContext context, ObjectNode document) {
@@ -303,11 +304,11 @@ public final class RuleSqlEvaluator {
         if (value.isNumber()) {
             return value.decimalValue();
         }
-        if (value.isString() && NUMERIC_STRING.matcher(value.stringValue()).matches()) {
+        if (value.isString() && NUMERIC_STRING.matcher(value.stringValue(null)).matches()) {
             try {
-                return new BigDecimal(value.stringValue());
+                return new BigDecimal(value.stringValue(null));
             } catch (NumberFormatException e) {
-                LOG.debugv("Numeric string {0} is out of range and evaluates as Undefined", value.stringValue());
+                LOG.debugv("Numeric string {0} is out of range and evaluates as Undefined", value.stringValue(null));
                 return null;
             }
         }
@@ -343,10 +344,10 @@ public final class RuleSqlEvaluator {
             return value.booleanValue();
         }
         if (value.isString()) {
-            if (value.stringValue().equalsIgnoreCase("true")) {
+            if (value.stringValue(null).equalsIgnoreCase("true")) {
                 return Boolean.TRUE;
             }
-            if (value.stringValue().equalsIgnoreCase("false")) {
+            if (value.stringValue(null).equalsIgnoreCase("false")) {
                 return Boolean.FALSE;
             }
         }

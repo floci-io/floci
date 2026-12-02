@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.Resettable;
@@ -464,7 +465,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
             if (!clientTokenNode.isString()) {
                 throw validation("ClientToken must be a string.");
             }
-            clientToken = clientTokenNode.stringValue();
+            clientToken = clientTokenNode.stringValue(null);
             if (clientToken.isEmpty() || clientToken.length() > 64 || !CLIENT_TOKEN.matcher(clientToken).matches()) {
                 throw validation("ClientToken must be between 1 and 64 visible ASCII characters.");
             }
@@ -564,7 +565,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
             if (!keyNode.isString()) {
                 throw validation("TagKeys values must be strings.");
             }
-            String key = keyNode.stringValue();
+            String key = keyNode.stringValue(null);
             if (key.isEmpty() || key.length() > 128 || !TAG_VALUE.matcher(key).matches()) {
                 throw validation("Tag key is invalid.");
             }
@@ -760,7 +761,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
         } else if (!clientTokenNode.isString()) {
             throw validation("ClientToken must be a string.");
         } else {
-            clientToken = clientTokenNode.stringValue();
+            clientToken = clientTokenNode.stringValue(null);
             if (clientToken.length() > 64 || !CLIENT_TOKEN.matcher(clientToken).matches()) {
                 throw validation("ClientToken must be between 1 and 64 visible ASCII characters.");
             }
@@ -982,7 +983,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
         if (assignmentRequired == null || assignmentRequired.isNull() || !assignmentRequired.isBoolean()) {
             throw validation("AssignmentRequired must be a boolean.");
         }
-        applicationAssignmentConfigurations.put(applicationArn, assignmentRequired.booleanValue());
+        applicationAssignmentConfigurations.put(applicationArn, assignmentRequired.booleanValue(false));
     }
 
     public synchronized ApplicationAccessScope putApplicationAccessScope(JsonNode request) {
@@ -999,11 +1000,11 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
                 throw validation("AuthorizedTargets must contain between 1 and 10 ARNs.");
             }
             for (JsonNode target : targets) {
-                if (!target.isString() || target.stringValue().length() > 100
-                        || !APPLICATION_ACCESS_TARGET.matcher(target.stringValue()).matches()) {
+                if (!target.isString() || target.stringValue(null).length() > 100
+                        || !APPLICATION_ACCESS_TARGET.matcher(target.stringValue(null)).matches()) {
                     throw validation("AuthorizedTargets contains an invalid ARN.");
                 }
-                authorizedTargets.add(target.stringValue());
+                authorizedTargets.add(target.stringValue(null));
             }
         }
         ApplicationAccessScope accessScope = new ApplicationAccessScope(applicationArn, scope, authorizedTargets);
@@ -1052,7 +1053,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
             return false;
         }
         JsonNode policy = method.authenticationMethod().path("Iam").path("ActorPolicy");
-        if (!policy.isObject() || !"2012-10-17".equals(policy.path("Version").asString())) {
+        if (!policy.isObject() || !"2012-10-17".equals(JsonNodes.asText(policy.path("Version")))) {
             return false;
         }
         JsonNode statements = policy.get("Statement");
@@ -1074,10 +1075,10 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
                     || !policyPrincipalMatches(statement.get("Principal"), callerAccountId)) {
                 continue;
             }
-            if ("Deny".equals(statement.path("Effect").asString())) {
+            if ("Deny".equals(JsonNodes.asText(statement.path("Effect")))) {
                 return false;
             }
-            if ("Allow".equals(statement.path("Effect").asString())) {
+            if ("Allow".equals(JsonNodes.asText(statement.path("Effect")))) {
                 allowed = true;
             }
         }
@@ -1099,7 +1100,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
             return false;
         }
         if (principal.isString()) {
-            return "*".equals(principal.stringValue());
+            return "*".equals(principal.stringValue(null));
         }
         if (!principal.isObject()) {
             return false;
@@ -1115,11 +1116,11 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
             return false;
         }
         if (node.isString()) {
-            return predicate.test(node.stringValue());
+            return predicate.test(node.stringValue(null));
         }
         if (node.isArray()) {
             for (JsonNode value : node) {
-                if (value.isString() && predicate.test(value.stringValue())) {
+                if (value.isString() && predicate.test(value.stringValue(null))) {
                     return true;
                 }
             }
@@ -1340,10 +1341,10 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
         if (status == null || status.isNull()) {
             return;
         }
-        if (!status.isString() || !("ENABLED".equals(status.stringValue()) || "DISABLED".equals(status.stringValue()))) {
+        if (!status.isString() || !("ENABLED".equals(status.stringValue(null)) || "DISABLED".equals(status.stringValue(null)))) {
             throw validation("UserBackgroundSessionApplicationStatus must be ENABLED or DISABLED.");
         }
-        applicationSessionConfigurations.put(applicationArn, status.stringValue());
+        applicationSessionConfigurations.put(applicationArn, status.stringValue(null));
     }
 
     public ApplicationGrant getApplicationGrant(JsonNode request) {
@@ -1421,7 +1422,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
                     if (!issuerArn.isString()) {
                         throw validation("TrustedTokenIssuerArn must be a string.");
                     }
-                    validateTrustedTokenIssuerArn(issuerArn.stringValue());
+                    validateTrustedTokenIssuerArn(issuerArn.stringValue(null));
                 }
                 JsonNode audiences = issuer.get("AuthorizedAudiences");
                 if (audiences != null && !audiences.isNull()) {
@@ -1429,7 +1430,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
                         throw validation("AuthorizedAudiences must contain between 1 and 10 values.");
                     }
                     for (JsonNode audience : audiences) {
-                        if (!audience.isString() || audience.stringValue().isEmpty() || audience.stringValue().length() > 512) {
+                        if (!audience.isString() || audience.stringValue(null).isEmpty() || audience.stringValue(null).length() > 512) {
                             throw validation("AuthorizedAudiences values must be strings between 1 and 512 characters.");
                         }
                     }
@@ -2323,7 +2324,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
 
     static String text(JsonNode request, String field) {
         JsonNode node = request == null ? null : request.get(field);
-        return node != null && node.isString() ? node.stringValue() : null;
+        return node != null && node.isString() ? node.stringValue(null) : null;
     }
 
     private static Integer optionalMaxResults(JsonNode request) {
@@ -2334,7 +2335,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
         if (!node.isIntegralNumber()) {
             throw validation("MaxResults must be an integer.");
         }
-        return node.intValue();
+        return JsonNodes.intValue(node);
     }
 
     private String optionalInstanceArn(JsonNode request) {
@@ -2345,7 +2346,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
         if (!node.isString()) {
             throw validation("InstanceArn is invalid.");
         }
-        return requireInstance(node.stringValue()).instanceArn();
+        return requireInstance(node.stringValue(null)).instanceArn();
     }
 
     private static String optionalNextToken(JsonNode request) {
@@ -2356,7 +2357,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
         if (!node.isString()) {
             throw validation("NextToken is invalid.");
         }
-        String token = node.stringValue();
+        String token = node.stringValue(null);
         if (token.length() > 2048 || !NEXT_TOKEN.matcher(token).matches()) {
             throw validation("NextToken is invalid.");
         }
@@ -2537,7 +2538,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
             if (sourceNode == null || !sourceNode.isArray() || sourceNode.size() != 1 || !sourceNode.get(0).isString()) {
                 throw validation("Access control attribute Source must contain exactly one string.");
             }
-            String source = sourceNode.get(0).stringValue();
+            String source = sourceNode.get(0).stringValue(null);
             if (source.length() > 256 || !ACCESS_CONTROL_ATTRIBUTE_SOURCE.matcher(source).matches()) {
                 throw validation("Access control attribute Source is invalid.");
             }
@@ -2644,7 +2645,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
             }
             String key = required(tag, "Key");
             JsonNode valueNode = tag.get("Value");
-            String value = valueNode != null && valueNode.isString() ? valueNode.stringValue() : null;
+            String value = valueNode != null && valueNode.isString() ? valueNode.stringValue(null) : null;
             if (key.length() > 128 || !TAG_VALUE.matcher(key).matches()
                     || value == null || value.length() > 256 || !TAG_VALUE.matcher(value).matches()
                     || key.regionMatches(true, 0, "aws:", 0, 4)) {

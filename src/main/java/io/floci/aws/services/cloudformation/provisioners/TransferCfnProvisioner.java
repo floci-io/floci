@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.transfer.TransferService;
 import io.floci.aws.services.transfer.model.HomeDirectoryMapping;
@@ -70,7 +71,7 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
         JsonNode protocolNode = props != null ? props.get("Protocols") : null;
         JsonNode resolvedProtocols = protocolNode != null ? ctx.engine().resolveNode(protocolNode) : null;
         boolean protocolsOmitted = resolvedProtocols == null || resolvedProtocols.isNull()
-                || (resolvedProtocols.isString() && resolvedProtocols.asString().isBlank());
+                || (resolvedProtocols.isString() && JsonNodes.asText(resolvedProtocols).isBlank());
         List<String> protocols = protocolsOmitted ? List.of("SFTP") : ctx.resolveStringList(props, "Protocols");
         if (protocols.isEmpty()) {
             throw new AwsException("ValidationError", "AWS::Transfer::Server Protocols must not be empty", 400);
@@ -465,8 +466,8 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
         }
         List<HomeDirectoryMapping> mappings = new ArrayList<>();
         for (JsonNode mapping : resolved) {
-            mappings.add(new HomeDirectoryMapping(mapping.path("Entry").asString(null),
-                    mapping.path("Target").asString(null)));
+            mappings.add(new HomeDirectoryMapping(JsonNodes.asText(mapping.path("Entry"), null),
+                    JsonNodes.asText(mapping.path("Target"), null)));
         }
         return mappings;
     }
@@ -508,7 +509,7 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
         }
         JsonNode resolved = ctx.engine().resolveNode(props.get(name));
         if (resolved == null || resolved.isNull()
-                || (resolved.isString() && resolved.asString().isBlank())) {
+                || (resolved.isString() && JsonNodes.asText(resolved).isBlank())) {
             return null;
         }
         if (!resolved.isObject()) {

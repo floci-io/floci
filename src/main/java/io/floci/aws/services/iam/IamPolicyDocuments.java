@@ -2,6 +2,7 @@ package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
@@ -257,12 +258,12 @@ final class IamPolicyDocuments {
             return;
         }
         JsonNode version = root.get("Version");
-        if (version != null && !version.isNull() && !VERSIONS.contains(version.asString())) {
+        if (version != null && !version.isNull() && !VERSIONS.contains(JsonNodes.asText(version))) {
             throw malformed(SYNTAX_ERRORS_IN_POLICY);
         }
         for (JsonNode statement : statements(root)) {
             JsonNode effect = statement.get("Effect");
-            if (effect != null && !EFFECTS.contains(effect.asString())) {
+            if (effect != null && !EFFECTS.contains(JsonNodes.asText(effect))) {
                 throw malformed(unreadableEffect);
             }
             // Recorded on CreatePolicy and on the inline writes: an identity policy says who it
@@ -376,7 +377,7 @@ final class IamPolicyDocuments {
             }
             for (JsonNode value : element.isArray() ? element : List.of(element)) {
                 if (value.isValueNode() && !value.isNull()) {
-                    values.add(value.asString());
+                    values.add(JsonNodes.asText(value));
                 }
             }
         }

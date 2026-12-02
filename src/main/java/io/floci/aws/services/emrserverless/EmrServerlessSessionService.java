@@ -3,6 +3,7 @@ package io.floci.aws.services.emrserverless;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
@@ -611,7 +612,7 @@ public class EmrServerlessSessionService implements SparkConnectTargets, Resetta
      */
     private boolean sameSession(JsonNode original, String applicationId, StartSessionRequest retried) {
         ObjectNode first = ((ObjectNode) original).deepCopy();
-        String firstApplication = first.path("applicationId").asString(null);
+        String firstApplication = JsonNodes.asText(first.path("applicationId"), null);
         first.remove("applicationId");
         return applicationId.equals(firstApplication)
                 && held(objectMapper.convertValue(first, StartSessionRequest.class)).equals(held(retried));

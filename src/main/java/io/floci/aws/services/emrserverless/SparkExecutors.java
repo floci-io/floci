@@ -1,6 +1,7 @@
 package io.floci.aws.services.emrserverless;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.emrserverless.SparkJobRunner.Executors;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
@@ -368,14 +369,14 @@ final class SparkExecutors {
             return null;
         }
         String environment = driver.get(DRIVER_UI_PORT,
-                "/api/v1/applications/" + list.get(0).path("id").asString() + "/environment");
+                "/api/v1/applications/" + JsonNodes.asText(list.get(0).path("id")) + "/environment");
         JsonNode properties = environment != null ? parse(environment) : null;
         if (properties == null) {
             return null;
         }
         Map<String, String> settings = new HashMap<>();
         for (JsonNode pair : properties.path("sparkProperties")) {
-            settings.put(pair.path(0).asString(), pair.path(1).asString());
+            settings.put(JsonNodes.asText(pair.path(0)), JsonNodes.asText(pair.path(1)));
         }
         dynamic = Boolean.parseBoolean(settings.getOrDefault("spark.dynamicAllocation.enabled", "false"));
         instances = (int) Math.max(0, number(settings.get("spark.executor.instances"), 2));
@@ -428,7 +429,7 @@ final class SparkExecutors {
         }
         for (Map.Entry<String, JsonNode> gauge : gauges.path("gauges").properties()) {
             if (gauge.getKey().endsWith("ExecutorAllocationManager.executors.numberTargetExecutors")) {
-                return gauge.getValue().path("value").asInt();
+                return JsonNodes.asInt(gauge.getValue().path("value"), 0);
             }
         }
         return null;
@@ -449,7 +450,7 @@ final class SparkExecutors {
         }
         Map<String, Integer> coresUsed = new HashMap<>();
         for (JsonNode worker : master.path("workers")) {
-            coresUsed.put(worker.path("host").asString(), worker.path("coresused").asInt());
+            coresUsed.put(JsonNodes.asText(worker.path("host")), JsonNodes.asInt(worker.path("coresused"), 0));
         }
         for (int i = workers.size() - 1; i >= 0 && count > 0; i--) {
             Worker worker = workers.get(i);

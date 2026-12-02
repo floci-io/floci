@@ -2,6 +2,7 @@ package io.floci.aws.services.pipes;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.kafka.KafkaConsumerHandle;
 import io.floci.aws.core.common.kafka.KafkaOffsetDto;
 import io.floci.aws.core.common.kafka.KafkaRecordDto;
@@ -94,7 +95,7 @@ public class PipesKafkaConsumerManager {
             JsonNode additionalServers = kafkaParameters(pipe).path("AdditionalBootstrapServers");
             if (additionalServers.isArray()) {
                 additionalServers.forEach(node -> {
-                    String server = node.asString(null);
+                    String server = JsonNodes.asText(node, null);
                     if (server != null && !server.isBlank()) {
                         servers.add(server);
                     }
@@ -110,7 +111,7 @@ public class PipesKafkaConsumerManager {
 
     String resolveTopicName(Pipe pipe) {
         JsonNode params = kafkaParameters(pipe);
-        String topic = params.path("TopicName").asString(null);
+        String topic = JsonNodes.asText(params.path("TopicName"), null);
         if (topic == null || topic.isBlank()) {
             throw new AwsException("ValidationException",
                     "SourceParameters." + parameterBlockName(pipe) + ".TopicName is required", 400);
@@ -120,7 +121,7 @@ public class PipesKafkaConsumerManager {
 
     int resolveBatchSize(Pipe pipe, int defaultBatchSize) {
         JsonNode params = kafkaParameters(pipe);
-        return params.path("BatchSize").asInt(defaultBatchSize);
+        return JsonNodes.asInt(params.path("BatchSize"), defaultBatchSize);
     }
 
     String resolveConsumerGroupId(Pipe pipe) {
@@ -163,12 +164,12 @@ public class PipesKafkaConsumerManager {
     }
 
     private String resolveOffsetReset(JsonNode params) {
-        String startingPosition = params.path("StartingPosition").asString(DEFAULT_STARTING_POSITION);
+        String startingPosition = JsonNodes.asText(params.path("StartingPosition"), DEFAULT_STARTING_POSITION);
         return "TRIM_HORIZON".equalsIgnoreCase(startingPosition) ? "earliest" : "latest";
     }
 
     private String resolveConsumerGroupId(Pipe pipe, JsonNode params) {
-        String configured = params.path("ConsumerGroupID").asString(null);
+        String configured = JsonNodes.asText(params.path("ConsumerGroupID"), null);
         if (configured != null && !configured.isBlank()) {
             return configured;
         }

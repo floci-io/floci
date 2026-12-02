@@ -110,7 +110,7 @@ final class IamConditionKeys {
         if (!entry.path(field).isString()) {
             throw new IllegalStateException("Malformed IAM condition key entry: " + entry);
         }
-        return entry.get(field).asString();
+        return JsonNodes.asText(entry.get(field));
     }
 
     /** Each condition key a request for {@code action} carries, to the member that holds it; empty when none. */

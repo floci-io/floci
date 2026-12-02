@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.emrcontainers.EmrContainersService;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -119,7 +120,7 @@ public class EmrContainersCfnProvisioner implements CfnResourceProvisioner {
             }
         }
         Map<String, String> tags = new LinkedHashMap<>();
-        template.path("Tags").forEach(tag -> tags.put(tag.path("Key").asString(), tag.path("Value").asString()));
+        template.path("Tags").forEach(tag -> tags.put(JsonNodes.asText(tag.path("Key")), JsonNodes.asText(tag.path("Value"))));
         // A stack from before this type had a provisioner, or deployed while EMR on EKS was disabled, holds the
         // dispatcher's stub, which names no virtual cluster: taking over its id is a create.
         boolean stub = CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), attributesBefore);
@@ -141,7 +142,7 @@ public class EmrContainersCfnProvisioner implements CfnResourceProvisioner {
                 request.set("sessionEnabled", template.get("SessionEnabled"));
             }
             ObjectNode created = service.createVirtualCluster(request);
-            publish(r, created.path("id").asString(), created.path("arn").asString());
+            publish(r, JsonNodes.asText(created.path("id")), JsonNodes.asText(created.path("arn")));
         }
         ReplacementCleanup.record(r, ctx, attributesBefore);
     }
@@ -154,7 +155,7 @@ public class EmrContainersCfnProvisioner implements CfnResourceProvisioner {
     private void updateTagsInPlace(StackResource r, ProvisionContext ctx, Map<String, String> tags) {
         String id = ctx.priorPhysicalId();
         JsonNode cluster = liveCluster(id);
-        String arn = cluster.path("arn").asString();
+        String arn = JsonNodes.asText(cluster.path("arn"));
         ObjectNode snapshot = MAPPER.createObjectNode();
         snapshot.put("arn", arn);
         snapshot.set("tags", cluster.path("tags").isObject() ? cluster.get("tags") : MAPPER.createObjectNode());
@@ -184,7 +185,7 @@ public class EmrContainersCfnProvisioner implements CfnResourceProvisioner {
             }
             throw e;
         }
-        if ("TERMINATED".equals(cluster.path("state").asString())) {
+        if ("TERMINATED".equals(JsonNodes.asText(cluster.path("state")))) {
             throw notFound;
         }
         return cluster;
@@ -192,8 +193,8 @@ public class EmrContainersCfnProvisioner implements CfnResourceProvisioner {
 
     private void restoreTags(JsonNode snapshot) {
         Map<String, String> tags = new LinkedHashMap<>();
-        snapshot.path("tags").properties().forEach(tag -> tags.put(tag.getKey(), tag.getValue().asString()));
-        reconcileTags(snapshot.path("arn").asString(), tags);
+        snapshot.path("tags").properties().forEach(tag -> tags.put(tag.getKey(), JsonNodes.asText(tag.getValue())));
+        reconcileTags(JsonNodes.asText(snapshot.path("arn")), tags);
     }
 
     /** Drives the virtual cluster's tags to {@code desired}, removing every other but an {@code aws:} one. */

@@ -241,7 +241,7 @@ public class AccountService implements Resettable, StoredResourceArns, AccountPl
 
     private static String text(JsonNode request, String field) {
         JsonNode value = request == null ? null : request.get(field);
-        return value != null && value.isString() ? value.stringValue() : null;
+        return value != null && value.isString() ? value.stringValue(null) : null;
     }
 
     private static AwsException validation(String message) {

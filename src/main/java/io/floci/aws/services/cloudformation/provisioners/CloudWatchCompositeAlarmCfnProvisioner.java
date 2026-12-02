@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
@@ -89,7 +90,7 @@ public class CloudWatchCompositeAlarmCfnProvisioner implements CfnResourceProvis
     private static void actions(JsonNode props, String field, ProvisionContext ctx, List<String> target) {
         JsonNode values = ctx.engine().resolveNode(props.path(field));
         if (values != null && values.isArray()) {
-            values.forEach(value -> target.add(value.asString()));
+            values.forEach(value -> target.add(JsonNodes.asText(value)));
         }
     }
 
@@ -97,7 +98,7 @@ public class CloudWatchCompositeAlarmCfnProvisioner implements CfnResourceProvis
         Set<String> keys = new TreeSet<>();
         if (json != null) {
             try {
-                MAPPER.readTree(json).forEach(value -> keys.add(value.asString()));
+                MAPPER.readTree(json).forEach(value -> keys.add(JsonNodes.asText(value)));
             } catch (JacksonException error) {
                 throw new IllegalStateException("Cannot read composite alarm tag ownership", error);
             }
@@ -136,7 +137,7 @@ public class CloudWatchCompositeAlarmCfnProvisioner implements CfnResourceProvis
         }
         try {
             JsonNode snapshot = MAPPER.readTree(raw);
-            String region = snapshot.path("region").asString();
+            String region = JsonNodes.asText(snapshot.path("region"));
             if (snapshot.has("alarm")) {
                 CompositeAlarm original = MAPPER.treeToValue(snapshot.get("alarm"), CompositeAlarm.class);
                 Map<String, String> originalTags = Map.copyOf(original.getTags());
@@ -146,11 +147,11 @@ public class CloudWatchCompositeAlarmCfnProvisioner implements CfnResourceProvis
                         .filter(entry -> changed.contains(entry.getKey()))
                         .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue)), region);
             } else {
-                delete(TYPE, snapshot.path("name").asString(), region);
+                delete(TYPE, JsonNodes.asText(snapshot.path("name")), region);
             }
             resource.getAttributes().clear();
             snapshot.path("attributes").properties().iterator().forEachRemaining(entry ->
-                    resource.getAttributes().put(entry.getKey(), entry.getValue().asString()));
+                    resource.getAttributes().put(entry.getKey(), JsonNodes.asText(entry.getValue())));
         } catch (JacksonException error) {
             throw new IllegalStateException("Cannot read composite alarm rollback state", error);
         }

@@ -1,6 +1,7 @@
 package io.floci.aws.services.lambda;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import jakarta.inject.Inject;
@@ -51,10 +52,10 @@ public class LambdaProvisionedConcurrencyController {
                 String type = raw.isString() ? "STRING_VALUE" : raw.booleanValue() ? "TRUE_VALUE" : "FALSE_VALUE";
                 throw new AwsException("SerializationException", type + " can not be converted to an Integer", 400);
             }
-            if (!raw.isNumber() || !raw.canConvertToInt()) {
+            if (!raw.isNumber() || !JsonNodes.canConvertToInt(raw)) {
                 throw new IllegalArgumentException();
             }
-            count = raw.intValue();
+            count = JsonNodes.intValue(raw);
             if (count < 1) {
                 throw ProvisionedConcurrencyPool.invalidCount(count);
             }

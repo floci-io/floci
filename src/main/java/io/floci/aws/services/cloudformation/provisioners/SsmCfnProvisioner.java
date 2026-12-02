@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
 import io.floci.aws.services.ssm.SsmService;
@@ -228,24 +229,24 @@ public class SsmCfnProvisioner implements CfnResourceProvisioner {
             throw new IllegalStateException("Could not read the SSM parameter update snapshot for "
                     + resource.getLogicalId(), e);
         }
-        String region = snapshot.path("region").asString();
-        String name = snapshot.path("name").asString();
+        String region = JsonNodes.asText(snapshot.path("region"));
+        String name = JsonNodes.asText(snapshot.path("name"));
         restore(ssmService.getParameter(name, region), snapshot, name, region);
         resource.getAttributes().keySet().removeIf(key -> !key.startsWith("__Floci"));
         snapshot.path("attributes").properties()
-                .forEach(attribute -> resource.getAttributes().put(attribute.getKey(), attribute.getValue().asString()));
+                .forEach(attribute -> resource.getAttributes().put(attribute.getKey(), JsonNodes.asText(attribute.getValue())));
         resource.getAttributes().remove(CfnRollback.SSM_PARAMETER_UPDATE_SNAPSHOT_ATTR);
         return true;
     }
 
     /** Puts the snapshot's value, settings and managed tags back on the parameter. */
     private void restore(Parameter current, JsonNode snapshot, String name, String region) {
-        String value = snapshot.path("value").asString();
-        String type = snapshot.path("type").stringValue();
-        String description = snapshot.path("description").stringValue();
-        String keyId = snapshot.path("keyId").stringValue();
-        String allowedPattern = snapshot.path("allowedPattern").stringValue();
-        String tier = snapshot.path("tier").stringValue();
+        String value = JsonNodes.asText(snapshot.path("value"));
+        String type = snapshot.path("type").stringValue(null);
+        String description = snapshot.path("description").stringValue(null);
+        String keyId = snapshot.path("keyId").stringValue(null);
+        String allowedPattern = snapshot.path("allowedPattern").stringValue(null);
+        String tier = snapshot.path("tier").stringValue(null);
         List<JsonNode> policies = null;
         if (snapshot.has("policies")) {
             policies = new ArrayList<>();

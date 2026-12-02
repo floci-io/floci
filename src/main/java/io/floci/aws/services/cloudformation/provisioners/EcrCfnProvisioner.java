@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
 import io.floci.aws.services.ecr.EcrService;
@@ -201,7 +202,7 @@ public class EcrCfnProvisioner implements CfnResourceProvisioner {
         if (value.isBoolean()) {
             return value.booleanValue();
         }
-        String text = value.asString(null);
+        String text = JsonNodes.asText(value, null);
         if (text == null || text.isBlank()) {
             return null;
         }
@@ -220,7 +221,7 @@ public class EcrCfnProvisioner implements CfnResourceProvisioner {
             return null;
         }
         JsonNode lp = ctx.engine().resolveNode(props.get("LifecyclePolicy"));
-        String policyText = lp.path("LifecyclePolicyText").asString(null);
+        String policyText = JsonNodes.asText(lp.path("LifecyclePolicyText"), null);
         return policyText;
     }
 
@@ -242,8 +243,8 @@ public class EcrCfnProvisioner implements CfnResourceProvisioner {
         }
         for (JsonNode entry : tagsNode) {
             JsonNode resolved = ctx.engine().resolveNode(entry);
-            String key = resolved.path("Key").asString(null);
-            String value = resolved.path("Value").asString("");
+            String key = JsonNodes.asText(resolved.path("Key"), null);
+            String value = JsonNodes.asText(resolved.path("Value"), "");
             if (key != null) {
                 out.put(key, value);
             }

@@ -2,6 +2,7 @@ package io.floci.aws.services.ssm;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsErrorResponse;
+import io.floci.aws.core.common.JsonNodes;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
@@ -56,9 +57,9 @@ public class Ec2MessagesJsonHandler {
     }
 
     private Response handleGetMessages(JsonNode request, String region) {
-        String destination = request.path("Destination").asString();
-        String messagesRequestId = request.path("MessagesRequestId").asString("");
-        int visibilityTimeout = request.path("VisibilityTimeoutInSeconds").asInt(30);
+        String destination = JsonNodes.asText(request.path("Destination"));
+        String messagesRequestId = JsonNodes.asText(request.path("MessagesRequestId"), "");
+        int visibilityTimeout = JsonNodes.asInt(request.path("VisibilityTimeoutInSeconds"), 30);
 
         List<Map<String, Object>> messages = commandService.getMessages(destination, messagesRequestId, visibilityTimeout);
 
@@ -74,33 +75,33 @@ public class Ec2MessagesJsonHandler {
     }
 
     private Response handleAcknowledgeMessage(JsonNode request) {
-        String messageId = request.path("MessageId").asString();
+        String messageId = JsonNodes.asText(request.path("MessageId"));
         commandService.acknowledgeMessage(messageId);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleSendReply(JsonNode request) {
-        String messageId = request.path("MessageId").asString();
-        String payload = request.path("Payload").asString();
+        String messageId = JsonNodes.asText(request.path("MessageId"));
+        String payload = JsonNodes.asText(request.path("Payload"));
         commandService.sendReply(messageId, payload);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleFailMessage(JsonNode request) {
-        String messageId = request.path("MessageId").asString();
-        String failureType = request.path("FailureType").asString("InternalError");
+        String messageId = JsonNodes.asText(request.path("MessageId"));
+        String failureType = JsonNodes.asText(request.path("FailureType"), "InternalError");
         commandService.failMessage(messageId, failureType);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleDeleteMessage(JsonNode request) {
-        String messageId = request.path("MessageId").asString();
+        String messageId = JsonNodes.asText(request.path("MessageId"));
         commandService.deleteMessage(messageId);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleGetEndpoint(JsonNode request, String region) {
-        String protocol = request.path("Protocol").asString("ec2messages");
+        String protocol = JsonNodes.asText(request.path("Protocol"), "ec2messages");
         String endpoint = config.effectiveBaseUrl();
 
         ObjectNode endpointNode = objectMapper.createObjectNode();

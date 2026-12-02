@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudfront.CloudFrontService;
@@ -358,7 +359,7 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
         }
         List<String> domains = new ArrayList<>();
         for (JsonNode domain : resolved) {
-            domains.add(domain.asString());
+            domains.add(JsonNodes.asText(domain));
         }
         return domains;
     }
@@ -649,7 +650,7 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
 
     private static String text(JsonNode node, String name) {
         JsonNode value = node.get(name);
-        return value == null || value.isNull() ? null : value.asString();
+        return value == null || value.isNull() ? null : JsonNodes.asText(value);
     }
 
     private static List<String> textList(JsonNode node, String name) {
@@ -659,7 +660,7 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
         }
         List<String> list = new ArrayList<>();
         for (JsonNode element : value) {
-            list.add(element.asString());
+            list.add(JsonNodes.asText(element));
         }
         return list;
     }
@@ -716,7 +717,7 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
             }
             return list;
         }
-        return node.asString();
+        return JsonNodes.asText(node);
     }
 
     // The distribution itself, moved out of the former CloudFormation monolith. It reads the

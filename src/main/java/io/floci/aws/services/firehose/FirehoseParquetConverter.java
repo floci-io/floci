@@ -2,6 +2,7 @@ package io.floci.aws.services.firehose;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription;
@@ -667,7 +668,7 @@ public class FirehoseParquetConverter {
                 // type its own parser read the scalar as.
                 throw new RecordConversionException("DataFormatConversion.MalformedData",
                         "Data does not match the schema. Data is not JSONObject  but "
-                                + javaTypeName(value) + " with value " + value.asString());
+                                + javaTypeName(value) + " with value " + JsonNodes.asText(value));
             }
             Map<String, JsonNode> byLowerKey = rules.caseInsensitive() ? lowerKeyIndex(value) : Map.of();
             Map<String, Object> members = new LinkedHashMap<>();
@@ -1037,7 +1038,7 @@ public class FirehoseParquetConverter {
                     case INTEGRAL -> coerceIntegral(value);
                     case FLOATING -> coerceFloating(value);
                     case DECIMAL -> coerceDecimal(value);
-                    case TEXT -> value.isValueNode() ? value.asString() : jsonText(value);
+                    case TEXT -> value.isValueNode() ? JsonNodes.asText(value) : jsonText(value);
                     case DATE -> coerceDate(value);
                     case TIMESTAMP -> coerceTimestamp(value);
                 };
@@ -1113,7 +1114,7 @@ public class FirehoseParquetConverter {
                     // A finite record value past the double range arrives here already
                     // turned to infinity, which would stage as a value the record
                     // never wrote.
-                    throw outOfRange(value.decimalValue());
+                    throw outOfRange(JsonNodes.decimalValue(value));
                 }
             } else {
                 String text = requireScalar(value).trim();
@@ -1212,7 +1213,7 @@ public class FirehoseParquetConverter {
                         "Data does not match the schema. Column " + name + " cannot hold a JSON "
                                 + (value.isArray() ? "array." : "object."));
             }
-            return value.asString();
+            return JsonNodes.asText(value);
         }
 
         private Object coerceBoolean(JsonNode value) {

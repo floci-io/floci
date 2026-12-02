@@ -126,26 +126,26 @@ final class PassedRoleMembers {
     }
 
     private static Member member(String operation, JsonNode role) {
-        String path = role.path("member").asString("");
+        String path = JsonNodes.asText(role.path("member"), "");
         List<Step> steps = steps(path);
         if (steps == null) {
             throw new IllegalStateException(RESOURCE_NAME + " reads " + operation + " at " + path
                     + ", which is no member path");
         }
-        String passedTo = role.hasNonNull("passedTo") ? role.get("passedTo").asString() : null;
+        String passedTo = role.hasNonNull("passedTo") ? JsonNodes.asText(role.get("passedTo")) : null;
         JsonNode openApi = role.path("openApi");
         // A form carries no OpenAPI definition.
         return new Member(path, steps, openApi.isObject() ? null : queryKeys(steps), passedTo,
-                role.path("byName").asBoolean(false),
-                role.path("instanceProfile").asBoolean(false), openApi.isObject() ? new OpenApi(
+                JsonNodes.asBoolean(role.path("byName"), false),
+                JsonNodes.asBoolean(role.path("instanceProfile"), false), openApi.isObject() ? new OpenApi(
                         textMap(openApi.path("operation")), textMap(openApi.path("securityScheme")),
-                        openApi.path("anyMethod").asString(null)) : null,
-                role.path("payload").asBoolean(false));
+                        JsonNodes.asText(openApi.path("anyMethod"), null)) : null,
+                JsonNodes.asBoolean(role.path("payload"), false));
     }
 
     private static Map<String, String> textMap(JsonNode node) {
         Map<String, String> map = new LinkedHashMap<>();
-        node.properties().forEach(entry -> map.put(entry.getKey(), entry.getValue().asString()));
+        node.properties().forEach(entry -> map.put(entry.getKey(), JsonNodes.asText(entry.getValue())));
         return Map.copyOf(map);
     }
 

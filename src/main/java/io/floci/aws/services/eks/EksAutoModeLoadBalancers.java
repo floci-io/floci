@@ -1,6 +1,7 @@
 package io.floci.aws.services.eks;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.ec2.model.Instance;
@@ -183,23 +184,23 @@ public class EksAutoModeLoadBalancers implements EksAutoModeCleanup {
         List<NlbService> services = new ArrayList<>();
         for (JsonNode item : list.path("items")) {
             JsonNode spec = item.path("spec");
-            String lbClass = spec.path("loadBalancerClass").asString("");
-            if (!"LoadBalancer".equals(spec.path("type").asString())
+            String lbClass = JsonNodes.asText(spec.path("loadBalancerClass"), "");
+            if (!"LoadBalancer".equals(JsonNodes.asText(spec.path("type")))
                     || !(NLB_CLASS.equals(lbClass) || classless && lbClass.isEmpty())) {
                 continue;
             }
             List<ServicePort> ports = new ArrayList<>();
             for (JsonNode port : spec.path("ports")) {
-                if ("TCP".equals(port.path("protocol").asString("TCP")) && port.path("nodePort").asInt() > 0) {
-                    ports.add(new ServicePort("TCP", port.path("port").asInt(), port.path("nodePort").asInt()));
+                if ("TCP".equals(JsonNodes.asText(port.path("protocol"), "TCP")) && JsonNodes.asInt(port.path("nodePort"), 0) > 0) {
+                    ports.add(new ServicePort("TCP", JsonNodes.asInt(port.path("port"), 0), JsonNodes.asInt(port.path("nodePort"), 0)));
                 }
             }
             if (ports.isEmpty()) {
                 continue;
             }
             JsonNode metadata = item.path("metadata");
-            services.add(new NlbService(metadata.path("namespace").asString(), metadata.path("name").asString(),
-                    metadata.path("uid").asString(""), metadata.path("annotations").path(SCHEME_ANNOTATION).asString("internal"),
+            services.add(new NlbService(JsonNodes.asText(metadata.path("namespace")), JsonNodes.asText(metadata.path("name")),
+                    JsonNodes.asText(metadata.path("uid"), ""), JsonNodes.asText(metadata.path("annotations").path(SCHEME_ANNOTATION), "internal"),
                     ports));
         }
         return services;

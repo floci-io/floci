@@ -1,6 +1,7 @@
 package io.floci.aws.services.lambdaweb;
 
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.JsonNodes;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
@@ -88,7 +89,7 @@ final class LambdaWebPolicyText {
                 continue;
             }
             kept.set(key, switch (key) {
-                case "Effect" -> StringNode.valueOf(value.stringValue().equalsIgnoreCase("Allow") ? "Allow" : "Deny");
+                case "Effect" -> StringNode.valueOf(value.stringValue(null).equalsIgnoreCase("Allow") ? "Allow" : "Deny");
                 case "Principal", "NotPrincipal" -> principal(mapper, value);
                 case "Condition" -> condition(mapper, value);
                 default -> values(mapper, value);
@@ -146,7 +147,7 @@ final class LambdaWebPolicyText {
     private static List<String> texts(JsonNode node) {
         List<String> values = new ArrayList<>();
         for (JsonNode item : node.isArray() ? node : List.of(node)) {
-            values.add(item.asString());
+            values.add(JsonNodes.asText(item));
         }
         return values;
     }

@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.CidrCanonicalizer;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.NetworkAcl;
@@ -176,7 +177,7 @@ public class Ec2VpcCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public boolean rollbackUpdate(StackResource resource) {
         JsonNode prior = CfnRollback.updateSnapshot(resource, IN_PLACE_PRIOR_ATTR);
-        if (prior != null && prior.path("replaced").asBoolean(false)) {
+        if (prior != null && JsonNodes.asBoolean(prior.path("replaced"), false)) {
             // Put back before the replacement's delete, which can throw after the prior VPC is named
             // again.
             Ec2Tags.restoreRecord(resource, TAG_KEYS_ATTR, prior);
@@ -240,17 +241,17 @@ public class Ec2VpcCfnProvisioner implements CfnResourceProvisioner {
         } catch (JacksonException e) {
             throw new IllegalStateException("Unreadable in-place snapshot on " + resource.getLogicalId(), e);
         }
-        if (prior.path("replaced").asBoolean(false)) {
+        if (JsonNodes.asBoolean(prior.path("replaced"), false)) {
             Ec2Tags.restoreRecord(resource, TAG_KEYS_ATTR, prior);
             return;
         }
-        String region = prior.path("region").asString();
-        String vpcId = prior.path("vpcId").asString();
-        ec2Service.modifyVpcAttribute(region, vpcId, "enableDnsSupport", prior.path("enableDnsSupport").asString());
-        ec2Service.modifyVpcAttribute(region, vpcId, "enableDnsHostnames", prior.path("enableDnsHostnames").asString());
+        String region = JsonNodes.asText(prior.path("region"));
+        String vpcId = JsonNodes.asText(prior.path("vpcId"));
+        ec2Service.modifyVpcAttribute(region, vpcId, "enableDnsSupport", JsonNodes.asText(prior.path("enableDnsSupport")));
+        ec2Service.modifyVpcAttribute(region, vpcId, "enableDnsHostnames", JsonNodes.asText(prior.path("enableDnsHostnames")));
         Ec2Tags.restoreOwned(ec2Service, region, vpcId, resource, TAG_KEYS_ATTR, prior);
         if (prior.hasNonNull("instanceTenancy")) {
-            ec2Service.modifyVpcTenancy(region, vpcId, prior.get("instanceTenancy").asString());
+            ec2Service.modifyVpcTenancy(region, vpcId, JsonNodes.asText(prior.get("instanceTenancy")));
         }
     }
 

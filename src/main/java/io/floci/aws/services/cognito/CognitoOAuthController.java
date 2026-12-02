@@ -612,7 +612,7 @@ public class CognitoOAuthController {
             if (!member.getValue().isString()) {
                 return Optional.empty();
             }
-            metadata.put(member.getKey(), member.getValue().stringValue());
+            metadata.put(member.getKey(), member.getValue().stringValue(null));
         }
         return Optional.of(metadata);
     }

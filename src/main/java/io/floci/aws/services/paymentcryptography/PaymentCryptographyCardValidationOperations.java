@@ -1,6 +1,7 @@
 package io.floci.aws.services.paymentcryptography;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.paymentcryptography.crypto.CvvCrypto;
 import io.floci.aws.services.paymentcryptography.model.PaymentCryptographyKey;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -66,7 +67,7 @@ public class PaymentCryptographyCardValidationOperations {
         String keyIdentifier = text(request, "KeyIdentifier");
         String pan = text(request, "PrimaryAccountNumber");
         Integer validationDataLength = request.hasNonNull("ValidationDataLength")
-                ? request.path("ValidationDataLength").asInt()
+                ? JsonNodes.asInt(request.path("ValidationDataLength"), 0)
                 : null;
         int length = validationDataLength == null ? DEFAULT_VALIDATION_DATA_LENGTH
                 : validationDataLength;

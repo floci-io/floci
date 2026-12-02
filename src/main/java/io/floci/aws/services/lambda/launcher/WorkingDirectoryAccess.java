@@ -4,6 +4,7 @@ import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.transport.DockerHttpClient;
 import com.google.common.net.UrlEscapers;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -159,9 +160,9 @@ final class WorkingDirectoryAccess {
         } catch (JacksonException e) {
             throw new IllegalStateException("Malformed archive stat header: " + e.getMessage(), e);
         }
-        int mode = stat.path("mode").asInt(0);
+        int mode = JsonNodes.asInt(stat.path("mode"), 0);
         if ((mode & GO_MODE_SYMLINK) != 0) {
-            return PathEntry.symlink(stat.path("linkTarget").asString(""));
+            return PathEntry.symlink(JsonNodes.asText(stat.path("linkTarget"), ""));
         }
         if ((mode & GO_MODE_DIR) == 0) {
             return null;

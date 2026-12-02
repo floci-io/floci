@@ -301,7 +301,7 @@ public class CloudWatchLogsCrossAccountService {
                 throw invalid("Metric extraction selectionCriteria must contain between 1 and 50 values.");
             }
             for (JsonNode value : values) {
-                if (!value.isString() || value.stringValue().isBlank()) {
+                if (!value.isString() || value.stringValue(null).isBlank()) {
                     throw invalid("Metric extraction selectionCriteria values must be non-empty strings.");
                 }
             }

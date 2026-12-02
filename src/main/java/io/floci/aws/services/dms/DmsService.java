@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -433,8 +434,8 @@ public class DmsService implements Resettable {
 
     private boolean subnetGroupInUse(String region, String identifier) {
         return regionScan(instances, region).stream()
-                .anyMatch(instance -> identifier.equals(instance.getAttributes()
-                        .path("ReplicationSubnetGroup").path("ReplicationSubnetGroupIdentifier").asString(null)));
+                .anyMatch(instance -> identifier.equals(JsonNodes.asText(instance.getAttributes()
+                        .path("ReplicationSubnetGroup").path("ReplicationSubnetGroupIdentifier"), null)));
     }
 
     public List<ResourceTag> listTagsForResource(JsonNode request, String region) {
@@ -484,9 +485,9 @@ public class DmsService implements Resettable {
         return kind.store().keysIncludingLegacyForAccount(account, key -> key.startsWith(region + "::")).stream()
                 .map(key -> AccountAwareStorageBackend.readInAccount(kind.store(), account, key))
                 .flatMap(Optional::stream)
-                .filter(resource -> value.equals(resource.getAttributes().path(kind.arnMember()).asString(null))
-                        || identifier.equals(resource.getAttributes().path(kind.idMember()).asString(null)))
-                .map(resource -> resource.getAttributes().path(kind.arnMember()).asString(null))
+                .filter(resource -> value.equals(JsonNodes.asText(resource.getAttributes().path(kind.arnMember()), null))
+                        || identifier.equals(JsonNodes.asText(resource.getAttributes().path(kind.idMember()), null)))
+                .map(resource -> JsonNodes.asText(resource.getAttributes().path(kind.arnMember()), null))
                 .filter(Objects::nonNull)
                 .findFirst();
     }
@@ -746,7 +747,7 @@ public class DmsService implements Resettable {
         putText(attributes, request, "PreferredMaintenanceWindow");
         putText(attributes, request, "EngineVersion");
         putText(attributes, request, "NetworkType");
-        String instanceClass = attributes.path("ReplicationInstanceClass").asString();
+        String instanceClass = JsonNodes.asText(attributes.path("ReplicationInstanceClass"));
         if (!instanceClass.startsWith("dms.")) {
             throw invalidParameter("Invalid ReplicationInstanceClass " + instanceClass + ".");
         }
@@ -828,7 +829,7 @@ public class DmsService implements Resettable {
     }
 
     private static String member(DmsResource resource, String name) {
-        return resource.getAttributes().path(name).asString(null);
+        return JsonNodes.asText(resource.getAttributes().path(name), null);
     }
 
     private static String arnOf(Kind kind, DmsResource resource) {
@@ -840,10 +841,10 @@ public class DmsService implements Resettable {
         if (node == null || node.isNull()) {
             return null;
         }
-        if (!node.isIntegralNumber() || !node.canConvertToInt()) {
+        if (!node.isIntegralNumber() || !JsonNodes.canConvertToInt(node)) {
             throw serialization(field + " must be an integer.");
         }
-        return node.intValue();
+        return JsonNodes.intValue(node);
     }
 
     private static boolean bool(JsonNode request, String field, boolean defaultValue) {
@@ -854,7 +855,7 @@ public class DmsService implements Resettable {
         if (!node.isBoolean()) {
             throw serialization(field + " must be a boolean.");
         }
-        return node.booleanValue();
+        return node.booleanValue(false);
     }
 
     private static double now() {
@@ -975,10 +976,10 @@ public class DmsService implements Resettable {
         if (node == null || node.isNull()) {
             return null;
         }
-        if (!node.isIntegralNumber() || !node.canConvertToInt()) {
+        if (!node.isIntegralNumber() || !JsonNodes.canConvertToInt(node)) {
             throw serialization("MaxRecords must be an integer.");
         }
-        int value = node.intValue();
+        int value = JsonNodes.intValue(node);
         if (value < MINIMUM_MAX_RECORDS || value > MAXIMUM_MAX_RECORDS) {
             throw invalidParameter("Invalid value " + value + " for MaxRecords. Must be between "
                     + MINIMUM_MAX_RECORDS + " and " + MAXIMUM_MAX_RECORDS + ".");
@@ -1065,7 +1066,7 @@ public class DmsService implements Resettable {
         if (!node.isString()) {
             throw serialization(field + " must be a string.");
         }
-        return node.stringValue();
+        return node.stringValue(null);
     }
 
     private static List<String> stringList(JsonNode array, String field) {
@@ -1077,7 +1078,7 @@ public class DmsService implements Resettable {
             if (!element.isString()) {
                 throw serialization(field + " must be a list of strings.");
             }
-            values.add(element.stringValue());
+            values.add(element.stringValue(null));
         }
         return values;
     }

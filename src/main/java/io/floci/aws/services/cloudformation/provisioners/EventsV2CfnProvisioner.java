@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.eventbridgev2.EventBridgeV2Service;
 import io.floci.aws.services.eventbridgev2.model.EventBusV2;
@@ -140,7 +141,7 @@ public class EventsV2CfnProvisioner implements CfnResourceProvisioner {
             r.getAttributes().put(UPDATED_PRIOR_ATTR, writeSnapshot(prior.get()));
             subscriber = service.replaceSubscriberSettings(ctx.priorPhysicalId(), request, ctx.region());
         } else {
-            if (prior.isPresent() && prior.get().getName().equals(request.path("Name").asString())) {
+            if (prior.isPresent() && prior.get().getName().equals(JsonNodes.asText(request.path("Name")))) {
                 r.getAttributes().put(DELETED_PRIOR_ATTR, writeSnapshot(prior.get()));
                 service.deleteSubscriber(prior.get().getArn(), ctx.region());
             }
@@ -218,12 +219,12 @@ public class EventsV2CfnProvisioner implements CfnResourceProvisioner {
 
     /** Whether the template keeps every property whose change replaces the subscriber. */
     private static boolean sameIdentity(SubscriberV2 prior, JsonNode request) {
-        return prior.getName().equals(request.path("Name").asString())
-                && prior.getEventBusArn().equals(request.path("EventBusArn").asString())
+        return prior.getName().equals(JsonNodes.asText(request.path("Name")))
+                && prior.getEventBusArn().equals(JsonNodes.asText(request.path("EventBusArn")))
                 && Objects.equals(prior.getInvokeConfiguration().path("TargetArn"),
                         request.path("InvokeConfiguration").path("TargetArn"))
-                && prior.getType().equals(request.path("Type").asString("UNORDERED"))
-                && prior.getStartingPosition().equals(request.path("StartingPosition").asString("LATEST"))
+                && prior.getType().equals(JsonNodes.asText(request.path("Type"), "UNORDERED"))
+                && prior.getStartingPosition().equals(JsonNodes.asText(request.path("StartingPosition"), "LATEST"))
                 && Objects.equals(EventBridgeV2Service.normalizedPointInTime(prior.getPointInTimeConfiguration()),
                         EventBridgeV2Service.normalizedPointInTime(request.get("PointInTimeConfiguration")));
     }
@@ -245,8 +246,8 @@ public class EventsV2CfnProvisioner implements CfnResourceProvisioner {
             if (request.get(structure) instanceof ObjectNode node) {
                 for (String member : members) {
                     JsonNode value = node.get(member);
-                    if (value != null && value.isString() && WHOLE_NUMBER.matcher(value.stringValue()).matches()) {
-                        node.set(member, BigIntegerNode.valueOf(new BigInteger(value.stringValue())));
+                    if (value != null && value.isString() && WHOLE_NUMBER.matcher(value.stringValue(null)).matches()) {
+                        node.set(member, BigIntegerNode.valueOf(new BigInteger(value.stringValue(null))));
                     }
                 }
             }
@@ -255,7 +256,7 @@ public class EventsV2CfnProvisioner implements CfnResourceProvisioner {
     }
 
     private static String requireName(JsonNode request, String resourceType) {
-        String name = request.path("Name").asString("");
+        String name = JsonNodes.asText(request.path("Name"), "");
         if (name.isBlank()) {
             throw new AwsException("ValidationError", resourceType + " requires Name", 400);
         }

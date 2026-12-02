@@ -1,6 +1,7 @@
 package io.floci.aws.services.quicksight;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import jakarta.inject.Inject;
@@ -69,7 +70,7 @@ public class QuickSightController {
     public Response createDataSet(@PathParam("account") String account, String body) {
         requireCallerMayActOnAccount(account);
         JsonNode request = parse(body);
-        return response(service.create(account, "dataset", request.path("DataSetId").asString(), request));
+        return response(service.create(account, "dataset", JsonNodes.asText(request.path("DataSetId")), request));
     }
 
     @GET
@@ -91,7 +92,7 @@ public class QuickSightController {
     public Response createDataSource(@PathParam("account") String account, String body) {
         requireCallerMayActOnAccount(account);
         JsonNode request = parse(body);
-        return response(service.create(account, "datasource", request.path("DataSourceId").asString(), request));
+        return response(service.create(account, "datasource", JsonNodes.asText(request.path("DataSourceId")), request));
     }
 
     @GET
@@ -177,6 +178,6 @@ public class QuickSightController {
     }
 
     private Response response(ObjectNode body) {
-        return Response.status(body.path("Status").asInt(200)).header("x-amzn-RequestId", body.path("RequestId").asString()).entity(body).build();
+        return Response.status(JsonNodes.asInt(body.path("Status"), 200)).header("x-amzn-RequestId", JsonNodes.asText(body.path("RequestId"))).entity(body).build();
     }
 }

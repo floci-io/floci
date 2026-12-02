@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.appsync.AppSyncService;
 import io.floci.aws.services.appsync.model.ApiKey;
 import io.floci.aws.services.appsync.model.DataSource;
@@ -781,12 +782,12 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
             return node.booleanValue();
         }
         if (node.isIntegralNumber()) {
-            return node.longValue();
+            return JsonNodes.longValue(node);
         }
         if (node.isNumber()) {
             return node.doubleValue();
         }
-        return node.asString();
+        return JsonNodes.asText(node);
     }
 
     /**

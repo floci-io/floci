@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.JsonNodes;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.JsonNodeFactory;
@@ -30,7 +31,7 @@ final class CfnApiShapeConverter {
                 }
                 String apiName = rules.names().getOrDefault(name, lowerFirst(name));
                 if (rules.integerTextFields().contains(name) && value.isString()) {
-                    result.put(apiName, value.asInt());
+                    result.put(apiName, JsonNodes.asInt(value, 0));
                 } else if (rules.opaqueFields().contains(name)) {
                     result.set(apiName, value.deepCopy());
                 } else {
@@ -76,12 +77,12 @@ final class CfnApiShapeConverter {
             return node.booleanValue();
         }
         if (node.isIntegralNumber()) {
-            return node.asInt();
+            return JsonNodes.asInt(node, 0);
         }
         if (node.isNumber()) {
-            return node.asDouble();
+            return JsonNodes.asDouble(node, 0.0);
         }
-        String text = node.asString();
+        String text = JsonNodes.asText(node);
         return text.isEmpty() ? null : text;
     }
 

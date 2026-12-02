@@ -3,6 +3,7 @@ package io.floci.aws.services.quicksight;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -111,9 +112,9 @@ public class QuickSightService implements Resettable, StoredResourceArns {
             }
         }
         resources.putForAccount(account, key, new QuickSightResource(resource));
-        ObjectNode response = response(resourceKind.createStatus).put("Arn", resource.path("Arn").asString()).put(idField, id);
+        ObjectNode response = response(resourceKind.createStatus).put("Arn", JsonNodes.asText(resource.path("Arn"))).put(idField, id);
         if (resourceKind == ResourceKind.DASHBOARD) {
-            response.put("CreationStatus", "CREATION_SUCCESSFUL").put("VersionArn", resource.path("Arn").asString() + "/version/1");
+            response.put("CreationStatus", "CREATION_SUCCESSFUL").put("VersionArn", JsonNodes.asText(resource.path("Arn")) + "/version/1");
         } else if (resourceKind == ResourceKind.DATA_SOURCE) {
             response.put("CreationStatus", "CREATION_SUCCESSFUL");
         }
@@ -137,7 +138,7 @@ public class QuickSightService implements Resettable, StoredResourceArns {
             resources.keysForAccount(account).stream().filter(value -> value.startsWith(prefix))
                     .forEach(value -> resources.deleteForAccount(account, value));
         }
-        return response(200).put("Arn", resource.path("Arn").asString()).put(resourceKind.idField, id);
+        return response(200).put("Arn", JsonNodes.asText(resource.path("Arn"))).put(resourceKind.idField, id);
     }
 
     public synchronized ObjectNode registerUser(String account, String namespace, JsonNode request) {
@@ -154,7 +155,7 @@ public class QuickSightService implements Resettable, StoredResourceArns {
         }
         ObjectNode user = mapper.createObjectNode().put("Arn", arn(account, "user", id))
                 .put("UserName", name).put("Email", required(request, "Email"))
-                .put("Role", request.path("UserRole").asString()).put("IdentityType", "QUICKSIGHT")
+                .put("Role", JsonNodes.asText(request.path("UserRole"))).put("IdentityType", "QUICKSIGHT")
                 .put("Active", true).put("PrincipalId", UUID.randomUUID().toString());
         resources.putForAccount(account, key(account, "user", id), new QuickSightResource(user));
         return response(201).set("User", user.deepCopy());
@@ -167,8 +168,8 @@ public class QuickSightService implements Resettable, StoredResourceArns {
     public ObjectNode searchDashboards(String account, JsonNode request) {
         JsonNode filters = request.path("Filters");
         if (!filters.isArray() || filters.size() != 1
-                || !"QUICKSIGHT_USER".equals(filters.path(0).path("Name").asString())
-                || !"StringEquals".equals(filters.path(0).path("Operator").asString())) {
+                || !"QUICKSIGHT_USER".equals(JsonNodes.asText(filters.path(0).path("Name")))
+                || !"StringEquals".equals(JsonNodes.asText(filters.path(0).path("Operator")))) {
             throw invalid("Search requires one QUICKSIGHT_USER StringEquals filter.");
         }
         String principal = required(filters.path(0), "Value");
@@ -185,19 +186,19 @@ public class QuickSightService implements Resettable, StoredResourceArns {
         return page(found, maximum == null ? 100 : maximum,
                 Pagination.parseNextToken(request, "NextToken", "InvalidNextTokenException"),
                 account + ":" + regions.getRegion() + ":dashboards:" + Base64Url.encode(principal),
-                "DashboardSummaryList", value -> value.path("DashboardId").asString());
+                "DashboardSummaryList", value -> JsonNodes.asText(value.path("DashboardId")));
     }
 
     public synchronized ObjectNode createIngestion(String account, String dataSetId, String id, JsonNode request) {
         ObjectNode dataSet = get(account, "dataset", dataSetId);
-        if (!"SPICE".equals(dataSet.path("ImportMode").asString())) {
+        if (!"SPICE".equals(JsonNodes.asText(dataSet.path("ImportMode")))) {
             throw invalid("Ingestions require a SPICE data set.");
         }
         String ingestionKey = key(account, "ingestion", dataSetId + "/" + id);
         if (resources.getForAccount(account, ingestionKey).isPresent()) {
             throw new AwsException("ResourceExistsException", "Ingestion already exists.", 409);
         }
-        String type = request.path("IngestionType").asString("FULL_REFRESH");
+        String type = JsonNodes.asText(request.path("IngestionType"), "FULL_REFRESH");
         if (!List.of("FULL_REFRESH", "INCREMENTAL_REFRESH").contains(type)) {
             throw invalid("Unsupported IngestionType.");
         }
@@ -209,7 +210,7 @@ public class QuickSightService implements Resettable, StoredResourceArns {
                 .put("RequestSource", "MANUAL");
         ingestion.set("RowInfo", mapper.createObjectNode().put("RowsIngested", 0).put("RowsDropped", 0).put("TotalRowsInDataset", 0));
         resources.putForAccount(account, ingestionKey, new QuickSightResource(ingestion));
-        return response(201).put("Arn", ingestion.path("Arn").asString()).put("IngestionId", id).put("IngestionStatus", "COMPLETED");
+        return response(201).put("Arn", JsonNodes.asText(ingestion.path("Arn"))).put("IngestionId", id).put("IngestionStatus", "COMPLETED");
     }
 
     public ObjectNode listIngestions(String account, String id, int maximum, String token) {
@@ -249,7 +250,7 @@ public class QuickSightService implements Resettable, StoredResourceArns {
         if (!canRead(dashboard, principal)) {
             throw new AwsException("AccessDeniedException", "User does not have permission to view this dashboard.", 401);
         }
-        long lifetime = request.path("SessionLifetimeInMinutes").asLong(600);
+        long lifetime = JsonNodes.asLong(request.path("SessionLifetimeInMinutes"), 600);
         if (lifetime < 15 || lifetime > 600) {
             throw new AwsException("SessionLifetimeInMinutesInvalidException", "SessionLifetimeInMinutes must be between 15 and 600.", 400);
         }
@@ -261,7 +262,7 @@ public class QuickSightService implements Resettable, StoredResourceArns {
         for (JsonNode domain : requested) {
             URI origin;
             try {
-                origin = URI.create(domain.asString());
+                origin = URI.create(JsonNodes.asText(domain));
             } catch (IllegalArgumentException exception) {
                 throw invalid("Invalid allowed domain.");
             }
@@ -288,46 +289,46 @@ public class QuickSightService implements Resettable, StoredResourceArns {
         ObjectNode session = sessions.getForAccount(account, token).map(QuickSightResource::document).map(ObjectNode::deepCopy)
                 .orElseThrow(() -> denied("Invalid embedding session."));
         long now = clock.instant().getEpochSecond();
-        if (!id.equals(session.path("dashboard").asString())) {
+        if (!id.equals(JsonNodes.asText(session.path("dashboard")))) {
             throw denied("Dashboard does not match embedding session.");
         }
         if (!session.path("domains").isEmpty() && !originAllowed(session.path("domains"), origin)) {
             throw denied("Embedding origin is not allowed.");
         }
-        ObjectNode dashboard = resources.getForAccount(account, session.path("region").asString() + "/" + account
+        ObjectNode dashboard = resources.getForAccount(account, JsonNodes.asText(session.path("region")) + "/" + account
                 + "/dashboard/" + id).map(QuickSightResource::document).map(ObjectNode::deepCopy)
                 .orElseThrow(() -> missing(id));
-        if (!canRead(dashboard, session.path("user").asString())) {
+        if (!canRead(dashboard, JsonNodes.asText(session.path("user")))) {
             throw denied("User does not have permission to view this dashboard.");
         }
-        if (session.path("redeemed").asBoolean()) {
-            if (!session.path("cookie").asString().equals(sessionCookie) || now >= session.path("expires").asLong()) {
+        if (JsonNodes.asBoolean(session.path("redeemed"), false)) {
+            if (!JsonNodes.asText(session.path("cookie")).equals(sessionCookie) || now >= JsonNodes.asLong(session.path("expires"), 0L)) {
                 throw denied("Embedding URL has already been redeemed or session expired.");
             }
         } else {
-            if (!token.equals(code) || now >= session.path("redeemUntil").asLong()) {
+            if (!token.equals(code) || now >= JsonNodes.asLong(session.path("redeemUntil"), 0L)) {
                 throw denied("Embedding URL has expired.");
             }
             session.put("redeemed", true).put("cookie", UUID.randomUUID().toString())
-                    .put("expires", now + session.path("lifetime").asInt() * 60L);
+                    .put("expires", now + JsonNodes.asInt(session.path("lifetime"), 0) * 60L);
             sessions.putForAccount(account, token, new QuickSightResource(session));
         }
         ArrayNode allowedOrigins = mapper.createArrayNode();
         for (JsonNode domain : session.path("domains")) {
-            String normalized = QuickSightOrigins.fromUrl(domain.asString());
+            String normalized = QuickSightOrigins.fromUrl(JsonNodes.asText(domain));
             if (!normalized.isEmpty()) {
                 allowedOrigins.add(normalized);
             }
         }
-        return dashboard.put("_SessionCookie", session.path("cookie").asString()).set("_AllowedOrigins", allowedOrigins);
+        return dashboard.put("_SessionCookie", JsonNodes.asText(session.path("cookie"))).set("_AllowedOrigins", allowedOrigins);
     }
 
     public synchronized int cleanupExpiredSessions(Instant now) {
         long deadline = now.getEpochSecond();
         return sessions.deleteAllAccountsMatching(resource -> {
             ObjectNode session = resource.document();
-            String expiryField = session.path("redeemed").asBoolean() ? "expires" : "redeemUntil";
-            return session.path(expiryField).asLong() <= deadline;
+            String expiryField = JsonNodes.asBoolean(session.path("redeemed"), false) ? "expires" : "redeemUntil";
+            return JsonNodes.asLong(session.path(expiryField), 0L) <= deadline;
         });
     }
 
@@ -342,7 +343,7 @@ public class QuickSightService implements Resettable, StoredResourceArns {
     private boolean originAllowed(JsonNode domains, String origin) {
         String normalized = QuickSightOrigins.fromUrl(origin);
         for (JsonNode domain : domains) {
-            if (!normalized.isEmpty() && QuickSightOrigins.fromUrl(domain.asString()).equals(normalized)) {
+            if (!normalized.isEmpty() && QuickSightOrigins.fromUrl(JsonNodes.asText(domain)).equals(normalized)) {
                 return true;
             }
         }
@@ -351,9 +352,9 @@ public class QuickSightService implements Resettable, StoredResourceArns {
 
     private boolean canRead(ObjectNode resource, String principal) {
         for (JsonNode permission : resource.path("Permissions")) {
-            if (principal.equals(permission.path("Principal").asString())) {
+            if (principal.equals(JsonNodes.asText(permission.path("Principal")))) {
                 for (JsonNode action : permission.path("Actions")) {
-                    if ("quicksight:DescribeDashboard".equals(action.asString())) {
+                    if ("quicksight:DescribeDashboard".equals(JsonNodes.asText(action))) {
                         return true;
                     }
                 }
@@ -379,8 +380,8 @@ public class QuickSightService implements Resettable, StoredResourceArns {
 
     private static String ingestionCursor(ObjectNode ingestion) {
         // Invert epoch milliseconds so the shared ascending cursor lists newest first.
-        long descendingTime = Long.MAX_VALUE - Math.round(ingestion.path("CreatedTime").asDouble() * 1000);
-        return "%019d:%s".formatted(descendingTime, ingestion.path("IngestionId").asString());
+        long descendingTime = Long.MAX_VALUE - Math.round(JsonNodes.asDouble(ingestion.path("CreatedTime"), 0.0) * 1000);
+        return "%019d:%s".formatted(descendingTime, JsonNodes.asText(ingestion.path("IngestionId")));
     }
 
     private ObjectNode get(String account, String kind, String id) {
@@ -435,10 +436,10 @@ public class QuickSightService implements Resettable, StoredResourceArns {
 
     private static String required(JsonNode input, String name) {
         JsonNode value = input.path(name);
-        if (!value.isString() || value.asString().isBlank()) {
+        if (!value.isString() || JsonNodes.asText(value).isBlank()) {
             throw invalid(name + " is required.");
         }
-        return value.asString();
+        return JsonNodes.asText(value);
     }
 
     private static AwsException invalid(String message) {

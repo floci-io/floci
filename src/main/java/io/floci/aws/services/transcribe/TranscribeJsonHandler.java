@@ -2,6 +2,7 @@ package io.floci.aws.services.transcribe;
 
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.transcribe.model.TranscriptionJob;
 import io.floci.aws.services.transcribe.model.VocabularyInfo;
@@ -137,7 +138,7 @@ public class TranscribeJsonHandler {
 
     private String getStringField(JsonNode node, String field) {
         JsonNode value = node == null ? null : node.get(field);
-        return (value != null && !value.isNull()) ? value.asString() : null;
+        return (value != null && !value.isNull()) ? JsonNodes.asText(value) : null;
     }
 
     private Map<String, String> getTags(JsonNode request) {
@@ -152,13 +153,13 @@ public class TranscribeJsonHandler {
         for (int index = 0; index < tagList.size(); index++) {
             JsonNode tag = tagList.get(index);
             String path = "Tags." + (index + 1) + ".member.";
-            if (!tag.path("Key").isString() || tag.path("Key").asString().isEmpty()) {
+            if (!tag.path("Key").isString() || JsonNodes.asText(tag.path("Key")).isEmpty()) {
                 throw SmithyValidationErrors.badRequest(SmithyValidationErrors.notNull(path + "Key"));
             }
             if (!tag.path("Value").isString()) {
                 throw SmithyValidationErrors.badRequest(SmithyValidationErrors.notNull(path + "Value"));
             }
-            tags.put(tag.get("Key").asString(), tag.get("Value").asString());
+            tags.put(JsonNodes.asText(tag.get("Key")), JsonNodes.asText(tag.get("Value")));
         }
         return tags;
     }
@@ -174,11 +175,11 @@ public class TranscribeJsonHandler {
         }
         for (int index = 0; index < keyList.size(); index++) {
             JsonNode key = keyList.get(index);
-            if (!key.isString() || key.asString().isEmpty()) {
+            if (!key.isString() || JsonNodes.asText(key).isEmpty()) {
                 throw SmithyValidationErrors.badRequest(
                         SmithyValidationErrors.notNull("TagKeys." + (index + 1) + ".member"));
             }
-            tagKeys.add(key.asString());
+            tagKeys.add(JsonNodes.asText(key));
         }
         return tagKeys;
     }
@@ -188,11 +189,11 @@ public class TranscribeJsonHandler {
         JsonNode media = request.path("Media");
         if (media.isMissingNode()) return null;
         JsonNode uri = media.get("MediaFileUri");
-        return (uri != null && !uri.isNull()) ? uri.asString() : null;
+        return (uri != null && !uri.isNull()) ? JsonNodes.asText(uri) : null;
     }
 
     private Integer getIntField(JsonNode node, String field) {
         JsonNode value = node == null ? null : node.get(field);
-        return (value != null && !value.isNull()) ? value.asInt() : null;
+        return (value != null && !value.isNull()) ? JsonNodes.asInt(value, 0) : null;
     }
 }

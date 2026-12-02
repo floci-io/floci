@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.ContainerTeardown;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.Resettable;
@@ -4307,7 +4308,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         }
         String instanceId;
         try {
-            instanceId = IDENTITY_DOCUMENT_JSON.readTree(identityDocument).path("instanceId").asString("");
+            instanceId = JsonNodes.asText(IDENTITY_DOCUMENT_JSON.readTree(identityDocument).path("instanceId"), "");
         } catch (JacksonException e) {
             throw new AwsException("InvalidParameterException",
                     "instanceIdentityDocument is not a valid instance identity document.", 400);

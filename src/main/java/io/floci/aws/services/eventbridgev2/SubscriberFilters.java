@@ -2,6 +2,7 @@ package io.floci.aws.services.eventbridgev2;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.pipes.PipesFilterMatcher;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -41,7 +42,7 @@ final class SubscriberFilters {
             throw invalid("FilterConfiguration must be a structure.");
         }
         JsonNode language = configuration.get("Language");
-        if (language != null && !language.isNull() && !"EVENT_BRIDGE_PATTERN".equals(language.asString())) {
+        if (language != null && !language.isNull() && !"EVENT_BRIDGE_PATTERN".equals(JsonNodes.asText(language))) {
             throw invalid("FilterConfiguration.Language must be EVENT_BRIDGE_PATTERN.");
         }
         JsonNode filters = configuration.get("Filters");
@@ -51,7 +52,7 @@ final class SubscriberFilters {
         Set<String> scopes = new HashSet<>();
         int bytes = 0;
         for (JsonNode filter : filters) {
-            String scope = filter.path("Scope").asString(null);
+            String scope = JsonNodes.asText(filter.path("Scope"), null);
             if (scope == null || !SCOPES.contains(scope)) {
                 throw invalid("Filter Scope must be DATA, METADATA or SYSTEM_METADATA.");
             }
@@ -59,11 +60,11 @@ final class SubscriberFilters {
                 throw invalid("FilterConfiguration may hold at most one filter for the scope " + scope + ".");
             }
             JsonNode patternText = filter.get("Pattern");
-            if (patternText == null || !patternText.isString() || patternText.stringValue().isBlank()) {
+            if (patternText == null || !patternText.isString() || patternText.stringValue(null).isBlank()) {
                 throw invalid("Filter Pattern must be a non-empty event pattern.");
             }
-            bytes += patternText.stringValue().getBytes(StandardCharsets.UTF_8).length;
-            JsonNode pattern = parse(patternText.stringValue());
+            bytes += patternText.stringValue(null).getBytes(StandardCharsets.UTF_8).length;
+            JsonNode pattern = parse(patternText.stringValue(null));
             if (!pattern.isObject()) {
                 throw invalid("Filter pattern for the scope " + scope + " must be a JSON object.");
             }
@@ -86,12 +87,12 @@ final class SubscriberFilters {
             return true;
         }
         for (JsonNode filter : configuration.get("Filters")) {
-            JsonNode scope = switch (filter.path("Scope").asString()) {
+            JsonNode scope = switch (JsonNodes.asText(filter.path("Scope"))) {
                 case "DATA" -> event.data();
                 case "METADATA" -> event.metadata();
                 default -> event.systemMetadata();
             };
-            if (!PipesFilterMatcher.matches(parse(filter.path("Pattern").asString()), scope)) {
+            if (!PipesFilterMatcher.matches(parse(JsonNodes.asText(filter.path("Pattern"))), scope)) {
                 return false;
             }
         }
@@ -177,7 +178,7 @@ final class SubscriberFilters {
         }
         for (int i = 0; i < operand.size(); i += 2) {
             JsonNode operator = operand.get(i);
-            if (!operator.isString() || !NUMERIC_OPERATORS.contains(operator.stringValue())
+            if (!operator.isString() || !NUMERIC_OPERATORS.contains(operator.stringValue(null))
                     || !operand.get(i + 1).isNumber()) {
                 return false;
             }

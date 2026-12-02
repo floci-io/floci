@@ -1,5 +1,6 @@
 package io.floci.aws.services.eks;
 
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.Pem;
 import org.bouncycastle.asn1.ASN1ObjectIdentifier;
 import org.bouncycastle.asn1.ASN1OctetString;
@@ -54,7 +55,7 @@ final class EksAutoModeServingCertificates {
         for (JsonNode request : requests.path("items")) {
             String node = nodeName(request);
             if (node != null && approvable(request, nodes.get(node))) {
-                names.add(request.path("metadata").path("name").asString());
+                names.add(JsonNodes.asText(request.path("metadata").path("name")));
             }
         }
         return names;
@@ -62,12 +63,12 @@ final class EksAutoModeServingCertificates {
 
     private static boolean approvable(JsonNode request, Node node) {
         JsonNode spec = request.path("spec");
-        if (node == null || !SIGNER.equals(spec.path("signerName").asString())
+        if (node == null || !SIGNER.equals(JsonNodes.asText(spec.path("signerName")))
                 || !request.path("status").path("conditions").isEmpty() || !hasServingUsages(spec.path("usages"))) {
             return false;
         }
         try {
-            return namesOnlyItself(parse(spec.path("request").asString()), node);
+            return namesOnlyItself(parse(JsonNodes.asText(spec.path("request"))), node);
         } catch (Exception e) {
             return false;
         }
@@ -75,17 +76,17 @@ final class EksAutoModeServingCertificates {
 
     /** The node a request's user is, or null when it isn't a node. */
     private static String nodeName(JsonNode request) {
-        String user = request.path("spec").path("username").asString();
+        String user = JsonNodes.asText(request.path("spec").path("username"));
         return user.startsWith(NODE_USER_PREFIX) ? user.substring(NODE_USER_PREFIX.length()) : null;
     }
 
     private static boolean hasServingUsages(JsonNode usages) {
         boolean serverAuth = false;
         for (JsonNode usage : usages) {
-            if (!USAGES.contains(usage.asString())) {
+            if (!USAGES.contains(JsonNodes.asText(usage))) {
                 return false;
             }
-            serverAuth |= "server auth".equals(usage.asString());
+            serverAuth |= "server auth".equals(JsonNodes.asText(usage));
         }
         return serverAuth;
     }

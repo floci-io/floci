@@ -1,5 +1,6 @@
 package io.floci.aws.services.lambda;
 
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import jakarta.inject.Inject;
@@ -70,7 +71,7 @@ public class LambdaCodeSigningController {
                                                   ObjectNode body) {
         String region = regionResolver.resolveRegion(headers);
         String arn = body == null || !body.hasNonNull("CodeSigningConfigArn")
-                ? null : body.get("CodeSigningConfigArn").asString();
+                ? null : JsonNodes.asText(body.get("CodeSigningConfigArn"));
         LambdaFunction fn = lambdaService.attachFunctionCodeSigningConfig(region, functionName, arn);
 
         ObjectNode root = objectMapper.createObjectNode();

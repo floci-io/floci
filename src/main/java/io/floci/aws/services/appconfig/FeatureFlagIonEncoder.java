@@ -1,5 +1,6 @@
 package io.floci.aws.services.appconfig;
 
+import io.floci.aws.core.common.JsonNodes;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -121,7 +122,7 @@ final class FeatureFlagIonEncoder {
                 }
                 items.write(encoded);
             } else {
-                defaultJson = variantJson(variant.path("name").asString("default"), variant.get("enabled"),
+                defaultJson = variantJson(JsonNodes.asText(variant.path("name"), "default"), variant.get("enabled"),
                         variant.get("attributeValues"), objectMapper);
             }
         }
@@ -133,8 +134,8 @@ final class FeatureFlagIonEncoder {
     }
 
     private byte[] variant(JsonNode variant, ObjectMapper objectMapper) throws IOException {
-        String name = variant.path("name").asString(null);
-        Matcher rule = EQ_RULE.matcher(variant.path("rule").asString(""));
+        String name = JsonNodes.asText(variant.path("name"), null);
+        Matcher rule = EQ_RULE.matcher(JsonNodes.asText(variant.path("rule"), ""));
         if (name == null || !rule.matches()) {
             return null;
         }
@@ -158,7 +159,7 @@ final class FeatureFlagIonEncoder {
         json.put("_variant", name);
         json.set("enabled", enabled);
         // A variant that is off carries no attribute values, as in the JSON retrieval format.
-        if (enabled.booleanValue() && attributeValues != null && attributeValues.isObject()) {
+        if (enabled.booleanValue(false) && attributeValues != null && attributeValues.isObject()) {
             attributeValues.properties().iterator().forEachRemaining(a -> json.set(a.getKey(), a.getValue()));
         }
         return objectMapper.writeValueAsString(json);

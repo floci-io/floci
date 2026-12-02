@@ -1,5 +1,6 @@
 package io.floci.aws.services.secretsmanager;
 
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.iam.PolicyDocument;
 import tools.jackson.databind.JsonNode;
 
@@ -48,7 +49,7 @@ public final class ResourcePolicyValidator {
     private static void checkStatement(JsonNode statement, List<ValidationError> errors) {
         // Only Allow statements can widen access; a wildcard principal on a Deny is a deny-all,
         // which is restrictive rather than dangerous.
-        if (!"Allow".equalsIgnoreCase(statement.path("Effect").asString())) {
+        if (!"Allow".equalsIgnoreCase(JsonNodes.asText(statement.path("Effect")))) {
             return;
         }
         if (PolicyDocument.namesEveryone(statement.path("Principal"))) {

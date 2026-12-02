@@ -1,5 +1,6 @@
 package io.floci.aws.services.codeartifact;
 
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.StreamingResponses;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -256,7 +257,7 @@ public class PypiserverSidecarClient implements RepositorySidecarManager {
             releases.propertyNames().iterator().forEachRemaining(versions::add);
             return SidecarConcurrency.mapBounded(repositoryContainerId, versions, version -> {
                 JsonNode files = releases.path(version);
-                String fileUrl = files.isEmpty() ? "" : files.get(0).path("url").asString("");
+                String fileUrl = files.isEmpty() ? "" : JsonNodes.asText(files.get(0).path("url"), "");
                 return new PackageVersionTimestamp(version, fileUrl.isEmpty() ? null : lastModified(fileUrl));
             });
         } finally {
@@ -370,7 +371,7 @@ public class PypiserverSidecarClient implements RepositorySidecarManager {
         }
         List<String> filenames = new ArrayList<>();
         for (JsonNode file : release) {
-            String url = file.path("url").asString("");
+            String url = JsonNodes.asText(file.path("url"), "");
             String filename = url.substring(url.lastIndexOf('/') + 1);
             if (!filename.isEmpty()) {
                 filenames.add(filename);
@@ -568,7 +569,7 @@ public class PypiserverSidecarClient implements RepositorySidecarManager {
         for (Map.Entry<String, JsonNode> release : releases.properties()) {
             String version = release.getKey();
             for (JsonNode file : release.getValue()) {
-                String url = file.path("url").asString("");
+                String url = JsonNodes.asText(file.path("url"), "");
                 String filename = url.substring(url.lastIndexOf('/') + 1);
                 files.add(new PkgNameVersion(rawPkgname(filename, version), version));
             }

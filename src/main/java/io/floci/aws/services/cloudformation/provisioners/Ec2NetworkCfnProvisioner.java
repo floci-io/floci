@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.CidrCanonicalizer;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Address;
@@ -163,19 +164,19 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
         } catch (JacksonException e) {
             throw new IllegalStateException("Unreadable in-place snapshot on " + resource.getLogicalId(), e);
         }
-        String region = prior.path("region").asString();
-        String entityId = prior.path("entityId").asString();
+        String region = JsonNodes.asText(prior.path("region"));
+        String entityId = JsonNodes.asText(prior.path("entityId"));
         if (prior.has("tags")) {
             Map<String, String> priorTags = new LinkedHashMap<>();
             prior.get("tags").properties().iterator().forEachRemaining(f -> {
                 if (!Ec2Service.isAwsTagKey(f.getKey())) {
-                    priorTags.put(f.getKey(), f.getValue().asString());
+                    priorTags.put(f.getKey(), JsonNodes.asText(f.getValue()));
                 }
             });
             List<Tag> added = new ArrayList<>();
             prior.path("appliedKeys").forEach(key -> {
-                if (!Ec2Service.isAwsTagKey(key.asString()) && !priorTags.containsKey(key.asString())) {
-                    added.add(new Tag(key.asString(), null));
+                if (!Ec2Service.isAwsTagKey(JsonNodes.asText(key)) && !priorTags.containsKey(JsonNodes.asText(key))) {
+                    added.add(new Tag(JsonNodes.asText(key), null));
                 }
             });
             if (!added.isEmpty()) {
@@ -189,12 +190,12 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
             JsonNode before = prior.get("natSecondaries");
             List<String> eips = new ArrayList<>();
             List<String> ips = new ArrayList<>();
-            before.path("allocationIds").forEach(id -> eips.add(id.asString()));
-            before.path("privateIps").forEach(ip -> ips.add(ip.asString()));
+            before.path("allocationIds").forEach(id -> eips.add(JsonNodes.asText(id)));
+            before.path("privateIps").forEach(ip -> ips.add(JsonNodes.asText(ip)));
             ec2Service.updateNatGatewaySecondaryAddresses(region, entityId, eips, ips, null);
         }
         if (prior.has("mapPublicIpOnLaunch")) {
-            ec2Service.modifySubnetAttribute(region, entityId, "mapPublicIpOnLaunch", prior.get("mapPublicIpOnLaunch").asString());
+            ec2Service.modifySubnetAttribute(region, entityId, "mapPublicIpOnLaunch", JsonNodes.asText(prior.get("mapPublicIpOnLaunch")));
         }
         if (prior.has("prefixList")) {
             // Putting the entries back is a modification like any other, so the list moves on to a
@@ -202,16 +203,16 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
             JsonNode before = prior.get("prefixList");
             List<PrefixListEntry> entries = new ArrayList<>();
             before.path("entries").forEach(entry -> entries.add(
-                    new PrefixListEntry(entry.path("cidr").asString(), entry.path("description").asString(null))));
+                    new PrefixListEntry(JsonNodes.asText(entry.path("cidr")), JsonNodes.asText(entry.path("description"), null))));
             ManagedPrefixList current = ec2Service.describeManagedPrefixLists(region, List.of(entityId), Map.of())
                     .getFirst();
-            ManagedPrefixList restored = modifyPrefixList(region, current, before.path("name").asString(),
-                    before.path("maxEntries").asInt(), EntryChanges.between(current.currentEntries(), entries));
+            ManagedPrefixList restored = modifyPrefixList(region, current, JsonNodes.asText(before.path("name")),
+                    JsonNodes.asInt(before.path("maxEntries"), 0), EntryChanges.between(current.currentEntries(), entries));
             resource.getAttributes().put("Version", Long.toString(restored.getVersion()));
         }
         if (prior.has("route")) {
             ObjectNode target = (ObjectNode) prior.get("route");
-            String routeTableId = target.path("routeTableId").asString();
+            String routeTableId = JsonNodes.asText(target.path("routeTableId"));
             String cidr = text(target, "destinationCidrBlock");
             String ipv6 = text(target, "destinationIpv6CidrBlock");
             String prefixList = text(target, "destinationPrefixListId");
@@ -228,7 +229,7 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private static String text(ObjectNode node, String field) {
-        return node.hasNonNull(field) ? node.get(field).asString() : null;
+        return node.hasNonNull(field) ? JsonNodes.asText(node.get(field)) : null;
     }
 
     /** The snapshot for this resource, created on first use so the fields of several changes accumulate. */
@@ -892,9 +893,9 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
         }
         List<PrefixListEntry> entries = new ArrayList<>();
         for (JsonNode row : rows) {
-            String cidr = row.path("Cidr").asString(null);
+            String cidr = JsonNodes.asText(row.path("Cidr"), null);
             require(PREFIX_LIST, "Entries.Cidr", cidr);
-            entries.add(new PrefixListEntry(cidr, row.path("Description").asString(null)));
+            entries.add(new PrefixListEntry(cidr, JsonNodes.asText(row.path("Description"), null)));
         }
         return entries;
     }

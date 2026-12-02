@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.apigateway.ApiGatewayService;
 import io.floci.aws.services.apigateway.model.ApiKey;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -240,16 +241,16 @@ public class ApiGatewayApiKeyCfnProvisioner implements CfnResourceProvisioner {
                 "APIKeyId", (createdId, region) -> delete(TYPE, createdId, region))) {
             return true;
         }
-        String region = snapshot.path("region").asString();
-        String id = snapshot.path("id").asString();
+        String region = JsonNodes.asText(snapshot.path("region"));
+        String id = JsonNodes.asText(snapshot.path("id"));
         ApiKey live = apiGatewayService.getApiKey(region, id);
         Map<String, String> tags = new HashMap<>();
-        snapshot.path("tags").properties().iterator().forEachRemaining(tag -> tags.put(tag.getKey(), tag.getValue().asString()));
+        snapshot.path("tags").properties().iterator().forEachRemaining(tag -> tags.put(tag.getKey(), JsonNodes.asText(tag.getValue())));
         if (!tags.equals(live.getTags())) {
             apiGatewayService.restoreApiKeyTags(region, id, tags);
         }
         List<Map<String, String>> patches = patchesTo(live, CfnRollback.snapshotText(snapshot, "customerId"),
-                CfnRollback.snapshotText(snapshot, "description"), snapshot.path("enabled").asBoolean());
+                CfnRollback.snapshotText(snapshot, "description"), JsonNodes.asBoolean(snapshot.path("enabled"), false));
         if (!patches.isEmpty()) {
             apiGatewayService.updateApiKey(region, id, patches);
         }

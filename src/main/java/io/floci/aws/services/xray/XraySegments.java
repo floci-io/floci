@@ -1,5 +1,6 @@
 package io.floci.aws.services.xray;
 
+import io.floci.aws.core.common.JsonNodes;
 import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
@@ -55,21 +56,21 @@ final class XraySegments {
         if (!node.isObject()) {
             return;
         }
-        String resolvedTraceId = node.path("trace_id").asString(traceId == null ? "" : traceId);
-        String id = node.path("id").asString("");
-        double start = node.path("start_time").asDouble(Double.NaN);
-        double end = node.path("end_time").asDouble(Double.NaN);
+        String resolvedTraceId = JsonNodes.asText(node.path("trace_id"), traceId == null ? "" : traceId);
+        String id = JsonNodes.asText(node.path("id"), "");
+        double start = JsonNodes.asDouble(node.path("start_time"), Double.NaN);
+        double end = JsonNodes.asDouble(node.path("end_time"), Double.NaN);
         if (!id.isEmpty() && !Double.isNaN(start) && !Double.isNaN(end) && end >= start) {
             JsonNode http = node.path("http");
             JsonNode response = http.path("response");
             JsonNode request = http.path("request");
             out.add(new Node(resolvedTraceId, id,
-                    node.path("parent_id").asString(parentId == null ? "" : parentId),
-                    node.path("name").asString(""), start, end,
-                    node.path("fault").asBoolean(false), node.path("error").asBoolean(false),
-                    node.path("throttle").asBoolean(false),
-                    response.has("status") ? Integer.valueOf(response.path("status").asInt()) : null,
-                    request.path("method").asString(null), request.path("url").asString(null),
+                    JsonNodes.asText(node.path("parent_id"), parentId == null ? "" : parentId),
+                    JsonNodes.asText(node.path("name"), ""), start, end,
+                    JsonNodes.asBoolean(node.path("fault"), false), JsonNodes.asBoolean(node.path("error"), false),
+                    JsonNodes.asBoolean(node.path("throttle"), false),
+                    response.has("status") ? Integer.valueOf(JsonNodes.asInt(response.path("status"), 0)) : null,
+                    JsonNodes.asText(request.path("method"), null), JsonNodes.asText(request.path("url"), null),
                     node.has("aws"), annotations(node.path("annotations"))));
         }
         for (JsonNode child : node.path("subsegments")) {
@@ -88,7 +89,7 @@ final class XraySegments {
             node.properties().iterator().forEachRemaining(entry -> {
                 JsonNode value = entry.getValue();
                 if (value.isString()) {
-                    annotations.put(entry.getKey(), value.asString());
+                    annotations.put(entry.getKey(), JsonNodes.asText(value));
                 } else if (value.isNumber()) {
                     annotations.put(entry.getKey(), value.numberValue());
                 } else if (value.isBoolean()) {

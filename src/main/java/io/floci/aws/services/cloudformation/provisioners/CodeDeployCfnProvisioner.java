@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.codedeploy.CodeDeployService;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -240,15 +241,15 @@ public class CodeDeployCfnProvisioner implements CfnResourceProvisioner {
         }
         try {
             if (CONFIG_INTEGER_FIELDS.contains(property)) {
-                return Integer.parseInt(value.asString());
+                return Integer.parseInt(JsonNodes.asText(value));
             }
             if (CONFIG_LONG_FIELDS.contains(property)) {
-                return Long.parseLong(value.asString());
+                return Long.parseLong(JsonNodes.asText(value));
             }
         } catch (NumberFormatException invalidNumber) {
             throw invalid(property + " must be a valid integer");
         }
-        return value.asString();
+        return JsonNodes.asText(value);
     }
 
     private static AwsException invalid(String message) {
@@ -290,8 +291,8 @@ public class CodeDeployCfnProvisioner implements CfnResourceProvisioner {
 
     private void restoreTags(JsonNode snapshot) {
         List<String> touched = new ArrayList<>();
-        snapshot.path("touched").forEach(key -> touched.add(key.asString()));
-        String arn = codeDeployService.applicationArn(snapshot.path("region").asString(), snapshot.path("name").asString());
+        snapshot.path("touched").forEach(key -> touched.add(JsonNodes.asText(key)));
+        String arn = codeDeployService.applicationArn(JsonNodes.asText(snapshot.path("region")), JsonNodes.asText(snapshot.path("name")));
         reconcileTags(arn, touched, CfnRollback.snapshotTags(snapshot));
     }
 

@@ -2,6 +2,7 @@ package io.floci.aws.services.apigateway;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.apigateway.model.ApiGatewayResource;
 import io.floci.aws.services.apigateway.model.Authorizer;
 import io.floci.aws.services.apigateway.model.DeploymentExportSnapshot;
@@ -274,8 +275,8 @@ final class RestApiOpenApiExporter {
             JsonNode ref = object.get("$ref");
             String source = swagger ? "#/components/schemas/" : "#/definitions/";
             String target = swagger ? "#/definitions/" : "#/components/schemas/";
-            if (ref != null && ref.isString() && ref.asString().startsWith(source)) {
-                object.put("$ref", ref.asString().replace(source, target));
+            if (ref != null && ref.isString() && JsonNodes.asText(ref).startsWith(source)) {
+                object.put("$ref", JsonNodes.asText(ref).replace(source, target));
             }
         }
         for (JsonNode child : node) {

@@ -1,6 +1,7 @@
 package io.floci.aws.services.lambdamicrovms;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.lambda.LambdaArnUtils;
 import io.floci.aws.services.lambdamicrovms.LambdaMicrovmsService.ConnectorVersion;
@@ -270,7 +271,7 @@ public class LambdaNetworkConnectorsController {
 
     private String text(JsonNode node, String field) {
         JsonNode value = node.get(field);
-        return value == null || value.isNull() ? null : value.asString();
+        return value == null || value.isNull() ? null : JsonNodes.asText(value);
     }
 
     private List<String> stringList(JsonNode node) {
@@ -278,7 +279,7 @@ public class LambdaNetworkConnectorsController {
             return null;
         }
         List<String> out = new ArrayList<>();
-        node.forEach(item -> out.add(item.asString()));
+        node.forEach(item -> out.add(JsonNodes.asText(item)));
         return out;
     }
 }

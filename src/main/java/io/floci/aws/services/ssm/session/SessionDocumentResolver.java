@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.DeadlineCharSequence;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.ssm.SsmService;
 import io.floci.aws.services.ssm.model.SsmDocument;
@@ -97,11 +98,11 @@ public class SessionDocumentResolver {
         try {
             JsonNode content = source == null ? null : DOCUMENT_MAPPER.readTree(source);
             if (content == null || !content.isObject()
-                    || !"1.0".equals(content.path("schemaVersion").asString())
+                    || !"1.0".equals(JsonNodes.asText(content.path("schemaVersion")))
                     || (content.hasNonNull("parameters") && !content.path("parameters").isObject())) {
                 throw invalidDocument("Document " + name + " does not contain a valid Session document.");
             }
-            String sessionType = content.path("sessionType").asString();
+            String sessionType = JsonNodes.asText(content.path("sessionType"));
             if (!"Standard_Stream".equals(sessionType) && !"Port".equals(sessionType)) {
                 throw invalidDocument("Session type '" + sessionType + "' is not supported.");
             }
@@ -121,7 +122,7 @@ public class SessionDocumentResolver {
         for (Map.Entry<String, JsonNode> entry : definitions.properties()) {
             String name = entry.getKey();
             JsonNode definition = entry.getValue();
-            boolean scalar = switch (definition.path("type").asString()) {
+            boolean scalar = switch (JsonNodes.asText(definition.path("type"))) {
                 case "String" -> true;
                 case "StringList" -> false;
                 default -> throw invalidDocument("Parameter \"" + name + "\" has an unsupported type.");
@@ -135,7 +136,7 @@ public class SessionDocumentResolver {
                 validateLength(name, definition, values.size(), "minItems", "maxItems");
             }
             validateValues(name, definition, values);
-            validatePattern(name, definition.path("allowedPattern").asString(), values);
+            validatePattern(name, JsonNodes.asText(definition.path("allowedPattern")), values);
             resolved.put(name, scalar ? values.getFirst() : List.copyOf(values));
         }
         return Map.copyOf(resolved);
@@ -146,7 +147,7 @@ public class SessionDocumentResolver {
             throw invalidParameters("Parameter \"" + name + "\" requires a value.");
         }
         if (scalar && defaultValue.isString()) {
-            return List.of(defaultValue.stringValue());
+            return List.of(defaultValue.stringValue(null));
         }
         if (!scalar && defaultValue.isArray()) {
             List<String> values = new ArrayList<>();
@@ -154,7 +155,7 @@ public class SessionDocumentResolver {
                 if (!value.isString()) {
                     throw invalidDocument("Parameter \"" + name + "\" has an invalid default value.");
                 }
-                values.add(value.stringValue());
+                values.add(value.stringValue(null));
             }
             return values;
         }
@@ -168,7 +169,7 @@ public class SessionDocumentResolver {
         }
         for (String value : values) {
             if (allowedValues.isArray()
-                    && allowedValues.valueStream().noneMatch(allowed -> value.equals(allowed.stringValue()))) {
+                    && allowedValues.valueStream().noneMatch(allowed -> value.equals(allowed.stringValue(null)))) {
                 throw invalidParameters("Parameter \"" + name + "\" has value \"" + value
                         + "\" outside its allowedValues.");
             }
@@ -177,10 +178,10 @@ public class SessionDocumentResolver {
     }
 
     private static void validateLength(String name, JsonNode definition, int length, String min, String max) {
-        if (length < definition.path(min).asInt(0)) {
+        if (length < JsonNodes.asInt(definition.path(min), 0)) {
             throw invalidParameters("Parameter \"" + name + "\" violates " + min + ".");
         }
-        if (length > definition.path(max).asInt(Integer.MAX_VALUE)) {
+        if (length > JsonNodes.asInt(definition.path(max), Integer.MAX_VALUE)) {
             throw invalidParameters("Parameter \"" + name + "\" violates " + max + ".");
         }
     }
@@ -207,9 +208,9 @@ public class SessionDocumentResolver {
         if (!inputs.isMissingNode() && !inputs.isObject()) {
             throw invalidDocument("Session document inputs must be an object.");
         }
-        if (!inputs.path("kmsKeyId").asString().isBlank()
-                || !inputs.path("s3BucketName").asString().isBlank()
-                || !inputs.path("cloudWatchLogGroupName").asString().isBlank()) {
+        if (!JsonNodes.asText(inputs.path("kmsKeyId")).isBlank()
+                || !JsonNodes.asText(inputs.path("s3BucketName")).isBlank()
+                || !JsonNodes.asText(inputs.path("cloudWatchLogGroupName")).isBlank()) {
             throw invalidDocument("Session Manager KMS encryption and session logging are not supported.");
         }
     }

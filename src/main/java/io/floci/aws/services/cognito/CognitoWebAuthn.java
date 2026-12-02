@@ -5,6 +5,7 @@ import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.DomainNames;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PublicKeys;
 import io.floci.aws.services.cognito.model.WebAuthnCredential;
 import org.jboss.logging.Logger;
@@ -199,9 +200,9 @@ final class CognitoWebAuthn {
         stored.setBackupEligible(authenticatorData.flag(FLAG_BACKUP_ELIGIBLE));
         stored.setBackupState(authenticatorData.flag(FLAG_BACKUP_STATE));
         Set<String> transports = new LinkedHashSet<>();
-        response.path("transports").forEach(transport -> transports.add(transport.asString()));
+        response.path("transports").forEach(transport -> transports.add(JsonNodes.asText(transport)));
         stored.setTransports(new ArrayList<>(transports));
-        String attachment = credential.path("authenticatorAttachment").asString(null);
+        String attachment = JsonNodes.asText(credential.path("authenticatorAttachment"), null);
         stored.setAuthenticatorAttachment(attachment);
         // AWS generates the name; Floci has no catalog of authenticator models to name a passkey after.
         stored.setFriendlyCredentialName("cross-platform".equals(attachment) ? "Roaming passkey" : "Passkey");
@@ -296,7 +297,7 @@ final class CognitoWebAuthn {
         if (credential == null || !credential.isObject()) {
             throw new AwsException("InvalidParameterException", "CREDENTIAL is not valid JSON", 400);
         }
-        String credentialId = credential.path("rawId").asString(credential.path("id").asString(""));
+        String credentialId = JsonNodes.asText(credential.path("rawId"), JsonNodes.asText(credential.path("id"), ""));
         WebAuthnCredential stored = null;
         for (WebAuthnCredential candidate : registered) {
             if (candidate.getCredentialId().equals(credentialId)) {
@@ -356,13 +357,13 @@ final class CognitoWebAuthn {
         if (clientData == null || !clientData.isObject()) {
             throw new CeremonyException(Failure.MALFORMED, "clientDataJSON is not a JSON object");
         }
-        if (!type.equals(clientData.path("type").asString())) {
+        if (!type.equals(JsonNodes.asText(clientData.path("type")))) {
             throw new CeremonyException(Failure.INVALID, "clientDataJSON is not of type " + type);
         }
-        if (!Base64Url.encode(challenge).equals(clientData.path("challenge").asString())) {
+        if (!Base64Url.encode(challenge).equals(JsonNodes.asText(clientData.path("challenge")))) {
             throw new CeremonyException(Failure.CHALLENGE, "the credential does not answer the challenge");
         }
-        if (!originMatches(clientData.path("origin").asString(""), relyingPartyId)) {
+        if (!originMatches(JsonNodes.asText(clientData.path("origin"), ""), relyingPartyId)) {
             throw new CeremonyException(Failure.ORIGIN, "the origin is not allowed for " + relyingPartyId);
         }
     }
@@ -428,11 +429,11 @@ final class CognitoWebAuthn {
 
     /** The ES256 or RS256 public key a COSE key holds; a key of any other algorithm is not supported. */
     private static PublicKey publicKey(JsonNode coseKey) throws CeremonyException {
-        int keyType = coseKey.path(COSE_KEY_TYPE).asInt();
-        int algorithm = coseKey.path(COSE_ALGORITHM).asInt();
+        int keyType = JsonNodes.asInt(coseKey.path(COSE_KEY_TYPE), 0);
+        int algorithm = JsonNodes.asInt(coseKey.path(COSE_ALGORITHM), 0);
         try {
             if (algorithm == ES256 && keyType == COSE_KEY_TYPE_EC2
-                    && coseKey.path(COSE_EC2_CURVE).asInt() == COSE_CURVE_P256) {
+                    && JsonNodes.asInt(coseKey.path(COSE_EC2_CURVE), 0) == COSE_CURVE_P256) {
                 return PublicKeys.ec("secp256r1", new BigInteger(1, cborBytes(coseKey, COSE_EC2_X)),
                         new BigInteger(1, cborBytes(coseKey, COSE_EC2_Y)));
             }
@@ -451,7 +452,7 @@ final class CognitoWebAuthn {
     private static boolean signatureMatches(JsonNode coseKey, byte[] authenticatorData, byte[] clientDataHash,
                                             byte[] signature) throws CeremonyException {
         PublicKey key = publicKey(coseKey);
-        String algorithm = coseKey.path(COSE_ALGORITHM).asInt() == ES256 ? "SHA256withECDSA" : "SHA256withRSA";
+        String algorithm = JsonNodes.asInt(coseKey.path(COSE_ALGORITHM), 0) == ES256 ? "SHA256withECDSA" : "SHA256withRSA";
         try {
             Signature verifier = Signature.getInstance(algorithm);
             verifier.initVerify(key);
@@ -513,7 +514,7 @@ final class CognitoWebAuthn {
     }
 
     private static byte[] requiredBytes(JsonNode node, String field) {
-        String value = node.path(field).asString(null);
+        String value = JsonNodes.asText(node.path(field), null);
         if (value == null || value.isEmpty()) {
             throw new AwsException("InvalidParameterException", "The passkey credential has no " + field, 400);
         }

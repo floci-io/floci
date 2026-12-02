@@ -3,6 +3,7 @@ package io.floci.aws.services.resourcegroups;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -113,11 +114,11 @@ public class ResourceGroupsService implements Resettable {
         }
         Set<String> requested = new LinkedHashSet<>();
         for (JsonNode resource : resources) {
-            if (!resource.isString() || resource.asString().length() > 2048
-                    || !AwsArnUtils.isArn(resource.asString())) {
+            if (!resource.isString() || JsonNodes.asText(resource).length() > 2048
+                    || !AwsArnUtils.isArn(JsonNodes.asText(resource))) {
                 throw bad("ResourceArns must contain valid resource ARNs.");
             }
-            requested.add(resource.asString());
+            requested.add(JsonNodes.asText(resource));
         }
         List<String> succeeded = new ArrayList<>();
         List<Map<String, String>> failed = new ArrayList<>();
@@ -173,10 +174,10 @@ public class ResourceGroupsService implements Resettable {
         int maximum = 50;
         if (request.has("MaxResults")) {
             JsonNode value = request.get("MaxResults");
-            if (!value.isIntegralNumber() || !value.canConvertToInt() || value.intValue() < 1 || value.intValue() > 50) {
+            if (!value.isIntegralNumber() || !JsonNodes.canConvertToInt(value) || JsonNodes.intValue(value) < 1 || JsonNodes.intValue(value) > 50) {
                 throw bad("MaxResults must be between 1 and 50.");
             }
-            maximum = value.intValue();
+            maximum = JsonNodes.intValue(value);
         }
         List<String> filter = filter(request.get("Filters"));
         String token = text(request, "NextToken", false);
@@ -269,7 +270,7 @@ public class ResourceGroupsService implements Resettable {
                 JsonNode values = parameter.get("Values");
                 if (!"allowed-resource-types".equals(text(parameter, "Name", true))
                         || values == null || !values.isArray() || values.size() != 1
-                        || !values.get(0).isString() || !RESOURCE_TYPE.equals(values.get(0).asString())) {
+                        || !values.get(0).isString() || !RESOURCE_TYPE.equals(JsonNodes.asText(values.get(0)))) {
                     throw bad("Only CapacityReservation resources are supported.");
                 }
             } else {
@@ -295,7 +296,7 @@ public class ResourceGroupsService implements Resettable {
             throw bad("Invalid resource-type filter.");
         }
         for (JsonNode value : values) {
-            if (!value.isString() || !RESOURCE_TYPE.equals(value.asString())) {
+            if (!value.isString() || !RESOURCE_TYPE.equals(JsonNodes.asText(value))) {
                 throw bad("The resource type is not allowed by the group configuration.");
             }
         }
@@ -311,7 +312,7 @@ public class ResourceGroupsService implements Resettable {
             throw bad("Tags must be an object containing at most 50 entries.");
         }
         tags.properties().iterator().forEachRemaining(entry -> {
-            result.put(entry.getKey(), entry.getValue().asString());
+            result.put(entry.getKey(), JsonNodes.asText(entry.getValue()));
         });
         return result;
     }
@@ -347,10 +348,10 @@ public class ResourceGroupsService implements Resettable {
         if ((value == null || value.isNull()) && !required) {
             return null;
         }
-        if (value == null || !value.isString() || required && value.asString().isEmpty()) {
+        if (value == null || !value.isString() || required && JsonNodes.asText(value).isEmpty()) {
             throw bad(field + " must be a string.");
         }
-        return value.asString();
+        return JsonNodes.asText(value);
     }
 
     private static void requireObject(JsonNode request) {

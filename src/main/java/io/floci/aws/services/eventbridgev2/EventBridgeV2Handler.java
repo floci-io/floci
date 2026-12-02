@@ -2,6 +2,7 @@ package io.floci.aws.services.eventbridgev2;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.services.eventbridgev2.model.EventBusV2;
 import io.floci.aws.services.eventbridgev2.model.EventSourceV2;
@@ -177,7 +178,7 @@ public class EventBridgeV2Handler {
             summary.put("SubscriberArn", subscriber.getArn());
             summary.put("Name", subscriber.getName());
             summary.put("EventBusArn", subscriber.getEventBusArn());
-            summary.put("TargetArn", subscriber.getInvokeConfiguration().path("TargetArn").asString());
+            summary.put("TargetArn", JsonNodes.asText(subscriber.getInvokeConfiguration().path("TargetArn")));
             summary.put("Type", subscriber.getType());
             if (subscriber.isRevoked()) {
                 summary.put("Revoked", true);

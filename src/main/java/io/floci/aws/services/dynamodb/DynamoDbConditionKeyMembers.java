@@ -1,6 +1,7 @@
 package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.VendoredResources;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
@@ -18,7 +19,7 @@ final class DynamoDbConditionKeyMembers {
                 JsonNode document = JacksonConfig.jsonMapper().readTree(input);
                 if (!document.path("actions").isObject() || document.path("actions").isEmpty()
                         || !document.path("members").isObject() || document.path("members").isEmpty()
-                        || document.path("attributesToGetMinimum").asInt() < 1) {
+                        || JsonNodes.asInt(document.path("attributesToGetMinimum"), 0) < 1) {
                     throw new IllegalStateException("Malformed DynamoDB IAM condition key table");
                 }
                 return document;
@@ -27,12 +28,12 @@ final class DynamoDbConditionKeyMembers {
     private DynamoDbConditionKeyMembers() {}
 
     static int attributesToGetMinimum() {
-        return TABLE.path("attributesToGetMinimum").intValue();
+        return JsonNodes.intValue(TABLE.path("attributesToGetMinimum"));
     }
 
     static boolean supports(String action, String key) {
         for (JsonNode condition : TABLE.path("actions").path(action == null ? "" : action)) {
-            if (key.equals(condition.asString())) {
+            if (key.equals(JsonNodes.asText(condition))) {
                 return true;
             }
         }
@@ -42,7 +43,7 @@ final class DynamoDbConditionKeyMembers {
     static List<JsonNode> values(String operation, String key, String member, JsonNode body) {
         List<JsonNode> values = new ArrayList<>();
         for (JsonNode path : TABLE.path("members").path(operation).path(key)) {
-            String[] steps = path.asString().split("\\.");
+            String[] steps = JsonNodes.asText(path).split("\\.");
             if (member.equals(steps[steps.length - 1])) {
                 collect(body, steps, 0, values);
             }
@@ -57,7 +58,7 @@ final class DynamoDbConditionKeyMembers {
         Set<String> members = new LinkedHashSet<>();
         for (JsonNode paths : TABLE.path("members").path(operation)) {
             for (JsonNode path : paths) {
-                String value = path.asString();
+                String value = JsonNodes.asText(path);
                 if (value.startsWith(prefix)) {
                     members.add(value.substring(prefix.length()).split("\\.", 2)[0]);
                 }

@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.cloudformation.CloudFormationService;
 import io.floci.aws.services.cloudformation.StackSetService;
@@ -215,12 +216,12 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
         List<InstanceGroup> groups = new ArrayList<>();
         snapshot.path("targets").properties().forEach(target -> {
             List<String> regions = new ArrayList<>();
-            target.getValue().forEach(region -> regions.add(region.asString()));
+            target.getValue().forEach(region -> regions.add(JsonNodes.asText(region)));
             List<String> accounts = serviceManaged ? List.of() : List.of(target.getKey());
             List<String> organizationalUnits = serviceManaged ? List.of(target.getKey()) : List.of();
             groups.add(new InstanceGroup(accounts, organizationalUnits, regions));
         });
-        boolean restored = RequestScopes.callAs(snapshot.path("account").asString(), snapshot.path("region").asString(),
+        boolean restored = RequestScopes.callAs(JsonNodes.asText(snapshot.path("account")), JsonNodes.asText(snapshot.path("region")),
                 () -> {
                     StackSetService stackSets = stackSetService.get();
                     return stackSets.mutateStackSetResource(prior.getStackSetId(), current -> {

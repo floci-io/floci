@@ -3,6 +3,7 @@ package io.floci.aws.services.lambdamicrovms;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.lambdamicrovms.LambdaMicrovmsService.BuildSpec;
 import io.floci.aws.services.lambdamicrovms.LambdaMicrovmsService.Microvm;
@@ -435,7 +436,7 @@ public class LambdaMicrovmsController {
         JsonNode logging = request.path("logging");
         List<String> architectures = new ArrayList<>();
         for (JsonNode cpu : request.path("cpuConfigurations")) {
-            architectures.add(cpu.path("architecture").asString());
+            architectures.add(JsonNodes.asText(cpu.path("architecture")));
         }
         return new RuntimeSettings(
                 request.hasNonNull("egressNetworkConnectors")
@@ -537,7 +538,7 @@ public class LambdaMicrovmsController {
         return new RunSettings(text(request, "imageVersion"), text(request, "executionRoleArn"),
                 listMember(request, "ingressNetworkConnectors"), listMember(request, "egressNetworkConnectors"),
                 integerMember(request, "maximumDurationInSeconds"),
-                idle.hasNonNull("autoResumeEnabled") ? idle.get("autoResumeEnabled").booleanValue() : null,
+                idle.hasNonNull("autoResumeEnabled") ? idle.get("autoResumeEnabled").booleanValue(false) : null,
                 integerMember(idle, "maxIdleDurationSeconds"), integerMember(idle, "suspendedDurationSeconds"),
                 text(request, "kmsKeyIdentifier"));
     }
@@ -550,7 +551,7 @@ public class LambdaMicrovmsController {
     }
 
     private static Integer integerMember(JsonNode request, String name) {
-        return request.hasNonNull(name) ? request.get(name).intValue() : null;
+        return request.hasNonNull(name) ? JsonNodes.intValue(request.get(name)) : null;
     }
 
     private static void putConnectors(ArrayNode node, List<String> connectors, String region, String defaultName) {
@@ -632,6 +633,6 @@ public class LambdaMicrovmsController {
 
     private String text(JsonNode node, String field) {
         JsonNode value = node.get(field);
-        return value == null || value.isNull() ? null : value.asString();
+        return value == null || value.isNull() ? null : JsonNodes.asText(value);
     }
 }

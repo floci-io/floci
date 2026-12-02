@@ -334,7 +334,7 @@ public class AppConfigDataService {
         if (enabled == null || !enabled.isBoolean()) {
             return null;
         }
-        if (!enabled.booleanValue()) {
+        if (!enabled.booleanValue(false)) {
             return JsonNodeFactory.instance.objectNode().put("enabled", false);
         }
         ObjectNode flag = (ObjectNode) definition.deepCopy();

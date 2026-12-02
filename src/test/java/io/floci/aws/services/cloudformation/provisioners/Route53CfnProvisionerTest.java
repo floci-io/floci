@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.route53.Route53Service;
@@ -1609,7 +1610,7 @@ class Route53CfnProvisionerTest {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(invocation -> {
             JsonNode node = invocation.getArgument(0);
-            return node == null ? null : node.asString();
+            return node == null ? null : JsonNodes.asText(node);
         });
         when(engine.resolveStringList(any())).thenAnswer(invocation -> {
             JsonNode node = invocation.getArgument(0);

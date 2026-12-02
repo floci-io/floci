@@ -1,5 +1,6 @@
 package io.floci.aws.services.marketplace;
 
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.TagHandler;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -38,7 +39,7 @@ public class MarketplaceDeploymentTagHandler implements TagHandler {
     public Map<String, String> listTags(String region, String arn) {
         JsonNode tags = service.listTagsForResource(arn, region).path("tags");
         Map<String, String> result = new LinkedHashMap<>();
-        tags.properties().iterator().forEachRemaining(entry -> result.put(entry.getKey(), entry.getValue().asString()));
+        tags.properties().iterator().forEachRemaining(entry -> result.put(entry.getKey(), JsonNodes.asText(entry.getValue())));
         return result;
     }
 

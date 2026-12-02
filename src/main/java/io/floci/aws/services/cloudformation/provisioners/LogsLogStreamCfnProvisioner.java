@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -80,7 +81,7 @@ public class LogsLogStreamCfnProvisioner implements CfnResourceProvisioner {
             return null;
         }
         if (node.isObject()) {
-            if ("AWS::NoValue".equals(node.path("Ref").asString())) {
+            if ("AWS::NoValue".equals(JsonNodes.asText(node.path("Ref")))) {
                 return MissingNode.getInstance();
             }
             ObjectNode marked = MAPPER.createObjectNode();
@@ -103,10 +104,10 @@ public class LogsLogStreamCfnProvisioner implements CfnResourceProvisioner {
             }
             return null;
         }
-        if (!value.isString() || value.stringValue().isEmpty() || value.stringValue().length() > 512) {
+        if (!value.isString() || value.stringValue(null).isEmpty() || value.stringValue(null).length() > 512) {
             throw invalid(key + " must be a string between 1 and 512 characters");
         }
-        return value.stringValue();
+        return value.stringValue(null);
     }
 
     private static AwsException invalid(String message) {
@@ -124,7 +125,7 @@ public class LogsLogStreamCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private static Identity identity(JsonNode address) {
-        return new Identity(address.path("group").asString(), address.path("name").asString());
+        return new Identity(JsonNodes.asText(address.path("group")), JsonNodes.asText(address.path("name")));
     }
 
     private static void setIdentity(StackResource resource, Identity identity, String mode) {
@@ -161,7 +162,7 @@ public class LogsLogStreamCfnProvisioner implements CfnResourceProvisioner {
     private void deletePending(StackResource resource) {
         ObjectNode cleanup = read(resource, CLEANUP_ATTR);
         CfnLifecycleRecords.deletePending(resource, CLEANUP_ATTR, cleanup, false,
-                record -> delete(identity(record), record.path("region").asString()));
+                record -> delete(identity(record), JsonNodes.asText(record.path("region"))));
     }
 
     @Override
@@ -172,13 +173,13 @@ public class LogsLogStreamCfnProvisioner implements CfnResourceProvisioner {
         }
         Identity replacement = identity(resource, resource.getPhysicalId());
         Identity prior = identity(snapshot);
-        boolean replaced = snapshot.path("replacement").asBoolean();
+        boolean replaced = JsonNodes.asBoolean(snapshot.path("replacement"), false);
         // Restore the old address before a delete can fail; retain the new address for a retry.
-        setIdentity(resource, prior, snapshot.path("nameMode").asString());
+        setIdentity(resource, prior, JsonNodes.asText(snapshot.path("nameMode")));
         resource.getAttributes().remove(UPDATE_ATTR);
         resource.getAttributes().remove(CLEANUP_ATTR);
         if (replaced) {
-            setCleanup(resource, replacement, snapshot.path("region").asString(), false);
+            setCleanup(resource, replacement, JsonNodes.asText(snapshot.path("region")), false);
             deletePending(resource);
         }
         return true;
@@ -199,7 +200,7 @@ public class LogsLogStreamCfnProvisioner implements CfnResourceProvisioner {
     public UpdateCleanupResult completeUpdate(StackResource resource) {
         ObjectNode cleanup = read(resource, CLEANUP_ATTR);
         return CfnLifecycleRecords.completePending(resource, CLEANUP_ATTR, UPDATE_ATTR, cleanup, true,
-                record -> delete(identity(record), record.path("region").asString()));
+                record -> delete(identity(record), JsonNodes.asText(record.path("region"))));
     }
 
     @Override

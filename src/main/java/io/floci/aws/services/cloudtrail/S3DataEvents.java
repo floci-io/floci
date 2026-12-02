@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudtrail;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.VendoredResources;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -55,7 +56,7 @@ public final class S3DataEvents {
                 throw new IllegalStateException(RESOURCE_NAME + " gives " + entry.getKey()
                         + " no eventName or no readOnly flag");
             }
-            Event event = new Event(name.asString(), readOnly.asBoolean());
+            Event event = new Event(JsonNodes.asText(name), JsonNodes.asBoolean(readOnly, false));
             byOperation.put(entry.getKey(), event);
             Boolean recorded = readOnlyByName.putIfAbsent(event.name(), event.readOnly());
             if (recorded != null && recorded != event.readOnly()) {

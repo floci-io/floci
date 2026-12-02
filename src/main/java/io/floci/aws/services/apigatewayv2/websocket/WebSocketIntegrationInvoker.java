@@ -2,6 +2,7 @@ package io.floci.aws.services.apigatewayv2.websocket;
 
 import io.floci.aws.config.ContainerCaBundle;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.SsrfProtection;
 import io.floci.aws.services.apigateway.AwsServiceRouter;
 import io.floci.aws.services.apigateway.VtlTemplateEngine;
@@ -192,10 +193,10 @@ public class WebSocketIntegrationInvoker {
             try {
                 JsonNode responseNode = objectMapper.readTree(payloadStr);
                 if (responseNode.has("statusCode")) {
-                    statusCode = responseNode.get("statusCode").asInt(200);
+                    statusCode = JsonNodes.asInt(responseNode.get("statusCode"), 200);
                 }
                 if (responseNode.has("body")) {
-                    body = responseNode.get("body").asString();
+                    body = JsonNodes.asText(responseNode.get("body"));
                 }
                 // Extract response headers (used by $connect to propagate to upgrade response)
                 if (responseNode.has("headers") && responseNode.get("headers").isObject()) {
@@ -204,7 +205,7 @@ public class WebSocketIntegrationInvoker {
                     Iterator<Map.Entry<String, JsonNode>> fields = headersNode.properties().iterator();
                     while (fields.hasNext()) {
                         Map.Entry<String, JsonNode> field = fields.next();
-                        responseHeaders.put(field.getKey(), field.getValue().asString());
+                        responseHeaders.put(field.getKey(), JsonNodes.asText(field.getValue()));
                     }
                 }
             } catch (Exception e) {
@@ -482,7 +483,7 @@ public class WebSocketIntegrationInvoker {
         }
 
         JsonNode event = readEvent(eventJson);
-        return evaluate(template, event.path("body").asString(""), event, stageVariables);
+        return evaluate(template, JsonNodes.asText(event.path("body"), ""), event, stageVariables);
     }
 
     /**

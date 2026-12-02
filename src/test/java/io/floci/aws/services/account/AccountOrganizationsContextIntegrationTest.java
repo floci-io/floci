@@ -1,6 +1,7 @@
 package io.floci.aws.services.account;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.testing.OrganizationsRequests;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
@@ -89,7 +90,7 @@ class AccountOrganizationsContextIntegrationTest {
                 .body("AccountId", equalTo(member))
                 .body("AccountName", equalTo("account-member"))
                 .body("AccountCreatedDate",
-                        equalTo(Instant.ofEpochSecond(described.path("JoinedTimestamp").longValue()).toString()))
+                        equalTo(Instant.ofEpochSecond(JsonNodes.longValue(described.path("JoinedTimestamp"))).toString()))
                 .body("AccountState", equalTo("ACTIVE"));
     }
 

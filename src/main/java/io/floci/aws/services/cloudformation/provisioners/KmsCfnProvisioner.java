@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.ReservedTags;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.kms.KmsService;
@@ -265,18 +266,18 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private void restore(JsonNode snapshot) {
-        String keyId = snapshot.path("keyId").asString();
-        String region = snapshot.path("region").asString();
+        String keyId = JsonNodes.asText(snapshot.path("keyId"));
+        String region = JsonNodes.asText(snapshot.path("region"));
         String description = CfnRollback.snapshotText(snapshot, "description");
         converge(kmsService.describeKey(keyId, region), description == null ? "" : description,
-                CfnRollback.snapshotText(snapshot, "policy"), snapshot.path("enabled").asBoolean(),
-                snapshot.path("rotation").asBoolean(), CfnRollback.snapshotTags(snapshot),
+                CfnRollback.snapshotText(snapshot, "policy"), JsonNodes.asBoolean(snapshot.path("enabled"), false),
+                JsonNodes.asBoolean(snapshot.path("rotation"), false), CfnRollback.snapshotTags(snapshot),
                 touchedKeys(snapshot), region);
     }
 
     private static List<String> touchedKeys(JsonNode snapshot) {
         List<String> keys = new ArrayList<>();
-        snapshot.path("touched").forEach(key -> keys.add(key.asString()));
+        snapshot.path("touched").forEach(key -> keys.add(JsonNodes.asText(key)));
         return keys;
     }
 
@@ -345,8 +346,8 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
         }
         for (JsonNode entry : tagsNode) {
             JsonNode resolved = ctx.engine().resolveNode(entry);
-            String key = resolved.path("Key").asString(null);
-            String value = resolved.path("Value").asString("");
+            String key = JsonNodes.asText(resolved.path("Key"), null);
+            String value = JsonNodes.asText(resolved.path("Value"), "");
             if (key != null) {
                 out.put(key, value);
             }

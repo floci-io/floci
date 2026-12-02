@@ -1,6 +1,7 @@
 package io.floci.aws.services.codegurureviewer;
 
 import io.floci.aws.core.common.JsonErrorResponseUtils;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
@@ -196,7 +197,7 @@ public class CodeGuruReviewerController {
     private Map<String, String> parseTags(JsonNode tagsNode) {
         Map<String, String> tags = new LinkedHashMap<>();
         if (tagsNode != null && tagsNode.isObject()) {
-            tagsNode.properties().iterator().forEachRemaining(entry -> tags.put(entry.getKey(), entry.getValue().asString()));
+            tagsNode.properties().iterator().forEachRemaining(entry -> tags.put(entry.getKey(), JsonNodes.asText(entry.getValue())));
         }
         return tags;
     }

@@ -1,6 +1,7 @@
 package io.floci.aws.services.eks;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import org.apache.james.mime4j.dom.Entity;
 import org.apache.james.mime4j.dom.Message;
 import org.apache.james.mime4j.dom.Multipart;
@@ -76,7 +77,7 @@ public final class EksBootstrapUserData {
 
     private static Optional<String> extractFromNodeadm(String userData) {
         return nodeConfigs(userData).stream()
-                .map(root -> root.path("spec").path("cluster").path("name").asString().strip())
+                .map(root -> JsonNodes.asText(root.path("spec").path("cluster").path("name")).strip())
                 .filter(name -> !name.isEmpty())
                 .findFirst();
     }
@@ -131,7 +132,7 @@ public final class EksBootstrapUserData {
         }
         for (JsonNode root : nodeConfigs(userData)) {
             for (JsonNode entry : root.path("spec").path("kubelet").path("flags")) {
-                String text = entry.asString().strip();
+                String text = JsonNodes.asText(entry).strip();
                 if (text.startsWith(flag + "=")) {
                     values.add(stripQuotes(text.substring(flag.length() + 1)));
                 }
@@ -190,7 +191,7 @@ public final class EksBootstrapUserData {
                     YAML_MAPPER.createParser(yaml), JsonNode.class);
             while (it.hasNext()) {
                 JsonNode root = it.next();
-                if (root != null && "NodeConfig".equals(root.path("kind").asString())) {
+                if (root != null && "NodeConfig".equals(JsonNodes.asText(root.path("kind")))) {
                     found.add(root);
                 }
             }

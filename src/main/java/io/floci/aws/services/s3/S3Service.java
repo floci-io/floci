@@ -13,6 +13,7 @@ import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.FileTrees;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -3276,7 +3277,7 @@ public class S3Service implements Resettable, ResourceProvider {
         Map<String, String> tags;
         try {
             snapshot = objectMapper.readTree(rawSnapshot);
-            if (snapshot == null || !snapshot.isObject() || !bucketName.equals(snapshot.path("bucketName").asString())
+            if (snapshot == null || !snapshot.isObject() || !bucketName.equals(JsonNodes.asText(snapshot.path("bucketName")))
                     || !snapshot.has("notificationConfiguration") || !snapshot.path("tags").isObject()) {
                 throw new IllegalArgumentException("Invalid bucket configuration snapshot for " + bucketName);
             }
@@ -3302,7 +3303,7 @@ public class S3Service implements Resettable, ResourceProvider {
         bucket.setVersioningStatus(versioning);
         bucket.setCorsConfiguration(cors);
         bucket.setPublicAccessBlockConfiguration(publicAccessBlock);
-        bucket.setPublicAccessBlockDeleted(snapshot.path("publicAccessBlockDeleted").asBoolean());
+        bucket.setPublicAccessBlockDeleted(JsonNodes.asBoolean(snapshot.path("publicAccessBlockDeleted"), false));
         bucket.setEncryptionConfiguration(encryption);
         bucket.setLifecycleConfiguration(lifecycle);
         bucket.setTransitionDefaultMinimumObjectSize(transitionSize);
@@ -3323,12 +3324,12 @@ public class S3Service implements Resettable, ResourceProvider {
         if (enabled == null || !enabled.isBoolean()) {
             return;
         }
-        bucket.setObjectLockEnabled(enabled.asBoolean());
+        bucket.setObjectLockEnabled(JsonNodes.asBoolean(enabled, false));
         JsonNode retention = snapshot.get("objectLockDefaultRetention");
         if (retention != null && !retention.isNull()) {
-            String mode = retention.path("mode").asString(null);
-            String unit = retention.path("unit").asString(null);
-            int value = retention.path("value").asInt(0);
+            String mode = JsonNodes.asText(retention.path("mode"), null);
+            String unit = JsonNodes.asText(retention.path("unit"), null);
+            int value = JsonNodes.asInt(retention.path("value"), 0);
             if (mode != null && unit != null && value > 0) {
                 bucket.setDefaultRetention(new ObjectLockRetention(mode, unit, value));
             }
@@ -3342,7 +3343,7 @@ public class S3Service implements Resettable, ResourceProvider {
         if (value == null) {
             throw new IllegalArgumentException("Missing bucket configuration snapshot field: " + field);
         }
-        return value.isNull() ? null : value.asString();
+        return value.isNull() ? null : JsonNodes.asText(value);
     }
 
     public record ListVersionsResult(List<S3Object> versions, List<String> commonPrefixes, boolean isTruncated,

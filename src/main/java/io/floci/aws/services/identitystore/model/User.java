@@ -64,6 +64,6 @@ public class User {
         if (attributes == null || !attributes.path(name).isString()) {
             return null;
         }
-        return attributes.path(name).stringValue();
+        return attributes.path(name).stringValue(null);
     }
 }

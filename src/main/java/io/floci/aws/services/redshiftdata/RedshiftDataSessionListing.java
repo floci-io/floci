@@ -59,7 +59,7 @@ final class RedshiftDataSessionListing {
         if (roleValue != null && !roleValue.isBoolean()) {
             throw validation("RoleLevel must be a boolean.");
         }
-        boolean roleLevel = roleValue == null || roleValue.booleanValue();
+        boolean roleLevel = roleValue == null || roleValue.booleanValue(false);
         Integer maximum = Pagination.parseMaxResults(request, "MaxResults", "ValidationException");
         if (maximum != null && (maximum < 0 || maximum > 100)) {
             throw validation("MaxResults must be between 0 and 100.");
@@ -140,7 +140,7 @@ final class RedshiftDataSessionListing {
         if (!value.isString()) {
             throw validation(field + " must be a string.");
         }
-        return value.stringValue();
+        return value.stringValue(null);
     }
 
     private static AwsException validation(String message) {

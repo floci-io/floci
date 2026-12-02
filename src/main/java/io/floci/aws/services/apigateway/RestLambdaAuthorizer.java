@@ -1,5 +1,6 @@
 package io.floci.aws.services.apigateway;
 
+import io.floci.aws.core.common.JsonNodes;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
@@ -68,14 +69,14 @@ public class RestLambdaAuthorizer {
     Result parse(byte[] payload) throws IOException {
         JsonNode output = objectMapper.readTree(payload);
         if (output == null || !output.isObject() || !output.path("principalId").isString()
-                || output.path("principalId").asString().isEmpty()) {
+                || JsonNodes.asText(output.path("principalId")).isEmpty()) {
             throw new IllegalArgumentException("Authorizer must return a nonempty principalId");
         }
         JsonNode policy = output.path("policyDocument");
         AuthorizerPolicyEvaluator.validate(policy);
         JsonNode usageIdentifierKey = output.path("usageIdentifierKey");
-        return new Result(output.path("principalId").asString(), policy.toString(), parseContext(output.get("context")),
-                usageIdentifierKey.isString() ? usageIdentifierKey.asString() : null);
+        return new Result(JsonNodes.asText(output.path("principalId")), policy.toString(), parseContext(output.get("context")),
+                usageIdentifierKey.isString() ? JsonNodes.asText(usageIdentifierKey) : null);
     }
 
     private Map<String, Object> parseContext(JsonNode context) {

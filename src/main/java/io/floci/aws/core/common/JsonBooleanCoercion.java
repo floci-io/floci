@@ -40,7 +40,7 @@ public final class JsonBooleanCoercion {
             return node.booleanValue();
         }
         if (node.isString()) {
-            return fromString(node.stringValue());
+            return fromString(node.stringValue(null));
         }
         String message = node.isIntegralNumber() ? "NUMBER_VALUE can not be converted to a Boolean"
                 : node.isNumber() ? decimalMessage

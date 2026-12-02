@@ -1,6 +1,7 @@
 package io.floci.aws.services.appintegrations;
 
 import io.floci.aws.core.common.JsonErrorResponseUtils;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.appintegrations.model.DataIntegration;
 import io.floci.aws.services.appintegrations.model.EventIntegration;
@@ -252,13 +253,13 @@ public class AppIntegrationsController {
         if (value == null || value.isNull()) {
             return Optional.empty();
         }
-        return Optional.of(value.asString());
+        return Optional.of(JsonNodes.asText(value));
     }
 
     private Map<String, String> parseTags(JsonNode tagsNode) {
         Map<String, String> tags = new HashMap<>();
         if (tagsNode != null && tagsNode.isObject()) {
-            tagsNode.properties().iterator().forEachRemaining(e -> tags.put(e.getKey(), e.getValue().asString()));
+            tagsNode.properties().iterator().forEachRemaining(e -> tags.put(e.getKey(), JsonNodes.asText(e.getValue())));
         }
         return tags;
     }

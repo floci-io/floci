@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudwatch.logs;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestConstraintCheck;
 import io.floci.aws.core.common.VendoredPatterns;
 import io.floci.aws.core.common.VendoredResources;
@@ -87,16 +88,16 @@ final class CloudWatchLogsRequestShapes {
         String operation = path.substring(0, path.indexOf('.'));
         String list = path.substring(path.indexOf('.') + 1, path.length() - 2);
         JsonNode shapes = MODEL.path("shapes");
-        String input = MODEL.path("operations").path(operation).asString();
-        String listShape = shapes.path(input).path("members").path(list).asString();
-        JsonNode element = shapes.path(shapes.path(listShape).path("member").asString());
-        String measure = "integer".equals(element.path("type").asString()) ? "value" : "length";
+        String input = JsonNodes.asText(MODEL.path("operations").path(operation));
+        String listShape = JsonNodes.asText(shapes.path(input).path("members").path(list));
+        JsonNode element = shapes.path(JsonNodes.asText(shapes.path(listShape).path("member")));
+        String measure = "integer".equals(JsonNodes.asText(element.path("type"))) ? "value" : "length";
         List<String> constraints = new ArrayList<>();
         if (element.has("max")) {
-            constraints.add("Member must have " + measure + " less than or equal to " + element.get("max").asLong());
+            constraints.add("Member must have " + measure + " less than or equal to " + JsonNodes.asLong(element.get("max"), 0L));
         }
         if (element.has("min")) {
-            constraints.add("Member must have " + measure + " greater than or equal to " + element.get("min").asLong());
+            constraints.add("Member must have " + measure + " greater than or equal to " + JsonNodes.asLong(element.get("min"), 0L));
         }
         if (element.has("pattern")) {
             constraints.add("Member must satisfy regular expression pattern: " + VendoredPatterns.quoted(element));

@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.CustomResourceResponseStore;
@@ -141,7 +142,7 @@ public class CustomResourceCfnProvisioner implements CfnResourceProvisioner {
                 region, stackId);
         requireSuccess(response);
 
-        String returnedPhysicalId = response.path("PhysicalResourceId").asString(null);
+        String returnedPhysicalId = JsonNodes.asText(response.path("PhysicalResourceId"), null);
         if (returnedPhysicalId != null && !returnedPhysicalId.isBlank()) {
             r.setPhysicalId(returnedPhysicalId);
         } else if (priorPhysicalId != null) {
@@ -172,9 +173,9 @@ public class CustomResourceCfnProvisioner implements CfnResourceProvisioner {
         }
         try {
             JsonNode response = invokeDelete(r, r.getPhysicalId(), resourceProperties, region);
-            if (!"SUCCESS".equals(response.path("Status").asString("FAILED"))) {
+            if (!"SUCCESS".equals(JsonNodes.asText(response.path("Status"), "FAILED"))) {
                 LOG.warnv("Custom resource {0} Delete reported FAILED: {1}",
-                        r.getLogicalId(), response.path("Reason").asString("(no reason given)"));
+                        r.getLogicalId(), JsonNodes.asText(response.path("Reason"), "(no reason given)"));
             }
         } catch (Exception e) {
             // Best-effort, consistent with the rest of the delete path.
@@ -219,10 +220,10 @@ public class CustomResourceCfnProvisioner implements CfnResourceProvisioner {
         }
         try {
             requireSuccess(invokeDelete(resource, replacedId, (ObjectNode) snapshot.get("properties"),
-                    snapshot.path("region").asString()));
+                    JsonNodes.asText(snapshot.path("region"))));
             return new UpdateCleanupResult(true, true, replacedId, 0, null);
         } catch (AwsException e) {
-            int attempts = snapshot.path("cleanupAttempts").asInt() + 1;
+            int attempts = JsonNodes.asInt(snapshot.path("cleanupAttempts"), 0) + 1;
             ((ObjectNode) snapshot).put("cleanupAttempts", attempts);
             resource.getAttributes().put(CfnRollback.CUSTOM_RESOURCE_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
             return new UpdateCleanupResult(true, false, replacedId, attempts, e.getMessage());
@@ -275,10 +276,10 @@ public class CustomResourceCfnProvisioner implements CfnResourceProvisioner {
             throw new IllegalStateException("Could not read the custom resource update snapshot for "
                     + resource.getLogicalId(), e);
         }
-        String priorPhysicalId = snapshot.path("physicalId").asString();
+        String priorPhysicalId = JsonNodes.asText(snapshot.path("physicalId"));
         ObjectNode oldProperties = (ObjectNode) snapshot.get("properties");
         ObjectNode attemptedProperties = (ObjectNode) snapshot.get("attempted");
-        String region = snapshot.path("region").asString();
+        String region = JsonNodes.asText(snapshot.path("region"));
         String currentPhysicalId = resource.getPhysicalId();
         // CloudFormation holds the rollback target as the resource's properties even when the handler
         // fails it: a later Delete, or the next update's OldResourceProperties, carries them.
@@ -296,7 +297,7 @@ public class CustomResourceCfnProvisioner implements CfnResourceProvisioner {
                     resource.getResourceType(), currentPhysicalId, oldProperties, attemptedProperties,
                     region, stackId);
             requireSuccess(response);
-            String returnedPhysicalId = response.path("PhysicalResourceId").asString(null);
+            String returnedPhysicalId = JsonNodes.asText(response.path("PhysicalResourceId"), null);
             if (returnedPhysicalId != null && !returnedPhysicalId.isBlank()
                     && !returnedPhysicalId.equals(currentPhysicalId)) {
                 // Floci has no rollback cleanup phase, so the id the rollback displaced goes now.
@@ -331,10 +332,10 @@ public class CustomResourceCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private static void requireSuccess(JsonNode response) {
-        if (!"SUCCESS".equals(response.path("Status").asString("FAILED"))) {
+        if (!"SUCCESS".equals(JsonNodes.asText(response.path("Status"), "FAILED"))) {
             throw new AwsException("CustomResourceFailed",
                     "Custom resource handler reported FAILED: "
-                            + response.path("Reason").asString("(no reason given)"), 400);
+                            + JsonNodes.asText(response.path("Reason"), "(no reason given)"), 400);
         }
     }
 
@@ -419,7 +420,7 @@ public class CustomResourceCfnProvisioner implements CfnResourceProvisioner {
         if (node == null || node.isNull()) {
             return "";
         }
-        return node.isValueNode() ? node.asString() : node.toString();
+        return node.isValueNode() ? JsonNodes.asText(node) : node.toString();
     }
 
     /**
@@ -441,7 +442,7 @@ public class CustomResourceCfnProvisioner implements CfnResourceProvisioner {
             node.forEach(e -> out.add(stringifyScalars(e)));
             return out;
         }
-        return objectMapper.getNodeFactory().textNode(node.asString());
+        return objectMapper.getNodeFactory().textNode(JsonNodes.asText(node));
     }
 
     /**

@@ -2,6 +2,7 @@ package io.floci.aws.services.datasync;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.datasync.model.DataSyncAgent;
 import io.floci.aws.services.datasync.model.DataSyncLocation;
 import io.floci.aws.services.datasync.model.DataSyncLocationType;
@@ -65,7 +66,7 @@ public class DataSyncJsonHandler {
             }
             case "ListAgents" -> {
                 DataSyncService.Page<DataSyncAgent> page = dataSyncService.listAgents(text(request, "NextToken"),
-                        request.path("MaxResults").asInt(0));
+                        JsonNodes.asInt(request.path("MaxResults"), 0));
                 ObjectNode response = mapper.createObjectNode();
                 ArrayNode entries = response.putArray("Agents");
                 for (DataSyncAgent agent : page.items()) {
@@ -101,7 +102,7 @@ public class DataSyncJsonHandler {
             }
             case "ListLocations" -> {
                 DataSyncService.Page<DataSyncLocation> page = dataSyncService.listLocations(request.get("Filters"),
-                        text(request, "NextToken"), request.path("MaxResults").asInt(0));
+                        text(request, "NextToken"), JsonNodes.asInt(request.path("MaxResults"), 0));
                 ObjectNode response = mapper.createObjectNode();
                 ArrayNode entries = response.putArray("Locations");
                 for (DataSyncLocation location : page.items()) {
@@ -132,7 +133,7 @@ public class DataSyncJsonHandler {
             }
             case "ListTasks" -> {
                 DataSyncService.Page<DataSyncTask> page = dataSyncService.listTasks(request.get("Filters"),
-                        text(request, "NextToken"), request.path("MaxResults").asInt(0));
+                        text(request, "NextToken"), JsonNodes.asInt(request.path("MaxResults"), 0));
                 ObjectNode response = mapper.createObjectNode();
                 ArrayNode entries = response.putArray("Tasks");
                 for (DataSyncTask task : page.items()) {
@@ -257,7 +258,7 @@ public class DataSyncJsonHandler {
     }
 
     private static String text(JsonNode request, String member) {
-        return request.hasNonNull(member) ? request.get(member).asString() : null;
+        return request.hasNonNull(member) ? JsonNodes.asText(request.get(member)) : null;
     }
 
     private static Response ok(ObjectNode body) {

@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.DeadlineCharSequence;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.StoredResourceArns;
@@ -682,7 +683,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns {
                 String recommendedName = name.startsWith(ECS_AL2023_ARM64_RECOMMENDED)
                         ? ECS_AL2023_ARM64_RECOMMENDED : ECS_AL2023_RECOMMENDED;
                 value = name.equals(recommendedName) ? metadata.toString()
-                        : metadata.required(name.substring(recommendedName.length() + 1)).asString();
+                        : JsonNodes.asText(metadata.required(name.substring(recommendedName.length() + 1)));
             }
             if (eksReleaseVersion) {
                 value = EksAmiReleaseVersions.of(eksKubernetesVersion(name), image.creationDate);

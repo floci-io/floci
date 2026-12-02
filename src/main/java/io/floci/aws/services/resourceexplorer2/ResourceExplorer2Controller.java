@@ -1,6 +1,7 @@
 package io.floci.aws.services.resourceexplorer2;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.resourceexplorer2.model.*;
 import jakarta.inject.Inject;
@@ -53,7 +54,7 @@ public class ResourceExplorer2Controller {
         JsonNode req = parseBody(body);
         String region = regionResolver.resolveRegion(headers);
         String filterString = req.has("Filters") && req.get("Filters").has("FilterString")
-                ? req.get("Filters").get("FilterString").asString(null) : null;
+                ? JsonNodes.asText(req.get("Filters").get("FilterString"), null) : null;
         Integer maxResults = validatedMaxResults(req, MAX_RESULTS_RESOURCES);
         String nextToken = optString(req, "NextToken");
         String viewArn = optString(req, "ViewArn");
@@ -71,7 +72,7 @@ public class ResourceExplorer2Controller {
         if (!req.has("QueryString")) {
             throw new AwsException("ValidationException", "QueryString is required", 400);
         }
-        String queryString = req.get("QueryString").asString(null);
+        String queryString = JsonNodes.asText(req.get("QueryString"), null);
         Integer maxResults = validatedMaxResults(req, MAX_RESULTS_RESOURCES);
         String nextToken = optString(req, "NextToken");
         String viewArn = optString(req, "ViewArn");
@@ -161,9 +162,9 @@ public class ResourceExplorer2Controller {
         }
         IndexType type;
         try {
-            type = IndexType.valueOf(req.get("Type").asString());
+            type = IndexType.valueOf(JsonNodes.asText(req.get("Type")));
         } catch (IllegalArgumentException e) {
-            throw new AwsException("ValidationException", "Invalid index type: " + req.get("Type").asString(), 400);
+            throw new AwsException("ValidationException", "Invalid index type: " + JsonNodes.asText(req.get("Type")), 400);
         }
         Index index = service.updateIndexType(arn, type);
         ObjectNode result = objectMapper.createObjectNode();
@@ -388,7 +389,7 @@ public class ResourceExplorer2Controller {
     public Response deleteResourceExplorerSetup(String body) throws IOException {
         JsonNode req = parseBody(body);
         Boolean deleteInAllRegions = req.has("DeleteInAllRegions")
-                ? req.get("DeleteInAllRegions").asBoolean() : null;
+                ? JsonNodes.asBoolean(req.get("DeleteInAllRegions"), false) : null;
         String taskId = service.deleteResourceExplorerSetup(
                 deleteInAllRegions, stringArray(req, "RegionList"));
         ObjectNode result = objectMapper.createObjectNode();
@@ -413,14 +414,14 @@ public class ResourceExplorer2Controller {
         List<String> values = new ArrayList<>();
         if (req.has(field) && req.get(field).isArray()) {
             for (JsonNode value : req.get(field)) {
-                values.add(value.asString());
+                values.add(JsonNodes.asText(value));
             }
         }
         return values;
     }
 
     private static String optString(JsonNode req, String field) {
-        return req.has(field) ? req.get(field).asString(null) : null;
+        return req.has(field) ? JsonNodes.asText(req.get(field), null) : null;
     }
 
     private JsonNode parseBody(String body) throws IOException {
@@ -430,21 +431,21 @@ public class ResourceExplorer2Controller {
     private Map<String, String> parseTags(JsonNode req) {
         Map<String, String> tags = new HashMap<>();
         if (req.has("Tags") && req.get("Tags").isObject()) {
-            req.get("Tags").properties().iterator().forEachRemaining(e -> tags.put(e.getKey(), e.getValue().asString()));
+            req.get("Tags").properties().iterator().forEachRemaining(e -> tags.put(e.getKey(), JsonNodes.asText(e.getValue())));
         }
         return tags;
     }
 
     private SearchFilter parseFilters(JsonNode req) {
         return req.has("Filters") && req.get("Filters").has("FilterString")
-                ? new SearchFilter(req.get("Filters").get("FilterString").asString()) : null;
+                ? new SearchFilter(JsonNodes.asText(req.get("Filters").get("FilterString"))) : null;
     }
 
     private List<IncludedProperty> parseIncludedProperties(JsonNode req) {
         List<IncludedProperty> includedProperties = new ArrayList<>();
         if (req.has("IncludedProperties") && req.get("IncludedProperties").isArray()) {
             for (JsonNode p : req.get("IncludedProperties")) {
-                includedProperties.add(new IncludedProperty(p.has("Name") ? p.get("Name").asString() : ""));
+                includedProperties.add(new IncludedProperty(p.has("Name") ? JsonNodes.asText(p.get("Name")) : ""));
             }
         }
         return includedProperties;
@@ -454,7 +455,7 @@ public class ResourceExplorer2Controller {
         if (!req.has("MaxResults")) {
             return null;
         }
-        int value = req.get("MaxResults").intValue();
+        int value = JsonNodes.intValue(req.get("MaxResults"));
         if (value < 1 || value > max) {
             throw new AwsException("ValidationException", "MaxResults must be between 1 and " + max, 400);
         }

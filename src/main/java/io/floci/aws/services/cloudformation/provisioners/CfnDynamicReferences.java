@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.ssm.SsmService;
 import io.floci.aws.services.ssm.model.Parameter;
@@ -141,7 +142,7 @@ public class CfnDynamicReferences {
                 throw new IllegalStateException(
                         "JSON key '" + jsonKey + "' not found in secret " + secretId);
             }
-            return json.get(jsonKey).asString();
+            return JsonNodes.asText(json.get(jsonKey));
         }
         if ("ssm".equals(service) || "ssm-secure".equals(service)) {
             if ("ssm-secure".equals(service) && !allowSsmSecure) {

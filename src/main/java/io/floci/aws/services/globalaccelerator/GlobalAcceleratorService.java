@@ -2,6 +2,7 @@ package io.floci.aws.services.globalaccelerator;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -514,17 +515,17 @@ public class GlobalAcceleratorService implements StoredResourceArns {
         requireAtMost(endpointConfigurations.size(), MAX_ENDPOINT_CONFIGURATIONS, "EndpointConfigurations");
         for (JsonNode configuration : endpointConfigurations) {
             EndpointDescription description = new EndpointDescription();
-            String endpointId = configuration.path("EndpointId").asString(null);
+            String endpointId = JsonNodes.asText(configuration.path("EndpointId"), null);
             if (endpointId == null || endpointId.isBlank()) {
                 throw new AwsException("InvalidArgumentException",
                         "EndpointId is required on every endpoint configuration.", 400);
             }
             description.setEndpointId(endpointId);
             description.setWeight(configuration.has("Weight")
-                    ? requireWeight(configuration.get("Weight").asInt())
+                    ? requireWeight(JsonNodes.asInt(configuration.get("Weight"), 0))
                     : 128);
             description.setClientIpPreservationEnabled(configuration.has("ClientIPPreservationEnabled")
-                    ? configuration.get("ClientIPPreservationEnabled").asBoolean()
+                    ? JsonNodes.asBoolean(configuration.get("ClientIPPreservationEnabled"), false)
                     : endpointId.contains(":loadbalancer/app/"));
             description.setHealthState(HEALTH_STATE_HEALTHY);
             descriptions.add(description);

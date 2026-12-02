@@ -1,6 +1,7 @@
 package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.ProtocolErrorResponses;
 import io.floci.aws.core.common.QueryFormDecoder;
 import io.floci.aws.core.common.ResteasyRequests;
@@ -88,7 +89,7 @@ public final class RequestBodyReader {
         }
         try {
             JsonNode value = readTree(body, mt, objectMapper).path(key);
-            return value.isString() ? value.asString() : null;
+            return value.isString() ? JsonNodes.asText(value) : null;
         } catch (IOException e) {
             LOG.debugv(e, "Failed to parse request document for IAM enforcement");
             return null;

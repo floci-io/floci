@@ -3,6 +3,7 @@ package io.floci.aws.services.oam;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -299,7 +300,7 @@ public class OamService implements StoredResourceArns {
                 if (!resourceMatches(statement.get("Resource"), sink.getArn())) continue;
                 if (!resourceTypeConditionMatches(statement.get("Condition"), resourceTypes)) continue;
 
-                String effect = statement.path("Effect").asString();
+                String effect = JsonNodes.asText(statement.path("Effect"));
                 if ("Deny".equalsIgnoreCase(effect)) {
                     throw invalid("The sink policy explicitly denies this source account from performing " + action + ".");
                 }
@@ -317,17 +318,17 @@ public class OamService implements StoredResourceArns {
 
     private static boolean actionMatches(JsonNode node, String action) {
         if (node == null) return false;
-        if (node.isString()) return "*".equals(node.asString()) || action.equalsIgnoreCase(node.asString());
+        if (node.isString()) return "*".equals(JsonNodes.asText(node)) || action.equalsIgnoreCase(JsonNodes.asText(node));
         if (node.isArray()) for (JsonNode n : node) if (actionMatches(n, action)) return true;
         return false;
     }
 
     private static boolean principalMatches(JsonNode node, String account) {
         if (node == null) return false;
-        if (node.isString()) return "*".equals(node.asString()) || principalValueMatches(node.asString(), account);
+        if (node.isString()) return "*".equals(JsonNodes.asText(node)) || principalValueMatches(JsonNodes.asText(node), account);
         JsonNode aws = node.path("AWS");
-        if (aws.isString()) return principalValueMatches(aws.asString(), account);
-        if (aws.isArray()) for (JsonNode n : aws) if (principalValueMatches(n.asString(), account)) return true;
+        if (aws.isString()) return principalValueMatches(JsonNodes.asText(aws), account);
+        if (aws.isArray()) for (JsonNode n : aws) if (principalValueMatches(JsonNodes.asText(n), account)) return true;
         return false;
     }
 
@@ -344,7 +345,7 @@ public class OamService implements StoredResourceArns {
 
     private static boolean resourceMatches(JsonNode node, String arn) {
         if (node == null) return true;
-        if (node.isString()) return "*".equals(node.asString()) || arn.equals(node.asString());
+        if (node.isString()) return "*".equals(JsonNodes.asText(node)) || arn.equals(JsonNodes.asText(node));
         if (node.isArray()) for (JsonNode n : node) if (resourceMatches(n, arn)) return true;
         return false;
     }
@@ -371,9 +372,9 @@ public class OamService implements StoredResourceArns {
                 }
                 JsonNode values = entry.getValue();
                 if (values.isArray()) {
-                    values.forEach(v -> allowed.add(v.asString()));
+                    values.forEach(v -> allowed.add(JsonNodes.asText(v)));
                 } else {
-                    allowed.add(values.asString());
+                    allowed.add(JsonNodes.asText(values));
                 }
             }
         }

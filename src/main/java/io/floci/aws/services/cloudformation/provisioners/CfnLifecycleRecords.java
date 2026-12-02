@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
@@ -37,7 +38,7 @@ final class CfnLifecycleRecords {
     }
 
     static boolean retained(StackResource resource, JsonNode pending) {
-        return pending.path("retainable").asBoolean() && "Retain".equals(resource.getUpdateReplacePolicy());
+        return JsonNodes.asBoolean(pending.path("retainable"), false) && "Retain".equals(resource.getUpdateReplacePolicy());
     }
 
     static void deletePending(StackResource resource, String attribute, ObjectNode pending,
@@ -52,7 +53,7 @@ final class CfnLifecycleRecords {
     }
 
     static String cleanupPhysicalId(StackResource resource, ObjectNode pending) {
-        return pending == null || retained(resource, pending) ? null : pending.path("name").asString();
+        return pending == null || retained(resource, pending) ? null : JsonNodes.asText(pending.path("name"));
     }
 
     static UpdateCleanupResult completePending(StackResource resource, String cleanupAttribute,
@@ -63,12 +64,12 @@ final class CfnLifecycleRecords {
                     ? new UpdateCleanupResult(true, true, null, 0, null)
                     : UpdateCleanupResult.notApplicable();
         }
-        String name = pending.path("name").asString();
+        String name = JsonNodes.asText(pending.path("name"));
         try {
             deletePending(resource, cleanupAttribute, pending, honorRetain, delete);
             return new UpdateCleanupResult(true, true, name, 0, null);
         } catch (RuntimeException failure) {
-            int attempts = pending.path("attempts").asInt() + 1;
+            int attempts = JsonNodes.asInt(pending.path("attempts"), 0) + 1;
             pending.put("attempts", attempts);
             resource.getAttributes().put(cleanupAttribute, pending.toString());
             return new UpdateCleanupResult(true, false, name, attempts, failure.getMessage());

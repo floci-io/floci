@@ -1,6 +1,7 @@
 package io.floci.aws.services.controltower;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.services.controltower.model.EnabledControl;
@@ -126,7 +127,7 @@ public class ControlTowerControlController {
     private static String requireText(JsonNode request, String field) {
         JsonNode value = request.get(field);
         if (value == null || !value.isString()) throw validation(field + " must be a string.");
-        return value.asString();
+        return JsonNodes.asText(value);
     }
 
     private String region(HttpHeaders headers) { return regionResolver.resolveRegion(headers); }

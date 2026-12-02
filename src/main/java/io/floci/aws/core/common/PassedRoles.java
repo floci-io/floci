@@ -556,7 +556,7 @@ final class PassedRoles {
                     String field = step.key().substring(0, equals);
                     String held = step.key().substring(equals + 1);
                     for (JsonNode element : value) {
-                        if (held.equals(element.path(field).asString(null))) {
+                        if (held.equals(JsonNodes.asText(element.path(field), null))) {
                             collect(element, steps, index + 1, found);
                         }
                     }
@@ -657,7 +657,7 @@ final class PassedRoles {
             JsonNode body = jsonBody(ctx);
             JsonNode values = body == null ? null : body.get(map);
             if (values != null && values.isObject()) {
-                values.properties().forEach(entry -> attributes.put(entry.getKey(), entry.getValue().asString(null)));
+                values.properties().forEach(entry -> attributes.put(entry.getKey(), JsonNodes.asText(entry.getValue(), null)));
             }
         }
         List<String> roles = new ArrayList<>();
@@ -682,8 +682,8 @@ final class PassedRoles {
             value = form.get("AttributeValue");
         } else {
             JsonNode body = jsonBody(ctx);
-            name = body == null ? null : body.path("AttributeName").asString(null);
-            value = body == null ? null : body.path("AttributeValue").asString(null);
+            name = body == null ? null : JsonNodes.asText(body.path("AttributeName"), null);
+            value = body == null ? null : JsonNodes.asText(body.path("AttributeValue"), null);
         }
         if (name == null || value == null || !roleAttributes.contains(name)) {
             return List.of();
@@ -693,7 +693,7 @@ final class PassedRoles {
 
     /** The role a CloudWatch Logs subscription filter policy's document names; another policy names none. */
     private static List<PassedRole> subscriptionFilterPolicyRole(JsonNode body) {
-        if (body == null || !SUBSCRIPTION_FILTER_POLICY.equals(body.path("policyType").asString(null))) {
+        if (body == null || !SUBSCRIPTION_FILTER_POLICY.equals(JsonNodes.asText(body.path("policyType"), null))) {
             return List.of();
         }
         return passed(values(embeddedJson(body.get("policyDocument")), "RoleArn"), LOGS);
@@ -713,10 +713,10 @@ final class PassedRoles {
         }
         String type;
         if (update) {
-            String id = blankToNull(body.path("Id").asString(null));
+            String id = blankToNull(JsonNodes.asText(body.path("Id"), null));
             type = id == null ? null : lookups.serviceCatalogConstraintType(id).orElse(null);
         } else {
-            type = body.path("Type").asString(null);
+            type = JsonNodes.asText(body.path("Type"), null);
         }
         if (!LAUNCH_CONSTRAINT.equalsIgnoreCase(type)) {
             return List.of();
@@ -741,7 +741,7 @@ final class PassedRoles {
         }
         List<String> roles = new ArrayList<>();
         for (JsonNode decision : decisions) {
-            String attributes = SWF_EXECUTION_DECISIONS.get(decision.path("decisionType").asString(""));
+            String attributes = SWF_EXECUTION_DECISIONS.get(JsonNodes.asText(decision.path("decisionType"), ""));
             if (attributes != null) {
                 roles.addAll(values(decision, attributes, "lambdaRole"));
             }
@@ -755,7 +755,7 @@ final class PassedRoles {
             return null;
         }
         try {
-            return MAPPER.readTree(member.asString());
+            return MAPPER.readTree(JsonNodes.asText(member));
         } catch (JacksonException e) {
             // A document that is not JSON has no member to name a role in.
             LOG.debugv(e, "Embedded document is not JSON, so it passes no role");
@@ -1053,7 +1053,7 @@ final class PassedRoles {
      */
     private static void addScalar(JsonNode node, List<String> found) {
         if (node.isValueNode() && !node.isNull()) {
-            found.add(node.asString());
+            found.add(JsonNodes.asText(node));
         }
     }
 

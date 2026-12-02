@@ -12,6 +12,7 @@ import io.floci.aws.core.common.CloudFrontEdgeDomain;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -3097,8 +3098,8 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
 
     private boolean hasLinkedIdentity(CognitoUser user, String providerName, String userId) {
         for (JsonNode identity : readIdentities(user)) {
-            if (providerName.equals(identity.path("providerName").asString())
-                    && userId.equals(identity.path("userId").asString())) {
+            if (providerName.equals(JsonNodes.asText(identity.path("providerName")))
+                    && userId.equals(JsonNodes.asText(identity.path("userId")))) {
                 return true;
             }
         }
@@ -3195,10 +3196,10 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         ArrayNode reconciled = MAPPER.createArrayNode();
         long dateCreated = System.currentTimeMillis();
         for (JsonNode identity : identities) {
-            if (provider.getProviderName().equals(identity.path("providerName").asString())
-                    && subject.equals(identity.path("userId").asString())) {
+            if (provider.getProviderName().equals(JsonNodes.asText(identity.path("providerName")))
+                    && subject.equals(JsonNodes.asText(identity.path("userId")))) {
                 if (identity.has("dateCreated") && identity.path("dateCreated").isIntegralNumber()) {
-                    dateCreated = identity.path("dateCreated").asLong();
+                    dateCreated = JsonNodes.asLong(identity.path("dateCreated"), 0L);
                 }
             } else {
                 reconciled.add(identity);
@@ -6343,8 +6344,8 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         }
         JsonNode header = MAPPER.readTree(Base64.getUrlDecoder().decode(parts[0]));
         JsonNode claims = MAPPER.readTree(Base64.getUrlDecoder().decode(parts[1]));
-        if (!"RS256".equals(header.path("alg").asString())
-                || !"JWT".equalsIgnoreCase(header.path("typ").asString())) {
+        if (!"RS256".equals(JsonNodes.asText(header.path("alg")))
+                || !"JWT".equalsIgnoreCase(JsonNodes.asText(header.path("typ")))) {
             throw new IllegalArgumentException("unsupported JWT algorithm");
         }
         String issuer = textClaim(claims, "iss");
@@ -6366,7 +6367,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
 
     private static String textClaim(JsonNode claims, String name) {
         JsonNode value = claims.path(name);
-        return value.isString() && !value.asString().isBlank() ? value.asString() : null;
+        return value.isString() && !JsonNodes.asText(value).isBlank() ? JsonNodes.asText(value) : null;
     }
 
     private static long requiredNumericClaim(JsonNode claims, String name) {
@@ -6374,7 +6375,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         if (!value.isIntegralNumber()) {
             throw new IllegalArgumentException("missing numeric claim");
         }
-        return value.asLong();
+        return JsonNodes.asLong(value, 0L);
     }
 
 

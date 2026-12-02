@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.iot.IotDomainConfigurationService;
 import io.floci.aws.services.iot.model.IotDomainConfiguration;
@@ -193,12 +194,12 @@ public class IotDomainConfigurationCfnProvisioner implements CfnResourceProvisio
 
     private static boolean sameCreateOnlyProperties(IotDomainConfiguration existing, JsonNode request) {
         List<String> desiredCertificates = new ArrayList<>();
-        request.path("serverCertificateArns").forEach(arn -> desiredCertificates.add(arn.asString()));
+        request.path("serverCertificateArns").forEach(arn -> desiredCertificates.add(JsonNodes.asText(arn)));
         List<String> storedCertificates = existing.getServerCertificates().stream()
                 .map(ServerCertificateSummary::serverCertificateArn)
                 .toList();
         return Objects.equals(existing.getDomainName(), text(request, "domainName"))
-                && Objects.equals(existing.getServiceType(), request.path("serviceType").asString("DATA"))
+                && Objects.equals(existing.getServiceType(), JsonNodes.asText(request.path("serviceType"), "DATA"))
                 && Objects.equals(existing.getValidationCertificateArn(), text(request, "validationCertificateArn"))
                 && desiredCertificates.equals(storedCertificates);
     }
@@ -257,6 +258,6 @@ public class IotDomainConfigurationCfnProvisioner implements CfnResourceProvisio
     }
 
     private static String text(JsonNode node, String field) {
-        return node.hasNonNull(field) ? node.get(field).asString() : null;
+        return node.hasNonNull(field) ? JsonNodes.asText(node.get(field)) : null;
     }
 }

@@ -3,6 +3,7 @@ package io.floci.aws.services.ssooidc;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.services.ssoadmin.SsoAdminService;
 import io.floci.aws.services.ssoadmin.model.ApplicationAccessScope;
@@ -218,10 +219,10 @@ public class SsoOidcController {
         }
         LinkedHashSet<String> scopes = new LinkedHashSet<>();
         for (JsonNode scope : requested) {
-            if (!scope.isString() || !configured.contains(scope.stringValue())) {
+            if (!scope.isString() || !configured.contains(scope.stringValue(null))) {
                 throw new SsoOidcException("invalid_scope", "Requested scope is not configured for the application", 400);
             }
-            scopes.add(scope.stringValue());
+            scopes.add(scope.stringValue(null));
         }
         return List.copyOf(scopes);
     }
@@ -238,10 +239,10 @@ public class SsoOidcController {
         } catch (Exception e) {
             throw new SsoOidcException("invalid_grant", "assertion JWT payload is invalid", 400);
         }
-        if (claims.has("exp") && claims.path("exp").asLong(0) <= Instant.now().getEpochSecond()) {
+        if (claims.has("exp") && JsonNodes.asLong(claims.path("exp"), 0) <= Instant.now().getEpochSecond()) {
             throw new SsoOidcException("expired_token", "assertion has expired", 400);
         }
-        String issuer = claims.path("iss").asString(null);
+        String issuer = JsonNodes.asText(claims.path("iss"), null);
         if (issuer == null) {
             throw new SsoOidcException("invalid_grant", "assertion must contain iss", 400);
         }
@@ -249,7 +250,7 @@ public class SsoOidcController {
         JsonNode configuredIssuers = grant.grant().path("JwtBearer").path("AuthorizedTokenIssuers");
         boolean authorized = false;
         for (JsonNode configuredIssuer : configuredIssuers) {
-            String issuerArn = configuredIssuer.path("TrustedTokenIssuerArn").asString(null);
+            String issuerArn = JsonNodes.asText(configuredIssuer.path("TrustedTokenIssuerArn"), null);
             if (issuerArn == null) {
                 continue;
             }
@@ -264,7 +265,7 @@ public class SsoOidcController {
                     break;
                 }
                 for (JsonNode audience : configuredAudiences) {
-                    if (audience.isString() && audiences.contains(audience.stringValue())) {
+                    if (audience.isString() && audiences.contains(audience.stringValue(null))) {
                         authorized = true;
                         break;
                     }
@@ -287,11 +288,11 @@ public class SsoOidcController {
             return result;
         }
         if (aud.isString()) {
-            result.add(aud.stringValue());
+            result.add(aud.stringValue(null));
         } else if (aud.isArray()) {
             for (JsonNode value : aud) {
                 if (value.isString()) {
-                    result.add(value.stringValue());
+                    result.add(value.stringValue(null));
                 }
             }
         }
@@ -334,10 +335,10 @@ public class SsoOidcController {
 
     private static String requiredText(JsonNode request, String field) {
         JsonNode value = request == null ? null : request.get(field);
-        if (value == null || !value.isString() || value.stringValue().isBlank()) {
+        if (value == null || !value.isString() || value.stringValue(null).isBlank()) {
             throw new SsoOidcException("invalid_request", field + " is required", 400);
         }
-        return value.stringValue();
+        return value.stringValue(null);
     }
 
     @GET
@@ -375,7 +376,7 @@ public class SsoOidcController {
                 ApplicationGrant grant = ssoAdminService.applicationGrantForOidc(clientId, "authorization_code");
                 List<String> redirects = new ArrayList<>();
                 grant.grant().path("AuthorizationCode").path("RedirectUris")
-                        .forEach(uri -> { if (uri.isString()) redirects.add(uri.stringValue()); });
+                        .forEach(uri -> { if (uri.isString()) redirects.add(uri.stringValue(null)); });
                 authorization = service.createAuthorizationCodeForPrincipal(
                         clientId, redirectUri, codeChallenge, redirects, resolveLocalPrincipal(principalId));
             } else {

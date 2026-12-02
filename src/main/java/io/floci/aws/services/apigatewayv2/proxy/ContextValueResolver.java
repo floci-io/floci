@@ -6,6 +6,7 @@ import com.jayway.jsonpath.JsonPathException;
 import com.jayway.jsonpath.spi.json.Jackson3JsonNodeJsonProvider;
 import com.jayway.jsonpath.spi.mapper.Jackson3MappingProvider;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -131,7 +132,7 @@ public class ContextValueResolver {
         if (value == null || value.isNull() || value.isMissingNode()) {
             return null;
         }
-        return value.isValueNode() ? value.asString() : value.toString();
+        return value.isValueNode() ? JsonNodes.asText(value) : value.toString();
     }
 
     private static String getCaseInsensitive(Map<String, String> headers, String name) {

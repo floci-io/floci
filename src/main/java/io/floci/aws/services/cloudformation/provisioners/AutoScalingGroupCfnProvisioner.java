@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.autoscaling.AutoScalingService;
 import io.floci.aws.services.autoscaling.model.AsgOptionalFields;
 import io.floci.aws.services.autoscaling.model.AutoScalingGroup;
@@ -271,11 +272,11 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
             return null;
         }
         LaunchTemplateData.MetadataOptions options = new LaunchTemplateData.MetadataOptions();
-        options.setHttpTokens(blankToNull(node.path("HttpTokens").asString(null)));
-        options.setHttpEndpoint(blankToNull(node.path("HttpEndpoint").asString(null)));
+        options.setHttpTokens(blankToNull(JsonNodes.asText(node.path("HttpTokens"), null)));
+        options.setHttpEndpoint(blankToNull(JsonNodes.asText(node.path("HttpEndpoint"), null)));
         JsonNode hopLimit = node.path("HttpPutResponseHopLimit");
         if (hopLimit.isInt()) {
-            options.setHttpPutResponseHopLimit(hopLimit.intValue());
+            options.setHttpPutResponseHopLimit(JsonNodes.intValue(hopLimit));
         }
         return options;
     }
@@ -291,30 +292,30 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
         }
         for (JsonNode mapping : mappings) {
             LaunchConfigurationBlockDeviceMapping value = new LaunchConfigurationBlockDeviceMapping();
-            value.setDeviceName(mapping.path("DeviceName").asString(null));
-            value.setVirtualName(mapping.path("VirtualName").asString(null));
+            value.setDeviceName(JsonNodes.asText(mapping.path("DeviceName"), null));
+            value.setVirtualName(JsonNodes.asText(mapping.path("VirtualName"), null));
             if (mapping.hasNonNull("NoDevice")) {
-                value.setNoDevice(mapping.get("NoDevice").booleanValue());
+                value.setNoDevice(mapping.get("NoDevice").booleanValue(false));
             }
             JsonNode ebs = mapping.get("Ebs");
             if (ebs != null && !ebs.isNull()) {
                 LaunchConfigurationBlockDeviceMapping.Ebs disk = new LaunchConfigurationBlockDeviceMapping.Ebs();
-                disk.setSnapshotId(ebs.path("SnapshotId").asString(null));
-                disk.setVolumeType(ebs.path("VolumeType").asString(null));
+                disk.setSnapshotId(JsonNodes.asText(ebs.path("SnapshotId"), null));
+                disk.setVolumeType(JsonNodes.asText(ebs.path("VolumeType"), null));
                 if (ebs.hasNonNull("VolumeSize")) {
-                    disk.setVolumeSize(ebs.get("VolumeSize").intValue());
+                    disk.setVolumeSize(JsonNodes.intValue(ebs.get("VolumeSize")));
                 }
                 if (ebs.hasNonNull("Iops")) {
-                    disk.setIops(ebs.get("Iops").intValue());
+                    disk.setIops(JsonNodes.intValue(ebs.get("Iops")));
                 }
                 if (ebs.hasNonNull("Throughput")) {
-                    disk.setThroughput(ebs.get("Throughput").intValue());
+                    disk.setThroughput(JsonNodes.intValue(ebs.get("Throughput")));
                 }
                 if (ebs.hasNonNull("Encrypted")) {
-                    disk.setEncrypted(ebs.get("Encrypted").booleanValue());
+                    disk.setEncrypted(ebs.get("Encrypted").booleanValue(false));
                 }
                 if (ebs.hasNonNull("DeleteOnTermination")) {
-                    disk.setDeleteOnTermination(ebs.get("DeleteOnTermination").booleanValue());
+                    disk.setDeleteOnTermination(ebs.get("DeleteOnTermination").booleanValue(false));
                 }
                 value.setEbs(disk);
             }

@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.provisioners.CfnDynamicReferences;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -75,7 +76,7 @@ final class ComparedTemplate {
         ObjectNode section = objectMapper.createObjectNode();
         entries.properties().iterator().forEachRemaining(entry -> {
             JsonNode definition = entry.getValue();
-            String condition = definition.path("Condition").asString(null);
+            String condition = JsonNodes.asText(definition.path("Condition"), null);
             if (condition != null && !conditions.getOrDefault(condition, false)) {
                 return;
             }
@@ -116,7 +117,7 @@ final class ComparedTemplate {
         if (function != null) {
             JsonNode argument = node.get(function);
             if ("Fn::If".equals(function) && argument.isArray() && argument.size() == 3) {
-                return compared(conditions.getOrDefault(argument.get(0).asString(), false)
+                return compared(conditions.getOrDefault(JsonNodes.asText(argument.get(0)), false)
                         ? argument.get(1) : argument.get(2), asWritten);
             }
             if (isNoValue(node)) {
@@ -127,14 +128,14 @@ final class ComparedTemplate {
             }
             if ("Fn::Sub".equals(function) && argument.isString()) {
                 ObjectNode sub = objectMapper.createObjectNode();
-                sub.put("Fn::Sub", substituteStaticVariables(argument.asString(), objectMapper.createObjectNode()));
+                sub.put("Fn::Sub", substituteStaticVariables(JsonNodes.asText(argument), objectMapper.createObjectNode()));
                 return sub;
             }
             if ("Fn::Sub".equals(function) && argument.isArray() && argument.size() == 2
                     && argument.get(0).isString()) {
                 ObjectNode sub = objectMapper.createObjectNode();
                 sub.putArray("Fn::Sub")
-                        .add(substituteStaticVariables(argument.get(0).asString(), argument.get(1)))
+                        .add(substituteStaticVariables(JsonNodes.asText(argument.get(0)), argument.get(1)))
                         .add(compared(argument.get(1), true));
                 return sub;
             }
@@ -171,19 +172,19 @@ final class ComparedTemplate {
         String function = intrinsicName(node);
         JsonNode argument = function == null ? null : node.get(function);
         if ("Ref".equals(function)) {
-            return resourceIds.contains(argument.asString());
+            return resourceIds.contains(JsonNodes.asText(argument));
         }
         if ("Fn::GetAtt".equals(function) || "Fn::ImportValue".equals(function)
                 || "Fn::GetStackOutput".equals(function)) {
             return true;
         }
         if ("Fn::If".equals(function) && argument.isArray() && argument.size() == 3) {
-            return dependsOnResource(conditions.getOrDefault(argument.get(0).asString(), false)
+            return dependsOnResource(conditions.getOrDefault(JsonNodes.asText(argument.get(0)), false)
                     ? argument.get(1) : argument.get(2));
         }
         if ("Fn::Sub".equals(function)) {
             JsonNode variables = argument.isArray() ? argument.path(1) : objectMapper.createObjectNode();
-            String text = (argument.isArray() ? argument.path(0) : argument).asString();
+            String text = JsonNodes.asText((argument.isArray() ? argument.path(0) : argument));
             return subReadsResource(text, variables) || dependsOnResource(variables);
         }
         for (JsonNode child : node) {
@@ -227,12 +228,12 @@ final class ComparedTemplate {
             matcher.appendReplacement(result, Matcher.quoteReplacement(replacement));
         }
         matcher.appendTail(result);
-        return dynamicReferencesIn(StringNode.valueOf(result.toString())).asString();
+        return JsonNodes.asText(dynamicReferencesIn(StringNode.valueOf(result.toString())));
     }
 
     private JsonNode dynamicReferencesIn(JsonNode node) {
         if (node.isString()) {
-            String text = node.asString();
+            String text = JsonNodes.asText(node);
             return CfnDynamicReferences.holdsDynamicReference(text)
                     ? StringNode.valueOf(dynamicReferenceValue.apply(text)) : node;
         }
@@ -258,6 +259,6 @@ final class ComparedTemplate {
     }
 
     private static boolean isNoValue(JsonNode node) {
-        return node.isObject() && node.size() == 1 && "AWS::NoValue".equals(node.path("Ref").asString(null));
+        return node.isObject() && node.size() == 1 && "AWS::NoValue".equals(JsonNodes.asText(node.path("Ref"), null));
     }
 }

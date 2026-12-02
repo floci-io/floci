@@ -1,6 +1,7 @@
 package io.floci.aws.services.scheduler;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -372,7 +373,7 @@ public class SchedulerController {
 
     private String textField(JsonNode node, String field) {
         JsonNode f = node.get(field);
-        return (f != null && !f.isNull()) ? f.asString() : null;
+        return (f != null && !f.isNull()) ? JsonNodes.asText(f) : null;
     }
 
     private Instant instantField(JsonNode node, String field) {
@@ -411,10 +412,10 @@ public class SchedulerController {
         }
         FlexibleTimeWindow ftw = new FlexibleTimeWindow();
         if (node.has("Mode")) {
-            ftw.setMode(node.get("Mode").asString());
+            ftw.setMode(JsonNodes.asText(node.get("Mode")));
         }
         if (node.has("MaximumWindowInMinutes") && !node.get("MaximumWindowInMinutes").isNull()) {
-            ftw.setMaximumWindowInMinutes(node.get("MaximumWindowInMinutes").asInt());
+            ftw.setMaximumWindowInMinutes(JsonNodes.asInt(node.get("MaximumWindowInMinutes"), 0));
         }
         return ftw;
     }
@@ -425,22 +426,22 @@ public class SchedulerController {
         }
         Target target = new Target();
         if (node.has("Arn")) {
-            target.setArn(node.get("Arn").asString());
+            target.setArn(JsonNodes.asText(node.get("Arn")));
         }
         if (node.has("RoleArn")) {
-            target.setRoleArn(node.get("RoleArn").asString());
+            target.setRoleArn(JsonNodes.asText(node.get("RoleArn")));
         }
         if (node.has("Input") && !node.get("Input").isNull()) {
-            target.setInput(node.get("Input").asString());
+            target.setInput(JsonNodes.asText(node.get("Input")));
         }
         if (node.has("RetryPolicy") && !node.get("RetryPolicy").isNull()) {
             JsonNode rpNode = node.get("RetryPolicy");
             RetryPolicy rp = new RetryPolicy();
             if (rpNode.has("MaximumEventAgeInSeconds") && !rpNode.get("MaximumEventAgeInSeconds").isNull()) {
-                rp.setMaximumEventAgeInSeconds(rpNode.get("MaximumEventAgeInSeconds").asInt());
+                rp.setMaximumEventAgeInSeconds(JsonNodes.asInt(rpNode.get("MaximumEventAgeInSeconds"), 0));
             }
             if (rpNode.has("MaximumRetryAttempts") && !rpNode.get("MaximumRetryAttempts").isNull()) {
-                rp.setMaximumRetryAttempts(rpNode.get("MaximumRetryAttempts").asInt());
+                rp.setMaximumRetryAttempts(JsonNodes.asInt(rpNode.get("MaximumRetryAttempts"), 0));
             }
             target.setRetryPolicy(rp);
         }
@@ -448,7 +449,7 @@ public class SchedulerController {
             JsonNode dlcNode = node.get("DeadLetterConfig");
             DeadLetterConfig dlc = new DeadLetterConfig();
             if (dlcNode.has("Arn") && !dlcNode.get("Arn").isNull()) {
-                dlc.setArn(dlcNode.get("Arn").asString());
+                dlc.setArn(JsonNodes.asText(dlcNode.get("Arn")));
             }
             target.setDeadLetterConfig(dlc);
         }
@@ -456,7 +457,7 @@ public class SchedulerController {
             JsonNode spNode = node.get("SqsParameters");
             SqsParameters sp = new SqsParameters();
             if (spNode.has("MessageGroupId") && !spNode.get("MessageGroupId").isNull()) {
-                sp.setMessageGroupId(spNode.get("MessageGroupId").asString());
+                sp.setMessageGroupId(JsonNodes.asText(spNode.get("MessageGroupId")));
             }
             target.setSqsParameters(sp);
         }
@@ -469,16 +470,16 @@ public class SchedulerController {
             if (
                 ebNode.has("DetailType") &&
                 !ebNode.get("DetailType").isNull() &&
-                !ebNode.get("DetailType").asString().isBlank()
+                !JsonNodes.asText(ebNode.get("DetailType")).isBlank()
             ) {
-                ebp.setDetailType(ebNode.get("DetailType").asString());
+                ebp.setDetailType(JsonNodes.asText(ebNode.get("DetailType")));
             }
             if (
                 ebNode.has("Source") &&
                 !ebNode.get("Source").isNull() &&
-                !ebNode.get("Source").asString().isBlank()
+                !JsonNodes.asText(ebNode.get("Source")).isBlank()
             ) {
-                ebp.setSource(ebNode.get("Source").asString());
+                ebp.setSource(JsonNodes.asText(ebNode.get("Source")));
             }
             if (ebp.getDetailType() == null || ebp.getSource() == null) {
                  throw new AwsException("ValidationException",
@@ -510,19 +511,19 @@ public class SchedulerController {
             ecs.setCapacityProviderStrategy(mapList("CapacityProviderStrategy", node.get("CapacityProviderStrategy")));
         }
         if (node.has("EnableECSManagedTags") && !node.get("EnableECSManagedTags").isNull()) {
-            ecs.setEnableECSManagedTags(node.get("EnableECSManagedTags").asBoolean());
+            ecs.setEnableECSManagedTags(JsonNodes.asBoolean(node.get("EnableECSManagedTags"), false));
         }
         if (node.has("EnableExecuteCommand") && !node.get("EnableExecuteCommand").isNull()) {
-            ecs.setEnableExecuteCommand(node.get("EnableExecuteCommand").asBoolean());
+            ecs.setEnableExecuteCommand(JsonNodes.asBoolean(node.get("EnableExecuteCommand"), false));
         }
         if (node.has("Group") && !node.get("Group").isNull()) {
-            ecs.setGroup(node.get("Group").asString());
+            ecs.setGroup(JsonNodes.asText(node.get("Group")));
         }
         if (node.has("TaskDefinitionArn") && !node.get("TaskDefinitionArn").isNull()) {
-            ecs.setTaskDefinitionArn(node.get("TaskDefinitionArn").asString());
+            ecs.setTaskDefinitionArn(JsonNodes.asText(node.get("TaskDefinitionArn")));
         }
         if (node.has("LaunchType") && !node.get("LaunchType").isNull()) {
-            ecs.setLaunchType(node.get("LaunchType").asString());
+            ecs.setLaunchType(JsonNodes.asText(node.get("LaunchType")));
         }
         if (node.has("PlacementConstraints") && !node.get("PlacementConstraints").isNull()) {
             ecs.setPlacementConstraints(mapList("PlacementConstraints", node.get("PlacementConstraints")));
@@ -531,16 +532,16 @@ public class SchedulerController {
             ecs.setPlacementStrategy(mapList("PlacementStrategy", node.get("PlacementStrategy")));
         }
         if (node.has("TaskCount") && !node.get("TaskCount").isNull()) {
-            ecs.setTaskCount(node.get("TaskCount").asInt());
+            ecs.setTaskCount(JsonNodes.asInt(node.get("TaskCount"), 0));
         }
         if (node.has("PlatformVersion") && !node.get("PlatformVersion").isNull()) {
-            ecs.setPlatformVersion(node.get("PlatformVersion").asString());
+            ecs.setPlatformVersion(JsonNodes.asText(node.get("PlatformVersion")));
         }
         if (node.has("PropagateTags") && !node.get("PropagateTags").isNull()) {
-            ecs.setPropagateTags(node.get("PropagateTags").asString());
+            ecs.setPropagateTags(JsonNodes.asText(node.get("PropagateTags")));
         }
         if (node.has("ReferenceId") && !node.get("ReferenceId").isNull()) {
-            ecs.setReferenceId(node.get("ReferenceId").asString());
+            ecs.setReferenceId(JsonNodes.asText(node.get("ReferenceId")));
         }
         if (node.has("Tags") && !node.get("Tags").isNull()) {
             ecs.setTags(mapList("Tags", node.get("Tags")));
@@ -613,7 +614,7 @@ public class SchedulerController {
             vpc.setSecurityGroups(stringList("SecurityGroups", node.get("SecurityGroups")));
         }
         if (node.has("AssignPublicIp") && !node.get("AssignPublicIp").isNull()) {
-            vpc.setAssignPublicIp(node.get("AssignPublicIp").asString());
+            vpc.setAssignPublicIp(JsonNodes.asText(node.get("AssignPublicIp")));
         }
         return vpc;
     }

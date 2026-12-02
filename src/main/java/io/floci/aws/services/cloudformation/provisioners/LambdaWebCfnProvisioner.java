@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.lambdaweb.LambdaWebResponses;
 import io.floci.aws.services.lambdaweb.LambdaWebService;
@@ -119,11 +120,11 @@ public class LambdaWebCfnProvisioner implements CfnResourceProvisioner {
             LOG.errorv("Could not parse the Lambda Web update snapshot of {0}: {1}", resource.getLogicalId(), e.getMessage());
             return false;
         }
-        String region = snapshot.path("region").asString();
-        String functionArn = snapshot.path("functionArn").asString();
-        if ("endpoint".equals(snapshot.path("type").asString())) {
+        String region = JsonNodes.asText(snapshot.path("region"));
+        String functionArn = JsonNodes.asText(snapshot.path("functionArn"));
+        if ("endpoint".equals(JsonNodes.asText(snapshot.path("type")))) {
             WebFunctionEndpoint restored = service.updateEndpoint(region, functionArn,
-                    snapshot.path("endpointName").asString(), snapshot.get("patch")).after();
+                    JsonNodes.asText(snapshot.path("endpointName")), snapshot.get("patch")).after();
             resource.getAttributes().put("RegionalEndpoints", regionalEndpoints(restored));
         } else {
             service.replaceTags(region, functionArn,
@@ -210,7 +211,7 @@ public class LambdaWebCfnProvisioner implements CfnResourceProvisioner {
                             endpointSnapshot(ctx.region(), existing).toString());
                     endpoint = service.updateEndpoint(ctx.region(), functionName, existing.endpointName,
                             endpointPatch(resolved, ctx)).after();
-                } else if (existing.endpointName.equals(resolved.path("EndpointName").asString())) {
+                } else if (existing.endpointName.equals(JsonNodes.asText(resolved.path("EndpointName")))) {
                     throw CfnExceptions.customNamedReplacement(existing.endpointName);
                 }
             }
@@ -290,13 +291,13 @@ public class LambdaWebCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private static boolean sameIdentity(WebFunctionEndpoint existing, JsonNode props, String homeRegion) {
-        if (!existing.endpointName.equals(props.path("EndpointName").asString())
-                || !existing.endpointType.equals(props.path("EndpointType").asString())) {
+        if (!existing.endpointName.equals(JsonNodes.asText(props.path("EndpointName")))
+                || !existing.endpointType.equals(JsonNodes.asText(props.path("EndpointType")))) {
             return false;
         }
         Set<String> regions = new LinkedHashSet<>();
         regions.add(homeRegion);
-        props.path("Regions").forEach(region -> regions.add(region.asString()));
+        props.path("Regions").forEach(region -> regions.add(JsonNodes.asText(region)));
         return regions.equals(new LinkedHashSet<>(existing.regions));
     }
 
@@ -341,8 +342,8 @@ public class LambdaWebCfnProvisioner implements CfnResourceProvisioner {
             String key = Character.toLowerCase(entry.getKey().charAt(0)) + entry.getKey().substring(1);
             JsonNode value = entry.getValue();
             if (INTEGER_PROPERTIES.contains(entry.getKey()) && value.isString()
-                    && INTEGER_TEXT.matcher(value.stringValue()).matches()) {
-                value = MAPPER.getNodeFactory().numberNode(Long.parseLong(value.stringValue()));
+                    && INTEGER_TEXT.matcher(value.stringValue(null)).matches()) {
+                value = MAPPER.getNodeFactory().numberNode(Long.parseLong(value.stringValue(null)));
             }
             out.set(key, "EnvironmentVariables".equals(entry.getKey()) ? value : lowerKeys(value));
         });

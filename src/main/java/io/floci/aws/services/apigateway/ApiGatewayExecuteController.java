@@ -18,6 +18,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsPartition;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.CookieHeaders;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.ResteasyRequests;
@@ -1220,8 +1221,8 @@ public class ApiGatewayExecuteController {
 
     private AuthorizerResult lambdaAuthorizerFailure(GatewayResponseScope scope, InvokeResult invocation) throws IOException {
         JsonNode error = objectMapper.readTree(invocation.getPayload());
-        boolean unauthorized = error != null && ("Unauthorized".equals(error.asString())
-                || "Unauthorized".equals(error.path("errorMessage").asString()));
+        boolean unauthorized = error != null && ("Unauthorized".equals(JsonNodes.asText(error))
+                || "Unauthorized".equals(JsonNodes.asText(error.path("errorMessage"))));
         return authorizerError(scope, unauthorized ? GatewayResponseType.UNAUTHORIZED
                 : GatewayResponseType.AUTHORIZER_FAILURE, unauthorized ? 401 : 500);
     }
@@ -1784,11 +1785,11 @@ public class ApiGatewayExecuteController {
                 // result is the body text; any other result is returned exactly as the function
                 // produced it, response-shaped fields included.
                 byte[] inferredBody = node.isString()
-                        ? node.stringValue().getBytes(StandardCharsets.UTF_8)
+                        ? node.stringValue(null).getBytes(StandardCharsets.UTF_8)
                         : result.getPayload();
                 return Response.status(200).entity(inferredBody).type(MediaType.APPLICATION_JSON).build();
             }
-            Boolean base64 = httpApi ? httpApiBase64(node) : Boolean.valueOf(node.path("isBase64Encoded").asBoolean(false));
+            Boolean base64 = httpApi ? httpApiBase64(node) : Boolean.valueOf(JsonNodes.asBoolean(node.path("isBase64Encoded"), false));
             if (httpApi && (httpApiStatusCode(node) == null || base64 == null
                     || node.path("body").isContainer())) {
                 // Measured (eu-west-1, 2026-10-19): an HTTP API answers a response it cannot read
@@ -1799,31 +1800,31 @@ public class ApiGatewayExecuteController {
                 // that does not decode reaches the catch below.
                 return httpApiError(500, "Internal Server Error");
             }
-            int statusCode = httpApi ? httpApiStatusCode(node) : node.path("statusCode").asInt(200);
+            int statusCode = httpApi ? httpApiStatusCode(node) : JsonNodes.asInt(node.path("statusCode"), 200);
             if (result.getFunctionError() != null && !node.has("statusCode")) statusCode = 502;
 
             Response.ResponseBuilder builder = Response.status(statusCode);
 
             JsonNode respHeaders = node.get("headers");
             if (respHeaders != null && respHeaders.isObject()) {
-                respHeaders.properties().iterator().forEachRemaining(e -> builder.header(e.getKey(), e.getValue().asString()));
+                respHeaders.properties().iterator().forEachRemaining(e -> builder.header(e.getKey(), JsonNodes.asText(e.getValue())));
             }
             JsonNode multiHeaders = node.get("multiValueHeaders");
             if (multiHeaders != null && multiHeaders.isObject()) {
                 multiHeaders.properties().iterator().forEachRemaining(e -> {
-                    if (e.getValue().isArray()) e.getValue().forEach(v -> builder.header(e.getKey(), v.asString()));
+                    if (e.getValue().isArray()) e.getValue().forEach(v -> builder.header(e.getKey(), JsonNodes.asText(v)));
                 });
             }
             if (payloadV2) {
                 JsonNode cookies = node.get("cookies");
                 if (cookies != null && cookies.isArray()) {
-                    cookies.forEach(cookie -> builder.header(HttpHeaders.SET_COOKIE, cookie.asString()));
+                    cookies.forEach(cookie -> builder.header(HttpHeaders.SET_COOKIE, JsonNodes.asText(cookie)));
                 }
             }
 
             JsonNode bodyNode = node.get("body");
             if (bodyNode != null && !bodyNode.isNull()) {
-                String bodyStr = bodyNode.asString();
+                String bodyStr = JsonNodes.asText(bodyNode);
                 byte[] bytes = base64 ? Base64.getDecoder().decode(bodyStr) : bodyStr.getBytes();
                 String ct = findHeaderIgnoreCase(multiHeaders, "Content-Type")
                         .or(() -> findHeaderIgnoreCase(respHeaders, "Content-Type"))
@@ -1861,7 +1862,7 @@ public class ApiGatewayExecuteController {
         if (flag.isMissingNode() || flag.isNull()) {
             return false;
         }
-        String text = flag.isContainer() ? "" : flag.asString();
+        String text = flag.isContainer() ? "" : JsonNodes.asText(flag);
         if (TRUE_TEXT.contains(text)) {
             return true;
         }
@@ -1874,7 +1875,7 @@ public class ApiGatewayExecuteController {
      */
     private static Integer httpApiStatusCode(JsonNode response) {
         JsonNode status = response.path("statusCode");
-        String text = status.isIntegralNumber() ? status.asString() : status.isString() ? status.stringValue() : "";
+        String text = status.isIntegralNumber() ? JsonNodes.asText(status) : status.isString() ? status.stringValue(null) : "";
         if (!WHOLE_STATUS.matcher(text).matches()) {
             return null;
         }
@@ -1899,7 +1900,7 @@ public class ApiGatewayExecuteController {
             Map.Entry<String, JsonNode> e = it.next();
             if (e.getKey().equalsIgnoreCase(name)) {
                 JsonNode value = e.getValue().isArray() ? e.getValue().get(0) : e.getValue();
-                return value == null || value.isNull() ? Optional.empty() : Optional.of(value.asString());
+                return value == null || value.isNull() ? Optional.empty() : Optional.of(JsonNodes.asText(value));
             }
         }
         return Optional.empty();
@@ -2105,11 +2106,8 @@ public class ApiGatewayExecuteController {
             if (serviceStatus >= 400) {
                 try {
                     JsonNode errorNode = objectMapper.readTree(responseBodyStr);
-                    errorType = errorNode.path("__type").asString(
-                            errorNode.path("errorType").asString(null));
-                    errorMessage = errorNode.path("message").asString(
-                            errorNode.path("Message").asString(
-                                    errorNode.path("errorMessage").asString("Service error")));
+                    errorType = JsonNodes.asText(errorNode.path("__type"), JsonNodes.asText(errorNode.path("errorType"), null));
+                    errorMessage = JsonNodes.asText(errorNode.path("message"), JsonNodes.asText(errorNode.path("Message"), JsonNodes.asText(errorNode.path("errorMessage"), "Service error")));
                 } catch (Exception ignored) {
                     errorType = "ServiceError";
                     errorMessage = responseBodyStr;
@@ -2352,7 +2350,7 @@ public class ApiGatewayExecuteController {
             try {
                 JsonNode root = objectMapper.readTree(responseBody);
                 JsonNode node = VtlTemplateEngine.InputVariable.resolvePath(root, jsonPath);
-                return node.isMissingNode() ? null : node.asString();
+                return node.isMissingNode() ? null : JsonNodes.asText(node);
             } catch (Exception e) {
                 return null;
             }
@@ -2557,7 +2555,7 @@ public class ApiGatewayExecuteController {
             if (value.isMissingNode() || value.isNull()) {
                 return null;
             }
-            return value.isContainer() ? value.toString() : value.asString();
+            return value.isContainer() ? value.toString() : JsonNodes.asText(value);
         } catch (JacksonException | InvalidPathException exception) {
             LOG.debugv("Request body parameter {0} could not be resolved: {1}", source, exception.getMessage());
             return null;
@@ -3672,7 +3670,7 @@ public class ApiGatewayExecuteController {
                             .entity(jsonMessage("Internal Server Error"))
                             .type(MediaType.APPLICATION_JSON).build(), null);
                 }
-                if (!isAuthorized.asBoolean(false)) {
+                if (!JsonNodes.asBoolean(isAuthorized, false)) {
                     return new RequestAuthorizerResult(Response.status(403)
                             .entity(jsonMessage("Forbidden"))
                             .type(MediaType.APPLICATION_JSON).build(), null);
@@ -3834,7 +3832,7 @@ public class ApiGatewayExecuteController {
     }
 
     private static String httpApiAuthorizerIdentityValue(ObjectNode event, String source) {
-        boolean formatTwo = "2.0".equals(event.path("version").asString());
+        boolean formatTwo = "2.0".equals(JsonNodes.asText(event.path("version")));
         JsonNode value;
         if (source.startsWith("$request.header.")) {
             return findHeaderIgnoreCase(event.path("headers"), source.substring("$request.header.".length())).orElse(null);
@@ -3846,8 +3844,8 @@ public class ApiGatewayExecuteController {
             String variable = source.substring("$context.".length());
             if ("path".equals(variable)) {
                 JsonNode context = event.path("requestContext");
-                String stage = context.path("stage").asString();
-                String path = formatTwo ? context.path("http").path("path").asString() : context.path("path").asString();
+                String stage = JsonNodes.asText(context.path("stage"));
+                String path = formatTwo ? JsonNodes.asText(context.path("http").path("path")) : JsonNodes.asText(context.path("path"));
                 return ("$default".equals(stage) ? "" : "/" + stage) + path;
             }
             String field = "extendedRequestId".equals(variable) ? "requestId" : variable;
@@ -3866,7 +3864,7 @@ public class ApiGatewayExecuteController {
         } else {
             return null;
         }
-        return value.isValueNode() && !value.isNull() ? value.asString() : null;
+        return value.isValueNode() && !value.isNull() ? JsonNodes.asText(value) : null;
     }
 
     private String extractToken(Authorizer authorizer, HttpHeaders headers, UriInfo uriInfo) {
@@ -3927,13 +3925,13 @@ public class ApiGatewayExecuteController {
     /** The token's {@code aud} claim as a list: a string becomes one entry, an array keeps its strings. */
     private static List<String> parseAudiences(JsonNode aud) {
         if (aud.isString()) {
-            return List.of(aud.asString());
+            return List.of(JsonNodes.asText(aud));
         }
         if (aud.isArray()) {
             List<String> audiences = new ArrayList<>();
             for (JsonNode item : aud) {
                 if (item.isString()) {
-                    audiences.add(item.asString());
+                    audiences.add(JsonNodes.asText(item));
                 }
             }
             return List.copyOf(audiences);
@@ -3948,13 +3946,13 @@ public class ApiGatewayExecuteController {
             byte[] payloadBytes = Base64.getUrlDecoder().decode(padBase64(parts[1]));
             String payload = new String(payloadBytes, StandardCharsets.UTF_8);
             JsonNode claims = objectMapper.readTree(payload);
-            String iss = claims.path("iss").asString(null);
+            String iss = JsonNodes.asText(claims.path("iss"), null);
             boolean audPresent = claims.hasNonNull("aud");
             List<String> audiences = parseAudiences(claims.path("aud"));
             // Cognito access tokens omit `aud` and use `client_id` instead. AWS HTTP API
             // JWT authorizers fall back to `client_id` only when `aud` is absent.
-            String clientId = claims.path("client_id").asString(null);
-            long exp = claims.path("exp").asLong(0);
+            String clientId = JsonNodes.asText(claims.path("client_id"), null);
+            long exp = JsonNodes.asLong(claims.path("exp"), 0);
 
             // AWS's real requestContext.authorizer.jwt.claims flattens every claim to a string
             // - mirrored here rather than dropping or restructuring anything, since callers may
@@ -3984,12 +3982,12 @@ public class ApiGatewayExecuteController {
      */
     private static String renderClaimValue(JsonNode value) {
         if (value == null || value.isNull()) return null;
-        if (value.isString()) return value.asString();
+        if (value.isString()) return JsonNodes.asText(value);
         if (value.isArray()) {
             StringBuilder sb = new StringBuilder("[");
             for (JsonNode item : value) {
                 if (sb.length() > 1) sb.append(' ');
-                sb.append(item.isString() ? item.asString() : item.toString());
+                sb.append(item.isString() ? JsonNodes.asText(item) : item.toString());
             }
             return sb.append(']').toString();
         }
@@ -4009,11 +4007,11 @@ public class ApiGatewayExecuteController {
             if (value == null) continue;
             if (value.isArray() && !value.isEmpty()) {
                 List<String> scopes = new java.util.ArrayList<>();
-                value.forEach(item -> scopes.add(item.isString() ? item.asString() : item.toString()));
+                value.forEach(item -> scopes.add(item.isString() ? JsonNodes.asText(item) : item.toString()));
                 return List.copyOf(scopes);
             }
-            if (value.isString() && !value.asString().isBlank()) {
-                return List.of(value.asString().trim().split("\\s+"));
+            if (value.isString() && !JsonNodes.asText(value).isBlank()) {
+                return List.of(JsonNodes.asText(value).trim().split("\\s+"));
             }
         }
         return null;

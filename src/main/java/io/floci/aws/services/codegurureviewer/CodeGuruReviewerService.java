@@ -2,6 +2,7 @@ package io.floci.aws.services.codegurureviewer;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -313,7 +314,7 @@ public class CodeGuruReviewerService implements TagHandler {
         if (value == null || value.isNull()) {
             return null;
         }
-        return value.asString();
+        return JsonNodes.asText(value);
     }
 
     private AwsException associationNotFound(String associationArn) {

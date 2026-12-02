@@ -2,6 +2,7 @@ package io.floci.aws.services.apigatewayv2;
 
 import io.floci.aws.config.ContainerCaBundle;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PublicKeys;
 import io.floci.aws.core.common.SsrfProtection;
 import jakarta.annotation.PreDestroy;
@@ -165,12 +166,12 @@ public class JwtSignatureVerifier implements AutoCloseable {
 
         JsonNode header = decodeJson(parts[0])
                 .orElseThrow(() -> new JwtVerificationException("Token header is not valid JSON"));
-        String alg = header.path("alg").asString("");
+        String alg = JsonNodes.asText(header.path("alg"), "");
         if (!"RS256".equals(alg)) {
             throw new JwtVerificationException(
                     "Unsupported token signing algorithm: " + (alg.isEmpty() ? "none" : alg));
         }
-        String kid = header.path("kid").asString(null);
+        String kid = JsonNodes.asText(header.path("kid"), null);
         if (kid == null || kid.isBlank()) {
             throw new JwtVerificationException("Token header has no kid");
         }
@@ -223,13 +224,13 @@ public class JwtSignatureVerifier implements AutoCloseable {
 
         Map<String, RSAPublicKey> result = new ConcurrentHashMap<>();
         for (JsonNode jwk : keys) {
-            String kty = jwk.path("kty").asString("");
-            String kid = jwk.path("kid").asString(null);
+            String kty = JsonNodes.asText(jwk.path("kty"), "");
+            String kid = JsonNodes.asText(jwk.path("kid"), null);
             if (!"RSA".equals(kty) || kid == null || kid.isBlank()) {
                 continue; // non-RSA or unidentifiable keys can't back an RS256 check
             }
-            String n = jwk.path("n").asString(null);
-            String e = jwk.path("e").asString(null);
+            String n = JsonNodes.asText(jwk.path("n"), null);
+            String e = JsonNodes.asText(jwk.path("e"), null);
             if (n == null || e == null) {
                 continue;
             }
@@ -246,7 +247,7 @@ public class JwtSignatureVerifier implements AutoCloseable {
     String fetchJwksUri(String issuer) throws JwtVerificationException {
         String discoveryUrl = issuer.replaceAll("/+$", "") + "/.well-known/openid-configuration";
         JsonNode discovery = httpGetJson(discoveryUrl, "OIDC discovery document");
-        String jwksUri = discovery.path("jwks_uri").asString(null);
+        String jwksUri = JsonNodes.asText(discovery.path("jwks_uri"), null);
         if (jwksUri == null || jwksUri.isBlank()) {
             throw new JwtVerificationException(
                     "OIDC discovery document at " + discoveryUrl + " has no jwks_uri");

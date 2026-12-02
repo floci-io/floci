@@ -2,6 +2,7 @@ package io.floci.aws.services.ses;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.ses.model.SentEmail;
@@ -181,7 +182,7 @@ public class SesMetricsController {
     private static void requireUniqueIds(List<JsonNode> queries) {
         Set<String> seen = new LinkedHashSet<>();
         for (JsonNode query : queries) {
-            String id = query.path("Id").stringValue();
+            String id = query.path("Id").stringValue(null);
             if (id != null && !seen.add(id)) {
                 throw new AwsException("BadRequestException",
                         "All queries must have a unique identifier.", 400);
@@ -219,17 +220,17 @@ public class SesMetricsController {
         for (int i = 0; i < queries.size(); i++) {
             JsonNode query = queries.get(i);
             int position = i + 1;
-            String metric = query.path("Metric").stringValue();
+            String metric = query.path("Metric").stringValue(null);
             if (metric == null || !SesMetricData.METRICS.contains(metric)) {
                 violations.add(memberConstraint(position, "metric",
                         "Member must satisfy enum value set: " + METRIC_ENUM));
             }
-            String namespace = query.path("Namespace").stringValue();
+            String namespace = query.path("Namespace").stringValue(null);
             if (namespace == null || !"VDM".equals(namespace)) {
                 violations.add(memberConstraint(position, "namespace",
                         "Member must satisfy enum value set: " + NAMESPACE_ENUM));
             }
-            String id = query.path("Id").stringValue();
+            String id = query.path("Id").stringValue(null);
             if (id == null || id.isEmpty()) {
                 violations.add(memberConstraint(position, "id",
                         "Member must have length greater than or equal to 1"));
@@ -263,7 +264,7 @@ public class SesMetricsController {
                 if (!field.getValue().isString()) {
                     throw new AwsException("SerializationException", null, 400);
                 }
-                dimensions.put(field.getKey(), field.getValue().stringValue());
+                dimensions.put(field.getKey(), field.getValue().stringValue(null));
             }
         }
         return dimensions;
@@ -283,8 +284,8 @@ public class SesMetricsController {
                     "Invalid interval, can request at most 60 days. Please partition your "
                             + "requested interval.", 400);
         }
-        return new SesMetricData.Query(query.path("Id").stringValue(),
-                query.path("Metric").stringValue(), dimensions, startDate, endDate);
+        return new SesMetricData.Query(query.path("Id").stringValue(null),
+                query.path("Metric").stringValue(null), dimensions, startDate, endDate);
     }
 
     /**
@@ -341,7 +342,7 @@ public class SesMetricsController {
         }
         if (node.isNumber()) {
             try {
-                return Instant.ofEpochMilli(Math.round(node.doubleValue() * 1000.0));
+                return Instant.ofEpochMilli(Math.round(JsonNodes.doubleValue(node) * 1000.0));
             } catch (DateTimeException e) {
                 // A value outside Instant's range is the caller's, so it is a 400, not a 500.
                 throw new AwsException("SerializationException", e.getMessage(), 400);
@@ -349,7 +350,7 @@ public class SesMetricsController {
         }
         if (node.isString()) {
             try {
-                return Instant.parse(node.asString());
+                return Instant.parse(JsonNodes.asText(node));
             } catch (DateTimeParseException e) {
                 throw new AwsException("SerializationException", e.getMessage(), 400);
             }

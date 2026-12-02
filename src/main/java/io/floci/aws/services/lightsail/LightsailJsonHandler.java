@@ -1,6 +1,7 @@
 package io.floci.aws.services.lightsail;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
@@ -172,7 +173,7 @@ public class LightsailJsonHandler {
     }
 
     private static String required(JsonNode request, String field) {
-        String value = request.path(field).asString(null);
+        String value = JsonNodes.asText(request.path(field), null);
         if (value == null || value.isBlank()) {
             throw new AwsException("InvalidInputException", field + " is required", 400);
         }

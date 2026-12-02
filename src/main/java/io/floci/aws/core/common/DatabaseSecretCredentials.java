@@ -65,6 +65,6 @@ public record DatabaseSecretCredentials(String username, String password) {
 
     private static String textOrNull(JsonNode node, String field) {
         JsonNode child = node.get(field);
-        return (child != null && !child.isNull()) ? child.asString() : null;
+        return (child != null && !child.isNull()) ? JsonNodes.asText(child) : null;
     }
 }

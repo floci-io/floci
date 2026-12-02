@@ -68,7 +68,7 @@ final class QueryServiceModels {
             throw new IllegalStateException(RESOURCE_NAME + " has no " + field + " for " + service);
         }
         Set<String> names = new LinkedHashSet<>();
-        array.forEach(name -> names.add(name.asString()));
+        array.forEach(name -> names.add(JsonNodes.asText(name)));
         return Set.copyOf(names);
     }
 }

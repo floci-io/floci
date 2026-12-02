@@ -2,6 +2,7 @@ package io.floci.aws.services.bcmdataexports;
 
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.services.bcmdataexports.model.DataQuery;
@@ -179,7 +180,7 @@ public class BcmDataExportsJsonHandler {
                 Iterator<Map.Entry<String, JsonNode>> propIter = table.getValue().properties().iterator();
                 while (propIter.hasNext()) {
                     Map.Entry<String, JsonNode> prop = propIter.next();
-                    props.put(prop.getKey(), prop.getValue().asString());
+                    props.put(prop.getKey(), JsonNodes.asText(prop.getValue()));
                 }
                 result.put(table.getKey(), props);
             }
@@ -321,6 +322,6 @@ public class BcmDataExportsJsonHandler {
 
     private static String stringOrNull(JsonNode node, String field) {
         JsonNode value = node == null ? null : node.get(field);
-        return (value != null && !value.isNull()) ? value.asString() : null;
+        return (value != null && !value.isNull()) ? JsonNodes.asText(value) : null;
     }
 }

@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsJsonTimestamp;
 import io.floci.aws.core.common.JsonErrorResponseUtils;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.services.redshift.RedshiftIamDbUserResolver;
 import io.floci.aws.services.redshift.TempCredential;
@@ -674,10 +675,10 @@ public class RedshiftServerlessJsonHandler {
         if (node.isMissingNode() || node.isNull()) {
             return null;
         }
-        if (!node.isIntegralNumber() || !node.canConvertToLong()) {
+        if (!node.isIntegralNumber() || !JsonNodes.canConvertToLong(node)) {
             throw ServerlessSupport.validation(field + " must be an integer.");
         }
-        return node.asLong();
+        return JsonNodes.asLong(node, 0L);
     }
 
     private Map<String, String> parseTagList(JsonNode tagsNode, String field) {

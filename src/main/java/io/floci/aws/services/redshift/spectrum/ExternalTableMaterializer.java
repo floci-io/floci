@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.floci.duck.FlociDuckClient;
 import io.floci.aws.services.glue.GlueService;
@@ -688,7 +689,7 @@ public class ExternalTableMaterializer {
             throw new SpectrumSqlException("XX000", "Iceberg table metadata is not valid JSON");
         }
         IcebergPin pin = new IcebergPin(metadataObjectLocation, metadataObject.getETag(), null);
-        String currentSnapshotId = metadataJson.path("current-snapshot-id").asString();
+        String currentSnapshotId = JsonNodes.asText(metadataJson.path("current-snapshot-id"));
         if (currentSnapshotId.isBlank() || "-1".equals(currentSnapshotId)) {
             if (metadataJson.path("snapshots").size() > 0) {
                 // the scan could pick a snapshot whose manifests were never authorized
@@ -705,8 +706,8 @@ public class ExternalTableMaterializer {
         pin = new IcebergPin(metadataObjectLocation, metadataObject.getETag(), snapshotId);
         String manifestListPath = null;
         for (JsonNode snapshot : metadataJson.path("snapshots")) {
-            if (currentSnapshotId.equals(snapshot.path("snapshot-id").asString())) {
-                manifestListPath = snapshot.path("manifest-list").asString();
+            if (currentSnapshotId.equals(JsonNodes.asText(snapshot.path("snapshot-id")))) {
+                manifestListPath = JsonNodes.asText(snapshot.path("manifest-list"));
                 break;
             }
         }

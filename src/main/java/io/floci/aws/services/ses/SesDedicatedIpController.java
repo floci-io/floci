@@ -1,6 +1,7 @@
 package io.floci.aws.services.ses;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.ses.model.DedicatedIpPool;
@@ -76,7 +77,7 @@ public class SesDedicatedIpController {
                 throw new AwsException("BadRequestException",
                         "The ScalingMode parameter is invalid.", 400);
             } else {
-                scalingMode = scalingNode.asString();
+                scalingMode = JsonNodes.asText(scalingNode);
             }
             List<Tag> tags = parseTagsArray(request.path("Tags"));
             dedicatedIpService.createDedicatedIpPool(poolName, scalingMode, tags, region);
@@ -209,6 +210,6 @@ public class SesDedicatedIpController {
         if (!node.isInt()) {
             throw new AwsException("SerializationException", null, 400);
         }
-        return node.intValue();
+        return JsonNodes.intValue(node);
     }
 }

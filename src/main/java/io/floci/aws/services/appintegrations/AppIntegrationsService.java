@@ -2,6 +2,7 @@ package io.floci.aws.services.appintegrations;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.TagHandler;
 import io.floci.aws.core.storage.StorageBackend;
@@ -69,7 +70,7 @@ public class AppIntegrationsService implements TagHandler {
         integration.setEventIntegrationArn(
                 regionResolver.buildArn(SERVICE, region, EVENT_INTEGRATION_RESOURCE + "/" + name));
         integration.setEventBridgeBus(eventBridgeBus);
-        integration.setEventFilterSource(eventFilter.get("Source").asString());
+        integration.setEventFilterSource(JsonNodes.asText(eventFilter.get("Source")));
         integration.setTags(tags != null ? new LinkedHashMap<>(tags) : new LinkedHashMap<>());
         integration.setAccountId(regionResolver.getAccountId());
 

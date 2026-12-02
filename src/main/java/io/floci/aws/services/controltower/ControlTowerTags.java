@@ -32,7 +32,7 @@ final class ControlTowerTags {
             if (!entry.getValue().isString()) {
                 throw invalid();
             }
-            values.put(entry.getKey(), entry.getValue().stringValue());
+            values.put(entry.getKey(), entry.getValue().stringValue(null));
         });
         validate(values);
         return values;

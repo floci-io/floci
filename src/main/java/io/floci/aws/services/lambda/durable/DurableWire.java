@@ -2,6 +2,7 @@ package io.floci.aws.services.lambda.durable;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.lambda.durable.model.DurableErrorObject;
 import io.floci.aws.services.lambda.durable.model.DurableExecution;
@@ -257,12 +258,12 @@ public final class DurableWire {
             JsonNode stackTrace = errorNode.get("StackTrace");
             if (stackTrace != null && stackTrace.isArray()) {
                 List<String> lines = new ArrayList<>();
-                stackTrace.forEach(line -> lines.add(line.asString()));
+                stackTrace.forEach(line -> lines.add(JsonNodes.asText(line)));
                 error.setStackTrace(lines);
             }
         }
-        return new HandlerResponse(body.get("Status").asString(),
-                result != null && result.isString() ? result.asString() : null, error);
+        return new HandlerResponse(JsonNodes.asText(body.get("Status")),
+                result != null && result.isString() ? JsonNodes.asText(result) : null, error);
     }
 
     /** {@code path} prefixes the member in a ValidationException, as in "updates.1.member.waitOptions.waitSeconds". */
@@ -361,7 +362,7 @@ public final class DurableWire {
 
     private static String text(JsonNode node, String member) {
         JsonNode value = node.get(member);
-        return value != null && value.isString() ? value.asString() : null;
+        return value != null && value.isString() ? JsonNodes.asText(value) : null;
     }
 
     private static void putResultAndError(ObjectNode details, DurableOperation operation) {

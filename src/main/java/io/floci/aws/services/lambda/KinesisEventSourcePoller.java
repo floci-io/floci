@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.kinesis.model.KinesisRecord;
@@ -505,11 +506,11 @@ public class KinesisEventSourcePoller implements Resettable {
             int lowestFailedIndex = fetched.size();
             for (JsonNode item : failures) {
                 JsonNode identifier = item.get("itemIdentifier");
-                if (identifier == null || identifier.isNull() || identifier.asString().isEmpty()) {
+                if (identifier == null || identifier.isNull() || JsonNodes.asText(identifier).isEmpty()) {
                     return retryWholeBatch(esm, previousCheckpoint,
                             "entry has a missing, null or empty itemIdentifier");
                 }
-                String sequenceNumber = identifier.asString();
+                String sequenceNumber = JsonNodes.asText(identifier);
                 Integer index = fetchedIndexes.get(sequenceNumber);
                 if (index == null || !deliveredSequences.contains(sequenceNumber)) {
                     return retryWholeBatch(esm, previousCheckpoint,

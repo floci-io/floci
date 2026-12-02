@@ -82,7 +82,7 @@ public final class AwsServiceNamespaces {
         }
         List<String> parsed = new ArrayList<>(namespaces.size());
         for (JsonNode namespace : namespaces) {
-            String value = namespace.asString("");
+            String value = JsonNodes.asText(namespace, "");
             if (value.isBlank()) {
                 throw new IllegalStateException(RESOURCE_NAME + " carries a blank service namespace");
             }

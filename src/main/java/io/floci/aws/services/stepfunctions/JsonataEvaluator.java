@@ -4,6 +4,7 @@ import com.dashjoin.jsonata.Functions;
 import com.dashjoin.jsonata.JException;
 import com.dashjoin.jsonata.Jsonata;
 import com.dashjoin.jsonata.Utils;
+import io.floci.aws.core.common.JsonNodes;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.core.JacksonException;
@@ -508,7 +509,7 @@ public class JsonataEvaluator {
             return template;
         }
         if (template.isString()) {
-            String text = template.asString();
+            String text = JsonNodes.asText(template);
             if (isExpression(text)) {
                 return evaluateField(text, field, statesVar, variables);
             }
@@ -741,7 +742,7 @@ public class JsonataEvaluator {
         if (node.isNumber()) {
             return toJsonataNumber(node);
         }
-        return node.asString();
+        return JsonNodes.asText(node);
     }
 
     /**
@@ -753,10 +754,10 @@ public class JsonataEvaluator {
      * long come back negative.
      */
     private static Object toJsonataNumber(JsonNode node) {
-        if (node.isIntegralNumber() && node.canConvertToLong()) {
-            return node.longValue();
+        if (node.isIntegralNumber() && JsonNodes.canConvertToLong(node)) {
+            return JsonNodes.longValue(node);
         }
-        double value = node.doubleValue();
+        double value = JsonNodes.doubleValue(node);
         if (!Double.isFinite(value)) {
             throw new JException("D3137: Invalid JSON", -1);
         }

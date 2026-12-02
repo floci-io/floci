@@ -11,6 +11,7 @@ import com.github.dockerjava.transport.DockerHttpClient;
 import com.github.dockerjava.transport.NamedPipeSocket;
 import com.github.dockerjava.transport.SSLConfig;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import org.apache.hc.client5.http.SystemDefaultDnsResolver;
 import org.apache.hc.client5.http.classic.methods.HttpUriRequestBase;
 import org.apache.hc.client5.http.config.ConnectionConfig;
@@ -304,7 +305,7 @@ public final class FlociDockerHttpClient implements DockerHttpClient {
             return false;
         }
         JsonNode config = EXEC_CONFIG_MAPPER.readTree(request.bodyBytes());
-        return config != null && config.path("Tty").asBoolean() && !config.path("Detach").asBoolean();
+        return config != null && JsonNodes.asBoolean(config.path("Tty"), false) && !JsonNodes.asBoolean(config.path("Detach"), false);
     }
 
     /**

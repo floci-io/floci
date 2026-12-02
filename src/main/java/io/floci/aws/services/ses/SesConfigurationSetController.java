@@ -1,6 +1,7 @@
 package io.floci.aws.services.ses;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
@@ -87,7 +88,7 @@ public class SesConfigurationSetController {
         try {
             JsonNode request = readOptionBody(objectMapper, body);
             SesV2RequestShapes.check("CreateConfigurationSet", request);
-            String name = request.path("ConfigurationSetName").asString(null);
+            String name = JsonNodes.asText(request.path("ConfigurationSetName"), null);
             SesConfigurationSetService.validateName(name);
             ConfigurationSet cs = new ConfigurationSet(name);
             List<Tag> parsedTags = parseTagsArray(request.path("Tags"));
@@ -370,7 +371,7 @@ public class SesConfigurationSetController {
         try {
             JsonNode request = readOptionBody(objectMapper, body);
             SesV2RequestShapes.check("UpdateConfigurationSet", request);
-            String name = request.path("ConfigurationSetName").stringValue();
+            String name = request.path("ConfigurationSetName").stringValue(null);
             if (name == null || name.isBlank()) {
                 throw new AwsException("BadRequestException", "ConfigurationSetName is required.", 400);
             }
@@ -412,7 +413,7 @@ public class SesConfigurationSetController {
     private static List<String> parseSuppressedReasons(JsonNode reasonsNode) {
         List<String> reasons = new ArrayList<>();
         for (JsonNode r : reasonsNode) {
-            reasons.add(r.stringValue());
+            reasons.add(r.stringValue(null));
         }
         return reasons;
     }
@@ -445,7 +446,7 @@ public class SesConfigurationSetController {
                 throw new AwsException("BadRequestException",
                         "MaxDeliverySeconds must be an integer.", 400);
             }
-            d.setMaxDeliverySeconds(max.asLong());
+            d.setMaxDeliverySeconds(JsonNodes.asLong(max, 0L));
         }
         d.setSharedPoolDeliveryMode(stringMemberOrAbsent(node, "SharedPoolDeliveryMode"));
         if (d.getTlsPolicy() == null && d.getSendingPoolName() == null && d.getMaxDeliverySeconds() == null
@@ -477,7 +478,7 @@ public class SesConfigurationSetController {
         if (smimeNode.isMissingNode() || smimeNode.isNull()) {
             return new MessageSecurityOptions(SigningScheme.defaultScheme());
         }
-        String format = smimeNode.path("SignatureFormat").stringValue();
+        String format = smimeNode.path("SignatureFormat").stringValue(null);
         if (format == null) {
             format = SIGNATURE_FORMAT_DETACHED;
         } else if (!SIGNATURE_FORMAT_DETACHED.equals(format)) {
@@ -493,7 +494,7 @@ public class SesConfigurationSetController {
         VdmOptions v = new VdmOptions();
         JsonNode dashboard = node.path("DashboardOptions");
         if (!dashboard.isMissingNode() && !dashboard.isNull()) {
-            String engagementMetrics = dashboard.path("EngagementMetrics").stringValue();
+            String engagementMetrics = dashboard.path("EngagementMetrics").stringValue(null);
             if (engagementMetrics != null) {
                 DashboardOptions d = new DashboardOptions();
                 d.setEngagementMetrics(engagementMetrics);
@@ -502,7 +503,7 @@ public class SesConfigurationSetController {
         }
         JsonNode guardian = node.path("GuardianOptions");
         if (!guardian.isMissingNode() && !guardian.isNull()) {
-            String optimized = guardian.path("OptimizedSharedDelivery").stringValue();
+            String optimized = guardian.path("OptimizedSharedDelivery").stringValue(null);
             if (optimized != null) {
                 GuardianOptions g = new GuardianOptions();
                 g.setOptimizedSharedDelivery(optimized);
@@ -540,7 +541,7 @@ public class SesConfigurationSetController {
         try {
             JsonNode request = readOptionBody(objectMapper, body);
             SesV2RequestShapes.check("CreateConfigurationSetEventDestination", request);
-            String edName = request.path("EventDestinationName").asString(null);
+            String edName = JsonNodes.asText(request.path("EventDestinationName"), null);
             if (edName == null || edName.isBlank()) {
                 throw new AwsException("BadRequestException", "EventDestinationName is required.", 400);
             }

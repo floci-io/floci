@@ -1,6 +1,7 @@
 package io.floci.aws.services.ses;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.ses.model.AccountSuppressionAttributes;
@@ -188,7 +189,7 @@ public class SesAccountController {
                     if (!node.isString()) {
                         throw new AwsException("SerializationException", null, 400);
                     }
-                    additionalContacts.add(node.stringValue());
+                    additionalContacts.add(node.stringValue(null));
                 }
             }
             JsonNode productionAccess = request.path("ProductionAccessEnabled");
@@ -253,7 +254,7 @@ public class SesAccountController {
                     throw new AwsException("BadRequestException",
                             "SuppressedReasons entries must be strings.", 400);
                 }
-                reasons.add(r.stringValue());
+                reasons.add(r.stringValue(null));
             }
             suppressionService.putAccountSuppressionAttributes(region, reasons);
             LOG.infov("SES V2 PutAccountSuppressionAttributes: {0}", reasons);
@@ -296,7 +297,7 @@ public class SesAccountController {
             return false;
         }
         if (node.isString()) {
-            String value = node.asString();
+            String value = JsonNodes.asText(node);
             if ("ENABLED".equals(value)) {
                 return true;
             }

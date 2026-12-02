@@ -2,6 +2,7 @@ package io.floci.aws.services.cognito;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.cognito.model.CognitoGroup;
@@ -2016,8 +2017,8 @@ final class CognitoAuthFlowHandler {
         }
         try {
             JsonNode errorMessage = MAPPER.readTree(payload).path("errorMessage");
-            if (errorMessage.isString() && !errorMessage.asString().isBlank()) {
-                return errorMessage.asString();
+            if (errorMessage.isString() && !JsonNodes.asText(errorMessage).isBlank()) {
+                return JsonNodes.asText(errorMessage);
             }
         } catch (Exception e) {
             LOG.debugv(e, "Unable to parse Cognito Lambda function error payload");

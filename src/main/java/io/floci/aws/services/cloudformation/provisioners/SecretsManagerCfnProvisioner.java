@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.secretsmanager.RandomPasswordGenerator;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
@@ -289,10 +290,10 @@ public class SecretsManagerCfnProvisioner implements CfnResourceProvisioner {
         JsonNode keyNode = genNode.get("GenerateStringKey");
 
         if (templateNode != null && !templateNode.isNull()) {
-            template = templateNode.asString();
+            template = JsonNodes.asText(templateNode);
         }
         if (keyNode != null && !keyNode.isNull()) {
-            key = keyNode.asString();
+            key = JsonNodes.asText(keyNode);
         }
 
         if (template != null && key != null) {

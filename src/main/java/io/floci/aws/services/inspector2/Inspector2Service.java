@@ -1,6 +1,7 @@
 package io.floci.aws.services.inspector2;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -252,11 +253,11 @@ public class Inspector2Service implements Resettable {
         }
         List<String> result = new ArrayList<>(resourceTypes.size());
         for (JsonNode resourceType : resourceTypes) {
-            if (!resourceType.isString() || !RESOURCE_TYPES.contains(resourceType.stringValue())) {
+            if (!resourceType.isString() || !RESOURCE_TYPES.contains(resourceType.stringValue(null))) {
                 throw new AwsException("ValidationException", "resourceTypes contains an invalid resource type.", 400);
             }
-            if (!result.contains(resourceType.stringValue())) {
-                result.add(resourceType.stringValue());
+            if (!result.contains(resourceType.stringValue(null))) {
+                result.add(resourceType.stringValue(null));
             }
         }
         return result;
@@ -281,8 +282,8 @@ public class Inspector2Service implements Resettable {
         }
         List<String> result = new ArrayList<>(accountIds.size());
         for (JsonNode accountId : accountIds) {
-            requireAccountId(accountId.asString(null));
-            result.add(accountId.asString());
+            requireAccountId(JsonNodes.asText(accountId, null));
+            result.add(JsonNodes.asText(accountId));
         }
         return result;
     }
@@ -346,7 +347,7 @@ public class Inspector2Service implements Resettable {
         if (value == null || !value.isBoolean()) {
             throw new AwsException("ValidationException", "autoEnable." + field + " is required.", 400);
         }
-        return value.booleanValue();
+        return value.booleanValue(false);
     }
 
     private static boolean optionalBoolean(JsonNode node, String field) {
@@ -357,7 +358,7 @@ public class Inspector2Service implements Resettable {
         if (!value.isBoolean()) {
             throw new AwsException("ValidationException", "autoEnable." + field + " must be a boolean.", 400);
         }
-        return value.booleanValue();
+        return value.booleanValue(false);
     }
 
     private static AwsException accessDenied(String message) {

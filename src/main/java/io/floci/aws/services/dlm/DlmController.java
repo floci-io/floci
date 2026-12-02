@@ -125,7 +125,7 @@ public class DlmController {
         node.set("Tags", objectMapper.valueToTree(
                 policy.getTags() != null ? policy.getTags() : Map.of()));
         JsonNode details = policy.getPolicyDetails();
-        String policyType = details == null ? null : details.path("PolicyType").stringValue();
+        String policyType = details == null ? null : details.path("PolicyType").stringValue(null);
         if (policyType == null) {
             policyType = "EBS_SNAPSHOT_MANAGEMENT";
         }

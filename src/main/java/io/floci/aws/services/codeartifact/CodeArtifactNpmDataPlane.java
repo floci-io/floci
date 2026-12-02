@@ -1,6 +1,7 @@
 package io.floci.aws.services.codeartifact;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.services.codeartifact.CodeArtifactService.AuthorizationTokenScope;
 import io.vertx.core.Context;
@@ -927,7 +928,7 @@ public class CodeArtifactNpmDataPlane {
         }
         for (Map.Entry<String, String> tag : envelope.distTags().entrySet()) {
             JsonNode storedTag = stored.path("dist-tags").get(tag.getKey());
-            if (storedTag == null || !storedTag.asString("").equals(tag.getValue())) {
+            if (storedTag == null || !JsonNodes.asText(storedTag, "").equals(tag.getValue())) {
                 return false;
             }
         }
@@ -940,8 +941,8 @@ public class CodeArtifactNpmDataPlane {
             String filename = tarballFilename(sent.tarball());
             JsonNode storedVersion = stored.path("versions").get(entry.getKey());
             if (storedVersion == null
-                    || !filename.equals(tarballFilename(storedVersion.path("dist").path("tarball").asString("")))
-                    || !sent.integrity().equals(storedVersion.path("dist").path("integrity").asString(""))) {
+                    || !filename.equals(tarballFilename(JsonNodes.asText(storedVersion.path("dist").path("tarball"), "")))
+                    || !sent.integrity().equals(JsonNodes.asText(storedVersion.path("dist").path("integrity"), ""))) {
                 return false;
             }
             NpmPublishEnvelopeScanner.Attachment attachment = envelope.attachments().get(filename);

@@ -2,6 +2,7 @@ package io.floci.aws.services.cognito;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cognito.model.IdentityProvider;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -86,7 +87,7 @@ public class CognitoOidcClient {
         HttpRequest request = buildRequest(discoveryUrl, providerName, "discovery", builder -> builder
                 .header("Accept", "application/json").GET().build());
         JsonNode discovery = send(request, "discovery request");
-        if (!googleIssuer.equals(discovery.path("issuer").asString())) {
+        if (!googleIssuer.equals(JsonNodes.asText(discovery.path("issuer")))) {
             throw new AwsException("InvalidParameterException", "Identity provider discovery issuer does not match "
                     + "the configured Google issuer", 400);
         }
@@ -113,10 +114,10 @@ public class CognitoOidcClient {
 
     private String discoveryEndpoint(JsonNode discovery, String name, String providerName) {
         JsonNode endpoint = discovery.get(name);
-        if (endpoint == null || !endpoint.isString() || endpoint.asString().isBlank()) {
+        if (endpoint == null || !endpoint.isString() || JsonNodes.asText(endpoint).isBlank()) {
             throw new AwsException("InvalidParameterException", "Identity provider discovery is missing " + name, 400);
         }
-        String value = endpoint.asString();
+        String value = JsonNodes.asText(endpoint);
         buildRequest(value, providerName, name, builder -> builder.GET().build());
         return value;
     }

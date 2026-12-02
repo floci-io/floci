@@ -1,6 +1,7 @@
 package io.floci.aws.services.translate;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
@@ -60,7 +61,7 @@ public class TranslateJsonHandler {
         if ("TranslateDocument".equals(action) && response.getEntity() instanceof ObjectNode root) {
             JsonNode document = root.get("TranslatedDocument");
             if (document instanceof ObjectNode documentNode && documentNode.path("Content").isString()) {
-                byte[] bytes = Base64.getDecoder().decode(documentNode.get("Content").stringValue());
+                byte[] bytes = Base64.getDecoder().decode(documentNode.get("Content").stringValue(null));
                 documentNode.set("Content", BinaryNode.valueOf(bytes));
             }
         }
@@ -82,7 +83,7 @@ public class TranslateJsonHandler {
             throw new AwsException("SerializationException",
                     "Unable to unmarshal request; the value for '" + field + "' is not a string.", 400);
         }
-        return value.asString();
+        return JsonNodes.asText(value);
     }
     /**
      * Extracts a blob field nested one level under {@code parent} (e.g. Document.Content) as

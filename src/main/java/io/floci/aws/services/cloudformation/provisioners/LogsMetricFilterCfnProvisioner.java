@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackEvent;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsMetricFilterService;
@@ -76,7 +77,7 @@ public class LogsMetricFilterCfnProvisioner implements CfnResourceProvisioner {
         definition.setFilterName(name);
         Identity target = new Identity(definition.getLogGroupName(), name);
         ObjectNode snapshot = prior == null ? null : snapshot(r, prior, target, ctx.region());
-        boolean replacement = snapshot != null && snapshot.path("replacement").asBoolean();
+        boolean replacement = snapshot != null && JsonNodes.asBoolean(snapshot.path("replacement"), false);
         ObjectNode state = snapshot == null ? state(target, Ownership.UNOWNED) : targetState(snapshot);
         if (replacement) {
             report(ctx.progress(), prior.name(), "DELETE_IN_PROGRESS", REPLACEMENT_REASON);
@@ -162,7 +163,7 @@ public class LogsMetricFilterCfnProvisioner implements CfnResourceProvisioner {
         String raw = resource.getAttributes().get(SNAPSHOT);
         if (raw != null) {
             ObjectNode snapshot = object(raw);
-            if (snapshot.path("replacement").asBoolean()) {
+            if (JsonNodes.asBoolean(snapshot.path("replacement"), false)) {
                 mutate(resource, targetState(snapshot), snapshot, Operation.DELETE, null, region);
             }
             mutate(resource, priorState(snapshot), snapshot, Operation.DELETE, null, region);
@@ -203,11 +204,11 @@ public class LogsMetricFilterCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private static Ownership ownership(ObjectNode state) {
-        return Ownership.valueOf(state.path("ownership").asString());
+        return Ownership.valueOf(JsonNodes.asText(state.path("ownership")));
     }
 
     private static Identity address(ObjectNode state) {
-        return new Identity(state.path("group").asString(), state.path("name").asString());
+        return new Identity(JsonNodes.asText(state.path("group")), JsonNodes.asText(state.path("name")));
     }
 
     private static ObjectNode priorState(ObjectNode snapshot) {
@@ -215,7 +216,7 @@ public class LogsMetricFilterCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private static ObjectNode targetState(ObjectNode snapshot) {
-        return snapshot.path("replacement").asBoolean() ? (ObjectNode) snapshot.get("target") : priorState(snapshot);
+        return JsonNodes.asBoolean(snapshot.path("replacement"), false) ? (ObjectNode) snapshot.get("target") : priorState(snapshot);
     }
 
     private static ObjectNode object(String raw) {
@@ -338,7 +339,7 @@ public class LogsMetricFilterCfnProvisioner implements CfnResourceProvisioner {
 
     private static boolean canCommit(ObjectNode snapshot) {
         return ownership(targetState(snapshot)) == Ownership.OWNED
-                && (!snapshot.path("replacement").asBoolean() || ownership(priorState(snapshot)) == Ownership.UNOWNED);
+                && (!JsonNodes.asBoolean(snapshot.path("replacement"), false) || ownership(priorState(snapshot)) == Ownership.UNOWNED);
     }
 
     @Override
@@ -359,8 +360,8 @@ public class LogsMetricFilterCfnProvisioner implements CfnResourceProvisioner {
         }
         try {
             ObjectNode snapshot = object(raw);
-            String region = snapshot.path("region").asString();
-            boolean replacement = snapshot.path("replacement").asBoolean();
+            String region = JsonNodes.asText(snapshot.path("region"));
+            boolean replacement = JsonNodes.asBoolean(snapshot.path("replacement"), false);
             ObjectNode priorState = priorState(snapshot);
             ObjectNode targetState = targetState(snapshot);
             Identity prior = address(priorState);
@@ -368,7 +369,7 @@ public class LogsMetricFilterCfnProvisioner implements CfnResourceProvisioner {
             if (replacement) {
                 report(progress, target.name(), "UPDATE_IN_PROGRESS", "Resource update rolled back");
             }
-            if (replacement || snapshot.path("absent").asBoolean()) {
+            if (replacement || JsonNodes.asBoolean(snapshot.path("absent"), false)) {
                 resolveUnknown(resource, targetState, snapshot, region);
                 boolean announceDelete = replacement && (ownership(targetState) == Ownership.OWNED
                         || metricFilters.findMetricFilter(target.group(), target.name(), region).isEmpty());
@@ -380,7 +381,7 @@ public class LogsMetricFilterCfnProvisioner implements CfnResourceProvisioner {
                     report(progress, target.name(), "DELETE_COMPLETE", null);
                 }
             }
-            if (!snapshot.path("absent").asBoolean()) {
+            if (!JsonNodes.asBoolean(snapshot.path("absent"), false)) {
                 if (replacement) {
                     report(progress, target.name(), "CREATE_IN_PROGRESS", null);
                 }
@@ -392,7 +393,7 @@ public class LogsMetricFilterCfnProvisioner implements CfnResourceProvisioner {
             }
 
             Map<String, String> attributes = new HashMap<>();
-            snapshot.path("attributes").properties().iterator().forEachRemaining(e -> attributes.put(e.getKey(), e.getValue().asString()));
+            snapshot.path("attributes").properties().iterator().forEachRemaining(e -> attributes.put(e.getKey(), JsonNodes.asText(e.getValue())));
             resource.setAttributes(attributes);
             resource.setPhysicalId(prior.name());
             resource.getAttributes().put(GROUP_ATTR, prior.group());
@@ -410,7 +411,7 @@ public class LogsMetricFilterCfnProvisioner implements CfnResourceProvisioner {
             return null;
         }
         if (node.isObject()) {
-            if ("AWS::NoValue".equals(node.path("Ref").asString())) {
+            if ("AWS::NoValue".equals(JsonNodes.asText(node.path("Ref")))) {
                 return MissingNode.getInstance();
             }
             ObjectNode result = MAPPER.createObjectNode();
@@ -465,10 +466,10 @@ public class LogsMetricFilterCfnProvisioner implements CfnResourceProvisioner {
         JsonNode transformed = props.get("ApplyOnTransformedLogs");
         if (transformed != null) {
             if (!transformed.isBoolean() && (!transformed.isString()
-                    || !Set.of("true", "false").contains(transformed.asString()))) {
+                    || !Set.of("true", "false").contains(JsonNodes.asText(transformed)))) {
                 throw invalid("ApplyOnTransformedLogs must be a boolean");
             }
-            filter.setApplyOnTransformedLogs(Boolean.parseBoolean(transformed.asString()));
+            filter.setApplyOnTransformedLogs(Boolean.parseBoolean(JsonNodes.asText(transformed)));
         }
         filter.setFieldSelectionCriteria(string(props, "FieldSelectionCriteria", false, 0, 2000, null));
         JsonNode fields = props.get("EmitSystemFieldDimensions");
@@ -481,7 +482,7 @@ public class LogsMetricFilterCfnProvisioner implements CfnResourceProvisioner {
                 if (!field.isString()) {
                     throw invalid("EmitSystemFieldDimensions entries must be strings");
                 }
-                values.add(field.stringValue());
+                values.add(field.stringValue(null));
             }
             filter.setEmitSystemFieldDimensions(values);
         }
@@ -498,10 +499,10 @@ public class LogsMetricFilterCfnProvisioner implements CfnResourceProvisioner {
         if (defaultValue != null && !defaultValue.isNull()) {
             try {
                 if ((!defaultValue.isNumber() && !defaultValue.isString())
-                        || !defaultValue.asString().matches("[-+]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][-+]?\\d+)?")) {
+                        || !JsonNodes.asText(defaultValue).matches("[-+]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][-+]?\\d+)?")) {
                     throw invalid("DefaultValue must be a finite number");
                 }
-                double value = Double.parseDouble(defaultValue.asString());
+                double value = Double.parseDouble(JsonNodes.asText(defaultValue));
                 if (!Double.isFinite(value)) {
                     throw invalid("DefaultValue must be a finite number");
                 }
@@ -546,13 +547,13 @@ public class LogsMetricFilterCfnProvisioner implements CfnResourceProvisioner {
         if (value == null && !required) {
             return null;
         }
-        if (value == null || !value.isString() || value.stringValue().length() < min
-                || value.stringValue().length() > max
-                || pattern != null && !value.stringValue().matches(pattern)) {
+        if (value == null || !value.isString() || value.stringValue(null).length() < min
+                || value.stringValue(null).length() > max
+                || pattern != null && !value.stringValue(null).matches(pattern)) {
             throw invalid(member + " must be a string of length " + min + " to " + max
                     + (pattern == null ? "" : " matching " + pattern));
         }
-        return value.stringValue();
+        return value.stringValue(null);
     }
 
     private static AwsException invalid(String message) {

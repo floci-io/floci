@@ -1,6 +1,7 @@
 package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.dynamodb.DynamoDbPartiQLParser.*;
 import io.floci.aws.services.dynamodb.model.ConditionalCheckFailedException;
 import io.floci.aws.services.dynamodb.model.KeySchemaElement;
@@ -319,10 +320,10 @@ class DynamoDbPartiQLHandler {
 
     private static int readIndex(JsonNode cursor, int reads) {
         JsonNode read = cursor.get("r");
-        if (read == null || !read.isInt() || read.intValue() < 0 || reads <= read.intValue()) {
+        if (read == null || !read.isInt() || JsonNodes.intValue(read) < 0 || reads <= JsonNodes.intValue(read)) {
             throw new AwsException("ValidationException", "Invalid NextToken", 400);
         }
-        return read.intValue();
+        return JsonNodes.intValue(read);
     }
 
     private ObjectNode readCursor(int read, JsonNode exclusiveStartKey) {
@@ -513,7 +514,7 @@ class DynamoDbPartiQLHandler {
             throw new AwsException("ValidationException", "Invalid NextToken", 400);
         }
         if (!payload.isObject() || !payload.hasNonNull("k")
-                || !tokenBinding.equals(payload.path("b").asString())) {
+                || !tokenBinding.equals(JsonNodes.asText(payload.path("b")))) {
             throw new AwsException("ValidationException", "NextToken does not match request", 400);
         }
         return payload.get("k");

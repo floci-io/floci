@@ -448,7 +448,7 @@ public class GuardDutyService implements StoredResourceArns {
         if (!value.isString()) {
             throw badRequest(field + " must be a string.");
         }
-        return value.stringValue();
+        return value.stringValue(null);
     }
 
     /** Matched verbatim by the Terraform AWS provider to detect a deleted publishing destination. */
@@ -660,11 +660,11 @@ public class GuardDutyService implements StoredResourceArns {
         }
         List<String> prefixes = new ArrayList<>(node.size());
         for (JsonNode item : node) {
-            if (!item.isString() || item.stringValue().length() > MAX_PLAN_OBJECT_PREFIX_LENGTH) {
+            if (!item.isString() || item.stringValue(null).length() > MAX_PLAN_OBJECT_PREFIX_LENGTH) {
                 throw badRequest("objectPrefixes must contain strings of at most "
                         + MAX_PLAN_OBJECT_PREFIX_LENGTH + " characters.");
             }
-            prefixes.add(item.stringValue());
+            prefixes.add(item.stringValue(null));
         }
         // An empty list means "the whole bucket", the same as none, so it is stored as none and a
         // plan created without prefixes and one updated to have none read back identically.
@@ -703,8 +703,8 @@ public class GuardDutyService implements StoredResourceArns {
             if (!valueNode.isString()) {
                 throw badRequest("tags contains a non-string value.");
             }
-            requireValidPlanTag(entry.getKey(), valueNode.stringValue());
-            tags.put(entry.getKey(), valueNode.stringValue());
+            requireValidPlanTag(entry.getKey(), valueNode.stringValue(null));
+            tags.put(entry.getKey(), valueNode.stringValue(null));
         });
         return tags;
     }
@@ -1056,7 +1056,7 @@ public class GuardDutyService implements StoredResourceArns {
             if (!valueNode.isString()) {
                 throw badRequest("tags contains a non-string value.");
             }
-            tags.put(entry.getKey(), valueNode.stringValue());
+            tags.put(entry.getKey(), valueNode.stringValue(null));
         });
         return tags;
     }
@@ -1100,7 +1100,7 @@ public class GuardDutyService implements StoredResourceArns {
         if (value == null || !value.isString()) {
             throw badRequest(field + " must be a string.");
         }
-        return value.stringValue();
+        return value.stringValue(null);
     }
 
     private static boolean requireBoolean(JsonNode parent, String field) {
@@ -1108,7 +1108,7 @@ public class GuardDutyService implements StoredResourceArns {
         if (value == null || !value.isBoolean()) {
             throw badRequest(field + " must be a boolean.");
         }
-        return value.booleanValue();
+        return value.booleanValue(false);
     }
 
     private static int parseMaxResults(String value) {

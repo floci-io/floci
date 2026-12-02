@@ -1,6 +1,7 @@
 package io.floci.aws.services.cognito;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cognito.model.CognitoAuthorizationCode;
 import io.floci.aws.services.cognito.model.CognitoAuthorizationTransaction;
 import io.floci.aws.services.cognito.model.CognitoUser;
@@ -135,7 +136,7 @@ public class CognitoFederationService {
         for (Map.Entry<String, String> mapping : provider.getAttributeMapping().entrySet()) {
             JsonNode claim = claims.get(mapping.getValue());
             if (claim != null && !claim.isNull() && claim.isValueNode()) {
-                attributes.put(mapping.getKey(), claim.asString());
+                attributes.put(mapping.getKey(), JsonNodes.asText(claim));
             }
         }
         return attributes;
@@ -160,10 +161,10 @@ public class CognitoFederationService {
             return null;
         }
         JsonNode value = json.get(fieldName);
-        if (value == null || value.isNull() || !value.isValueNode() || value.asString().isBlank()) {
+        if (value == null || value.isNull() || !value.isValueNode() || JsonNodes.asText(value).isBlank()) {
             return null;
         }
-        return value.asString();
+        return JsonNodes.asText(value);
     }
 
     private String requiredProviderDetail(IdentityProvider provider, String detailName, String description) {

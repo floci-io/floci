@@ -5,6 +5,7 @@ import io.floci.aws.config.ServiceQuotasStartupValidator;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -287,8 +288,8 @@ public class ServiceQuotasService {
         }
         List<ObjectNode> matching = new ArrayList<>();
         for (ObjectNode requested : requestedQuotaStore.scan(key -> key.startsWith(region + "/"))) {
-            if (serviceCode.equals(requested.path("ServiceCode").asString())
-                    && quotaCode.equals(requested.path("QuotaCode").asString())) {
+            if (serviceCode.equals(JsonNodes.asText(requested.path("ServiceCode")))
+                    && quotaCode.equals(JsonNodes.asText(requested.path("QuotaCode")))) {
                 matching.add(requested);
             }
         }
@@ -377,9 +378,9 @@ public class ServiceQuotasService {
                                   ObjectNode requestedQuota) {
         synchronized (openRequestLock) {
             boolean hasOpen = requestedQuotaStore.scan(key -> key.startsWith(region + "/")).stream()
-                    .anyMatch(r -> serviceCode.equals(r.path("ServiceCode").asString())
-                            && quotaCode.equals(r.path("QuotaCode").asString())
-                            && "PENDING".equals(r.path("Status").asString()));
+                    .anyMatch(r -> serviceCode.equals(JsonNodes.asText(r.path("ServiceCode")))
+                            && quotaCode.equals(JsonNodes.asText(r.path("QuotaCode")))
+                            && "PENDING".equals(JsonNodes.asText(r.path("Status"))));
             if (hasOpen) {
                 throw new AwsException("ResourceAlreadyExistsException",
                         "Only one open service quota increase request is allowed per quota.", 400);

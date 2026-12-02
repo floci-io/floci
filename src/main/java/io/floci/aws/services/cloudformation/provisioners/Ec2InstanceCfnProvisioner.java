@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
@@ -95,8 +96,8 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         // An instance may reference a LaunchTemplate for its config; fields the
         // properties don't set resolve from the template's data, as on AWS.
         JsonNode ltRef = props != null ? engine.resolveNode(props.get("LaunchTemplate")) : null;
-        String ltId = ltRef != null ? ltRef.path("LaunchTemplateId").asString(null) : null;
-        String ltName = ltRef != null ? ltRef.path("LaunchTemplateName").asString(null) : null;
+        String ltId = ltRef != null ? JsonNodes.asText(ltRef.path("LaunchTemplateId"), null) : null;
+        String ltName = ltRef != null ? JsonNodes.asText(ltRef.path("LaunchTemplateName"), null) : null;
         // Only look one up when the property actually names a template. An Fn::If that selects
         // AWS::NoValue resolves to an empty node here, which on AWS means the property is absent
         // (launch without a template), so it must not turn into an InvalidLaunchTemplateId.NotFound.
@@ -105,7 +106,7 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
             // A LaunchTemplate the stack references but that does not resolve is a real error, as on
             // AWS: let it fail the resource rather than silently launching with default config.
             ltData = ec2Service.resolveLaunchTemplateData(region, ltId, ltName,
-                    ltRef.path("Version").asString(null), false);
+                    JsonNodes.asText(ltRef.path("Version"), null), false);
             if (imageId == null || imageId.isBlank()) {
                 imageId = ltData.getImageId();
             }
@@ -550,26 +551,26 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         }
         JsonNode profile = prior.path("profile");
         if (profile.isObject()) {
-            restoreIamInstanceProfile(prior.path("region").asString(), resource.getPhysicalId(),
-                    profile.path("arn").isString() ? profile.path("arn").asString() : null);
+            restoreIamInstanceProfile(JsonNodes.asText(prior.path("region")), resource.getPhysicalId(),
+                    profile.path("arn").isString() ? JsonNodes.asText(profile.path("arn")) : null);
         }
         JsonNode options = prior.path("options");
         if (options.isObject()) {
             LaunchTemplateData.MetadataOptions restored = new LaunchTemplateData.MetadataOptions();
-            restored.setHttpTokens(options.path("HttpTokens").asString(null));
-            restored.setHttpEndpoint(options.path("HttpEndpoint").asString(null));
-            restored.setHttpProtocolIpv6(options.path("HttpProtocolIpv6").asString(null));
-            restored.setInstanceMetadataTags(options.path("InstanceMetadataTags").asString(null));
+            restored.setHttpTokens(JsonNodes.asText(options.path("HttpTokens"), null));
+            restored.setHttpEndpoint(JsonNodes.asText(options.path("HttpEndpoint"), null));
+            restored.setHttpProtocolIpv6(JsonNodes.asText(options.path("HttpProtocolIpv6"), null));
+            restored.setInstanceMetadataTags(JsonNodes.asText(options.path("InstanceMetadataTags"), null));
             if (options.path("HttpPutResponseHopLimit").isInt()) {
-                restored.setHttpPutResponseHopLimit(options.path("HttpPutResponseHopLimit").intValue());
+                restored.setHttpPutResponseHopLimit(JsonNodes.intValue(options.path("HttpPutResponseHopLimit")));
             }
-            ec2Service.modifyInstanceMetadataOptions(prior.path("region").asString(), resource.getPhysicalId(), restored);
+            ec2Service.modifyInstanceMetadataOptions(JsonNodes.asText(prior.path("region")), resource.getPhysicalId(), restored);
         }
         resource.getAttributes().keySet().removeIf(key -> key.startsWith(DECLARED_PREFIX));
         prior.path("declarations").properties().iterator()
-                .forEachRemaining(e -> resource.getAttributes().put(e.getKey(), e.getValue().asString()));
+                .forEachRemaining(e -> resource.getAttributes().put(e.getKey(), JsonNodes.asText(e.getValue())));
         resource.getAttributes().remove(PRIOR_IN_PLACE_ATTR);
-        return !prior.path("otherChanges").asBoolean(true);
+        return !JsonNodes.asBoolean(prior.path("otherChanges"), true);
     }
 
     /**
@@ -642,7 +643,7 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
             throw new IllegalStateException("Could not read the saved declarations of " + resource.getLogicalId(), e);
         }
         resource.getAttributes().keySet().removeIf(key -> key.startsWith(DECLARED_PREFIX));
-        prior.properties().iterator().forEachRemaining(e -> resource.getAttributes().put(e.getKey(), e.getValue().asString()));
+        prior.properties().iterator().forEachRemaining(e -> resource.getAttributes().put(e.getKey(), JsonNodes.asText(e.getValue())));
     }
 
     /**

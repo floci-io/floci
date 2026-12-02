@@ -3,6 +3,7 @@ package io.floci.aws.services.route53resolver;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.dns.DnsLookupHelper;
@@ -327,7 +328,7 @@ public class Route53ResolverService {
 
     private List<String> securityGroupIdsOf(JsonNode request) {
         List<String> ids = new ArrayList<>();
-        request.path("SecurityGroupIds").forEach(sg -> ids.add(sg.asString()));
+        request.path("SecurityGroupIds").forEach(sg -> ids.add(JsonNodes.asText(sg)));
         return ids;
     }
 
@@ -792,7 +793,7 @@ public class Route53ResolverService {
         if (stored == null) {
             return;
         }
-        tagKeys.forEach(key -> stored.remove(key.asString()));
+        tagKeys.forEach(key -> stored.remove(JsonNodes.asText(key)));
         tagStore.put(arn, stored);
     }
 
@@ -850,7 +851,7 @@ public class Route53ResolverService {
             return Map.of();
         }
         Map<String, String> tags = new LinkedHashMap<>();
-        stored.properties().iterator().forEachRemaining(tag -> tags.put(tag.getKey(), tag.getValue().asString("")));
+        stored.properties().iterator().forEachRemaining(tag -> tags.put(tag.getKey(), JsonNodes.asText(tag.getValue(), "")));
         return tags;
     }
 
@@ -1105,7 +1106,7 @@ public class Route53ResolverService {
             node.forEach(element -> key.append(canonicalKey(element)).append(';'));
             return key.append(']').toString();
         }
-        return node.asString();
+        return JsonNodes.asText(node);
     }
 
     private AwsException replayConflict(JsonNode request, ObjectNode existing, String field) {
@@ -1145,7 +1146,7 @@ public class Route53ResolverService {
             if (!filter.isObject()) {
                 throw new AwsException(INVALID_PARAMETER, "Filters must be a list of filters.", 400);
             }
-            String name = filter.path("Name").asString("");
+            String name = JsonNodes.asText(filter.path("Name"), "");
             if (name.isEmpty() || name.length() > 64) {
                 throw new AwsException(INVALID_PARAMETER, "Filter Name must be 1 to 64 characters long.", 400);
             }
@@ -1158,10 +1159,10 @@ public class Route53ResolverService {
                 if (!value.isString()) {
                     throw new AwsException(INVALID_PARAMETER, "Filter Values must be a list of strings.", 400);
                 }
-                if (value.asString().isEmpty() || value.asString().length() > 600) {
+                if (JsonNodes.asText(value).isEmpty() || JsonNodes.asText(value).length() > 600) {
                     throw new AwsException(INVALID_PARAMETER, "Filter Values must be 1 to 600 characters long.", 400);
                 }
-                values.add(value.asString());
+                values.add(JsonNodes.asText(value));
             }
             String field = fields.get(name.replace("_", "").toLowerCase(Locale.ROOT));
             if (field == null) {
@@ -1187,11 +1188,11 @@ public class Route53ResolverService {
         if (maxResults == null || maxResults.isNull()) {
             return 100;
         }
-        if (!maxResults.isIntegralNumber() || !maxResults.canConvertToInt()
-                || maxResults.intValue() < 1 || maxResults.intValue() > 100) {
+        if (!maxResults.isIntegralNumber() || !JsonNodes.canConvertToInt(maxResults)
+                || JsonNodes.intValue(maxResults) < 1 || JsonNodes.intValue(maxResults) > 100) {
             throw new AwsException(INVALID_PARAMETER, "MaxResults must be an integer between 1 and 100", 400);
         }
-        return maxResults.intValue();
+        return JsonNodes.intValue(maxResults);
     }
 
     /**
@@ -1254,7 +1255,7 @@ public class Route53ResolverService {
 
     private String text(JsonNode node, String field) {
         JsonNode value = node == null ? null : node.get(field);
-        return value == null || value.isNull() ? null : value.asString();
+        return value == null || value.isNull() ? null : JsonNodes.asText(value);
     }
 
     private void copyIfPresent(JsonNode source, ObjectNode target, String... fields) {

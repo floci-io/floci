@@ -1,6 +1,7 @@
 package io.floci.aws.core.common.kafka;
 
 import io.floci.aws.core.common.JacksonExceptions;
+import io.floci.aws.core.common.JsonNodes;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.core.JacksonException;
@@ -72,8 +73,8 @@ public class KafkaRestClient {
         // Karapace returns base_uri as a path relative to the proxy root, not an absolute URL,
         // unlike the Confluent REST Proxy reference spec; resolve() handles both correctly.
         return new KafkaConsumerHandle(
-                response.path("instance_id").asString(),
-                restBaseUri.resolve(response.path("base_uri").asString()));
+                JsonNodes.asText(response.path("instance_id")),
+                restBaseUri.resolve(JsonNodes.asText(response.path("base_uri"))));
     }
 
     public void subscribe(KafkaConsumerHandle consumer, List<String> topics) {
@@ -105,7 +106,7 @@ public class KafkaRestClient {
         }
         List<Integer> partitions = new ArrayList<>();
         for (JsonNode partitionNode : response) {
-            partitions.add(partitionNode.path("partition").asInt());
+            partitions.add(JsonNodes.asInt(partitionNode.path("partition"), 0));
         }
         partitions.sort(Integer::compare);
         return partitions;
@@ -132,8 +133,8 @@ public class KafkaRestClient {
             throw new KafkaRestClientException("GET", "topics/" + topic + "/partitions/" + partition + "/offsets",
                     200, "no beginning_offset and end_offset in " + response);
         }
-        return new KafkaPartitionOffsets(response.path("beginning_offset").asLong(),
-                response.path("end_offset").asLong());
+        return new KafkaPartitionOffsets(JsonNodes.asLong(response.path("beginning_offset"), 0L),
+                JsonNodes.asLong(response.path("end_offset"), 0L));
     }
 
     private boolean isTopicNotFoundError(String responseBody) {
@@ -146,7 +147,7 @@ public class KafkaRestClient {
                 return false;
             }
             JsonNode errorCode = root.path("error_code");
-            return errorCode.isIntegralNumber() && errorCode.asInt() == ERROR_CODE_TOPIC_NOT_FOUND;
+            return errorCode.isIntegralNumber() && JsonNodes.asInt(errorCode, 0) == ERROR_CODE_TOPIC_NOT_FOUND;
         } catch (JacksonException ignored) {
             // Non-JSON 404 body (e.g. wrong base path or reverse proxy page) is not a Karapace topic-not-found error.
             return false;
@@ -242,14 +243,14 @@ public class KafkaRestClient {
         List<KafkaHeaderDto> headers = new ArrayList<>();
         for (JsonNode headerNode : node.path("headers")) {
             headers.add(new KafkaHeaderDto(
-                    headerNode.path("name").asString(),
+                    JsonNodes.asText(headerNode.path("name")),
                     base64Decode(headerNode.path("value"))));
         }
         return new KafkaRecordDto(
-                node.path("topic").asString(),
-                node.path("partition").asInt(),
-                node.path("offset").asLong(),
-                node.path("timestamp").asLong(0),
+                JsonNodes.asText(node.path("topic")),
+                JsonNodes.asInt(node.path("partition"), 0),
+                JsonNodes.asLong(node.path("offset"), 0L),
+                JsonNodes.asLong(node.path("timestamp"), 0),
                 KafkaRecordDto.DEFAULT_TIMESTAMP_TYPE,
                 base64Decode(node.path("key")),
                 base64Decode(node.path("value")),
@@ -260,7 +261,7 @@ public class KafkaRestClient {
         if (value == null || value.isNull() || value.isMissingNode()) {
             return null;
         }
-        return Base64.getDecoder().decode(value.asString());
+        return Base64.getDecoder().decode(JsonNodes.asText(value));
     }
 
     private URI instanceUri(KafkaConsumerHandle consumer, String segment) {

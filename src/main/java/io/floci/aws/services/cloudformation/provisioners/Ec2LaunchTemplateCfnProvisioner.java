@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
@@ -58,11 +59,11 @@ public class Ec2LaunchTemplateCfnProvisioner implements CfnResourceProvisioner {
         LaunchTemplateData data = new LaunchTemplateData();
         if (props != null && props.has("LaunchTemplateData")) {
             JsonNode node = ctx.engine().resolveNode(props.get("LaunchTemplateData"));
-            data.setImageId(node.path("ImageId").asString(null));
-            data.setInstanceType(node.path("InstanceType").asString(null));
-            data.setKeyName(node.path("KeyName").asString(null));
+            data.setImageId(JsonNodes.asText(node.path("ImageId"), null));
+            data.setInstanceType(JsonNodes.asText(node.path("InstanceType"), null));
+            data.setKeyName(JsonNodes.asText(node.path("KeyName"), null));
             // CFN carries UserData already base64-encoded.
-            String encodedUserData = node.path("UserData").asString(null);
+            String encodedUserData = JsonNodes.asText(node.path("UserData"), null);
             data.setEncodedUserData(encodedUserData);
             data.setUserData(Ec2UserDataDecoder.decode(encodedUserData));
             data.setIamInstanceProfile(iamInstanceProfile(node.path("IamInstanceProfile")));
@@ -80,7 +81,7 @@ public class Ec2LaunchTemplateCfnProvisioner implements CfnResourceProvisioner {
             if (node.has("SecurityGroupIds")) {
                 List<String> securityGroupIds = new ArrayList<>();
                 for (JsonNode securityGroup : node.get("SecurityGroupIds")) {
-                    securityGroupIds.add(securityGroup.asString());
+                    securityGroupIds.add(JsonNodes.asText(securityGroup));
                 }
                 data.setSecurityGroupIds(securityGroupIds);
             }
@@ -186,13 +187,13 @@ public class Ec2LaunchTemplateCfnProvisioner implements CfnResourceProvisioner {
         }
         LaunchTemplateData.CapacityReservationSpecification specification =
                 new LaunchTemplateData.CapacityReservationSpecification();
-        specification.setCapacityReservationPreference(block.path("CapacityReservationPreference").asString(null));
+        specification.setCapacityReservationPreference(JsonNodes.asText(block.path("CapacityReservationPreference"), null));
         JsonNode targetNode = block.path("CapacityReservationTarget");
         if (targetNode.isObject()) {
             LaunchTemplateData.CapacityReservationTarget target = new LaunchTemplateData.CapacityReservationTarget();
-            target.setCapacityReservationId(targetNode.path("CapacityReservationId").asString(null));
+            target.setCapacityReservationId(JsonNodes.asText(targetNode.path("CapacityReservationId"), null));
             target.setCapacityReservationResourceGroupArn(
-                    targetNode.path("CapacityReservationResourceGroupArn").asString(null));
+                    JsonNodes.asText(targetNode.path("CapacityReservationResourceGroupArn"), null));
             specification.setCapacityReservationTarget(target);
         }
         return specification;
@@ -204,8 +205,8 @@ public class Ec2LaunchTemplateCfnProvisioner implements CfnResourceProvisioner {
      * back the drift this provisioner's template data is read back through.
      */
     private LaunchTemplateData.IamInstanceProfile iamInstanceProfile(JsonNode profile) {
-        String arn = profile.path("Arn").asString(null);
-        String profileName = profile.path("Name").asString(null);
+        String arn = JsonNodes.asText(profile.path("Arn"), null);
+        String profileName = JsonNodes.asText(profile.path("Name"), null);
         boolean hasArn = arn != null && !arn.isBlank();
         boolean hasName = profileName != null && !profileName.isBlank();
         if (!hasArn && !hasName) {

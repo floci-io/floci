@@ -19,6 +19,7 @@ import io.apicurio.registry.rules.validity.JsonSchemaContentValidator;
 import io.apicurio.registry.rules.validity.ProtobufContentValidator;
 import io.apicurio.registry.rules.validity.ValidityLevel;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -113,7 +114,7 @@ public final class SchemaCompatibilityChecker {
                 stripAvroCustomAttributes(branch);
             }
         } else if (schema instanceof ObjectNode object) {
-            Set<String> properties = switch (object.path("type").asString()) {
+            Set<String> properties = switch (JsonNodes.asText(object.path("type"))) {
                 case "record", "error" -> AVRO_RECORD_PROPERTIES;
                 case "enum" -> AVRO_ENUM_PROPERTIES;
                 case "fixed" -> AVRO_FIXED_PROPERTIES;

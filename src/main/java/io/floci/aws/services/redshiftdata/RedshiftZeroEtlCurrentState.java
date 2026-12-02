@@ -1,6 +1,7 @@
 package io.floci.aws.services.redshiftdata;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.dynamodb.model.AttributeDefinition;
 import io.floci.aws.services.dynamodb.model.KeySchemaElement;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
@@ -184,9 +185,9 @@ public final class RedshiftZeroEtlCurrentState {
                         + " carries no " + column.dynamoDbType() + " value for key attribute " + column.name() + ".", 500);
             }
             switch (column.dynamoDbType()) {
-                case "N" -> statement.setBigDecimal(index, new BigDecimal(typed.asString()));
-                case "B" -> statement.setBytes(index, Base64.getDecoder().decode(typed.asString()));
-                default -> statement.setString(index, typed.asString());
+                case "N" -> statement.setBigDecimal(index, new BigDecimal(JsonNodes.asText(typed)));
+                case "B" -> statement.setBytes(index, Base64.getDecoder().decode(JsonNodes.asText(typed)));
+                default -> statement.setString(index, JsonNodes.asText(typed));
             }
             index++;
         }

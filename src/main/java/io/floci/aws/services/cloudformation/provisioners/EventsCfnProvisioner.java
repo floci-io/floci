@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.eventbridge.model.ApiDestination;
@@ -279,10 +280,10 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
             return targets;
         }
         for (JsonNode resolved : targetNodes) {
-            String targetId = resolved.path("Id").asString(null);
-            String targetArn = resolved.path("Arn").asString(null);
-            String input = resolved.path("Input").asString(null);
-            String inputPath = resolved.path("InputPath").asString(null);
+            String targetId = JsonNodes.asText(resolved.path("Id"), null);
+            String targetArn = JsonNodes.asText(resolved.path("Arn"), null);
+            String input = JsonNodes.asText(resolved.path("Input"), null);
+            String inputPath = JsonNodes.asText(resolved.path("InputPath"), null);
             if (targetId == null || targetArn == null) {
                 continue;
             }
@@ -298,7 +299,7 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
             }
             JsonNode sqsParamsNode = resolved.path("SqsParameters");
             if (!sqsParamsNode.isMissingNode() && sqsParamsNode.isObject()) {
-                String messageGroupId = sqsParamsNode.path("MessageGroupId").asString(null);
+                String messageGroupId = JsonNodes.asText(sqsParamsNode.path("MessageGroupId"), null);
                 if (messageGroupId != null) {
                     SqsParameters sqsParameters = new SqsParameters();
                     sqsParameters.setMessageGroupId(messageGroupId);
@@ -309,8 +310,8 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
             if (!batchParamsNode.isMissingNode() && batchParamsNode.isObject()) {
                 JsonNode arrayProperties = batchParamsNode.path("ArrayProperties");
                 BatchParameters batchParameters = new BatchParameters();
-                batchParameters.setJobDefinition(batchParamsNode.path("JobDefinition").asString(null));
-                batchParameters.setJobName(batchParamsNode.path("JobName").asString(null));
+                batchParameters.setJobDefinition(JsonNodes.asText(batchParamsNode.path("JobDefinition"), null));
+                batchParameters.setJobName(JsonNodes.asText(batchParamsNode.path("JobName"), null));
                 if (arrayProperties.isObject()) {
                     batchParameters.setArrayProperties(jsonObjectToMap(arrayProperties));
                 }
@@ -319,7 +320,7 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
                 }
                 target.setBatchParameters(batchParameters);
             }
-            target.setRoleArn(resolved.path("RoleArn").asString(null));
+            target.setRoleArn(JsonNodes.asText(resolved.path("RoleArn"), null));
             JsonNode appSyncParamsNode = resolved.path("AppSyncParameters");
             if (appSyncParamsNode.isObject()) {
                 target.setAppSyncParameters(MAPPER.convertValue(appSyncParamsNode, Target.AppSyncParameters.class));
@@ -465,7 +466,7 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
     private void restoreSnapshottedTargets(StackResource resource, JsonNode snapshot) {
         String ruleName = snapshotText(snapshot, "ruleName");
         String busName = snapshotText(snapshot, "busName");
-        String region = snapshot.get("region").asString();
+        String region = JsonNodes.asText(snapshot.get("region"));
         List<Target> restored = MAPPER.convertValue(
                 snapshot.path("targets"), new TypeReference<List<Target>>() { });
         Set<String> restoredIds = restored.stream().map(Target::getId).collect(Collectors.toSet());
@@ -498,7 +499,7 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
     /** A snapshotted string, or null when the rule carried none. */
     private static String snapshotText(JsonNode snapshot, String property) {
         JsonNode value = snapshot.get(property);
-        return value == null || value.isNull() ? null : value.asString();
+        return value == null || value.isNull() ? null : JsonNodes.asText(value);
     }
 
     /**
@@ -664,8 +665,8 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
                 throw new AwsException("ValidationError",
                         "Each AWS::Events::EventBus tag must be an object.", 400);
             }
-            String key = entry.path("Key").asString(null);
-            String value = entry.path("Value").asString(null);
+            String key = JsonNodes.asText(entry.path("Key"), null);
+            String value = JsonNodes.asText(entry.path("Value"), null);
             if (key == null || key.isEmpty() || key.length() > 128) {
                 throw new AwsException("ValidationError",
                         "Event bus tag Key must contain 1 to 128 characters.", 400);
@@ -722,7 +723,7 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
         if (policy.isString()) {
             try {
                 policy = MAPPER.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
-                        .readTree(policy.stringValue());
+                        .readTree(policy.stringValue(null));
             } catch (JacksonException e) {
                 throw new AwsException("ValidationError", "EventBus Policy must contain valid JSON.", 400);
             }
@@ -741,7 +742,7 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
             JsonNode parsed = MAPPER.readTree(policy);
             // Older stacks stored string policies with an extra layer of JSON quoting.
             if (parsed != null && parsed.isString()) {
-                parsed = MAPPER.readTree(parsed.stringValue());
+                parsed = MAPPER.readTree(parsed.stringValue(null));
             }
             return parsed != null ? parsed : JsonNodeFactory.instance.nullNode();
         } catch (Exception e) {
@@ -795,8 +796,8 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
         if (snapshot == null) {
             return false;
         }
-        reconcileEventBusTags(snapshot.path("arn").asString(), CfnRollback.snapshotTagKeys(snapshot),
-                CfnRollback.snapshotTags(snapshot), snapshot.path("region").asString());
+        reconcileEventBusTags(JsonNodes.asText(snapshot.path("arn")), CfnRollback.snapshotTagKeys(snapshot),
+                CfnRollback.snapshotTags(snapshot), JsonNodes.asText(snapshot.path("region")));
         String managedTagKeys = snapshotText(snapshot, "managedTagKeys");
         if (managedTagKeys == null) {
             resource.getAttributes().remove(EVENT_BUS_MANAGED_TAG_KEYS_ATTR);
@@ -829,7 +830,7 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
                 throw new IllegalArgumentException("managed tag keys are not an array");
             }
             Set<String> result = new HashSet<>();
-            keys.forEach(key -> result.add(key.asString()));
+            keys.forEach(key -> result.add(JsonNodes.asText(key)));
             return result;
         } catch (Exception e) {
             throw new AwsException("InternalFailure",
@@ -995,7 +996,7 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
                 }
                 ArrayNode statements = policy.withArray("Statement");
                 for (int i = 0; i < statements.size(); i++) {
-                    if (statementId.equals(statements.get(i).path("Sid").asString(null))) {
+                    if (statementId.equals(JsonNodes.asText(statements.get(i).path("Sid"), null))) {
                         statements.remove(i);
                         break;
                     }
@@ -1019,9 +1020,9 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
         String conditionJson = null;
         if (props != null && props.has("Condition") && !props.get("Condition").isNull()) {
             JsonNode c = ctx.engine().resolveNode(props.get("Condition"));
-            String type = c.path("Type").asString(null);
-            String key = c.path("Key").asString(null);
-            String value = c.path("Value").asString(null);
+            String type = JsonNodes.asText(c.path("Type"), null);
+            String key = JsonNodes.asText(c.path("Key"), null);
+            String value = JsonNodes.asText(c.path("Value"), null);
             if (type != null && key != null && value != null) {
                 ObjectNode condition = MAPPER.createObjectNode();
                 condition.set(type, MAPPER.createObjectNode().put(key, value));
@@ -1076,7 +1077,7 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
         String description = ctx.resolveOptional(props, "Description");
         Integer rateLimit = null;
         if (props != null && props.has("InvocationRateLimitPerSecond") && !props.get("InvocationRateLimitPerSecond").isNull()) {
-            rateLimit = props.get("InvocationRateLimitPerSecond").asInt();
+            rateLimit = JsonNodes.asInt(props.get("InvocationRateLimitPerSecond"), 0);
         }
 
         // A snapshot describes the update in flight; one an earlier update left behind is stale
@@ -1132,14 +1133,14 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
             throw new IllegalStateException("Could not read the API destination update snapshot for "
                     + resource.getLogicalId(), e);
         }
-        eventBridgeService.restoreApiDestination(snapshot.path("name").asString(),
+        eventBridgeService.restoreApiDestination(JsonNodes.asText(snapshot.path("name")),
                 snapshotText(snapshot, "description"),
                 snapshotText(snapshot, "connectionArn"),
                 snapshotText(snapshot, "invocationEndpoint"),
                 snapshotText(snapshot, "httpMethod"),
                 snapshot.hasNonNull("invocationRateLimitPerSecond")
-                        ? snapshot.get("invocationRateLimitPerSecond").asInt() : null,
-                snapshot.path("region").asString());
+                        ? JsonNodes.asInt(snapshot.get("invocationRateLimitPerSecond"), 0) : null,
+                JsonNodes.asText(snapshot.path("region")));
         resource.getAttributes().remove(CfnRollback.API_DESTINATION_UPDATE_SNAPSHOT_ATTR);
         return true;
     }
@@ -1252,7 +1253,7 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
             return false;
         }
         Connection previous = new Connection();
-        previous.setName(snapshot.path("name").asString());
+        previous.setName(JsonNodes.asText(snapshot.path("name")));
         previous.setDescription(snapshotText(snapshot, "description"));
         previous.setAuthorizationType(snapshotText(snapshot, "authorizationType"));
         previous.setAuthParameters(snapshotText(snapshot, "authParameters"));
@@ -1265,7 +1266,7 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
         previous.setLastModifiedTime(modified == null ? null : Instant.parse(modified));
         String authorized = snapshotText(snapshot, "lastAuthorizedTime");
         previous.setLastAuthorizedTime(authorized == null ? null : Instant.parse(authorized));
-        eventBridgeService.restoreConnection(previous, snapshot.path("region").asString());
+        eventBridgeService.restoreConnection(previous, JsonNodes.asText(snapshot.path("region")));
         resource.getAttributes().remove(CfnRollback.CONNECTION_UPDATE_SNAPSHOT_ATTR);
         return true;
     }
@@ -1334,14 +1335,14 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
             return values;
         }
         if (node.isBoolean()) {
-            return node.asBoolean();
+            return JsonNodes.asBoolean(node, false);
         }
         if (node.isIntegralNumber()) {
-            return node.asLong();
+            return JsonNodes.asLong(node, 0L);
         }
         if (node.isFloatingPointNumber()) {
-            return node.asDouble();
+            return JsonNodes.asDouble(node, 0.0);
         }
-        return node.asString();
+        return JsonNodes.asText(node);
     }
 }

@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.s3.S3Service;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -87,7 +88,7 @@ class AwsIncludeProcessor {
                              String region, String accountId, String stackName, String stackId,
                              Function<String, String> importValueResolver) {
         JsonNode transform = obj.get(FN_TRANSFORM);
-        if (transform != null && AWS_INCLUDE.equals(transform.path("Name").asString(""))) {
+        if (transform != null && AWS_INCLUDE.equals(JsonNodes.asText(transform.path("Name"), ""))) {
             spliceInclude(obj, transform, root, parameters, region, accountId, stackName, stackId,
                     importValueResolver);
         }
@@ -146,8 +147,8 @@ class AwsIncludeProcessor {
             return transform.toString();
         }
         JsonNode locationNode = parameters.path("Location");
-        if (locationNode.isString() && !locationNode.asString().isBlank()) {
-            return locationNode.asString();
+        if (locationNode.isString() && !JsonNodes.asText(locationNode).isBlank()) {
+            return JsonNodes.asText(locationNode);
         }
         if (isResolvableLocation(locationNode)) {
             String resolved = engine.resolve(locationNode);
@@ -165,7 +166,7 @@ class AwsIncludeProcessor {
         }
         if (locationNode.has("Ref")) {
             JsonNode ref = locationNode.get("Ref");
-            return ref.isString() && !ref.asString().isBlank();
+            return ref.isString() && !JsonNodes.asText(ref).isBlank();
         }
         if (!locationNode.has("Fn::Sub")) {
             return false;
@@ -186,7 +187,7 @@ class AwsIncludeProcessor {
     boolean containsAwsInclude(JsonNode node) {
         if (node.isObject()) {
             JsonNode transform = node.get(FN_TRANSFORM);
-            if (transform != null && AWS_INCLUDE.equals(transform.path("Name").asString(""))) {
+            if (transform != null && AWS_INCLUDE.equals(JsonNodes.asText(transform.path("Name"), ""))) {
                 return true;
             }
         }

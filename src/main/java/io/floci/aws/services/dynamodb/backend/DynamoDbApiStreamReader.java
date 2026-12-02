@@ -1,5 +1,6 @@
 package io.floci.aws.services.dynamodb.backend;
 
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Api;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Call;
 import tools.jackson.databind.JsonNode;
@@ -87,6 +88,6 @@ public final class DynamoDbApiStreamReader implements DynamoDbStreamReader {
 
     private static String text(JsonNode node, String field) {
         JsonNode value = node.get(field);
-        return value == null || value.isNull() ? null : value.asString();
+        return value == null || value.isNull() ? null : JsonNodes.asText(value);
     }
 }

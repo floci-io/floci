@@ -1,5 +1,6 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.core.common.JsonNodes;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -95,7 +96,7 @@ public class WebIdentityTrustPolicyEvaluator {
             return false;
         }
         Map<String, List<String>> context = context(issuerKeyPrefix, claims, roleSessionName, roleTags);
-        String version = root.path("Version").asString(null);
+        String version = JsonNodes.asText(root.path("Version"), null);
 
         boolean allow = false;
         if (statements.isArray()) {
@@ -149,11 +150,11 @@ public class WebIdentityTrustPolicyEvaluator {
 
     private boolean matchesAction(JsonNode actionNode, String action) {
         if (actionNode.isString()) {
-            return IamPolicyEvaluator.globMatches(actionNode.asString(), action);
+            return IamPolicyEvaluator.globMatches(JsonNodes.asText(actionNode), action);
         }
         if (actionNode.isArray()) {
             for (JsonNode entry : actionNode) {
-                if (entry.isString() && IamPolicyEvaluator.globMatches(entry.asString(), action)) {
+                if (entry.isString() && IamPolicyEvaluator.globMatches(JsonNodes.asText(entry), action)) {
                     return true;
                 }
             }
@@ -170,7 +171,7 @@ public class WebIdentityTrustPolicyEvaluator {
             return false;
         }
         if (principalNode.isString()) {
-            return "*".equals(principalNode.asString());
+            return "*".equals(JsonNodes.asText(principalNode));
         }
         if (!principalNode.isObject()) {
             return false;
@@ -180,11 +181,11 @@ public class WebIdentityTrustPolicyEvaluator {
             return false;
         }
         if (federated.isString()) {
-            return federatedMatches(federated.asString(), oidcProviderArn);
+            return federatedMatches(JsonNodes.asText(federated), oidcProviderArn);
         }
         if (federated.isArray()) {
             for (JsonNode entry : federated) {
-                if (entry.isString() && federatedMatches(entry.asString(), oidcProviderArn)) {
+                if (entry.isString() && federatedMatches(JsonNodes.asText(entry), oidcProviderArn)) {
                     return true;
                 }
             }

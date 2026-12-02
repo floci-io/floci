@@ -1,6 +1,7 @@
 package io.floci.aws.services.redshiftserverless;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.VendoredResources;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -91,12 +92,12 @@ final class RedshiftServerlessRequestShapes {
             case "list" -> checkList(model, shape, value, path);
             case "string" -> {
                 if (value.isString()) {
-                    checkString(shape, value.stringValue(), path);
+                    checkString(shape, value.stringValue(null), path);
                 }
             }
             case "integer", "long" -> {
                 if (value.isIntegralNumber()) {
-                    checkNumber(shape, value.longValue(), path);
+                    checkNumber(shape, JsonNodes.longValue(value), path);
                 }
             }
             default -> {
@@ -144,22 +145,22 @@ final class RedshiftServerlessRequestShapes {
 
     static Model parse(JsonNode root) {
         Map<String, String> operations = new HashMap<>();
-        root.path("operations").properties().iterator().forEachRemaining(op -> operations.put(op.getKey(), op.getValue().asString()));
+        root.path("operations").properties().iterator().forEachRemaining(op -> operations.put(op.getKey(), JsonNodes.asText(op.getValue())));
         Map<String, Shape> shapes = new HashMap<>();
         Iterator<Map.Entry<String, JsonNode>> entries = root.path("shapes").properties().iterator();
         while (entries.hasNext()) {
             Map.Entry<String, JsonNode> entry = entries.next();
             JsonNode node = entry.getValue();
             Map<String, String> members = new LinkedHashMap<>();
-            node.path("members").properties().iterator().forEachRemaining(m -> members.put(m.getKey(), m.getValue().asString()));
+            node.path("members").properties().iterator().forEachRemaining(m -> members.put(m.getKey(), JsonNodes.asText(m.getValue())));
             shapes.put(entry.getKey(), new Shape(
-                    node.path("type").asString(),
+                    JsonNodes.asText(node.path("type")),
                     members,
                     strings(node.path("required")),
-                    node.hasNonNull("member") ? node.get("member").asString() : null,
-                    node.hasNonNull("min") ? node.get("min").asLong() : null,
-                    node.hasNonNull("max") ? node.get("max").asLong() : null,
-                    node.hasNonNull("pattern") ? Pattern.compile(node.get("pattern").asString()) : null,
+                    node.hasNonNull("member") ? JsonNodes.asText(node.get("member")) : null,
+                    node.hasNonNull("min") ? JsonNodes.asLong(node.get("min"), 0L) : null,
+                    node.hasNonNull("max") ? JsonNodes.asLong(node.get("max"), 0L) : null,
+                    node.hasNonNull("pattern") ? Pattern.compile(JsonNodes.asText(node.get("pattern"))) : null,
                     node.has("enum") ? strings(node.get("enum")) : null));
         }
         return new Model(operations, shapes);
@@ -167,7 +168,7 @@ final class RedshiftServerlessRequestShapes {
 
     private static List<String> strings(JsonNode array) {
         List<String> values = new ArrayList<>();
-        array.forEach(element -> values.add(element.asString()));
+        array.forEach(element -> values.add(JsonNodes.asText(element)));
         return values;
     }
 }

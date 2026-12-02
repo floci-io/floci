@@ -1,5 +1,6 @@
 package io.floci.aws.services.signin;
 
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.iam.model.SessionCreds;
 import io.floci.aws.services.signin.model.AuthorizationRequest;
 import io.floci.aws.services.signin.model.TokenResult;
@@ -233,7 +234,7 @@ public class SigninController {
             if (root != null && root.isObject()) {
                 root.properties().iterator().forEachRemaining(entry -> {
                     if (entry.getValue().isValueNode()) {
-                        values.put(entry.getKey(), entry.getValue().asString());
+                        values.put(entry.getKey(), JsonNodes.asText(entry.getValue()));
                     }
                 });
             }

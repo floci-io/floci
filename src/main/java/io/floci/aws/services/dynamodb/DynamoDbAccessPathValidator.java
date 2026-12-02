@@ -1,6 +1,7 @@
 package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.dynamodb.ExpressionEvaluator.AndExpr;
 import io.floci.aws.services.dynamodb.ExpressionEvaluator.BetweenExpr;
@@ -94,7 +95,7 @@ final class DynamoDbAccessPathValidator {
                     projectionExpression, expressionAttributeNames));
         }
         if (attributesToGet != null) {
-            attributesToGet.forEach(attribute -> requestedAttributes.add(attribute.asString()));
+            attributesToGet.forEach(attribute -> requestedAttributes.add(JsonNodes.asText(attribute)));
         }
 
         Set<String> projectedAttributes = accessPath.projectedAttributeNames(table);
@@ -389,7 +390,7 @@ final class DynamoDbAccessPathValidator {
         Map<String, Boolean> sortKeyEqualities = new HashMap<>();
         keyConditions.properties().iterator().forEachRemaining(entry -> {
             String attribute = entry.getKey();
-            String operator = entry.getValue().path("ComparisonOperator").asString();
+            String operator = JsonNodes.asText(entry.getValue().path("ComparisonOperator"));
             int values = entry.getValue().path("AttributeValueList").size();
             if (partitionKeySet.contains(attribute)) {
                 if (!"EQ".equals(operator) || values != 1) {
@@ -429,14 +430,14 @@ final class DynamoDbAccessPathValidator {
             return false;
         }
         JsonNode payload = value.get(expectedType);
-        if (payload == null || !payload.isString() || payload.stringValue().isEmpty()) {
+        if (payload == null || !payload.isString() || payload.stringValue(null).isEmpty()) {
             return false;
         }
         if ("N".equals(expectedType)) {
-            DynamoDbNumberUtils.validateAndNormalize(payload.stringValue());
+            DynamoDbNumberUtils.validateAndNormalize(payload.stringValue(null));
         }
         if ("B".equals(expectedType)) {
-            return payload.stringValue().matches(
+            return payload.stringValue(null).matches(
                     "(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?");
         }
         return true;
@@ -510,7 +511,7 @@ final class DynamoDbAccessPathValidator {
         }
         String segment = path.segments().getFirst();
         if (segment.startsWith("#") && names != null && names.has(segment)) {
-            return names.get(segment).asString();
+            return JsonNodes.asText(names.get(segment));
         }
         return segment;
     }
@@ -618,7 +619,7 @@ final class DynamoDbAccessPathValidator {
     private static boolean isEmptyKeyValue(JsonNode value, String expectedType) {
         return ("S".equals(expectedType) || "B".equals(expectedType))
                 && value.isObject() && value.size() == 1
-                && value.path(expectedType).isString() && value.get(expectedType).stringValue().isEmpty();
+                && value.path(expectedType).isString() && value.get(expectedType).stringValue(null).isEmpty();
     }
 
     private static boolean hasInvalidScalarValue(JsonNode value, String expectedType) {
@@ -626,14 +627,14 @@ final class DynamoDbAccessPathValidator {
             return true;
         }
         JsonNode payload = value.get(expectedType);
-        if (payload == null || !payload.isString() || payload.stringValue().isEmpty()) {
+        if (payload == null || !payload.isString() || payload.stringValue(null).isEmpty()) {
             return true;
         }
         if ("N".equals(expectedType)) {
-            DynamoDbNumberUtils.validateAndNormalize(payload.stringValue());
+            DynamoDbNumberUtils.validateAndNormalize(payload.stringValue(null));
         }
         if ("B".equals(expectedType)) {
-            return !payload.stringValue().matches(
+            return !payload.stringValue(null).matches(
                     "(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?");
         }
         return false;

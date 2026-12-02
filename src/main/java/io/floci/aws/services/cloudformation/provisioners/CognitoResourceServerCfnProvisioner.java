@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.CognitoPoolScopedLifecycle.Identity;
 import io.floci.aws.services.cloudformation.provisioners.CognitoPoolScopedLifecycle.Prior;
@@ -69,7 +70,7 @@ public class CognitoResourceServerCfnProvisioner implements CfnResourceProvision
     }
 
     private void restore(Identity identity, ObjectNode snapshot) {
-        cognitoService.updateResourceServer(identity.poolId(), identity.name(), snapshot.path("name").asString(),
+        cognitoService.updateResourceServer(identity.poolId(), identity.name(), JsonNodes.asText(snapshot.path("name")),
                 scopes(snapshot.path("scopes")));
     }
 
@@ -98,13 +99,13 @@ public class CognitoResourceServerCfnProvisioner implements CfnResourceProvision
         for (JsonNode node : resolved) {
             if (!node.isObject() || !node.path("ScopeName").isString()
                     || !node.path("ScopeDescription").isString()
-                    || !validScopeName(node.path("ScopeName").asString())
-                    || !validScopeDescription(node.path("ScopeDescription").asString())) {
+                    || !validScopeName(JsonNodes.asText(node.path("ScopeName")))
+                    || !validScopeDescription(JsonNodes.asText(node.path("ScopeDescription")))) {
                 throw new AwsException("ValidationError", TYPE + " scopes require ScopeName and ScopeDescription", 400);
             }
             ResourceServerScope scope = new ResourceServerScope();
-            scope.setScopeName(node.path("ScopeName").asString());
-            scope.setScopeDescription(node.path("ScopeDescription").asString());
+            scope.setScopeName(JsonNodes.asText(node.path("ScopeName")));
+            scope.setScopeDescription(JsonNodes.asText(node.path("ScopeDescription")));
             scopes.add(scope);
         }
         return scopes;
@@ -114,8 +115,8 @@ public class CognitoResourceServerCfnProvisioner implements CfnResourceProvision
         List<ResourceServerScope> scopes = new ArrayList<>();
         for (JsonNode node : nodes) {
             ResourceServerScope scope = new ResourceServerScope();
-            scope.setScopeName(node.path("scopeName").asString());
-            scope.setScopeDescription(node.path("scopeDescription").asString(null));
+            scope.setScopeName(JsonNodes.asText(node.path("scopeName")));
+            scope.setScopeDescription(JsonNodes.asText(node.path("scopeDescription"), null));
             scopes.add(scope);
         }
         return scopes;

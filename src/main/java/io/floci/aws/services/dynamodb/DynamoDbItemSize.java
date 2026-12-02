@@ -1,6 +1,7 @@
 package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.aws.services.dynamodb.model.VectorIndex;
 import tools.jackson.databind.JsonNode;
@@ -203,28 +204,28 @@ final class DynamoDbItemSize {
 
     static int attributeValueSize(JsonNode attr) {
         if (attr == null) return 0;
-        if (attr.has("S")) return utf8Length(attr.get("S").asString());
+        if (attr.has("S")) return utf8Length(JsonNodes.asText(attr.get("S")));
         if (attr.has("N")) {
-            return numberSize(attr.get("N").asString());
+            return numberSize(JsonNodes.asText(attr.get("N")));
         }
-        if (attr.has("B")) return binarySize(attr.get("B").asString());
+        if (attr.has("B")) return binarySize(JsonNodes.asText(attr.get("B")));
         if (attr.has("BOOL")) return 1;
         if (attr.has("NULL")) return 1;
         if (attr.has("SS")) {
             int size = 0;
-            for (JsonNode e : attr.get("SS")) size += utf8Length(e.asString());
+            for (JsonNode e : attr.get("SS")) size += utf8Length(JsonNodes.asText(e));
             return size;
         }
         if (attr.has("NS")) {
             int size = 0;
             for (JsonNode e : attr.get("NS")) {
-                size += numberSize(e.asString());
+                size += numberSize(JsonNodes.asText(e));
             }
             return size;
         }
         if (attr.has("BS")) {
             int size = 0;
-            for (JsonNode e : attr.get("BS")) size += binarySize(e.asString());
+            for (JsonNode e : attr.get("BS")) size += binarySize(JsonNodes.asText(e));
             return size;
         }
         if (attr.has("L")) {

@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ses.SesConfigurationSetService;
 import io.floci.aws.services.ses.model.EventDestination;
@@ -182,8 +183,8 @@ public class SesEventDestinationCfnProvisioner implements CfnResourceProvisioner
     }
 
     private static Address address(JsonNode node) {
-        return new Address(node.path("set").asString(), node.path("name").asString(),
-                node.path("region").asString());
+        return new Address(JsonNodes.asText(node.path("set")), JsonNodes.asText(node.path("name")),
+                JsonNodes.asText(node.path("region")));
     }
 
     private void delete(Address address) {
@@ -195,8 +196,8 @@ public class SesEventDestinationCfnProvisioner implements CfnResourceProvisioner
     @Override
     public void delete(StackResource resource, String region) {
         ObjectNode snapshot = read(resource, UPDATE_ATTR);
-        if (snapshot != null && snapshot.path("replacement").asBoolean()
-                && snapshot.path("created").asBoolean()) {
+        if (snapshot != null && JsonNodes.asBoolean(snapshot.path("replacement"), false)
+                && JsonNodes.asBoolean(snapshot.path("created"), false)) {
             delete(address(snapshot.path("target")));
         }
         if (snapshot != null && snapshot.has("prior")) {
@@ -220,8 +221,8 @@ public class SesEventDestinationCfnProvisioner implements CfnResourceProvisioner
         if (snapshot == null) {
             return true;
         }
-        if (snapshot.path("replacement").asBoolean()) {
-            if (snapshot.path("created").asBoolean()) {
+        if (JsonNodes.asBoolean(snapshot.path("replacement"), false)) {
+            if (JsonNodes.asBoolean(snapshot.path("created"), false)) {
                 delete(address(snapshot.path("target")));
             }
             resource.getAttributes().remove(CLEANUP_ATTR);
@@ -230,15 +231,15 @@ public class SesEventDestinationCfnProvisioner implements CfnResourceProvisioner
             try {
                 EventDestination previous = MAPPER.treeToValue(snapshot.path("previous"), EventDestination.class);
                 configurationSets.updateEventDestination(prior.set(), prior.name(), previous,
-                        snapshot.path("accountId").asString(), prior.region(), true);
+                        JsonNodes.asText(snapshot.path("accountId")), prior.region(), true);
             } catch (JacksonException failure) {
                 throw new IllegalStateException("Invalid SES event destination update snapshot", failure);
             }
         }
-        resource.setPhysicalId(snapshot.path("physicalId").asString(null));
+        resource.setPhysicalId(JsonNodes.asText(snapshot.path("physicalId"), null));
         resource.getAttributes().clear();
         snapshot.path("attributes").properties().iterator().forEachRemaining(entry ->
-                resource.getAttributes().put(entry.getKey(), entry.getValue().asString()));
+                resource.getAttributes().put(entry.getKey(), JsonNodes.asText(entry.getValue())));
         return true;
     }
 
@@ -314,7 +315,7 @@ public class SesEventDestinationCfnProvisioner implements CfnResourceProvisioner
         if (!value.isString()) {
             throw invalid(key + " must be a string.");
         }
-        return value.stringValue();
+        return value.stringValue(null);
     }
 
     private static AwsException invalid(String message) {

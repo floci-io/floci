@@ -1,5 +1,6 @@
 package io.floci.aws.services.glue.iceberg;
 
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.glue.model.Column;
 import io.floci.aws.services.glue.model.StorageDescriptor;
 import io.floci.aws.services.glue.model.Table;
@@ -41,16 +42,16 @@ public final class IcebergGlueTables {
         parameters.put(PARAM_METADATA_LOCATION, metadataLocation);
         table.setParameters(parameters);
         StorageDescriptor descriptor = new StorageDescriptor();
-        descriptor.setLocation(metadata.path("location").asString());
+        descriptor.setLocation(JsonNodes.asText(metadata.path("location")));
         List<Column> columns = new ArrayList<>();
         for (JsonNode field : IcebergTableMetadata.currentSchema(metadata).path("fields")) {
-            Column column = new Column(field.path("name").asString(), IcebergTypes.hiveType(field.path("type")));
+            Column column = new Column(JsonNodes.asText(field.path("name")), IcebergTypes.hiveType(field.path("type")));
             if (field.hasNonNull("doc")) {
-                column.setComment(field.get("doc").asString());
+                column.setComment(JsonNodes.asText(field.get("doc")));
             }
             column.setParameters(Map.of(
-                    "iceberg.field.id", field.path("id").asString(),
-                    "iceberg.field.optional", String.valueOf(!field.path("required").asBoolean(false)),
+                    "iceberg.field.id", JsonNodes.asText(field.path("id")),
+                    "iceberg.field.optional", String.valueOf(!JsonNodes.asBoolean(field.path("required"), false)),
                     "iceberg.field.current", "true"));
             columns.add(column);
         }

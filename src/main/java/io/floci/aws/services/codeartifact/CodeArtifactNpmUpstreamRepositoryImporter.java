@@ -1,6 +1,7 @@
 package io.floci.aws.services.codeartifact;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -183,11 +184,11 @@ public class CodeArtifactNpmUpstreamRepositoryImporter {
             addedAnything = true;
         }
         for (Map.Entry<String, JsonNode> tag : external.path("dist-tags").properties()) {
-            String tagVersion = tag.getValue().asString(null);
+            String tagVersion = JsonNodes.asText(tag.getValue(), null);
             if (tagVersion == null || !versions.has(tagVersion)) {
                 continue;
             }
-            String currentLocalVersion = distTags.path(tag.getKey()).asString(null);
+            String currentLocalVersion = JsonNodes.asText(distTags.path(tag.getKey()), null);
             boolean currentlyUnset = currentLocalVersion == null;
             boolean currentlyPointsAtARetainedVersion = currentLocalVersion != null
                     && (service.retainedVersionOriginConnection(region, domain, owner, repository, "npm", namespace,
@@ -317,7 +318,7 @@ public class CodeArtifactNpmUpstreamRepositoryImporter {
                         upstreamRepository);
                 return false;
             }
-            String readme = candidateDocument.path("readme").asString("");
+            String readme = JsonNodes.asText(candidateDocument.path("readme"), "");
             Optional<RepositorySidecarManager.StreamedAsset> fetched = verdaccio.fetchPackageVersionAssetStreamed(
                     upstreamRepoId, domain, upstreamRepository, namespace, packageName, version, assetName);
             if (fetched.isEmpty()) {

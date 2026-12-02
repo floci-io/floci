@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.lambda.LambdaArnUtils;
 import io.floci.aws.services.lambda.LambdaService;
@@ -148,7 +149,7 @@ public class LambdaEventInvokeConfigCfnProvisioner implements CfnResourceProvisi
                 throw new AwsException("ValidationError",
                         TYPE + " DestinationConfig." + side + " requires Destination", 400);
             }
-            config.put(side, Map.of("Destination", arn.asString()));
+            config.put(side, Map.of("Destination", JsonNodes.asText(arn)));
         }
         return config;
     }
@@ -286,8 +287,8 @@ public class LambdaEventInvokeConfigCfnProvisioner implements CfnResourceProvisi
             throw new IllegalStateException("Could not read the event invoke config snapshot for "
                     + resource.getLogicalId(), e);
         }
-        lambdaService.putEventInvokeConfig(snapshot.path("region").asString(),
-                snapshot.path("functionName").asString(), snapshot.path("qualifier").asString(),
+        lambdaService.putEventInvokeConfig(JsonNodes.asText(snapshot.path("region")),
+                JsonNodes.asText(snapshot.path("functionName")), JsonNodes.asText(snapshot.path("qualifier")),
                 settingsFrom(snapshot.path("settings")));
         resource.getAttributes().remove(CfnRollback.EVENT_INVOKE_CONFIG_SNAPSHOT_ATTR);
         return true;
@@ -296,16 +297,16 @@ public class LambdaEventInvokeConfigCfnProvisioner implements CfnResourceProvisi
     private static Map<String, Object> settingsFrom(JsonNode settings) {
         Map<String, Object> request = new LinkedHashMap<>();
         if (settings.hasNonNull("MaximumRetryAttempts")) {
-            request.put("MaximumRetryAttempts", settings.get("MaximumRetryAttempts").asInt());
+            request.put("MaximumRetryAttempts", JsonNodes.asInt(settings.get("MaximumRetryAttempts"), 0));
         }
         if (settings.hasNonNull("MaximumEventAgeInSeconds")) {
-            request.put("MaximumEventAgeInSeconds", settings.get("MaximumEventAgeInSeconds").asInt());
+            request.put("MaximumEventAgeInSeconds", JsonNodes.asInt(settings.get("MaximumEventAgeInSeconds"), 0));
         }
         JsonNode destinations = settings.get("DestinationConfig");
         if (destinations != null && destinations.isObject()) {
             Map<String, Object> config = new LinkedHashMap<>();
             for (String side : new String[] {"OnSuccess", "OnFailure"}) {
-                String destination = destinations.path(side).path("Destination").asString(null);
+                String destination = JsonNodes.asText(destinations.path(side).path("Destination"), null);
                 if (destination != null) {
                     config.put(side, Map.of("Destination", destination));
                 }

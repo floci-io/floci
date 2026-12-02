@@ -51,7 +51,7 @@ final class EventExpressions {
         if (node == null || node.isNull()) {
             return Optional.empty();
         }
-        return Optional.of(node.isString() ? node.stringValue() : node.toString());
+        return Optional.of(node.isString() ? node.stringValue(null) : node.toString());
     }
 
     private static List<String> segments(String path) {

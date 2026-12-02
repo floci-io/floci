@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.appconfig.AppConfigService;
 import io.floci.aws.services.appconfig.model.Application;
 import io.floci.aws.services.appconfig.model.ConfigurationProfile;
@@ -279,7 +280,7 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
 
     private static String text(JsonNode props, String name, ProvisionContext ctx) {
         JsonNode value = resolved(props, name, ctx);
-        return value == null ? null : value.asString();
+        return value == null ? null : JsonNodes.asText(value);
     }
 
     /** A required string; {@code maxLength} 0 means the schema sets no limit. */
@@ -331,7 +332,7 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
         if (number == null || number.signum() < 0 || number.compareTo(BigDecimal.valueOf(MAX_MINUTES)) > 0
                 || number.stripTrailingZeros().scale() > 0) {
             throw new AwsException("ValidationError", STRATEGY + " " + name
-                    + " must be a whole number of minutes from 0 to " + MAX_MINUTES + ", got " + value.asString(), 400);
+                    + " must be a whole number of minutes from 0 to " + MAX_MINUTES + ", got " + JsonNodes.asText(value), 400);
         }
         return number.intValueExact();
     }
@@ -345,7 +346,7 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
         BigDecimal number = number(value);
         if (number == null || number.compareTo(BigDecimal.ONE) < 0 || number.compareTo(BigDecimal.valueOf(100)) > 0) {
             throw new AwsException("ValidationError",
-                    STRATEGY + " GrowthFactor must be a number from 1 to 100, got " + value.asString(), 400);
+                    STRATEGY + " GrowthFactor must be a number from 1 to 100, got " + JsonNodes.asText(value), 400);
         }
         return number.floatValue();
     }
@@ -355,7 +356,7 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
             return value.decimalValue();
         }
         try {
-            return new BigDecimal(value.asString().trim());
+            return new BigDecimal(JsonNodes.asText(value).trim());
         } catch (NumberFormatException e) {
             return null;
         }

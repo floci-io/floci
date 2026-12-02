@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.redshift.RedshiftService;
 import io.floci.aws.services.redshift.model.Cluster;
@@ -185,7 +186,7 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
                 }
             }
         } else if (manageMasterPassword) {
-            String kmsKeyId = props.path("MasterPasswordSecretKmsKeyId").asString(null);
+            String kmsKeyId = JsonNodes.asText(props.path("MasterPasswordSecretKmsKeyId"), null);
             cluster = redshiftService.createClusterWithManagedMasterPassword(id, nodeType, masterUsername,
                     subnetGroup, securityGroups, List.of(), kmsKeyId, ctx.region());
         } else {
@@ -331,11 +332,11 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
         }
         List<Parameter> parsed = new ArrayList<>();
         for (JsonNode p : params) {
-            String name = p.path("ParameterName").asString(null);
+            String name = JsonNodes.asText(p.path("ParameterName"), null);
             if (name == null || name.isBlank()) {
                 continue;
             }
-            parsed.add(new Parameter(name, p.path("ParameterValue").asString(null)));
+            parsed.add(new Parameter(name, JsonNodes.asText(p.path("ParameterValue"), null)));
         }
         return parsed;
     }

@@ -200,10 +200,10 @@ public final class Pagination {
         if (value == null || value.isNull()) {
             return null;
         }
-        if (!value.isIntegralNumber() || !value.canConvertToInt()) {
+        if (!value.isIntegralNumber() || !JsonNodes.canConvertToInt(value)) {
             throw new AwsException(errorCode, field + " must be an integer.", 400);
         }
-        return value.intValue();
+        return JsonNodes.intValue(value);
     }
 
     /** Reads an optional JSON cursor; bounds and scope are checked by the namespaced pager. */
@@ -215,7 +215,7 @@ public final class Pagination {
         if (!value.isString()) {
             throw new AwsException(errorCode, field + " must be a string.", 400);
         }
-        return value.stringValue();
+        return value.stringValue(null);
     }
 
     private static <T> PaginatedResult<T> slice(List<T> all, Function<T, String> cursorOf, int limit,

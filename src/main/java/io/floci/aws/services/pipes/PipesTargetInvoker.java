@@ -3,6 +3,7 @@ package io.floci.aws.services.pipes;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.aws.services.eventbridge.EventBridgeService;
@@ -103,7 +104,7 @@ public class PipesTargetInvoker {
         // A target's dynamic parameters read the event as it arrived, never what the template renders.
         String event = payload;
         if (tp != null && tp.has("InputTemplate")) {
-            payload = applyInputTemplate(tp.get("InputTemplate").asString(), payload);
+            payload = applyInputTemplate(JsonNodes.asText(tp.get("InputTemplate")), payload);
         }
 
         if (targetArn.contains(":lambda:") || targetArn.contains(":function:")) {
@@ -137,7 +138,7 @@ public class PipesTargetInvoker {
         }
         JsonNode ep = pipe.getEnrichmentParameters();
         if (ep != null && ep.path("InputTemplate").isString()) {
-            payload = applyInputTemplate(ep.get("InputTemplate").asString(), payload);
+            payload = applyInputTemplate(JsonNodes.asText(ep.get("InputTemplate")), payload);
         }
         if (enrichment.contains(":lambda:") || enrichment.contains(":function:")) {
             String fnName = lambdaFunctionName(enrichment);
@@ -159,7 +160,7 @@ public class PipesTargetInvoker {
             try {
                 JsonNode node = objectMapper.readTree(resp);
                 boolean empty = node.isString()
-                        ? node.asString().isEmpty()
+                        ? JsonNodes.asText(node).isEmpty()
                         : node.isContainer() && node.isEmpty();
                 if (empty) {
                     return null;
@@ -259,10 +260,10 @@ public class PipesTargetInvoker {
         if (tp != null) {
             JsonNode ebParams = tp.path("EventBridgeEventBusParameters");
             if (ebParams.has("Source")) {
-                source = resolveDynamicParameter(ebParams.get("Source").asString(), event, "target parameter Source");
+                source = resolveDynamicParameter(JsonNodes.asText(ebParams.get("Source")), event, "target parameter Source");
             }
             if (ebParams.has("DetailType")) {
-                detailType = resolveDynamicParameter(ebParams.get("DetailType").asString(), event,
+                detailType = resolveDynamicParameter(JsonNodes.asText(ebParams.get("DetailType")), event,
                         "target parameter DetailType");
             }
         }
@@ -312,7 +313,7 @@ public class PipesTargetInvoker {
                     "Pipe " + pipe.getName() + " has a Redshift target without RedshiftDataParameters.Sqls.", 400);
         }
         List<String> sqls = new ArrayList<>();
-        sqlNodes.forEach(sql -> sqls.add(sql.asString()));
+        sqlNodes.forEach(sql -> sqls.add(JsonNodes.asText(sql)));
 
         String targetArn = pipe.getTarget();
         String targetRegion = extractRegionFromArn(targetArn, region);
@@ -320,7 +321,7 @@ public class PipesTargetInvoker {
         RedshiftDataTargetSubmitter.Statement statement = new RedshiftDataTargetSubmitter.Statement(
                 text(parameters, "Database"), text(parameters, "DbUser"), text(parameters, "SecretManagerArn"),
                 null, sqls, text(parameters, "StatementName"),
-                parameters.path("WithEvent").isBoolean() ? parameters.get("WithEvent").asBoolean() : null);
+                parameters.path("WithEvent").isBoolean() ? JsonNodes.asBoolean(parameters.get("WithEvent"), false) : null);
         redshiftSubmitter.submit(targetArn, statement, pipe.getRoleArn(), account, targetRegion,
                 value -> resolveDynamicParameter(value, payload, "Redshift target path"),
                 permissions -> redshiftTargetAuthorizer.refusal(
@@ -330,7 +331,7 @@ public class PipesTargetInvoker {
 
     static String text(JsonNode parent, String field) {
         JsonNode node = parent.path(field);
-        return node.isString() ? node.asString() : null;
+        return node.isString() ? JsonNodes.asText(node) : null;
     }
 
     /**
@@ -353,7 +354,7 @@ public class PipesTargetInvoker {
     private String unquoted(String extracted) {
         try {
             JsonNode node = objectMapper.readTree(extracted);
-            return node.isString() ? node.asString() : node.toString();
+            return node.isString() ? JsonNodes.asText(node) : node.toString();
         } catch (JacksonException e) {
             return extracted;
         }
@@ -381,7 +382,7 @@ public class PipesTargetInvoker {
                 // A JSON string placeholder already has quotes from extractJsonPath. The
                 // surrounding template quotes must remain the only pair of quotes.
                 try {
-                    String text = objectMapper.readTree(value).asString();
+                    String text = JsonNodes.asText(objectMapper.readTree(value));
                     value = objectMapper.writeValueAsString(text);
                     value = value.substring(1, value.length() - 1);
                 } catch (JacksonException ignored) {
@@ -445,7 +446,7 @@ public class PipesTargetInvoker {
                 if (!sourceFieldDecoded && isEncodedSourceField(previousSegment) && current.isString()) {
                     try {
                         JsonNode decoded = objectMapper.readTree(
-                                decodedSourceText(previousSegment, current.asString(), container));
+                                decodedSourceText(previousSegment, JsonNodes.asText(current), container));
                         if (decoded != null && (decoded.isObject() || decoded.isArray())) {
                             current = decoded;
                         }
@@ -467,7 +468,7 @@ public class PipesTargetInvoker {
             if (!sourceFieldDecoded && isEncodedSourceField(previousSegment) && current.isString()) {
                 // SQS bodies commonly contain a JSON document as a string. Pipes input
                 // transformation resolves that document when the body itself is selected.
-                String text = decodedSourceText(previousSegment, current.asString(), container);
+                String text = decodedSourceText(previousSegment, JsonNodes.asText(current), container);
                 try {
                     JsonNode decoded = objectMapper.readTree(text);
                     if (decoded != null && (decoded.isObject() || decoded.isArray())) {
@@ -476,7 +477,7 @@ public class PipesTargetInvoker {
                 } catch (JacksonException ignored) {
                     // Keep ordinary textual fields as JSON strings.
                 }
-                if (!text.equals(current.asString())) {
+                if (!text.equals(JsonNodes.asText(current))) {
                     return objectMapper.writeValueAsString(text);
                 }
             }
@@ -512,10 +513,10 @@ public class PipesTargetInvoker {
 
     private static boolean isBase64SourceField(String field, JsonNode container) {
         if ("data".equals(field)) {
-            return container != null && "aws:kinesis".equals(container.path("eventSource").asString());
+            return container != null && "aws:kinesis".equals(JsonNodes.asText(container.path("eventSource")));
         }
         if ("key".equals(field) || "value".equals(field)) {
-            return container != null && isKafkaEventSource(container.path("eventSource").asString());
+            return container != null && isKafkaEventSource(JsonNodes.asText(container.path("eventSource")));
         }
         return false;
     }

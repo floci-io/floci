@@ -1,6 +1,7 @@
 package io.floci.aws.services.codeartifact;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.StreamingResponses;
 import io.floci.aws.services.codeartifact.CodeArtifactService.AuthorizationTokenScope;
 import jakarta.inject.Inject;
@@ -349,8 +350,8 @@ public class CodeArtifactCargoController {
             } catch (JacksonException e) {
                 throw new IllegalArgumentException("Could not parse the publish body's own metadata as JSON.");
             }
-            String name = metadata.path("name").asString(null);
-            String version = metadata.path("vers").asString(null);
+            String name = JsonNodes.asText(metadata.path("name"), null);
+            String version = JsonNodes.asText(metadata.path("vers"), null);
             if (name == null || name.isBlank() || version == null || version.isBlank()) {
                 throw new IllegalArgumentException("Publish metadata is missing a crate name or version.");
             }

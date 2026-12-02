@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Tag;
@@ -95,7 +96,7 @@ final class Ec2Tags {
         }
         Set<String> keys = new LinkedHashSet<>();
         try {
-            MAPPER.readTree(recorded).forEach(key -> keys.add(key.asString()));
+            MAPPER.readTree(recorded).forEach(key -> keys.add(JsonNodes.asText(key)));
         } catch (JacksonException e) {
             throw new IllegalStateException("Unreadable tag keys on " + r.getLogicalId(), e);
         }
@@ -151,11 +152,11 @@ final class Ec2Tags {
     static void restoreOwned(Ec2Service ec2Service, String region, String resourceId, StackResource r,
                              String recordAttr, JsonNode snapshot) {
         Set<String> touched = new LinkedHashSet<>();
-        snapshot.path("touched").forEach(key -> touched.add(key.asString()));
+        snapshot.path("touched").forEach(key -> touched.add(JsonNodes.asText(key)));
         Map<String, String> priorTags = new LinkedHashMap<>();
         // EC2 accepts a tag with no value; asText() would turn the saved null into the text "null".
         snapshot.path("tags").properties().forEach(f -> priorTags.put(f.getKey(),
-                f.getValue().isNull() ? null : f.getValue().asString()));
+                f.getValue().isNull() ? null : JsonNodes.asText(f.getValue())));
         reconcileOwned(ec2Service, region, resourceId, touched, priorTags);
         restoreRecord(r, recordAttr, snapshot);
     }

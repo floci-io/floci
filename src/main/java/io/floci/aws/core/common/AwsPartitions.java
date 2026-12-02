@@ -254,7 +254,7 @@ public final class AwsPartitions {
         signingNames.propertyNames().iterator().forEachRemaining(signingName -> {
             Set<String> prefixes = new LinkedHashSet<>();
             for (JsonNode prefix : signingNames.get(signingName)) {
-                prefixes.add(prefix.asString());
+                prefixes.add(JsonNodes.asText(prefix));
             }
             endpointPrefixesBySigningName.put(signingName, Set.copyOf(prefixes));
         });
@@ -278,17 +278,17 @@ public final class AwsPartitions {
         for (JsonNode regionNode : node.path("regions")) {
             regions.add(new AwsPartition.Region(
                     required(regionNode, "id"),
-                    regionNode.path("description").asString(""),
-                    regionNode.path("optIn").asBoolean(false),
-                    regionNode.path("s3WebsiteDashForm").asBoolean(false)));
+                    JsonNodes.asText(regionNode.path("description"), ""),
+                    JsonNodes.asBoolean(regionNode.path("optIn"), false),
+                    JsonNodes.asBoolean(regionNode.path("s3WebsiteDashForm"), false)));
         }
         Set<String> services = new LinkedHashSet<>();
         for (JsonNode service : node.path("services")) {
-            services.add(service.asString());
+            services.add(JsonNodes.asText(service));
         }
         Set<String> s3DualStackRegions = new LinkedHashSet<>();
         for (JsonNode region : node.path("s3DualStackRegions")) {
-            s3DualStackRegions.add(region.asString());
+            s3DualStackRegions.add(JsonNodes.asText(region));
         }
         Map<String, AwsPartition.GlobalEndpoint> globalServices = new LinkedHashMap<>();
         JsonNode globalNode = node.path("globalServices");
@@ -297,7 +297,7 @@ public final class AwsPartitions {
             globalServices.put(service, new AwsPartition.GlobalEndpoint(
                     required(endpoint, "hostname"),
                     required(endpoint, "signingRegion"),
-                    endpoint.path("regionalized").asBoolean(false)));
+                    JsonNodes.asBoolean(endpoint.path("regionalized"), false)));
         });
         JsonNode pseudo = node.get("globalPseudoRegion");
         return new AwsPartition(
@@ -307,21 +307,21 @@ public final class AwsPartitions {
                 required(node, "dualStackDnsSuffix"),
                 required(node, "implicitGlobalRegion"),
                 Pattern.compile(required(node, "regionRegex")),
-                pseudo == null || pseudo.isNull() ? null : pseudo.asString(),
+                pseudo == null || pseudo.isNull() ? null : JsonNodes.asText(pseudo),
                 regions,
                 services,
                 globalServices,
-                node.path("supportsDualStack").asBoolean(false),
-                node.path("supportsFips").asBoolean(false),
+                JsonNodes.asBoolean(node.path("supportsDualStack"), false),
+                JsonNodes.asBoolean(node.path("supportsFips"), false),
                 s3DualStackRegions,
-                node.path("signinHost").asString(null));
+                JsonNodes.asText(node.path("signinHost"), null));
     }
 
     private static String required(JsonNode node, String field) {
         JsonNode value = node.get(field);
-        if (value == null || value.isNull() || value.asString().isBlank()) {
+        if (value == null || value.isNull() || JsonNodes.asText(value).isBlank()) {
             throw new IllegalStateException(RESOURCE_NAME + ": missing " + field + " in " + node);
         }
-        return value.asString();
+        return JsonNodes.asText(value);
     }
 }

@@ -436,7 +436,7 @@ public class RedpandaManager {
         Set<String> result = new LinkedHashSet<>();
         for (JsonNode user : users) {
             if (user.isString()) {
-                result.add(user.stringValue());
+                result.add(user.stringValue(null));
             }
         }
         return result;

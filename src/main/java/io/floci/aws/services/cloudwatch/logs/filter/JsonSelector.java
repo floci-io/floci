@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudwatch.logs.filter;
 
+import io.floci.aws.core.common.JsonNodes;
 import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
@@ -215,7 +216,7 @@ final class JsonSelector {
     String firstScalar(JsonNode root) {
         for (JsonNode node : resolve(root)) {
             if (node.isValueNode() && !node.isNull()) {
-                return node.asString();
+                return JsonNodes.asText(node);
             }
         }
         return null;

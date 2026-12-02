@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.configservice.AwsConfigService;
 import io.floci.aws.services.configservice.ConfigRequestShapes;
@@ -109,7 +110,7 @@ public class ConfigCfnProvisioner implements CfnResourceProvisioner {
         CustomPolicyDetails customPolicy = policy.isObject()
                 ? new CustomPolicyDetails(text(policy, "PolicyRuntime"), text(policy, "PolicyText"),
                         policy.has("EnableDebugLogDelivery")
-                                ? policy.get("EnableDebugLogDelivery").asBoolean() : null)
+                                ? JsonNodes.asBoolean(policy.get("EnableDebugLogDelivery"), false) : null)
                 : null;
         return new ConfigRuleSource(text(node, "Owner"), text(node, "SourceIdentifier"),
                 details.isEmpty() ? null : details, customPolicy);
@@ -129,19 +130,19 @@ public class ConfigCfnProvisioner implements CfnResourceProvisioner {
             return null;
         }
         List<String> values = new ArrayList<>();
-        nodes.forEach(node -> values.add(node.asString()));
+        nodes.forEach(node -> values.add(JsonNodes.asText(node)));
         return values;
     }
 
     private String text(JsonNode node, String field) {
         JsonNode value = node == null ? null : node.get(field);
-        return value == null || value.isNull() ? null : value.asString();
+        return value == null || value.isNull() ? null : JsonNodes.asText(value);
     }
 
     private String inputParameters(JsonNode node) {
         if (node == null || node.isMissingNode() || node.isNull()) {
             return null;
         }
-        return node.isString() ? node.asString() : node.toString();
+        return node.isString() ? JsonNodes.asText(node) : node.toString();
     }
 }

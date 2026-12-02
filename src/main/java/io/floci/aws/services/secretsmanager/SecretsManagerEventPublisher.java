@@ -1,6 +1,7 @@
 package io.floci.aws.services.secretsmanager;
 
 import io.floci.aws.core.common.AccountResolver;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.ServicePrincipals;
@@ -131,7 +132,7 @@ public class SecretsManagerEventPublisher implements Resettable {
                 cloudTrail.emitManagementEvent(new CloudTrailService.ManagementEventInput(
                         ServicePrincipals.of("secretsmanager"), action, region,
                         accounts.extractAccessKeyId(authorization), parameters, result)).ifPresent(record ->
-                        queueEvent(action, record, result.path("arn").asString()));
+                        queueEvent(action, record, JsonNodes.asText(result.path("arn"))));
             } catch (RuntimeException e) {
                 // The API write is already committed. Notification failures must not turn it into a failed write.
                 LOG.warnv(e, "Failed to publish Secrets Manager {0} event", action);
@@ -140,8 +141,8 @@ public class SecretsManagerEventPublisher implements Resettable {
     }
 
     private void queueEvent(String action, ObjectNode record, String secretArn) {
-        String accountId = record.path("recipientAccountId").asString();
-        String region = record.path("awsRegion").asString();
+        String accountId = JsonNodes.asText(record.path("recipientAccountId"));
+        String region = JsonNodes.asText(record.path("awsRegion"));
         String detail = record.toString();
         long eventGeneration = generation;
         deliveries.execute(() -> {
@@ -168,11 +169,11 @@ public class SecretsManagerEventPublisher implements Resettable {
     private static void copy(JsonNode source, ObjectNode target, String from, String to) {
         JsonNode value = source.path(from);
         if (value.isString()) {
-            target.put(to, value.asString());
+            target.put(to, JsonNodes.asText(value));
         } else if ("VersionStages".equals(from) && value.isArray()) {
             value.forEach(stage -> {
                 if (stage.isString()) {
-                    target.withArray(to).add(stage.asString());
+                    target.withArray(to).add(JsonNodes.asText(stage));
                 }
             });
         }

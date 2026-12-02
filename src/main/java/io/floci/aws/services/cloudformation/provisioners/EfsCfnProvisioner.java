@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.efs.EfsException;
 import io.floci.aws.services.efs.EfsService;
@@ -400,24 +401,24 @@ public class EfsCfnProvisioner implements CfnResourceProvisioner {
             return null;
         }
         RootDirectory directory = new RootDirectory();
-        directory.setPath(blankToNull(node.path("Path").asString(null)));
+        directory.setPath(blankToNull(JsonNodes.asText(node.path("Path"), null)));
         JsonNode info = node.path("CreationInfo");
         if (info.isObject()) {
             CreationInfo creationInfo = new CreationInfo();
             creationInfo.setOwnerUid(parseLong(info.path("OwnerUid"), "RootDirectory.CreationInfo.OwnerUid"));
             creationInfo.setOwnerGid(parseLong(info.path("OwnerGid"), "RootDirectory.CreationInfo.OwnerGid"));
-            creationInfo.setPermissions(blankToNull(info.path("Permissions").asString(null)));
+            creationInfo.setPermissions(blankToNull(JsonNodes.asText(info.path("Permissions"), null)));
             directory.setCreationInfo(creationInfo);
         }
         return directory;
     }
 
     private static Long parseLong(JsonNode value, String property) {
-        if (value == null || value.isMissingNode() || value.isNull() || value.asString().isBlank()) {
+        if (value == null || value.isMissingNode() || value.isNull() || JsonNodes.asText(value).isBlank()) {
             return null;
         }
         try {
-            return Long.valueOf(value.asString().trim());
+            return Long.valueOf(JsonNodes.asText(value).trim());
         } catch (NumberFormatException e) {
             throw new AwsException("ValidationError", "Value of property " + property + " must be a number.", 400);
         }
@@ -442,16 +443,16 @@ public class EfsCfnProvisioner implements CfnResourceProvisioner {
 
     private void restoreMountTarget(JsonNode snapshot) {
         List<String> securityGroups = new ArrayList<>();
-        snapshot.path("securityGroups").forEach(group -> securityGroups.add(group.asString()));
-        modifySecurityGroups(snapshot.path("region").asString(), snapshot.path("mountTargetId").asString(),
+        snapshot.path("securityGroups").forEach(group -> securityGroups.add(JsonNodes.asText(group)));
+        modifySecurityGroups(JsonNodes.asText(snapshot.path("region")), JsonNodes.asText(snapshot.path("mountTargetId")),
                 securityGroups);
     }
 
     private void restoreAccessPoint(JsonNode snapshot) {
-        String region = snapshot.path("region").asString();
-        String accessPointId = snapshot.path("accessPointId").asString();
+        String region = JsonNodes.asText(snapshot.path("region"));
+        String accessPointId = JsonNodes.asText(snapshot.path("accessPointId"));
         Map<String, String> tags = new LinkedHashMap<>();
-        snapshot.path("tags").properties().forEach(tag -> tags.put(tag.getKey(), tag.getValue().asString()));
+        snapshot.path("tags").properties().forEach(tag -> tags.put(tag.getKey(), JsonNodes.asText(tag.getValue())));
         AccessPointDescription accessPoint = findAccessPoint(accessPointId, region);
         if (accessPoint == null) {
             throw EfsException.accessPointNotFound(accessPointId);
@@ -497,7 +498,7 @@ public class EfsCfnProvisioner implements CfnResourceProvisioner {
         }
 
         JsonNode backup = resolvedProperty(props, "BackupPolicy", ctx);
-        String backupStatus = backup == null ? null : blankToNull(backup.path("Status").asString(null));
+        String backupStatus = backup == null ? null : blankToNull(JsonNodes.asText(backup.path("Status"), null));
         if (backupStatus != null) {
             backupStatus = backupStatus.toUpperCase();
         } else if (ctx.previouslyDeclared("BackupPolicy")) {
@@ -511,10 +512,10 @@ public class EfsCfnProvisioner implements CfnResourceProvisioner {
             for (JsonNode item : lifecycle) {
                 if (item.isObject()) {
                     LifecyclePolicy policy = new LifecyclePolicy();
-                    policy.setTransitionToIA(item.path("TransitionToIA").asString(null));
+                    policy.setTransitionToIA(JsonNodes.asText(item.path("TransitionToIA"), null));
                     policy.setTransitionToPrimaryStorageClass(
-                            item.path("TransitionToPrimaryStorageClass").asString(null));
-                    policy.setTransitionToArchive(item.path("TransitionToArchive").asString(null));
+                            JsonNodes.asText(item.path("TransitionToPrimaryStorageClass"), null));
+                    policy.setTransitionToArchive(JsonNodes.asText(item.path("TransitionToArchive"), null));
                     lifecyclePolicies.add(policy);
                 }
             }
@@ -535,7 +536,7 @@ public class EfsCfnProvisioner implements CfnResourceProvisioner {
         JsonNode protectionNode = resolvedProperty(props, "FileSystemProtection", ctx);
         if (protectionNode != null) {
             protection = parseEnum(ReplicationOverwriteProtection.class,
-                    protectionNode.path("ReplicationOverwriteProtection").asString(null),
+                    JsonNodes.asText(protectionNode.path("ReplicationOverwriteProtection"), null),
                     "ReplicationOverwriteProtection");
         }
         if (protection == null && ctx.previouslyDeclared("FileSystemProtection")) {
@@ -672,31 +673,31 @@ public class EfsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private void restore(JsonNode snapshot) {
-        String region = snapshot.path("region").asString();
-        String fileSystemId = snapshot.path("fileSystemId").asString();
+        String region = JsonNodes.asText(snapshot.path("region"));
+        String fileSystemId = JsonNodes.asText(snapshot.path("fileSystemId"));
         UpdateFileSystemRequest throughput = new UpdateFileSystemRequest();
         throughput.setThroughputMode(parseEnum(ThroughputMode.class,
-                snapshot.path("throughputMode").asString(null), "ThroughputMode"));
+                JsonNodes.asText(snapshot.path("throughputMode"), null), "ThroughputMode"));
         if (snapshot.hasNonNull("provisionedThroughputInMibps")) {
-            throughput.setProvisionedThroughputInMibps(snapshot.get("provisionedThroughputInMibps").asDouble());
+            throughput.setProvisionedThroughputInMibps(JsonNodes.asDouble(snapshot.get("provisionedThroughputInMibps"), 0.0));
         }
         efsService.updateFileSystem(region, fileSystemId, throughput);
-        efsService.putBackupPolicy(region, fileSystemId, backupPolicy(snapshot.path("backupStatus").asString()));
+        efsService.putBackupPolicy(region, fileSystemId, backupPolicy(JsonNodes.asText(snapshot.path("backupStatus"))));
         efsService.putLifecycleConfiguration(region, fileSystemId,
                 MAPPER.convertValue(snapshot.path("lifecyclePolicies"), LIFECYCLE_POLICIES));
         if (snapshot.hasNonNull("policy")) {
-            efsService.putFileSystemPolicy(region, fileSystemId, snapshot.get("policy").asString());
+            efsService.putFileSystemPolicy(region, fileSystemId, JsonNodes.asText(snapshot.get("policy")));
         } else {
             efsService.deleteFileSystemPolicy(region, fileSystemId);
         }
         if (snapshot.hasNonNull("protection")) {
             UpdateFileSystemProtectionRequest protection = new UpdateFileSystemProtectionRequest();
             protection.setReplicationOverwriteProtection(
-                    ReplicationOverwriteProtection.valueOf(snapshot.get("protection").asString()));
+                    ReplicationOverwriteProtection.valueOf(JsonNodes.asText(snapshot.get("protection"))));
             efsService.updateFileSystemProtection(region, fileSystemId, protection);
         }
         Map<String, String> tags = new LinkedHashMap<>();
-        snapshot.path("tags").properties().forEach(tag -> tags.put(tag.getKey(), tag.getValue().asString()));
+        snapshot.path("tags").properties().forEach(tag -> tags.put(tag.getKey(), JsonNodes.asText(tag.getValue())));
         reconcileTags(fileSystemId, tags, region);
     }
 

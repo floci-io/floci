@@ -1,6 +1,7 @@
 package io.floci.aws.services.bedrock;
 
 import io.floci.aws.core.common.JsonErrorResponseUtils;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -329,7 +330,7 @@ public class BedrockController {
         List<String> tagKeys = new ArrayList<>();
         JsonNode keys = request.get("tagKeys");
         if (keys != null && keys.isArray()) {
-            keys.forEach(key -> tagKeys.add(key.asString()));
+            keys.forEach(key -> tagKeys.add(JsonNodes.asText(key)));
         }
         bedrockService.untagResource(textOrNull(request, "resourceARN"), tagKeys, region);
         return Response.ok(objectMapper.createObjectNode()).build();
@@ -483,7 +484,7 @@ public class BedrockController {
         if (value == null || value.isNull()) {
             return null;
         }
-        return value.asString();
+        return JsonNodes.asText(value);
     }
 
     private static Map<String, String> applicationProfileTags(JsonNode tags) {

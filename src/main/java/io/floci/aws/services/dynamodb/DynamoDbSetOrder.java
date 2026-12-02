@@ -1,5 +1,6 @@
 package io.floci.aws.services.dynamodb;
 
+import io.floci.aws.core.common.JsonNodes;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.JsonNodeFactory;
@@ -75,7 +76,7 @@ final class DynamoDbSetOrder {
         members.forEach(sent::add);
         Map<K, JsonNode> sorted = new TreeMap<>(order.compare());
         for (int i = 0; i < sent.size(); i++) {
-            if (sorted.putIfAbsent(order.key().apply(sent.get(i).asString()), sent.get(i)) != null) {
+            if (sorted.putIfAbsent(order.key().apply(JsonNodes.asText(sent.get(i))), sent.get(i)) != null) {
                 List<JsonNode> held = new ArrayList<>(sorted.values());
                 held.addAll(sent.subList(i, sent.size()));
                 return held;
@@ -87,7 +88,7 @@ final class DynamoDbSetOrder {
     private static <K> ArrayNode sortedBy(JsonNode members, Order<K> order) {
         List<Keyed<K>> keyed = new ArrayList<>(members.size());
         for (JsonNode member : members) {
-            keyed.add(new Keyed<>(member, order.key().apply(member.asString())));
+            keyed.add(new Keyed<>(member, order.key().apply(JsonNodes.asText(member))));
         }
         keyed.sort(Comparator.comparing(Keyed::key, order.compare()));
         ArrayNode result = JsonNodeFactory.instance.arrayNode(keyed.size());

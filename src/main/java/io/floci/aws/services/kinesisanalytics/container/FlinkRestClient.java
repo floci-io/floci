@@ -1,6 +1,7 @@
 package io.floci.aws.services.kinesisanalytics.container;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import jakarta.enterprise.context.ApplicationScoped;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
@@ -58,7 +59,7 @@ public class FlinkRestClient {
             if (resp.statusCode() != 200) {
                 return 0;
             }
-            return mapper.readTree(resp.body()).path("slots-total").asInt(0);
+            return JsonNodes.asInt(mapper.readTree(resp.body()).path("slots-total"), 0);
         } catch (Exception e) {
             LOG.debugf("Flink /overview probe on %s failed: %s", restBase, e.toString());
             return 0;
@@ -90,7 +91,7 @@ public class FlinkRestClient {
         if (resp.statusCode() != 200) {
             throw new IOException("Flink /jars/upload failed: HTTP " + resp.statusCode() + " " + resp.body());
         }
-        String filename = mapper.readTree(resp.body()).path("filename").asString("");
+        String filename = JsonNodes.asText(mapper.readTree(resp.body()).path("filename"), "");
         int slash = filename.lastIndexOf('/');
         return slash >= 0 ? filename.substring(slash + 1) : filename;
     }
@@ -109,7 +110,7 @@ public class FlinkRestClient {
             throw new IOException("Flink /jars/" + jarId + "/run failed: HTTP " + resp.statusCode()
                     + " " + resp.body());
         }
-        return mapper.readTree(resp.body()).path("jobid").asString(null);
+        return JsonNodes.asText(mapper.readTree(resp.body()).path("jobid"), null);
     }
 
     /** Current job state (e.g. {@code RUNNING}, {@code FINISHED}, {@code FAILED}); null if unknown. */
@@ -122,7 +123,7 @@ public class FlinkRestClient {
             if (resp.statusCode() != 200) {
                 return null;
             }
-            return mapper.readTree(resp.body()).path("state").asString(null);
+            return JsonNodes.asText(mapper.readTree(resp.body()).path("state"), null);
         } catch (Exception e) {
             LOG.debugf("Flink /jobs/%s probe on %s failed: %s", jobId, restBase, e.toString());
             return null;
@@ -161,7 +162,7 @@ public class FlinkRestClient {
             throw new IOException("Flink /jobs/" + jobId + "/savepoints trigger failed: HTTP "
                     + resp.statusCode() + " " + resp.body());
         }
-        return mapper.readTree(resp.body()).path("request-id").asString(null);
+        return JsonNodes.asText(mapper.readTree(resp.body()).path("request-id"), null);
     }
 
     /**
@@ -179,10 +180,10 @@ public class FlinkRestClient {
                 return null;
             }
             JsonNode root = mapper.readTree(resp.body());
-            String statusId = root.path("status").path("id").asString(null);
+            String statusId = JsonNodes.asText(root.path("status").path("id"), null);
             JsonNode operation = root.path("operation");
             boolean failed = operation.has("failure-cause");
-            String location = operation.path("location").asString(null);
+            String location = JsonNodes.asText(operation.path("location"), null);
             return new SavepointStatus(statusId, location, failed);
         } catch (Exception e) {
             LOG.debugf("Flink savepoint status probe (job %s, request %s) on %s failed: %s",

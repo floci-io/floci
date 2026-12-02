@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudmap.CloudMapService;
 import io.floci.aws.services.cloudmap.model.Namespace;
@@ -112,7 +113,7 @@ public class CloudMapCfnProvisioner implements CfnResourceProvisioner {
 
         String namespaceId = ctx.resolveOptional(props, "NamespaceId");
         if (namespaceId == null) {
-            namespaceId = dnsConfig.path("NamespaceId").stringValue();
+            namespaceId = dnsConfig.path("NamespaceId").stringValue(null);
         }
         String name = ctx.resolveOptional(props, "Name");
         String type = ctx.resolveOptional(props, "Type");
@@ -162,7 +163,7 @@ public class CloudMapCfnProvisioner implements CfnResourceProvisioner {
 
     private static void toNumber(JsonNode parent, String field) {
         if (parent instanceof ObjectNode object && object.path(field).isString()) {
-            String text = object.path(field).stringValue();
+            String text = object.path(field).stringValue(null);
             if (text.matches("\\d+")) {
                 object.put(field, new BigInteger(text));
             }
@@ -250,15 +251,15 @@ public class CloudMapCfnProvisioner implements CfnResourceProvisioner {
             throw new IllegalStateException("Could not read the Cloud Map update snapshot for "
                     + resource.getLogicalId(), e);
         }
-        String description = snapshot.path("Description").stringValue();
+        String description = snapshot.path("Description").stringValue(null);
         if (SERVICE.equals(resource.getResourceType())) {
             cloudMapService.updateService(resource.getPhysicalId(), description,
-                    snapshot.path("DnsConfig").stringValue(), snapshot.path("HealthCheckConfig").stringValue());
+                    snapshot.path("DnsConfig").stringValue(null), snapshot.path("HealthCheckConfig").stringValue(null));
         } else {
             cloudMapService.updateNamespace(resource.getPhysicalId(), description);
         }
         Map<String, String> tags = new HashMap<>();
-        snapshot.path("Tags").properties().iterator().forEachRemaining(tag -> tags.put(tag.getKey(), tag.getValue().asString()));
+        snapshot.path("Tags").properties().iterator().forEachRemaining(tag -> tags.put(tag.getKey(), JsonNodes.asText(tag.getValue())));
         reconcileTags(resource.getAttributes().get("Arn"), tags);
     }
 }

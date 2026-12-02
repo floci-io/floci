@@ -727,7 +727,7 @@ public class ScimController {
     private static void copyTextBack(JsonNode source, ObjectNode target, String sourceField, String targetField) {
         JsonNode value = source == null ? null : source.get(sourceField);
         if (value != null && value.isString()) {
-            target.put(targetField, value.stringValue());
+            target.put(targetField, value.stringValue(null));
         }
     }
 
@@ -770,7 +770,7 @@ public class ScimController {
     private void validatePatchSchema(JsonNode request) {
         JsonNode schemas = request.get("schemas");
         if (schemas == null || !schemas.isArray() || schemas.size() != 1
-                || !PATCH_OP_SCHEMA.equals(schemas.get(0).stringValue())) {
+                || !PATCH_OP_SCHEMA.equals(schemas.get(0).stringValue(null))) {
             throw validation("schemas must contain only the SCIM PatchOp schema.");
         }
     }
@@ -912,7 +912,7 @@ public class ScimController {
 
     private void applyPatchUser(String identityStoreId, String userId, JsonNode request) {
         for (JsonNode operation : request.get("Operations")) {
-            String op = operation.path("op").stringValue();
+            String op = operation.path("op").stringValue(null);
             String path = optionalText(operation, "path");
             JsonNode value = operation.get("value");
             if (path == null) {
@@ -943,7 +943,7 @@ public class ScimController {
                     attributeOperation.putNull("AttributeValue");
                 } else {
                     ArrayNode externalIds = mapper.createArrayNode();
-                    externalIds.addObject().put("Issuer", USER_SCHEMA).put("Id", value.stringValue());
+                    externalIds.addObject().put("Issuer", USER_SCHEMA).put("Id", value.stringValue(null));
                     attributeOperation.set("AttributeValue", externalIds);
                 }
             }
@@ -1002,8 +1002,8 @@ public class ScimController {
         if (value != null && value.isBoolean()) {
             return value.booleanValue();
         }
-        if (value != null && value.isString() && ("true".equals(value.stringValue()) || "false".equals(value.stringValue()))) {
-            return Boolean.parseBoolean(value.stringValue());
+        if (value != null && value.isString() && ("true".equals(value.stringValue(null)) || "false".equals(value.stringValue(null)))) {
+            return Boolean.parseBoolean(value.stringValue(null));
         }
         throw validation(field + " patch value must be true or false.");
     }
@@ -1076,11 +1076,11 @@ public class ScimController {
 
     private void applyPatchGroup(String identityStoreId, String groupId, JsonNode request) {
         for (JsonNode operation : request.get("Operations")) {
-            String op = operation.path("op").stringValue();
-            String path = operation.path("path").stringValue();
+            String op = operation.path("op").stringValue(null);
+            String path = operation.path("path").stringValue(null);
             if ("members".equals(path)) {
                 for (JsonNode member : operation.get("value")) {
-                    String userId = member.path("value").stringValue();
+                    String userId = member.path("value").stringValue(null);
                     Membership existing = identityStoreService.listMembershipsForScim(identityStoreId).stream()
                             .filter(candidate -> groupId.equals(candidate.groupId()) && userId.equals(candidate.userId()))
                             .findFirst().orElse(null);
@@ -1113,7 +1113,7 @@ public class ScimController {
                     attributeOperation.putNull("AttributeValue");
                 } else {
                     ArrayNode externalIds = mapper.createArrayNode();
-                    externalIds.addObject().put("Issuer", GROUP_SCHEMA).put("Id", operation.get("value").stringValue());
+                    externalIds.addObject().put("Issuer", GROUP_SCHEMA).put("Id", operation.get("value").stringValue(null));
                     attributeOperation.set("AttributeValue", externalIds);
                 }
             }
@@ -1122,10 +1122,10 @@ public class ScimController {
     }
 
     private static String requirePatchText(JsonNode value, String field) {
-        if (value == null || !value.isString() || value.stringValue().isBlank()) {
+        if (value == null || !value.isString() || value.stringValue(null).isBlank()) {
             throw validation(field + " patch value must be a non-empty string.");
         }
-        return value.stringValue();
+        return value.stringValue(null);
     }
 
     private ObjectNode resourceType(String id, String endpoint, String description, String schemaId,
@@ -1415,7 +1415,7 @@ public class ScimController {
         if (!value.isString()) {
             throw validation(field + " must be a string.");
         }
-        return value.stringValue();
+        return value.stringValue(null);
     }
 
     private static String scimExternalId(JsonNode externalIds, String issuer) {

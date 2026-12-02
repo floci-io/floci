@@ -36,20 +36,20 @@ public record RequestShapeModel(Map<String, String> operations, Map<String, Shap
 
     public static RequestShapeModel parse(JsonNode root) {
         Map<String, String> operations = new HashMap<>();
-        root.path("operations").properties().forEach(op -> operations.put(op.getKey(), op.getValue().asString()));
+        root.path("operations").properties().forEach(op -> operations.put(op.getKey(), JsonNodes.asText(op.getValue())));
         Map<String, Shape> shapes = new HashMap<>();
         for (Map.Entry<String, JsonNode> entry : root.path("shapes").properties()) {
             JsonNode node = entry.getValue();
             Map<String, String> members = new LinkedHashMap<>();
-            node.path("members").properties().forEach(m -> members.put(m.getKey(), m.getValue().asString()));
-            String element = node.hasNonNull("member") ? node.get("member").asString() : node.path("value").asString(null);
+            node.path("members").properties().forEach(m -> members.put(m.getKey(), JsonNodes.asText(m.getValue())));
+            String element = node.hasNonNull("member") ? JsonNodes.asText(node.get("member")) : JsonNodes.asText(node.path("value"), null);
             List<String> required = new ArrayList<>();
-            node.path("required").forEach(name -> required.add(name.asString()));
-            shapes.put(entry.getKey(), new Shape(node.path("type").asString(), Collections.unmodifiableMap(members),
+            node.path("required").forEach(name -> required.add(JsonNodes.asText(name)));
+            shapes.put(entry.getKey(), new Shape(JsonNodes.asText(node.path("type")), Collections.unmodifiableMap(members),
                     element, List.copyOf(required),
-                    node.hasNonNull("minLength") ? node.get("minLength").asInt() : null,
-                    node.hasNonNull("maxLength") ? node.get("maxLength").asInt() : null,
-                    node.hasNonNull("pattern") ? node.get("pattern").asString() : null));
+                    node.hasNonNull("minLength") ? JsonNodes.asInt(node.get("minLength"), 0) : null,
+                    node.hasNonNull("maxLength") ? JsonNodes.asInt(node.get("maxLength"), 0) : null,
+                    node.hasNonNull("pattern") ? JsonNodes.asText(node.get("pattern")) : null));
         }
         return new RequestShapeModel(Map.copyOf(operations), Map.copyOf(shapes));
     }

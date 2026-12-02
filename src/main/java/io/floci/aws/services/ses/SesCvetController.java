@@ -1,6 +1,7 @@
 package io.floci.aws.services.ses;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.ses.model.CustomVerificationEmailTemplate;
@@ -146,12 +147,12 @@ public class SesCvetController {
 
     private CustomVerificationEmailTemplate parseCvet(JsonNode request) {
         CustomVerificationEmailTemplate t = new CustomVerificationEmailTemplate();
-        t.setTemplateName(request.path("TemplateName").asString(null));
-        t.setFromEmailAddress(request.path("FromEmailAddress").asString(null));
-        t.setTemplateSubject(request.path("TemplateSubject").asString(null));
-        t.setTemplateContent(request.path("TemplateContent").asString(null));
-        t.setSuccessRedirectionURL(request.path("SuccessRedirectionURL").asString(null));
-        t.setFailureRedirectionURL(request.path("FailureRedirectionURL").asString(null));
+        t.setTemplateName(JsonNodes.asText(request.path("TemplateName"), null));
+        t.setFromEmailAddress(JsonNodes.asText(request.path("FromEmailAddress"), null));
+        t.setTemplateSubject(JsonNodes.asText(request.path("TemplateSubject"), null));
+        t.setTemplateContent(JsonNodes.asText(request.path("TemplateContent"), null));
+        t.setSuccessRedirectionURL(JsonNodes.asText(request.path("SuccessRedirectionURL"), null));
+        t.setFailureRedirectionURL(JsonNodes.asText(request.path("FailureRedirectionURL"), null));
         return t;
     }
 

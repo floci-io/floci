@@ -50,7 +50,7 @@ public final class VendoredPatterns {
      * text beside the model's and what the request is held to stays the model's own.
      */
     public static String quoted(JsonNode shape) {
-        return shape.path("quotedPattern").asString(shape.path("pattern").asString(null));
+        return JsonNodes.asText(shape.path("quotedPattern"), JsonNodes.asText(shape.path("pattern"), null));
     }
 
     /**

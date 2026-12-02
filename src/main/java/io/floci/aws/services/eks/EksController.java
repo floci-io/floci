@@ -1,6 +1,7 @@
 package io.floci.aws.services.eks;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.services.eks.model.Addon;
@@ -425,8 +426,8 @@ public class EksController {
             return false;
         }
         return switch (member) {
-            case "ipFamily" -> value.asString().equalsIgnoreCase(current.getIpFamily());
-            case "serviceIpv4Cidr" -> value.asString().equals(current.getServiceIpv4Cidr());
+            case "ipFamily" -> JsonNodes.asText(value).equalsIgnoreCase(current.getIpFamily());
+            case "serviceIpv4Cidr" -> JsonNodes.asText(value).equals(current.getServiceIpv4Cidr());
             default -> false;
         };
     }

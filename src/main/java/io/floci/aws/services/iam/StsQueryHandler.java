@@ -11,6 +11,7 @@ import io.floci.aws.core.common.AwsQueryResponse;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamEnforcementFilter;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.OidcIssuerKeyLookup;
 import io.floci.aws.core.common.QueryConstraintCheck;
 import io.floci.aws.core.common.RegionResolver;
@@ -1122,7 +1123,7 @@ public class StsQueryHandler {
             throw new AwsException("InvalidIdentityToken", "The token claim " + claim
                     + " must be a string: a session takes a single source identity.", 400);
         }
-        return federatedSourceIdentityValue(List.of(value.asString()), "token claim " + claim);
+        return federatedSourceIdentityValue(List.of(JsonNodes.asText(value)), "token claim " + claim);
     }
 
     /**

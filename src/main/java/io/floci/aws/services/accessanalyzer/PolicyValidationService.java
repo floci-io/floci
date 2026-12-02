@@ -1,6 +1,7 @@
 package io.floci.aws.services.accessanalyzer;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.SignedMarkers;
@@ -122,7 +123,7 @@ public class PolicyValidationService {
             source.add("", "MISSING_VERSION", "WARNING", "Include a policy language Version for clarity.");
         } else if (!root.path("Version").isString()) {
             source.dataType("/Version", "a string");
-        } else if (!Set.of("2012-10-17", "2008-10-17").contains(root.path("Version").asString())) {
+        } else if (!Set.of("2012-10-17", "2008-10-17").contains(JsonNodes.asText(root.path("Version")))) {
             source.add("/Version", "INVALID_VERSION", "ERROR", "Use a supported policy language version.");
         }
         if (root.has("Id") && !root.path("Id").isString()) {
@@ -157,7 +158,7 @@ public class PolicyValidationService {
             source.add(path, "MISSING_EFFECT", "ERROR", "Specify the statement's Allow or Deny effect.");
         } else if (!statement.path("Effect").isString()) {
             source.dataType(path + "/Effect", "a string");
-        } else if (!Set.of("Allow", "Deny").contains(statement.path("Effect").asString())) {
+        } else if (!Set.of("Allow", "Deny").contains(JsonNodes.asText(statement.path("Effect")))) {
             source.add(path + "/Effect", "INVALID_EFFECT", "ERROR", "The effect must be Allow or Deny.");
         }
         checkPair(source, statement, path, "Action", "NotAction", true, "MISSING_ACTION");
@@ -186,9 +187,9 @@ public class PolicyValidationService {
             JsonNode sid = statement.get("Sid");
             if (!sid.isString()) {
                 source.dataType(path + "/Sid", "a string");
-            } else if (sid.asString().isEmpty()) {
+            } else if (JsonNodes.asText(sid).isEmpty()) {
                 source.add(path + "/Sid", "EMPTY_SID_VALUE", "SUGGESTION", "Choose a nonempty statement identifier.");
-            } else if (!sids.add(sid.asString())) {
+            } else if (!sids.add(JsonNodes.asText(sid))) {
                 source.add(path + "/Sid", resourcePolicy ? "UNIQUE_SIDS_RECOMMENDED" : "UNIQUE_SIDS_REQUIRED",
                         resourcePolicy ? "WARNING" : "ERROR", "Use a different Sid for each statement.");
             }
@@ -205,18 +206,18 @@ public class PolicyValidationService {
         if (statement.has("NotAction")) {
             source.add(path + "/NotAction", "RCP_SYNTAX_ERROR_NOTACTION", "ERROR", "Resource control policies require Action.");
         }
-        if (statement.has("NotPrincipal") || statement.has("Principal") && !"*".equals(statement.path("Principal").asString())) {
+        if (statement.has("NotPrincipal") || statement.has("Principal") && !"*".equals(JsonNodes.asText(statement.path("Principal")))) {
             source.add(path, "RCP_SYNTAX_ERROR_PRINCIPAL", "ERROR", "Resource control policies require the wildcard principal.");
         }
-        if ("Allow".equals(statement.path("Effect").asString()) && (statement.has("Condition")
-                || !onlyWildcard(statement.path("Resource")) || !"*".equals(statement.path("Principal").asString()))) {
+        if ("Allow".equals(JsonNodes.asText(statement.path("Effect"))) && (statement.has("Condition")
+                || !onlyWildcard(statement.path("Resource")) || !"*".equals(JsonNodes.asText(statement.path("Principal"))))) {
             source.add(path, "RCP_SYNTAX_ERROR_ALLOW", "ERROR", "Allow statements in resource control policies require "
                     + "wildcard principals and resources without conditions.");
         }
     }
 
     private static boolean onlyWildcard(JsonNode node) {
-        return node.isString() && "*".equals(node.asString())
+        return node.isString() && "*".equals(JsonNodes.asText(node))
                 || node.isArray() && node.size() == 1 && onlyWildcard(node.get(0));
     }
 
@@ -238,7 +239,7 @@ public class PolicyValidationService {
         if (actions.isString()) {
             return Set.of("sts:AssumeRole", "sts:AssumeRoleWithSAML", "sts:AssumeRoleWithWebIdentity",
                             "sts:TagSession", "sts:SetSourceIdentity")
-                    .stream().anyMatch(action -> action.equalsIgnoreCase(actions.asString()));
+                    .stream().anyMatch(action -> action.equalsIgnoreCase(JsonNodes.asText(actions)));
         }
         if (actions.isArray()) {
             for (JsonNode action : actions) {
@@ -277,7 +278,7 @@ public class PolicyValidationService {
     }
 
     private static void checkPrincipal(Document source, JsonNode node, String path) {
-        if (node.isString() && "*".equals(node.asString())) {
+        if (node.isString() && "*".equals(JsonNodes.asText(node))) {
             return;
         }
         if (!node.isObject()) {
@@ -491,7 +492,7 @@ public class PolicyValidationService {
         if (!value.isString()) {
             throw invalid(key + " must be a string.");
         }
-        return value.stringValue();
+        return value.stringValue(null);
     }
 
     private static AwsException invalid(String message) {

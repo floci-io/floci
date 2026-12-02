@@ -2,6 +2,7 @@ package io.floci.aws.services.ssmmessages;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.XmlBuilder;
 import io.vertx.core.http.ServerWebSocket;
 import io.vertx.core.json.JsonObject;
@@ -153,7 +154,7 @@ public class SsmMessageGatewayRoutes implements DataChannelHandler {
             if (!target.node().equals(node(identity))) {
                 throw accessDenied();
             }
-            created(context, gateway.createAgentGrant(node(identity), sessionId, clientId.stringValue())
+            created(context, gateway.createAgentGrant(node(identity), sessionId, clientId.stringValue(null))
                     .orElseThrow(SsmMessageGatewayRoutes::closedSession));
         } catch (AwsException e) {
             error(context, e);
@@ -163,8 +164,8 @@ public class SsmMessageGatewayRoutes implements DataChannelHandler {
     private JsonNode readRequest(byte[] body) {
         try {
             JsonNode request = mapper.readTree(body);
-            if (request == null || !"1.0".equals(request.path("MessageSchemaVersion").stringValue())
-                    || request.path("RequestId").asString("").isBlank()) {
+            if (request == null || !"1.0".equals(request.path("MessageSchemaVersion").stringValue(null))
+                    || JsonNodes.asText(request.path("RequestId"), "").isBlank()) {
                 throw invalidRequest();
             }
             return request;

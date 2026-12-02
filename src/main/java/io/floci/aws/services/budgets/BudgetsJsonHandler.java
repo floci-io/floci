@@ -1,6 +1,7 @@
 package io.floci.aws.services.budgets;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.services.budgets.model.BudgetActionRecord;
 import io.floci.aws.services.budgets.model.BudgetRecord;
@@ -97,7 +98,7 @@ public class BudgetsJsonHandler {
         response.put("AccountId", record.getAccountId());
         response.put("BudgetName", record.getBudgetName());
         response.put("ActionId", record.getActionId());
-        response.put("ExecutionType", request.path("ExecutionType").asString());
+        response.put("ExecutionType", JsonNodes.asText(request.path("ExecutionType")));
         return Response.ok(response).build();
     }
 

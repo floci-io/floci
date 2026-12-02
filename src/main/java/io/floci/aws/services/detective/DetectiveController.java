@@ -2,6 +2,7 @@ package io.floci.aws.services.detective;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonErrorResponseUtils;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.detective.model.DetectiveMember;
 import io.floci.aws.services.detective.model.DetectiveState;
@@ -56,7 +57,7 @@ public class DetectiveController {
     @Path("/orgs/enableAdminAccount")
     public Response enableOrganizationAdminAccount(@Context HttpHeaders headers, String body) {
         service.enableAdmin(region(headers), regionResolver.getAccountId(),
-                parse(body).path("AccountId").asString(null));
+                JsonNodes.asText(parse(body).path("AccountId"), null));
         return Response.ok().build();
     }
 
@@ -79,7 +80,7 @@ public class DetectiveController {
     public Response describeOrganizationConfiguration(@Context HttpHeaders headers, String body) {
         String region = region(headers);
         JsonNode request = parse(body);
-        service.requireGraphArn(region, request.path("GraphArn").asString(null));
+        service.requireGraphArn(region, JsonNodes.asText(request.path("GraphArn"), null));
         DetectiveState state = service.requireGraph(region);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("AutoEnable", state.isAutoEnable());
@@ -95,9 +96,9 @@ public class DetectiveController {
             if (!request.get("AutoEnable").isBoolean()) {
                 throw new AwsException("ValidationException", "AutoEnable must be a boolean.", 400);
             }
-            autoEnable = request.get("AutoEnable").booleanValue();
+            autoEnable = request.get("AutoEnable").booleanValue(false);
         }
-        service.updateOrganizationConfiguration(region(headers), request.path("GraphArn").asString(null), autoEnable);
+        service.updateOrganizationConfiguration(region(headers), JsonNodes.asText(request.path("GraphArn"), null), autoEnable);
         return Response.ok().build();
     }
 
@@ -106,13 +107,13 @@ public class DetectiveController {
     public Response listMembers(@Context HttpHeaders headers, String body) {
         String region = region(headers);
         JsonNode request = parse(body);
-        List<DetectiveMember> all = service.listMembers(region, request.path("GraphArn").asString(null));
+        List<DetectiveMember> all = service.listMembers(region, JsonNodes.asText(request.path("GraphArn"), null));
         Integer maxResults = integer(request, "MaxResults");
         int limit = maxResults == null ? 200 : maxResults;
         if (limit < 1 || limit > 200) {
             throw new AwsException("ValidationException", "MaxResults must be between 1 and 200.", 400);
         }
-        int offset = offset(request.path("NextToken").asString(null), all.size());
+        int offset = offset(JsonNodes.asText(request.path("NextToken"), null), all.size());
         int end = Math.min(all.size(), offset + limit);
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode members = response.putArray("MemberDetails");
@@ -130,14 +131,14 @@ public class DetectiveController {
     public Response createMembers(@Context HttpHeaders headers, String body) {
         String region = region(headers);
         JsonNode request = parse(body);
-        String graphArn = request.path("GraphArn").asString(null);
+        String graphArn = JsonNodes.asText(request.path("GraphArn"), null);
         JsonNode accounts = request.get("Accounts");
         if (accounts == null || !accounts.isArray() || accounts.isEmpty() || accounts.size() > 50) {
             throw new AwsException("ValidationException", "Accounts must contain between 1 and 50 members.", 400);
         }
         List<String> accountIds = new ArrayList<>(accounts.size());
         for (JsonNode account : accounts) {
-            accountIds.add(account.path("AccountId").asString(null));
+            accountIds.add(JsonNodes.asText(account.path("AccountId"), null));
         }
         service.validateCreateMembers(region, graphArn, accountIds);
 
@@ -145,10 +146,10 @@ public class DetectiveController {
         ArrayNode members = response.putArray("Members");
         ArrayNode unprocessed = response.putArray("UnprocessedAccounts");
         for (JsonNode account : accounts) {
-            String accountId = account.path("AccountId").asString(null);
+            String accountId = JsonNodes.asText(account.path("AccountId"), null);
             try {
                 DetectiveMember member = service.createMember(region, graphArn,
-                        accountId, account.path("EmailAddress").asString(null));
+                        accountId, JsonNodes.asText(account.path("EmailAddress"), null));
                 members.add(memberNode(region, member));
             } catch (AwsException e) {
                 if (!"ConflictException".equals(e.getErrorCode())) {
@@ -166,8 +167,8 @@ public class DetectiveController {
     @Path("/graph/member/monitoringstate")
     public Response startMonitoringMember(@Context HttpHeaders headers, String body) {
         JsonNode request = parse(body);
-        service.startMonitoring(region(headers), request.path("AccountId").asString(null),
-                request.path("GraphArn").asString(null));
+        service.startMonitoring(region(headers), JsonNodes.asText(request.path("AccountId"), null),
+                JsonNodes.asText(request.path("GraphArn"), null));
         return Response.ok().build();
     }
 
@@ -190,7 +191,7 @@ public class DetectiveController {
         if (!value.isIntegralNumber()) {
             throw new AwsException("ValidationException", field + " must be an integer.", 400);
         }
-        return value.intValue();
+        return JsonNodes.intValue(value);
     }
 
     private static int offset(String nextToken, int size) {
@@ -215,7 +216,7 @@ public class DetectiveController {
         }
         JsonNode token = request.get("NextToken");
         if (token != null && !token.isNull()) {
-            if (!token.isString() || token.stringValue().isEmpty() || token.stringValue().length() > 1024) {
+            if (!token.isString() || token.stringValue(null).isEmpty() || token.stringValue(null).length() > 1024) {
                 throw new AwsException("ValidationException", "NextToken is invalid.", 400);
             }
         }

@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreControlService;
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreControlService.EndpointLocation;
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreMemoryService;
@@ -482,8 +483,8 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
      */
     private void restoreInPlace(StackResource resource, String snapshot) {
         ObjectNode prior = readSnapshot(resource, snapshot);
-        String region = prior.path("region").asString();
-        String entityId = prior.path("entityId").asString();
+        String region = JsonNodes.asText(prior.path("region"));
+        String entityId = JsonNodes.asText(prior.path("entityId"));
         switch (resource.getResourceType()) {
             case RUNTIME -> {
                 AgentRuntime runtime = runtimeService.getAgentRuntime(entityId, region);
@@ -519,7 +520,7 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
                 if (prior.has("memory")) {
                     ObjectNode configuration = (ObjectNode) prior.get("memory");
                     memory = memoryService.update(entityId, text(configuration, "description"),
-                            configuration.get("eventExpiryDuration").asInt(),
+                            JsonNodes.asInt(configuration.get("eventExpiryDuration"), 0),
                             text(configuration, "memoryExecutionRoleArn"), true, region);
                 }
                 if (prior.has("tags")) {
@@ -611,13 +612,13 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
     private static Map<String, String> stringMap(JsonNode node) {
         Map<String, String> values = new LinkedHashMap<>();
         if (node != null && node.isObject()) {
-            node.properties().iterator().forEachRemaining(field -> values.put(field.getKey(), field.getValue().asString()));
+            node.properties().iterator().forEachRemaining(field -> values.put(field.getKey(), JsonNodes.asText(field.getValue())));
         }
         return values;
     }
 
     private static String text(ObjectNode node, String field) {
-        return node.hasNonNull(field) ? node.get(field).asString() : null;
+        return node.hasNonNull(field) ? JsonNodes.asText(node.get(field)) : null;
     }
 
     private static JsonNode node(ObjectNode node, String field) {

@@ -14,6 +14,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StripedLocks;
 import io.floci.aws.core.common.dns.DnsAnswer;
@@ -4755,7 +4756,7 @@ public class EksClusterManager
             List<Map<String, Object>> leases = new ArrayList<>();
             List<String> notReady = new ArrayList<>();
             for (JsonNode node : NODE_MAPPER.readTree(nodes.stdout()).path("items")) {
-                String name = node.path("metadata").path("name").asString();
+                String name = JsonNodes.asText(node.path("metadata").path("name"));
                 if (!renewed.containsKey(name)) {
                     continue;
                 }
@@ -4763,7 +4764,7 @@ public class EksClusterManager
                 leases.add(Map.of("apiVersion", "coordination.k8s.io/v1", "kind", "Lease",
                         "metadata", Map.of("name", name, "namespace", "kube-node-lease",
                                 "ownerReferences", List.of(Map.of("apiVersion", "v1", "kind", "Node", "name", name,
-                                        "uid", node.path("metadata").path("uid").asString()))),
+                                        "uid", JsonNodes.asText(node.path("metadata").path("uid"))))),
                         "spec", Map.of("holderIdentity", name, "leaseDurationSeconds", NODE_LEASE_DURATION_SECONDS,
                                 "renewTime", renewTime)));
                 if (!"True".equals(EksAutoModeNodes.conditionStatus(node, "Ready"))) {

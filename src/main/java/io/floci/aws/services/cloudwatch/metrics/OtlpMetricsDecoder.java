@@ -61,7 +61,7 @@ final class OtlpMetricsDecoder {
     private void convertHexField(ObjectNode exemplar, String field) {
         JsonNode value = exemplar.get(field);
         if (value != null && value.isString()) {
-            byte[] decoded = HexFormat.of().parseHex(value.stringValue());
+            byte[] decoded = HexFormat.of().parseHex(value.stringValue(null));
             exemplar.put(field, Base64.getEncoder().encodeToString(decoded));
         }
     }

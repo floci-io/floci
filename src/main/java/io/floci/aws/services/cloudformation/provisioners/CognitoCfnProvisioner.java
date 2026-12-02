@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cognito.CognitoService;
 import io.floci.aws.services.cognito.model.UserPool;
@@ -279,7 +280,7 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
     private void applyEnabledMfas(String poolId, JsonNode props, ProvisionContext ctx) {
         JsonNode resolved = props != null ? ctx.engine().resolveNode(props) : MAPPER.createObjectNode();
         Set<String> factors = new HashSet<>();
-        resolved.path("EnabledMfas").forEach(factor -> factors.add(factor.asString()));
+        resolved.path("EnabledMfas").forEach(factor -> factors.add(JsonNodes.asText(factor)));
 
         Boolean softwareTokenEnabled = factors.contains("SOFTWARE_TOKEN_MFA") ? Boolean.TRUE : null;
         Map<String, Object> smsMfaConfiguration = null;
@@ -297,14 +298,14 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
             putIfText(emailMfaConfiguration, "Subject", resolved.path("EmailAuthenticationSubject"));
         }
         String mfaConfiguration = resolved.path("MfaConfiguration").isString()
-                ? resolved.path("MfaConfiguration").asString() : null;
+                ? JsonNodes.asText(resolved.path("MfaConfiguration")) : null;
         cognitoService.replaceUserPoolMfaConfig(poolId, mfaConfiguration, softwareTokenEnabled,
                 smsMfaConfiguration, emailMfaConfiguration);
     }
 
     private static void putIfText(Map<String, Object> target, String key, JsonNode value) {
         if (value.isString()) {
-            target.put(key, value.asString());
+            target.put(key, JsonNodes.asText(value));
         }
     }
 
@@ -505,7 +506,7 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
         resolved.properties().iterator().forEachRemaining(field -> {
             // A JSON null is an absent value, not the text "null" that asText() would make of it.
             if (!field.getValue().isNull()) {
-                config.put(field.getKey(), field.getValue().asString());
+                config.put(field.getKey(), JsonNodes.asText(field.getValue()));
             }
         });
         return config;
@@ -557,7 +558,7 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
             return null;
         }
         Map<String, String> out = new LinkedHashMap<>();
-        resolved.properties().iterator().forEachRemaining(e -> out.put(e.getKey(), e.getValue().asString()));
+        resolved.properties().iterator().forEachRemaining(e -> out.put(e.getKey(), JsonNodes.asText(e.getValue())));
         return out;
     }
 
@@ -580,14 +581,14 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
             return values;
         }
         if (node.isBoolean()) {
-            return node.asBoolean();
+            return JsonNodes.asBoolean(node, false);
         }
         if (node.isIntegralNumber()) {
-            return node.asLong();
+            return JsonNodes.asLong(node, 0L);
         }
         if (node.isFloatingPointNumber()) {
-            return node.asDouble();
+            return JsonNodes.asDouble(node, 0.0);
         }
-        return node.asString();
+        return JsonNodes.asText(node);
     }
 }

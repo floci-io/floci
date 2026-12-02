@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsPartitions;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -138,7 +139,7 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
             }
             case "UntagResource" -> {
                 List<String> keys = new ArrayList<>();
-                body.path("TagKeys").forEach(key -> keys.add(key.asString()));
+                body.path("TagKeys").forEach(key -> keys.add(JsonNodes.asText(key)));
                 untagResource(scope, text(body, "ResourceArn"), keys);
                 yield new Reply(200, objectMapper.createObjectNode(), Map.of());
             }
@@ -234,10 +235,10 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
             for (Map.Entry<String, JsonNode> field : object.properties()) {
                 JsonNode value = field.getValue();
                 if (value.isString() && "TableName".equals(field.getKey())) {
-                    field.setValue(StringNode.valueOf(tableName(scope, value.asString())));
+                    field.setValue(StringNode.valueOf(tableName(scope, JsonNodes.asText(value))));
                 } else if (value.isString()
                         && ("StreamArn".equals(field.getKey()) || "ExclusiveStartStreamArn".equals(field.getKey()))) {
-                    field.setValue(StringNode.valueOf(localStreamArn(scope, value.asString())));
+                    field.setValue(StringNode.valueOf(localStreamArn(scope, JsonNodes.asText(value))));
                 } else if (value.isContainer()) {
                     toLocal(scope, value);
                 }
@@ -296,9 +297,9 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
             for (Map.Entry<String, JsonNode> field : object.properties()) {
                 JsonNode value = field.getValue();
                 if (value.isString() && PUBLIC_ARN_FIELDS.contains(field.getKey())) {
-                    field.setValue(StringNode.valueOf(value.asString().replace(LOCAL_ARN_PREFIX, prefix)));
+                    field.setValue(StringNode.valueOf(JsonNodes.asText(value).replace(LOCAL_ARN_PREFIX, prefix)));
                 } else if (value.isString() && "awsRegion".equals(field.getKey())
-                        && LOCAL_REGION.equals(value.asString())) {
+                        && LOCAL_REGION.equals(JsonNodes.asText(value))) {
                     field.setValue(StringNode.valueOf(region));
                 } else if (value.isContainer()) {
                     toPublic(value, prefix, region);
@@ -371,7 +372,7 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
                 "ExclusiveStartKey", exclusiveStartKey));
         List<JsonNode> items = new ArrayList<>();
         reply.path("Items").forEach(items::add);
-        return new ScanPage(items, reply.path("ScannedCount").asInt(), present(reply.get("LastEvaluatedKey")));
+        return new ScanPage(items, JsonNodes.asInt(reply.path("ScannedCount"), 0), present(reply.get("LastEvaluatedKey")));
     }
 
     private static JsonNode present(JsonNode node) {
@@ -587,10 +588,10 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
     private TableDefinition table(JsonNode description) {
         TableDefinition table = aws.convertValue(description, TableDefinition.class);
         JsonNode spec = description.path("StreamSpecification");
-        table.setStreamEnabled(spec.path("StreamEnabled").asBoolean(false));
+        table.setStreamEnabled(JsonNodes.asBoolean(spec.path("StreamEnabled"), false));
         table.setStreamViewType(text(spec, "StreamViewType"));
         table.setStreamArn(table.isStreamEnabled() ? text(description, "LatestStreamArn") : null);
-        table.setTableId(description.path("TableId").asString());
+        table.setTableId(JsonNodes.asText(description.path("TableId")));
         return table;
     }
 
@@ -725,7 +726,7 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
                 }
                 JsonNode page = call(scope, "ListTables", request);
                 for (JsonNode tableName : page.path("TableNames")) {
-                    String name = tableName.asString();
+                    String name = JsonNodes.asText(tableName);
                     resources.add(new ExplorerResource(
                             AwsArnUtils.Arn.of("dynamodb", region, accountId, "table/" + name).toString(),
                             "dynamodb:table", "dynamodb", region, accountId, Instant.now(),
@@ -806,12 +807,12 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
 
     private static Map<String, String> tagsFrom(JsonNode tagList) {
         Map<String, String> result = new LinkedHashMap<>();
-        tagList.forEach(tag -> result.put(tag.path("Key").asString(), tag.path("Value").asString()));
+        tagList.forEach(tag -> result.put(JsonNodes.asText(tag.path("Key")), JsonNodes.asText(tag.path("Value"))));
         return result;
     }
 
     private static String text(JsonNode node, String field) {
         JsonNode value = node == null ? null : node.get(field);
-        return value == null || value.isNull() ? null : value.asString();
+        return value == null || value.isNull() ? null : JsonNodes.asText(value);
     }
 }

@@ -1,6 +1,7 @@
 package io.floci.aws.services.identitystore;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.Resettable;
@@ -387,7 +388,7 @@ public class IdentityStoreService implements Resettable {
                     if (!node.isString()) {
                         throw validation("GroupIds must contain strings.");
                     }
-                    return requireResourceId(node.stringValue(), "GroupId");
+                    return requireResourceId(node.stringValue(null), "GroupId");
                 })
                 .toList();
     }
@@ -465,7 +466,7 @@ public class IdentityStoreService implements Resettable {
             if (value == null || !value.isString()) {
                 throw validation("AlternateIdentifier.UniqueAttribute.AttributeValue must be a string.");
             }
-            return listGroupsAll(storeId, value.stringValue()).stream().findFirst()
+            return listGroupsAll(storeId, value.stringValue(null)).stream().findFirst()
                     .orElseThrow(() -> notFound("Group not found."));
         }
         JsonNode external = alternate.get("ExternalId");
@@ -485,12 +486,12 @@ public class IdentityStoreService implements Resettable {
                 throw validation("AlternateIdentifier.UniqueAttribute.AttributeValue must be a string.");
             }
             if ("userName".equals(path)) {
-                return listUsersAll(storeId, value.stringValue()).stream().findFirst()
+                return listUsersAll(storeId, value.stringValue(null)).stream().findFirst()
                         .orElseThrow(() -> notFound("User not found."));
             }
             if ("emails.value".equals(path)) {
                 return scanUsers(storeId).stream()
-                        .filter(user -> arrayHasValue(user.attributes().get("Emails"), "Value", value.stringValue()))
+                        .filter(user -> arrayHasValue(user.attributes().get("Emails"), "Value", value.stringValue(null)))
                         .findFirst()
                         .orElseThrow(() -> notFound("User not found."));
             }
@@ -647,7 +648,7 @@ public class IdentityStoreService implements Resettable {
         if (member == null || !member.isObject() || member.size() != 1 || !member.path("UserId").isString()) {
             throw validation("MemberId must contain exactly one UserId string.");
         }
-        return requireResourceId(member.path("UserId").stringValue(), "MemberId.UserId");
+        return requireResourceId(member.path("UserId").stringValue(null), "MemberId.UserId");
     }
 
     static String required(JsonNode request, String field) {
@@ -668,7 +669,7 @@ public class IdentityStoreService implements Resettable {
 
     static String text(JsonNode request, String field) {
         JsonNode value = request == null ? null : request.get(field);
-        return value != null && value.isString() ? value.stringValue() : null;
+        return value != null && value.isString() ? value.stringValue(null) : null;
     }
 
     private static String optionalTextLength(JsonNode request, String field, int min, int max) {
@@ -690,7 +691,7 @@ public class IdentityStoreService implements Resettable {
         if (!node.isIntegralNumber()) {
             throw validation("MaxResults must be an integer.");
         }
-        int value = node.intValue();
+        int value = JsonNodes.intValue(node);
         if (value < 1 || value > 100) {
             throw validation("MaxResults must be between 1 and 100.");
         }

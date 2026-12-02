@@ -236,7 +236,7 @@ final class TagOnCreate {
                     continue;
                 }
                 JsonNode key = field(tag, member.key() == null ? "key" : member.key());
-                tags.put(key == null || key.isNull() ? "" : key.asString(),
+                tags.put(key == null || key.isNull() ? "" : JsonNodes.asText(key),
                         text(field(tag, member.value() == null ? "value" : member.value())));
             }
             // An object's members are a map's tags, a set of their own: in one with its elements, a member named as
@@ -244,7 +244,7 @@ final class TagOnCreate {
             if (value.isObject()) {
                 Map<String, String> map = asMap.computeIfAbsent(type, ignored -> new LinkedHashMap<>());
                 value.properties().forEach(tag -> map.put(tag.getKey(), tag.getValue().isNull() ? ""
-                        : tag.getValue().asString()));
+                        : JsonNodes.asText(tag.getValue())));
             }
             return;
         }
@@ -253,7 +253,7 @@ final class TagOnCreate {
             for (JsonNode element : value) {
                 JsonNode kind = member.resourceType() == null ? null : field(element, member.resourceType());
                 anySpelling(field(element, next), member, index + 1,
-                        kind != null && kind.isString() ? kind.asString() : type, asTags, asMap);
+                        kind != null && kind.isString() ? JsonNodes.asText(kind) : type, asTags, asMap);
             }
         } else if (value.isObject()) {
             anySpelling(field(step(value, steps.get(index)), next), member, index + 1, type, asTags, asMap);
@@ -267,7 +267,7 @@ final class TagOnCreate {
 
     /** A tag's value as text, empty when it has none. */
     private static String text(JsonNode value) {
-        return value == null || value.isNull() ? "" : value.asString();
+        return value == null || value.isNull() ? "" : JsonNodes.asText(value);
     }
 
     /** The object's member {@code name} in any case; null for no such member, or no object. */
@@ -456,12 +456,12 @@ final class TagOnCreate {
                 for (JsonNode tag : value) {
                     JsonNode key = tag.get(member.key());
                     if (key != null && key.isValueNode() && !key.isNull()) {
-                        tags.put(key.asString(), text(tag.get(member.value())));
+                        tags.put(JsonNodes.asText(key), text(tag.get(member.value())));
                     }
                 }
             } else if (step.into() == PassedRoleMembers.Into.MAP && value != null && value.isObject()) {
                 value.properties().forEach(tag -> tags.put(tag.getKey(), tag.getValue().isNull() ? ""
-                        : tag.getValue().asString()));
+                        : JsonNodes.asText(tag.getValue())));
             }
             return;
         }
@@ -477,7 +477,7 @@ final class TagOnCreate {
                     for (JsonNode element : value) {
                         JsonNode kind = member.resourceType() == null ? null : element.get(member.resourceType());
                         collect(element.get(next), member, index + 1,
-                                kind != null && kind.isString() ? kind.asString() : type, byType);
+                                kind != null && kind.isString() ? JsonNodes.asText(kind) : type, byType);
                     }
                 }
             }

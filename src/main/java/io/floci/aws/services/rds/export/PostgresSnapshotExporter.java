@@ -3,6 +3,7 @@ package io.floci.aws.services.rds.export;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonExceptions;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.floci.duck.FlociDuckClient;
 import io.floci.aws.services.rds.container.RdsContainerHandle;
 import io.floci.aws.services.rds.container.RdsContainerManager;
@@ -177,14 +178,14 @@ public class PostgresSnapshotExporter implements SnapshotExporter {
                 continue;
             }
             JsonNode row = readTree(line);
-            String schema = row.get("schema").asString();
-            String name = row.get("table").asString();
-            boolean partitioned = "p".equals(row.path("kind").asString());
+            String schema = JsonNodes.asText(row.get("schema"));
+            String name = JsonNodes.asText(row.get("table"));
+            boolean partitioned = "p".equals(JsonNodes.asText(row.path("kind")));
             tables.computeIfAbsent(schema + "\u0000" + name,
                             key -> new Table(database, schema, name, partitioned, new ArrayList<>()))
                     .columns()
-                    .add(new ExportColumn(row.get("column").asString(), row.get("type").asString(),
-                            row.path("builtin").asBoolean(true)));
+                    .add(new ExportColumn(JsonNodes.asText(row.get("column")), JsonNodes.asText(row.get("type")),
+                            JsonNodes.asBoolean(row.path("builtin"), true)));
         }
         return List.copyOf(tables.values());
     }
@@ -372,7 +373,7 @@ public class PostgresSnapshotExporter implements SnapshotExporter {
         List<String> values = new ArrayList<>();
         for (String line : output.split("\n")) {
             if (!line.isBlank()) {
-                values.add(readTree(line).asString());
+                values.add(JsonNodes.asText(readTree(line)));
             }
         }
         return values;

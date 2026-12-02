@@ -268,7 +268,7 @@ public class RumService implements ResourceProvider {
             if (!domainNode.isString()) {
                 throw validation("DomainList members must be strings.");
             }
-            String domain = domainNode.stringValue();
+            String domain = domainNode.stringValue(null);
             validateDomain(domain, "DomainList");
             domains.add(domain);
         }
@@ -391,10 +391,10 @@ public class RumService implements ResourceProvider {
             String key = entry.getKey();
             JsonNode valueNode = entry.getValue();
             if (key.length() < 1 || key.length() > 128 || !TAG_KEY_PATTERN.matcher(key).matches()
-                    || !valueNode.isString() || valueNode.stringValue().length() > 256) {
+                    || !valueNode.isString() || valueNode.stringValue(null).length() > 256) {
                 throw validation("Tags contains an invalid key or value.");
             }
-            tags.put(key, valueNode.stringValue());
+            tags.put(key, valueNode.stringValue(null));
         });
         return tags;
     }
@@ -427,7 +427,7 @@ public class RumService implements ResourceProvider {
         if (value == null || !value.isString()) {
             throw validation(field + " must be a string.");
         }
-        return value.stringValue();
+        return value.stringValue(null);
     }
 
     private static boolean requireBoolean(JsonNode parent, String field) {
@@ -435,7 +435,7 @@ public class RumService implements ResourceProvider {
         if (value == null || !value.isBoolean()) {
             throw validation(field + " must be a boolean.");
         }
-        return value.booleanValue();
+        return value.booleanValue(false);
     }
 
     private static void requireOptionalBoolean(JsonNode parent, String field) {
@@ -459,7 +459,7 @@ public class RumService implements ResourceProvider {
             throw validation(field + " must be an array with at most " + maxSize + " entries.");
         }
         for (JsonNode value : array) {
-            if (!value.isString() || (values != null && !values.contains(value.stringValue()))) {
+            if (!value.isString() || (values != null && !values.contains(value.stringValue(null)))) {
                 throw validation(field + " contains an invalid value.");
             }
         }

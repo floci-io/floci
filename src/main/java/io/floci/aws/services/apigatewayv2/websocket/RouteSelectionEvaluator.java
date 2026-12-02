@@ -1,5 +1,6 @@
 package io.floci.aws.services.apigatewayv2.websocket;
 
+import io.floci.aws.core.common.JsonNodes;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -47,11 +48,11 @@ public class RouteSelectionEvaluator {
             }
 
             if (fieldNode.isString()) {
-                return fieldNode.asString();
+                return JsonNodes.asText(fieldNode);
             }
 
             // For non-string values (number, boolean, object, array), convert to string
-            return fieldNode.asString();
+            return JsonNodes.asText(fieldNode);
         } catch (Exception e) {
             LOG.debugv("Failed to parse message body as JSON: {0}", e.getMessage());
             return null;

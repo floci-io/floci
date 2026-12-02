@@ -7,6 +7,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.ContainerTeardown;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MemoizedSupplier;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
@@ -1702,12 +1703,12 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             return List.of();
         }
         Set<String> protect = new HashSet<>();
-        resize.path("InstancesToProtect").forEach(id -> protect.add(id.asString()));
+        resize.path("InstancesToProtect").forEach(id -> protect.add(JsonNodes.asText(id)));
         List<Integer> chosen = new ArrayList<>();
         for (JsonNode id : resize.path("InstancesToTerminate")) {
-            Integer ordinal = running.get(id.asString());
+            Integer ordinal = running.get(JsonNodes.asText(id));
             if (ordinal == null) {
-                throw new AwsException("ValidationException", "Instance " + id.asString()
+                throw new AwsException("ValidationException", "Instance " + JsonNodes.asText(id)
                         + " is not a running instance of instance group " + group.getId() + ".", 400);
             }
             if (chosen.size() < shrinkBy && !ending.contains(ordinal) && !chosen.contains(ordinal)) {
@@ -1796,11 +1797,11 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     private static ArrayNode merged(ArrayNode existing, ArrayNode added) {
         ArrayNode merged = existing.deepCopy();
         for (JsonNode configuration : added) {
-            String classification = configuration.path("Classification").asString(null);
+            String classification = JsonNodes.asText(configuration.path("Classification"), null);
             ObjectNode match = null;
             for (JsonNode held : merged) {
                 if (classification != null && held instanceof ObjectNode object
-                        && classification.equals(held.path("Classification").asString(null))) {
+                        && classification.equals(JsonNodes.asText(held.path("Classification"), null))) {
                     match = object;
                 }
             }
@@ -2023,8 +2024,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         return secConfigStore.get(securityConfigurationKey(region, securityConfiguration))
                 .map(SecurityConfiguration::getSecurityConfiguration)
                 .map(EmrService::rawJson)
-                .map(json -> json.path("AuthorizationConfiguration").path("IAMConfiguration")
-                        .path("EnableApplicationScopedIAMRole").asBoolean(false))
+                .map(json -> JsonNodes.asBoolean(json.path("AuthorizationConfiguration").path("IAMConfiguration")
+                        .path("EnableApplicationScopedIAMRole"), false))
                 .orElse(false);
     }
 
@@ -2436,25 +2437,25 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         if (!limits.isObject()) {
             throw invalid("ManagedScalingPolicy.ComputeLimits is required.");
         }
-        if (!COMPUTE_LIMITS_UNIT_TYPES.contains(limits.path("UnitType").asString(""))) {
+        if (!COMPUTE_LIMITS_UNIT_TYPES.contains(JsonNodes.asText(limits.path("UnitType"), ""))) {
             throw invalid("ComputeLimits.UnitType must be one of " + COMPUTE_LIMITS_UNIT_TYPES + ".");
         }
         if (!limits.path("MinimumCapacityUnits").isInt() || !limits.path("MaximumCapacityUnits").isInt()) {
             throw invalid("ComputeLimits.MinimumCapacityUnits and MaximumCapacityUnits are required.");
         }
-        int min = limits.get("MinimumCapacityUnits").asInt();
-        int max = limits.get("MaximumCapacityUnits").asInt();
+        int min = JsonNodes.asInt(limits.get("MinimumCapacityUnits"), 0);
+        int max = JsonNodes.asInt(limits.get("MaximumCapacityUnits"), 0);
         if (min < 0 || min > max) {
             throw invalid("ComputeLimits.MinimumCapacityUnits must be between 0 and MaximumCapacityUnits.");
         }
         for (String optional : List.of("MaximumOnDemandCapacityUnits", "MaximumCoreCapacityUnits")) {
             JsonNode value = limits.path(optional);
-            if (!value.isMissingNode() && (!value.isInt() || value.asInt() < 0 || value.asInt() > max)) {
+            if (!value.isMissingNode() && (!value.isInt() || JsonNodes.asInt(value, 0) < 0 || JsonNodes.asInt(value, 0) > max)) {
                 throw invalid("ComputeLimits." + optional + " must be between 0 and MaximumCapacityUnits.");
             }
         }
         JsonNode strategy = policy.path("ScalingStrategy");
-        if (!strategy.isMissingNode() && !SCALING_STRATEGIES.contains(strategy.asString(""))) {
+        if (!strategy.isMissingNode() && !SCALING_STRATEGIES.contains(JsonNodes.asText(strategy, ""))) {
             throw invalid("ScalingStrategy must be one of " + SCALING_STRATEGIES + ".");
         }
         checkUtilizationPerformanceIndex(policy.path("UtilizationPerformanceIndex"));
@@ -2470,15 +2471,15 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             return;
         }
         String path = "managedScalingPolicy.utilizationPerformanceIndex";
-        if (!index.isIntegralNumber() || !index.canConvertToInt()) {
+        if (!index.isIntegralNumber() || !JsonNodes.canConvertToInt(index)) {
             throw invalid("ManagedScalingPolicy.UtilizationPerformanceIndex must be an integer.");
         }
-        String range = SmithyValidationErrors.outOfRange(path, index.intValue(), MIN_PERFORMANCE_INDEX,
+        String range = SmithyValidationErrors.outOfRange(path, JsonNodes.intValue(index), MIN_PERFORMANCE_INDEX,
                 MAX_PERFORMANCE_INDEX);
         if (range != null) {
             throw SmithyValidationErrors.validationException(range);
         }
-        if (!PERFORMANCE_INDEXES.contains(index.intValue())) {
+        if (!PERFORMANCE_INDEXES.contains(JsonNodes.intValue(index))) {
             throw new AwsException("ValidationException", "UtilizationPerformanceIndex must be one of "
                     + PERFORMANCE_INDEXES + ".", 400);
         }
@@ -2493,8 +2494,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             throw invalid("AutoTerminationPolicy must be an object.");
         }
         JsonNode idle = policy.path("IdleTimeout");
-        if (!idle.isMissingNode() && (!idle.canConvertToLong()
-                || idle.asLong() < MIN_IDLE_TIMEOUT_SECONDS || idle.asLong() > MAX_IDLE_TIMEOUT_SECONDS)) {
+        if (!idle.isMissingNode() && (!JsonNodes.canConvertToLong(idle)
+                || JsonNodes.asLong(idle, 0L) < MIN_IDLE_TIMEOUT_SECONDS || JsonNodes.asLong(idle, 0L) > MAX_IDLE_TIMEOUT_SECONDS)) {
             throw invalid("AutoTerminationPolicy.IdleTimeout must be between " + MIN_IDLE_TIMEOUT_SECONDS
                     + " and " + MAX_IDLE_TIMEOUT_SECONDS + " seconds.");
         }
@@ -2515,8 +2516,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         if (!constraints.path("MinCapacity").isInt() || !constraints.path("MaxCapacity").isInt()) {
             throw invalid("AutoScalingPolicy.Constraints.MinCapacity and MaxCapacity are required.");
         }
-        if (constraints.get("MinCapacity").asInt() < 0
-                || constraints.get("MinCapacity").asInt() > constraints.get("MaxCapacity").asInt()) {
+        if (JsonNodes.asInt(constraints.get("MinCapacity"), 0) < 0
+                || JsonNodes.asInt(constraints.get("MinCapacity"), 0) > JsonNodes.asInt(constraints.get("MaxCapacity"), 0)) {
             throw invalid("Constraints.MinCapacity must be between 0 and MaxCapacity.");
         }
         JsonNode rules = policy.path("Rules");
@@ -2524,7 +2525,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             throw invalid("AutoScalingPolicy.Rules must contain at least one rule.");
         }
         for (JsonNode rule : rules) {
-            if (rule.path("Name").asString("").isEmpty() || !rule.path("Action").isObject() || !rule.path("Trigger").isObject()) {
+            if (JsonNodes.asText(rule.path("Name"), "").isEmpty() || !rule.path("Action").isObject() || !rule.path("Trigger").isObject()) {
                 throw invalid("Each scaling rule needs a Name, an Action and a Trigger.");
             }
         }
@@ -2547,12 +2548,12 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             if (!range.path("MinRange").isInt()) {
                 throw invalid("Each port range needs a MinRange.");
             }
-            int min = range.get("MinRange").asInt();
+            int min = JsonNodes.asInt(range.get("MinRange"), 0);
             JsonNode maxRange = range.path("MaxRange");
             if (!maxRange.isMissingNode() && !maxRange.isInt()) {
                 throw invalid("Port range MaxRange must be an integer.");
             }
-            int max = maxRange.isInt() ? maxRange.asInt() : min;
+            int max = maxRange.isInt() ? JsonNodes.asInt(maxRange, 0) : min;
             if (min < 0 || max > MAX_PORT || min > max) {
                 throw invalid("Port range " + min + "-" + max + " must lie within 0-" + MAX_PORT + ", MinRange first.");
             }
@@ -2565,8 +2566,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             throw invalid("BootstrapActions must be a list.");
         }
         for (JsonNode action : actions) {
-            if (action.path("Name").asString("").isEmpty()
-                    || action.path("ScriptBootstrapAction").path("Path").asString("").isEmpty()) {
+            if (JsonNodes.asText(action.path("Name"), "").isEmpty()
+                    || JsonNodes.asText(action.path("ScriptBootstrapAction").path("Path"), "").isEmpty()) {
                 throw invalid("Each bootstrap action needs a Name and a ScriptBootstrapAction.Path.");
             }
         }
@@ -3776,8 +3777,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             for (JsonNode action : SNAPSHOT_MAPPER.readTree(cluster.getBootstrapActions())) {
                 JsonNode script = action.path("ScriptBootstrapAction");
                 List<String> args = new ArrayList<>();
-                script.path("Args").forEach(arg -> args.add(arg.asString()));
-                actions.add(new BootstrapRunner.Action(action.path("Name").asString(), script.path("Path").asString(),
+                script.path("Args").forEach(arg -> args.add(JsonNodes.asText(arg)));
+                actions.add(new BootstrapRunner.Action(JsonNodes.asText(action.path("Name")), JsonNodes.asText(script.path("Path")),
                         args));
             }
         } catch (JacksonException ignored) {
@@ -4428,7 +4429,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         String recorded = null;
         if (cluster.getEc2Attributes() != null) {
             try {
-                recorded = SNAPSHOT_MAPPER.readTree(cluster.getEc2Attributes()).path("Ec2AvailabilityZone").asString(null);
+                recorded = JsonNodes.asText(SNAPSHOT_MAPPER.readTree(cluster.getEc2Attributes()).path("Ec2AvailabilityZone"), null);
             } catch (JacksonException ignored) {
                 // RunJobFlow stored them as an object; one an earlier Floci stored without a zone gets the Region's.
             }

@@ -3,6 +3,7 @@ package io.floci.aws.services.ses;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageBackend;
@@ -428,7 +429,7 @@ public class SesTemplateService implements SesTaggable {
                         "Attribute '" + key + "' is not present in the rendering data.", 400);
             }
             JsonNode value = data.get(key);
-            String replacement = value.isValueNode() ? value.asString() : value.toString();
+            String replacement = value.isValueNode() ? JsonNodes.asText(value) : value.toString();
             matcher.appendReplacement(out, Matcher.quoteReplacement(replacement));
         }
         matcher.appendTail(out);

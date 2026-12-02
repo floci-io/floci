@@ -1,5 +1,6 @@
 package io.floci.aws.services.ses;
 
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import tools.jackson.databind.JsonNode;
 
@@ -144,7 +145,7 @@ final class SesExportFilters {
         }
         Set<String> wanted = new LinkedHashSet<>();
         for (JsonNode value : values) {
-            wanted.add(value.asString());
+            wanted.add(JsonNodes.asText(value));
         }
         return actual != null && wanted.contains(actual);
     }

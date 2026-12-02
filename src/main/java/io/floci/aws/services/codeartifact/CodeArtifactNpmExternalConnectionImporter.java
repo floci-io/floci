@@ -1,6 +1,7 @@
 package io.floci.aws.services.codeartifact;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.codeartifact.model.ExternalConnection;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -236,11 +237,11 @@ public class CodeArtifactNpmExternalConnectionImporter {
             addedAnything = true;
         }
         for (Map.Entry<String, JsonNode> tag : external.path("dist-tags").properties()) {
-            String tagVersion = tag.getValue().asString(null);
+            String tagVersion = JsonNodes.asText(tag.getValue(), null);
             if (tagVersion == null || !versions.has(tagVersion)) {
                 continue;
             }
-            String currentLocalVersion = distTags.path(tag.getKey()).asString(null);
+            String currentLocalVersion = JsonNodes.asText(distTags.path(tag.getKey()), null);
             boolean currentlyUnset = currentLocalVersion == null;
             boolean currentlyPointsAtARetainedVersion = currentLocalVersion != null
                     && service.retainedVersionOriginConnection(region, domain, owner, repository, "npm", namespace,
@@ -404,7 +405,7 @@ public class CodeArtifactNpmExternalConnectionImporter {
         }
         JsonNode versionDoc = full.path("versions").path(version);
         return new ExternalPackumentDetails(versionDoc.isMissingNode() || versionDoc.isNull() ? null : versionDoc,
-                full.path("readme").asString(""));
+                JsonNodes.asText(full.path("readme"), ""));
     }
 
     private static String packagePath(String namespace, String packageName) {

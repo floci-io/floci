@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -1048,7 +1049,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
 
                 ArrayNode statements = (ArrayNode) policy.get("Statement");
                 for (int i = 0; i < statements.size(); i++) {
-                    if (statementId.equals(statements.get(i).path("Sid").asString(null))) {
+                    if (statementId.equals(JsonNodes.asText(statements.get(i).path("Sid"), null))) {
                         statements.remove(i);
                         break;
                     }
@@ -1129,7 +1130,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                 ArrayNode statements = (ArrayNode) policy.get("Statement");
                 boolean found = false;
                 for (int i = 0; i < statements.size(); i++) {
-                    if (statementId.equals(statements.get(i).path("Sid").asString(null))) {
+                    if (statementId.equals(JsonNodes.asText(statements.get(i).path("Sid"), null))) {
                         statements.remove(i);
                         found = true;
                         break;
@@ -1240,7 +1241,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             if (entry.get("Resources") instanceof ArrayNode resources) {
                 for (JsonNode resource : resources) {
                     if (!resource.isNull()) {
-                        size += resource.asString().getBytes(StandardCharsets.UTF_8).length;
+                        size += JsonNodes.asText(resource).getBytes(StandardCharsets.UTF_8).length;
                     }
                 }
             }
@@ -1402,23 +1403,23 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         }
         Map<String, Object> entry = new HashMap<>();
         if (event.hasNonNull("source")) {
-            entry.put("Source", event.get("source").asString());
+            entry.put("Source", JsonNodes.asText(event.get("source")));
         }
         if (event.hasNonNull("detail-type")) {
-            entry.put("DetailType", event.get("detail-type").asString());
+            entry.put("DetailType", JsonNodes.asText(event.get("detail-type")));
         }
         if (event.hasNonNull("detail")) {
             JsonNode detail = event.get("detail");
-            entry.put("Detail", detail.isString() ? detail.asString() : detail.toString());
+            entry.put("Detail", detail.isString() ? JsonNodes.asText(detail) : detail.toString());
         }
         if (event.hasNonNull("resources") && event.get("resources").isArray()) {
             entry.put("Resources", event.get("resources"));
         }
         if (event.hasNonNull("account")) {
-            entry.put("Account", event.get("account").asString());
+            entry.put("Account", JsonNodes.asText(event.get("account")));
         }
         if (event.hasNonNull("region")) {
-            entry.put("Region", event.get("region").asString());
+            entry.put("Region", JsonNodes.asText(event.get("region")));
         }
         return matchesPattern(entry, eventPattern);
     }
@@ -1529,7 +1530,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             if (resourcesPattern != null && resourcesPattern.isArray()) {
                 Iterator<JsonNode> resources = ((ArrayNode) event.get("Resources")).values().iterator();
                 while (resources.hasNext()) {
-                    String resource = resources.next().asString(null);
+                    String resource = JsonNodes.asText(resources.next(), null);
                     if (matchesArrayField(resourcesPattern, resource)) {
                         return true;
                     }
@@ -1594,7 +1595,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                         ? JsonNodeFactory.instance.nullNode() : actualField;
                 if (nestedActual.isString()) {
                     try {
-                        nestedActual = objectMapper.readTree(nestedActual.asString());
+                        nestedActual = objectMapper.readTree(JsonNodes.asText(nestedActual));
                     } catch (Exception e) {
                         nestedActual = JsonNodeFactory.instance.nullNode();
                     }
@@ -1647,12 +1648,12 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     private boolean matchesSingleElement(JsonNode element, JsonNode actual) {
         // Content filter object
         if (element.isObject()) {
-            String value = actual != null && actual.isString() ? actual.asString() : null;
+            String value = actual != null && actual.isString() ? JsonNodes.asText(actual) : null;
             if (element.has("prefix")) {
-                return value != null && value.startsWith(element.get("prefix").asString());
+                return value != null && value.startsWith(JsonNodes.asText(element.get("prefix")));
             }
             if (element.has("suffix")) {
-                return value != null && value.endsWith(element.get("suffix").asString());
+                return value != null && value.endsWith(JsonNodes.asText(element.get("suffix")));
             }
             // Amazon EventBridge User Guide, Comparison operators for use in event patterns,
             // Matching using wildcards: each * matches any run of characters in a string value,
@@ -1660,10 +1661,10 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             if (element.has("wildcard")) {
                 JsonNode wildcard = element.get("wildcard");
                 return value != null && wildcard.isString()
-                        && StarWildcard.matchesEscaped(wildcard.asString(), value);
+                        && StarWildcard.matchesEscaped(JsonNodes.asText(wildcard), value);
             }
             if (element.has("equals-ignore-case")) {
-                return value != null && value.equalsIgnoreCase(element.get("equals-ignore-case").asString());
+                return value != null && value.equalsIgnoreCase(JsonNodes.asText(element.get("equals-ignore-case")));
             }
             if (element.has("numeric")) {
                 JsonNode comparisons = element.get("numeric");
@@ -1688,7 +1689,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                 }
             }
             if (element.has("exists")) {
-                boolean shouldExist = element.get("exists").asBoolean();
+                boolean shouldExist = JsonNodes.asBoolean(element.get("exists"), false);
                 boolean present = containsLeafValue(actual);
                 return shouldExist == present;
             }
@@ -1721,13 +1722,13 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     private static boolean matchesAnyOperand(JsonNode operands, String value, BiPredicate<String, String> matcher) {
         if (operands.isArray()) {
             for (JsonNode operand : operands) {
-                if (matcher.test(operand.asString(), value)) {
+                if (matcher.test(JsonNodes.asText(operand), value)) {
                     return true;
                 }
             }
             return false;
         }
-        return matcher.test(operands.asString(), value);
+        return matcher.test(JsonNodes.asText(operands), value);
     }
 
     private boolean containsLeafValue(JsonNode actual) {
@@ -1751,7 +1752,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         }
         for (int i = 0; i < comparisons.size(); i += 2) {
             JsonNode operator = comparisons.get(i);
-            if (!operator.isString() || !NUMERIC_OPERATORS.contains(operator.stringValue())
+            if (!operator.isString() || !NUMERIC_OPERATORS.contains(operator.stringValue(null))
                     || !comparisons.get(i + 1).isNumber()) {
                 return false;
             }
@@ -1759,11 +1760,11 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         if (comparisons.size() == 2) {
             return true;
         }
-        String lowerOperator = comparisons.get(0).stringValue();
-        String upperOperator = comparisons.get(2).stringValue();
+        String lowerOperator = comparisons.get(0).stringValue(null);
+        String upperOperator = comparisons.get(2).stringValue(null);
         return (">".equals(lowerOperator) || ">=".equals(lowerOperator))
                 && ("<".equals(upperOperator) || "<=".equals(upperOperator))
-                && comparisons.get(1).decimalValue().compareTo(comparisons.get(3).decimalValue()) < 0;
+                && JsonNodes.decimalValue(comparisons.get(1)).compareTo(JsonNodes.decimalValue(comparisons.get(3))) < 0;
     }
 
     private boolean matchesExactValue(JsonNode expected, JsonNode actual) {
@@ -1774,7 +1775,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             return false;
         }
         if (expected.isString()) {
-            return actual.isString() && expected.asString().equals(actual.asString());
+            return actual.isString() && JsonNodes.asText(expected).equals(JsonNodes.asText(actual));
         }
         if (expected.isBoolean()) {
             return actual.isBoolean() && expected.booleanValue() == actual.booleanValue();

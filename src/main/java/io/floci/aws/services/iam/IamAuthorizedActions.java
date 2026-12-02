@@ -1,6 +1,7 @@
 package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.VendoredResources;
 import jakarta.ws.rs.core.MultivaluedMap;
 import tools.jackson.databind.JsonNode;
@@ -262,7 +263,7 @@ public final class IamAuthorizedActions {
                         + namespace.getKey() + " as something other than a map");
             }
             namespace.getValue().properties().forEach(operation -> {
-                String action = operation.getValue().asString("");
+                String action = JsonNodes.asText(operation.getValue(), "");
                 if (!action.startsWith(namespace.getKey() + ":")
                         || action.length() == namespace.getKey().length() + 1) {
                     throw new IllegalStateException(RESOURCE_NAME + " maps " + namespace.getKey() + ":"
@@ -285,7 +286,7 @@ public final class IamAuthorizedActions {
         namespaces.properties().forEach(namespace -> namespace.getValue().properties().forEach(operation -> {
             List<ReturnedOnlyIf> gated = new ArrayList<>();
             for (JsonNode gate : operation.getValue()) {
-                String member = gate.path("member").asString("");
+                String member = JsonNodes.asText(gate.path("member"), "");
                 if (member.isEmpty()) {
                     throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
                             + operation.getKey() + " a response member returned only with an action naming none");
@@ -304,7 +305,7 @@ public final class IamAuthorizedActions {
         namespaces.properties().forEach(namespace -> namespace.getValue().properties().forEach(operation -> {
             List<PerEntry> needed = new ArrayList<>();
             for (JsonNode each : operation.getValue()) {
-                String type = each.path("type").asString("");
+                String type = JsonNodes.asText(each.path("type"), "");
                 if (type.isEmpty()) {
                     throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
                             + operation.getKey() + " an action on each entry naming no resource type");
@@ -322,11 +323,11 @@ public final class IamAuthorizedActions {
         namespaces.properties().forEach(namespace -> namespace.getValue().properties().forEach(operation -> {
             List<Companion> needed = new ArrayList<>();
             for (JsonNode companion : operation.getValue()) {
-                String member = companion.path("member").asString(null);
-                String attribute = companion.path("attribute").asString(null);
-                String claim = companion.path("claim").asString(null);
-                String key = companion.path("key").asString(null);
-                String carried = companion.path("carried").asString(null);
+                String member = JsonNodes.asText(companion.path("member"), null);
+                String attribute = JsonNodes.asText(companion.path("attribute"), null);
+                String claim = JsonNodes.asText(companion.path("claim"), null);
+                String key = JsonNodes.asText(companion.path("key"), null);
+                String carried = JsonNodes.asText(companion.path("carried"), null);
                 boolean fromMember = member != null && attribute == null && claim == null;
                 boolean fromProvider = member == null && key != null && (attribute == null) != (claim == null);
                 // A value an identity provider sets is always carried into the session; one a request member sets
@@ -338,7 +339,7 @@ public final class IamAuthorizedActions {
                 }
                 needed.add(new Companion(actionOf(namespace.getKey(), operation.getKey(), companion.path("action")),
                         member, attribute, claim, key, carried,
-                        companion.path("callerPolicyWhenChained").asBoolean(false)));
+                        JsonNodes.asBoolean(companion.path("callerPolicyWhenChained"), false)));
             }
             found.put(namespace.getKey() + ":" + operation.getKey(), List.copyOf(needed));
         }));
@@ -360,11 +361,11 @@ public final class IamAuthorizedActions {
         Map<String, Versioned> found = new LinkedHashMap<>();
         namespaces.properties().forEach(namespace -> namespace.getValue().properties().forEach(operation -> {
             JsonNode choice = operation.getValue();
-            if (!choice.path("parameter").isString() || choice.path("parameter").asString().isEmpty()) {
+            if (!choice.path("parameter").isString() || JsonNodes.asText(choice.path("parameter")).isEmpty()) {
                 throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
                         + operation.getKey() + " a version choice naming no parameter");
             }
-            found.put(namespace.getKey() + ":" + operation.getKey(), new Versioned(choice.path("parameter").asString(),
+            found.put(namespace.getKey() + ":" + operation.getKey(), new Versioned(JsonNodes.asText(choice.path("parameter")),
                     actionOf(namespace.getKey(), operation.getKey(), choice.path("without")),
                     actionOf(namespace.getKey(), operation.getKey(), choice.path("with"))));
         }));
@@ -387,7 +388,7 @@ public final class IamAuthorizedActions {
 
     /** The action a value names, refused unless it is one of the namespace's. */
     private static String actionOf(String namespace, String operation, JsonNode value) {
-        String action = value.asString("");
+        String action = JsonNodes.asText(value, "");
         if (!action.startsWith(namespace + ":") || action.length() == namespace.length() + 1) {
             throw new IllegalStateException(RESOURCE_NAME + " maps " + namespace + ":" + operation + " to " + value
                     + ", which is not an action of " + namespace);
@@ -407,11 +408,11 @@ public final class IamAuthorizedActions {
                         + scope.getKey() + " as something other than a list");
             }
             scope.getValue().forEach(operation -> {
-                if (!operation.isString() || operation.stringValue().isBlank()) {
+                if (!operation.isString() || operation.stringValue(null).isBlank()) {
                     throw new IllegalStateException(RESOURCE_NAME + " lists " + operation + " among "
                             + scope.getKey() + "'s operations authorized by method");
                 }
-                operations.add(scope.getKey() + ":" + operation.stringValue());
+                operations.add(scope.getKey() + ":" + operation.stringValue(null));
             });
         });
         return Set.copyOf(operations);
@@ -429,11 +430,11 @@ public final class IamAuthorizedActions {
                         + scope.getKey() + " as something other than a list");
             }
             scope.getValue().forEach(action -> {
-                if (!action.isString() || action.stringValue().isBlank()) {
+                if (!action.isString() || action.stringValue(null).isBlank()) {
                     throw new IllegalStateException(RESOURCE_NAME + " lists " + action + " among "
                             + scope.getKey() + "'s actions without resource types");
                 }
-                actions.add((scope.getKey() + ":" + action.stringValue()).toLowerCase(Locale.ROOT));
+                actions.add((scope.getKey() + ":" + action.stringValue(null)).toLowerCase(Locale.ROOT));
             });
         });
         return Set.copyOf(actions);

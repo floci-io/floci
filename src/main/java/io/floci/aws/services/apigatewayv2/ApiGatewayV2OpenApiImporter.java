@@ -2,6 +2,7 @@ package io.floci.aws.services.apigatewayv2;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.apigatewayv2.model.Api;
 import io.floci.aws.services.apigatewayv2.model.Authorizer;
 import io.floci.aws.services.apigatewayv2.model.Integration;
@@ -65,7 +66,7 @@ public class ApiGatewayV2OpenApiImporter implements PassedRoleLookup {
         try {
             JsonNode root = mapper.readTree(payload);
             if (root != null && root.isObject() && root.hasNonNull("body") && root.get("body").isString()) {
-                return root.get("body").asString();
+                return JsonNodes.asText(root.get("body"));
             }
         } catch (JacksonException expected) {
             // Not JSON at all: a raw YAML or JSON OpenAPI document, which the import takes as it stands.
@@ -88,7 +89,7 @@ public class ApiGatewayV2OpenApiImporter implements PassedRoleLookup {
         try {
             JsonNode root = MAP_VALUE_WRITER.readTree(body);
             if (root != null && root.path("Body").isString()) {
-                definitions.add(root.get("Body").asString());
+                definitions.add(JsonNodes.asText(root.get("Body")));
             }
         } catch (JacksonException expected) {
             // Not JSON, so no Body member: the REST route's raw definition alone, already added.

@@ -2,6 +2,7 @@ package io.floci.aws.services.dsql;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.PublicAccessConditions;
 import tools.jackson.core.JacksonException;
@@ -90,10 +91,10 @@ final class DsqlClusterPolicies {
         }
         ObjectNode kept = mapper.createObjectNode();
         JsonNode version = document.get("Version");
-        if (version != null && !(version.isString() && VERSIONS.contains(version.stringValue()))) {
+        if (version != null && !(version.isString() && VERSIONS.contains(version.stringValue(null)))) {
             throw refused(INVALID);
         }
-        kept.put("Version", version == null ? DEFAULT_VERSION : version.stringValue());
+        kept.put("Version", version == null ? DEFAULT_VERSION : version.stringValue(null));
         if (document.has("Id")) {
             kept.set("Id", text(document.get("Id")));
         }
@@ -122,7 +123,7 @@ final class DsqlClusterPolicies {
     static boolean grantsPublicAccess(ObjectMapper mapper, String keptPolicy) {
         try {
             for (JsonNode statement : mapper.readTree(keptPolicy).path("Statement")) {
-                if ("Allow".equals(statement.path("Effect").asString())
+                if ("Allow".equals(JsonNodes.asText(statement.path("Effect")))
                         && grantsToEveryone(statement.path("Principal"))
                         && !restricts(statement.path("Condition"))) {
                     return true;
@@ -139,7 +140,7 @@ final class DsqlClusterPolicies {
         if (!statement.isObject() || !STATEMENT_KEYS.containsAll(fieldNames(statement))) {
             throw refused(INVALID);
         }
-        String effect = statement.path("Effect").asString("");
+        String effect = JsonNodes.asText(statement.path("Effect"), "");
         if (!effect.equalsIgnoreCase("Allow") && !effect.equalsIgnoreCase("Deny")) {
             throw refused(INVALID);
         }
@@ -167,7 +168,7 @@ final class DsqlClusterPolicies {
     private static JsonNode principal(ObjectMapper mapper, JsonNode principal, String partition,
                                       Predicate<String> principalExists) {
         if (principal.isString()) {
-            if (!"*".equals(principal.stringValue())) {
+            if (!"*".equals(principal.stringValue(null))) {
                 throw refused(INVALID);
             }
             return principal;
@@ -280,7 +281,7 @@ final class DsqlClusterPolicies {
     }
 
     private static boolean grantsToEveryone(JsonNode principal) {
-        return principal.isString() ? "*".equals(principal.stringValue()) : texts(principal.path("AWS")).contains("*");
+        return principal.isString() ? "*".equals(principal.stringValue(null)) : texts(principal.path("AWS")).contains("*");
     }
 
     /** A value or a list of values, kept as text, the list of one written as its value. */
@@ -303,7 +304,7 @@ final class DsqlClusterPolicies {
             return values;
         }
         if (node.isValueNode()) {
-            values.add(node.asString());
+            values.add(JsonNodes.asText(node));
             return values;
         }
         if (!node.isArray() || node.isEmpty()) {
@@ -313,7 +314,7 @@ final class DsqlClusterPolicies {
             if (!item.isValueNode() || item.isNull()) {
                 throw refused(INVALID);
             }
-            values.add(item.asString());
+            values.add(JsonNodes.asText(item));
         }
         return values;
     }

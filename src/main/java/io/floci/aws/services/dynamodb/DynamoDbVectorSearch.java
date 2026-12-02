@@ -1,6 +1,7 @@
 package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.dynamodb.model.KeySchemaElement;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.aws.services.dynamodb.model.VectorIndex;
@@ -316,7 +317,7 @@ final class DynamoDbVectorSearch {
                 String segment = path.segments().get(0);
                 return segment.startsWith("#") && exprAttrNames != null
                         && exprAttrNames.hasNonNull(segment)
-                        ? exprAttrNames.get(segment).asString() : segment;
+                        ? JsonNodes.asText(exprAttrNames.get(segment)) : segment;
             }
         }
         throw new IllegalStateException("A search condition leaf has no attribute");
@@ -365,7 +366,7 @@ final class DynamoDbVectorSearch {
                 return null;
             }
             try {
-                values[i] = Float.parseFloat(number.asString());
+                values[i] = Float.parseFloat(JsonNodes.asText(number));
             } catch (NumberFormatException expected) {
                 // Not a number the index can hold, which the caller reports its own way.
                 return null;

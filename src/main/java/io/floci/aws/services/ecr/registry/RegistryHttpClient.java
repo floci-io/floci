@@ -1,6 +1,7 @@
 package io.floci.aws.services.ecr.registry;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -71,7 +72,7 @@ public class RegistryHttpClient {
             JsonNode root = MAPPER.readTree(resp.body());
             JsonNode repos = root.get("repositories");
             if (repos != null && repos.isArray()) {
-                repos.forEach(n -> out.add(n.asString()));
+                repos.forEach(n -> out.add(JsonNodes.asText(n)));
             }
             url = nextCatalogPage(resp.headers().firstValue("Link").orElse(null));
         }
@@ -129,7 +130,7 @@ public class RegistryHttpClient {
             throw new IOException("Registry tags/list returned non-array tags: " + resp.body());
         }
         List<String> out = new ArrayList<>();
-        tags.forEach(n -> out.add(n.asString()));
+        tags.forEach(n -> out.add(JsonNodes.asText(n)));
         return out;
     }
 
@@ -363,7 +364,7 @@ public class RegistryHttpClient {
         try {
             JsonNode errors = MAPPER.readTree(resp.body()).path("errors");
             if (errors.isArray() && !errors.isEmpty()) {
-                code = errors.get(0).path("code").asString(null);
+                code = JsonNodes.asText(errors.get(0).path("code"), null);
             }
         } catch (Exception ignored) {
             // A body that is not the registry's error JSON leaves the code unknown.
@@ -382,11 +383,11 @@ public class RegistryHttpClient {
         }
         try {
             JsonNode root = MAPPER.readTree(manifestBody);
-            long total = root.path("config").path("size").asLong(0L);
+            long total = JsonNodes.asLong(root.path("config").path("size"), 0L);
             JsonNode layers = root.get("layers");
             if (layers != null && layers.isArray()) {
                 for (JsonNode layer : layers) {
-                    total += layer.path("size").asLong(0L);
+                    total += JsonNodes.asLong(layer.path("size"), 0L);
                 }
             }
             return total;
@@ -402,7 +403,7 @@ public class RegistryHttpClient {
         }
         try {
             JsonNode root = MAPPER.readTree(manifestBody);
-            String mt = root.path("config").path("mediaType").asString(null);
+            String mt = JsonNodes.asText(root.path("config").path("mediaType"), null);
             return (mt == null || mt.isEmpty()) ? null : mt;
         } catch (Exception e) {
             return null;

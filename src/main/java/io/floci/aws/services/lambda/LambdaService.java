@@ -7,6 +7,7 @@ import io.floci.aws.core.common.AwsPartition;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.CustomResourceLiveness;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -2181,7 +2182,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         }
         for (int i = 0; i < operand.size(); i += 2) {
             JsonNode comparison = operand.get(i);
-            if (!comparison.isString() || !NUMERIC_COMPARISONS.contains(comparison.asString())) {
+            if (!comparison.isString() || !NUMERIC_COMPARISONS.contains(JsonNodes.asText(comparison))) {
                 throw new AwsException("InvalidParameterValueException", "Filter Pattern field '" + field
                         + "' operator 'numeric' has an invalid comparison at index " + i
                         + ": expected one of =, >, >=, <, <=", 400);

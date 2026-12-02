@@ -1,6 +1,7 @@
 package io.floci.aws.services.s3;
 
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.PolicyDocument;
 import io.floci.aws.services.iam.PublicAccessConditions;
@@ -61,7 +62,7 @@ final class S3PublicAccessEvaluator {
      * element, so a signed request and an unsigned one answer one bucket policy alike.
      */
     private static String effectOf(JsonNode statement) {
-        String effect = statement.path("Effect").asString("");
+        String effect = JsonNodes.asText(statement.path("Effect"), "");
         return "Allow".equals(effect) || "Deny".equals(effect) ? effect : "";
     }
 
@@ -273,11 +274,11 @@ final class S3PublicAccessEvaluator {
             return false;
         }
         if (value.isString()) {
-            return isFixed.test(value.asString());
+            return isFixed.test(JsonNodes.asText(value));
         }
         if (value.isArray() && !value.isEmpty()) {
             for (JsonNode item : value) {
-                if (!item.isString() || !isFixed.test(item.asString())) {
+                if (!item.isString() || !isFixed.test(JsonNodes.asText(item))) {
                     return false;
                 }
             }
@@ -295,11 +296,11 @@ final class S3PublicAccessEvaluator {
             return false;
         }
         if (value.isString()) {
-            return PublicAccessConditions.isNarrowSourceIp(value.asString());
+            return PublicAccessConditions.isNarrowSourceIp(JsonNodes.asText(value));
         }
         if (value.isArray() && !value.isEmpty()) {
             for (JsonNode item : value) {
-                if (!item.isString() || !PublicAccessConditions.isNarrowSourceIp(item.asString())) {
+                if (!item.isString() || !PublicAccessConditions.isNarrowSourceIp(JsonNodes.asText(item))) {
                     return false;
                 }
             }
@@ -363,7 +364,7 @@ final class S3PublicAccessEvaluator {
             return false;
         }
         if (candidate.isString()) {
-            String value = candidate.asString();
+            String value = JsonNodes.asText(candidate);
             return "*".equals(value) || value.equals(principalValue);
         }
         if (candidate.isArray()) {
@@ -425,7 +426,7 @@ final class S3PublicAccessEvaluator {
             return false;
         }
         if (expected.isBoolean() || expected.isString()) {
-            String value = expected.asString();
+            String value = JsonNodes.asText(expected);
             return ("true".equalsIgnoreCase(value) || "false".equalsIgnoreCase(value))
                     && value.equalsIgnoreCase(actual);
         }
@@ -445,8 +446,8 @@ final class S3PublicAccessEvaluator {
         }
         if (expected.isString()) {
             return glob
-                    ? IamPolicyEvaluator.globMatches(expected.asString(), actual)
-                    : expected.asString().equals(actual);
+                    ? IamPolicyEvaluator.globMatches(JsonNodes.asText(expected), actual)
+                    : JsonNodes.asText(expected).equals(actual);
         }
         if (expected.isArray()) {
             for (JsonNode item : expected) {
@@ -502,11 +503,11 @@ final class S3PublicAccessEvaluator {
             return false;
         }
         if (node.isString()) {
-            return IamPolicyEvaluator.globMatches(node.asString(), value);
+            return IamPolicyEvaluator.globMatches(JsonNodes.asText(node), value);
         }
         if (node.isArray()) {
             for (JsonNode item : node) {
-                if (item.isString() && IamPolicyEvaluator.globMatches(item.asString(), value)) {
+                if (item.isString() && IamPolicyEvaluator.globMatches(JsonNodes.asText(item), value)) {
                     return true;
                 }
             }

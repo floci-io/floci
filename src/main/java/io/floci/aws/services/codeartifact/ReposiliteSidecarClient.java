@@ -1,6 +1,7 @@
 package io.floci.aws.services.codeartifact;
 
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.StreamingResponses;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.common.XmlParser;
@@ -211,7 +212,7 @@ public class ReposiliteSidecarClient implements RepositorySidecarManager {
                     + "upstream returned " + response.statusCode());
         }
         for (JsonNode entry : readTree(response.body()).path("files")) {
-            if ("DIRECTORY".equals(entry.path("type").asString())) {
+            if ("DIRECTORY".equals(JsonNodes.asText(entry.path("type")))) {
                 return true;
             }
         }
@@ -343,8 +344,8 @@ public class ReposiliteSidecarClient implements RepositorySidecarManager {
         JsonNode details = readTree(response.body());
         List<String> names = new ArrayList<>();
         for (JsonNode entry : details.path("files")) {
-            if ("FILE".equals(entry.path("type").asString())) {
-                names.add(entry.path("name").asString());
+            if ("FILE".equals(JsonNodes.asText(entry.path("type")))) {
+                names.add(JsonNodes.asText(entry.path("name")));
             }
         }
         return names;
@@ -425,8 +426,8 @@ public class ReposiliteSidecarClient implements RepositorySidecarManager {
         }
         List<String> versions = new ArrayList<>();
         for (JsonNode entry : readTree(artifactResponse.body()).path("files")) {
-            if ("DIRECTORY".equals(entry.path("type").asString())) {
-                versions.add(entry.path("name").asString());
+            if ("DIRECTORY".equals(JsonNodes.asText(entry.path("type")))) {
+                versions.add(JsonNodes.asText(entry.path("name")));
             }
         }
         return SidecarConcurrency.mapBounded(SHARED_CONTAINER_KEY, versions, version -> new PackageVersionTimestamp(
@@ -569,8 +570,8 @@ public class ReposiliteSidecarClient implements RepositorySidecarManager {
         List<String> fileNames = new ArrayList<>();
         List<String> subdirectories = new ArrayList<>();
         for (JsonNode entry : readTree(response.body()).path("files")) {
-            String type = entry.path("type").asString();
-            String name = entry.path("name").asString();
+            String type = JsonNodes.asText(entry.path("type"));
+            String name = JsonNodes.asText(entry.path("name"));
             if ("FILE".equals(type)) {
                 fileNames.add(name);
             } else if ("DIRECTORY".equals(type)) {
@@ -596,10 +597,10 @@ public class ReposiliteSidecarClient implements RepositorySidecarManager {
         }
         Instant latest = null;
         for (JsonNode file : readTree(response.body()).path("files")) {
-            if (!"FILE".equals(file.path("type").asString()) || !file.has("lastModifiedTime")) {
+            if (!"FILE".equals(JsonNodes.asText(file.path("type"))) || !file.has("lastModifiedTime")) {
                 continue;
             }
-            double epochSeconds = file.path("lastModifiedTime").asDouble();
+            double epochSeconds = JsonNodes.asDouble(file.path("lastModifiedTime"), 0.0);
             Instant timestamp = Instant.ofEpochMilli(Math.round(epochSeconds * 1000.0));
             if (latest == null || timestamp.isAfter(latest)) {
                 latest = timestamp;
@@ -1125,7 +1126,7 @@ public class ReposiliteSidecarClient implements RepositorySidecarManager {
         synchronized (provisioningLock) {
             ArrayNode repositories = currentRepositories(baseUrl);
             for (JsonNode repository : repositories) {
-                if (repoId.equals(repository.path("id").asString())) {
+                if (repoId.equals(JsonNodes.asText(repository.path("id")))) {
                     return;
                 }
             }
@@ -1185,7 +1186,7 @@ public class ReposiliteSidecarClient implements RepositorySidecarManager {
         if (response.statusCode() == 200) {
             return true;
         }
-        String message = readTree(response.body()).path("message").asString("");
+        String message = JsonNodes.asText(readTree(response.body()).path("message"), "");
         return !message.startsWith("Repository ");
     }
 
@@ -1216,12 +1217,12 @@ public class ReposiliteSidecarClient implements RepositorySidecarManager {
         String baseUrl = manager.ensureReady();
         synchronized (provisioningLock) {
             for (JsonNode entry : topLevelEntries(baseUrl, repoId)) {
-                deleteEntry(baseUrl, repoId, entry.path("name").asString());
+                deleteEntry(baseUrl, repoId, JsonNodes.asText(entry.path("name")));
             }
             ArrayNode repositories = currentRepositories(baseUrl);
             ArrayNode remaining = mapper.createArrayNode();
             for (JsonNode repository : repositories) {
-                if (!repoId.equals(repository.path("id").asString())) {
+                if (!repoId.equals(JsonNodes.asText(repository.path("id")))) {
                     remaining.add(repository);
                 }
             }

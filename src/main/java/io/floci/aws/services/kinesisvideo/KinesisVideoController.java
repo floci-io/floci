@@ -2,6 +2,7 @@ package io.floci.aws.services.kinesisvideo;
 
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonErrorResponseUtils;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.kinesisvideo.model.KinesisVideoStream;
 import jakarta.inject.Inject;
@@ -123,12 +124,12 @@ public class KinesisVideoController {
     // null, or of its modeled type.
     private static String text(JsonNode request, String field) {
         JsonNode value = request.get(field);
-        return value == null || value.isNull() ? null : value.stringValue();
+        return value == null || value.isNull() ? null : value.stringValue(null);
     }
 
     private static Integer integer(JsonNode request, String field) {
         JsonNode value = request.get(field);
-        return value == null || value.isNull() ? null : value.intValue();
+        return value == null || value.isNull() ? null : JsonNodes.intValue(value);
     }
 
     private static Map<String, String> tags(JsonNode request) {
@@ -138,7 +139,7 @@ public class KinesisVideoController {
         }
         Map<String, String> tags = new LinkedHashMap<>();
         for (Map.Entry<String, JsonNode> field : value.properties()) {
-            tags.put(field.getKey(), field.getValue().stringValue());
+            tags.put(field.getKey(), field.getValue().stringValue(null));
         }
         return tags;
     }

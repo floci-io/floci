@@ -1,6 +1,7 @@
 package io.floci.aws.services.iot;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.iot.model.IotIndexingConfiguration.ThingIndexing;
 import tools.jackson.databind.JsonNode;
 
@@ -226,7 +227,7 @@ final class IotFleetIndexQuery {
                     : document.path(field.substring(0, dot)).path(field.substring(dot + 1));
             Iterable<JsonNode> values = node.isArray() ? node : node.isMissingNode() ? List.of() : List.of(node);
             for (JsonNode candidate : values) {
-                if (pattern.matcher(candidate.asString()).matches()) {
+                if (pattern.matcher(JsonNodes.asText(candidate)).matches()) {
                     return true;
                 }
             }

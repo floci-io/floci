@@ -8,6 +8,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -1634,8 +1635,8 @@ public class SqsService implements Resettable, ResourceProvider {
         try {
             JsonNode rp = JacksonConfig.jsonMapper().readTree(rawPolicy);
             parsed = new RedrivePolicy(rawPolicy,
-                    rp.has("maxReceiveCount") ? rp.get("maxReceiveCount").asInt() : -1,
-                    rp.has("deadLetterTargetArn") ? rp.get("deadLetterTargetArn").asString() : null
+                    rp.has("maxReceiveCount") ? JsonNodes.asInt(rp.get("maxReceiveCount"), 0) : -1,
+                    rp.has("deadLetterTargetArn") ? JsonNodes.asText(rp.get("deadLetterTargetArn")) : null
             );
         } catch (Exception e) {
             LOG.warnv("Failed to parse RedrivePolicy for queue {0}", queue.getQueueUrl());
@@ -2132,7 +2133,7 @@ public class SqsService implements Resettable, ResourceProvider {
         try {
             JsonNode policy = JacksonConfig.jsonMapper().readTree(raw);
             JsonNode dlqArn = policy.get("deadLetterTargetArn");
-            return dlqArn != null && !dlqArn.isNull() ? dlqArn.asString() : null;
+            return dlqArn != null && !dlqArn.isNull() ? JsonNodes.asText(dlqArn) : null;
         } catch (Exception e) {
             return null;
         }
@@ -2237,7 +2238,7 @@ public class SqsService implements Resettable, ResourceProvider {
         ArrayNode statements = ensureStatementArray(policy);
 
         for (JsonNode stmt : statements) {
-            if (label.equals(stmt.path("Sid").asString(null))) {
+            if (label.equals(JsonNodes.asText(stmt.path("Sid"), null))) {
                 throw new AwsException("InvalidParameterValue",
                         "Value " + label + " for parameter Label is invalid. " +
                                 "Reason: Already exists.", 400);
@@ -2280,7 +2281,7 @@ public class SqsService implements Resettable, ResourceProvider {
 
         int removeIndex = -1;
         for (int i = 0; i < statements.size(); i++) {
-            if (label.equals(statements.get(i).path("Sid").asString(null))) {
+            if (label.equals(JsonNodes.asText(statements.get(i).path("Sid"), null))) {
                 removeIndex = i;
                 break;
             }

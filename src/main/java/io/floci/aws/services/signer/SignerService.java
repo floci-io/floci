@@ -3,6 +3,7 @@ package io.floci.aws.services.signer;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.Resettable;
@@ -880,7 +881,7 @@ public class SignerService implements Resettable, TagHandler, StoredResourceArns
         if (!valueNode.isIntegralNumber()) {
             throw validation("signatureValidityPeriod.value must be an integer.");
         }
-        int value = valueNode.intValue();
+        int value = JsonNodes.intValue(valueNode);
         int maximum = MAX_VALIDITY.get(type).intValue();
         if (value < 1 || value > maximum) {
             throw validation("signatureValidityPeriod.value must be between 1 and " + maximum
@@ -955,7 +956,7 @@ public class SignerService implements Resettable, TagHandler, StoredResourceArns
             if (!entry.getValue().isValueNode()) {
                 throw validation(member + "." + entry.getKey() + " must be a string.");
             }
-            values.put(entry.getKey(), entry.getValue().asString());
+            values.put(entry.getKey(), JsonNodes.asText(entry.getValue()));
         });
         return values;
     }
@@ -1009,7 +1010,7 @@ public class SignerService implements Resettable, TagHandler, StoredResourceArns
         if (!node.isString()) {
             throw validation(member + " must be a string.");
         }
-        String value = node.asString();
+        String value = JsonNodes.asText(node);
         if (value.isEmpty()) {
             throw validation(member + " must not be empty.");
         }
@@ -1022,15 +1023,15 @@ public class SignerService implements Resettable, TagHandler, StoredResourceArns
             throw validation(member + " is required.");
         }
         if (node.isNumber()) {
-            return node.longValue();
+            return JsonNodes.longValue(node);
         }
         if (!node.isString()) {
             throw validation(member + " must be an ISO 8601 timestamp or epoch seconds.");
         }
         try {
-            return Instant.parse(node.asString()).getEpochSecond();
+            return Instant.parse(JsonNodes.asText(node)).getEpochSecond();
         } catch (RuntimeException e) {
-            throw validation(member + " must be an ISO 8601 timestamp, got " + node.asString() + ".");
+            throw validation(member + " must be an ISO 8601 timestamp, got " + JsonNodes.asText(node) + ".");
         }
     }
 

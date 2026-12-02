@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudwatch.logs;
 
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.services.cloudwatch.logs.model.Delivery;
 import io.floci.aws.services.cloudwatch.logs.model.DeliveryDestination;
@@ -191,17 +192,17 @@ class CloudWatchLogsDeliveryHandler {
     /** The page size; the vendored constraints have already checked it is an integer from 1 to 50. */
     private static Integer limit(JsonNode request) {
         JsonNode limit = request.get("limit");
-        return limit == null || limit.isNull() ? null : limit.asInt();
+        return limit == null || limit.isNull() ? null : JsonNodes.asInt(limit, 0);
     }
 
     private static String text(JsonNode node, String field) {
         JsonNode value = node.get(field);
-        return value == null || value.isNull() ? null : value.asString();
+        return value == null || value.isNull() ? null : JsonNodes.asText(value);
     }
 
     private static Boolean bool(JsonNode node, String field) {
         JsonNode value = node.get(field);
-        return value == null || value.isNull() ? null : value.asBoolean();
+        return value == null || value.isNull() ? null : JsonNodes.asBoolean(value, false);
     }
 
     private static Map<String, String> stringMap(JsonNode node) {
@@ -209,7 +210,7 @@ class CloudWatchLogsDeliveryHandler {
             return null;
         }
         Map<String, String> map = new LinkedHashMap<>();
-        node.properties().forEach(entry -> map.put(entry.getKey(), entry.getValue().asString()));
+        node.properties().forEach(entry -> map.put(entry.getKey(), JsonNodes.asText(entry.getValue())));
         return map;
     }
 
@@ -218,7 +219,7 @@ class CloudWatchLogsDeliveryHandler {
             return null;
         }
         List<String> list = new ArrayList<>();
-        node.forEach(value -> list.add(value.asString()));
+        node.forEach(value -> list.add(JsonNodes.asText(value)));
         return list;
     }
 }

@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudwatch.logs;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudwatch.logs.model.MetricFilter;
 import io.floci.aws.services.cloudwatch.logs.model.MetricTransformation;
 import jakarta.ws.rs.core.Response;
@@ -59,7 +60,7 @@ class CloudWatchLogsMetricFilterHandler {
             if (!flag.isBoolean()) {
                 throw invalid("applyOnTransformedLogs must be a boolean.");
             }
-            definition.setApplyOnTransformedLogs(flag.booleanValue());
+            definition.setApplyOnTransformedLogs(flag.booleanValue(false));
         }
         definition.setFieldSelectionCriteria(text(request, "fieldSelectionCriteria"));
         if (request.has("emitSystemFieldDimensions")) {
@@ -87,7 +88,7 @@ class CloudWatchLogsMetricFilterHandler {
             if (!defaultValue.isNumber()) {
                 throw invalid("defaultValue must be a number.");
             }
-            double value = defaultValue.asDouble();
+            double value = JsonNodes.asDouble(defaultValue, 0.0);
             if (!Double.isFinite(value)) {
                 throw invalid("defaultValue must be finite.");
             }
@@ -186,7 +187,7 @@ class CloudWatchLogsMetricFilterHandler {
         if (!node.isString()) {
             throw invalid(member + " must be a string.");
         }
-        return node.stringValue();
+        return node.stringValue(null);
     }
 
     private static void requireObject(JsonNode node, String member) {
@@ -206,10 +207,10 @@ class CloudWatchLogsMetricFilterHandler {
             return null;
         }
         JsonNode node = request.get("limit");
-        if (!node.isIntegralNumber() || !node.canConvertToInt() || node.intValue() < 1 || node.intValue() > 50) {
+        if (!node.isIntegralNumber() || !JsonNodes.canConvertToInt(node) || JsonNodes.intValue(node) < 1 || JsonNodes.intValue(node) > 50) {
             throw invalid("limit must be an integer between 1 and 50.");
         }
-        return node.intValue();
+        return JsonNodes.intValue(node);
     }
 
     private static AwsException invalid(String message) {

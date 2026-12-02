@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.ServicePrincipals;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
@@ -59,11 +60,11 @@ class SamTransformProcessor {
     boolean hasSamTransform(JsonNode template) {
         JsonNode transform = template.path("Transform");
         if (transform.isString()) {
-            return SAM_TRANSFORM.equals(transform.asString());
+            return SAM_TRANSFORM.equals(JsonNodes.asText(transform));
         }
         if (transform.isArray()) {
             for (JsonNode t : transform) {
-                if (SAM_TRANSFORM.equals(t.asString())) {
+                if (SAM_TRANSFORM.equals(JsonNodes.asText(t))) {
                     return true;
                 }
             }
@@ -115,7 +116,7 @@ class SamTransformProcessor {
         ObjectNode expandedResources = (ObjectNode) resources;
         List<String> samLogicalIds = new ArrayList<>();
         resources.propertyNames().iterator().forEachRemaining(logicalId -> {
-            String type = resources.path(logicalId).path("Type").asString("");
+            String type = JsonNodes.asText(resources.path(logicalId).path("Type"), "");
             if (type.startsWith("AWS::Serverless::")) {
                 samLogicalIds.add(logicalId);
             }
@@ -135,7 +136,7 @@ class SamTransformProcessor {
 
         for (String logicalId : samLogicalIds) {
             JsonNode resDef = resources.get(logicalId);
-            String type = resDef.path("Type").asString();
+            String type = JsonNodes.asText(resDef.path("Type"));
             JsonNode properties = resDef.path("Properties");
 
             // SAM CLI writes SamResourceId (in Metadata) for every AWS::Serverless::* resource it
@@ -195,7 +196,7 @@ class SamTransformProcessor {
         if (node.isObject()) {
             ObjectNode object = (ObjectNode) node;
             if (object.size() == 1 && object.path("Ref").isString()) {
-                String generatedId = generatedReferences.get(object.path("Ref").asString());
+                String generatedId = generatedReferences.get(JsonNodes.asText(object.path("Ref")));
                 if (generatedId != null) {
                     object.put("Ref", generatedId);
                 }
@@ -216,7 +217,7 @@ class SamTransformProcessor {
         resources.propertyNames().iterator().forEachRemaining(ids::add);
         for (String id : ids) {
             JsonNode source = resources.path(id);
-            if (!"AWS::Serverless::LayerVersion".equals(source.path("Type").asString())) {
+            if (!"AWS::Serverless::LayerVersion".equals(JsonNodes.asText(source.path("Type")))) {
                 continue;
             }
             JsonNode properties = source.path("Properties");
@@ -237,9 +238,9 @@ class SamTransformProcessor {
                 JsonNode resolvedUri = resolvedProperties.path("ContentUri");
                 String location = null;
                 if (uri.isString()) {
-                    location = uri.asString();
+                    location = JsonNodes.asText(uri);
                 } else if (resolvedUri.isString()) {
-                    location = resolvedUri.asString();
+                    location = JsonNodes.asText(resolvedUri);
                 }
                 if (location == null) {
                     throw invalidResource(id, "'ContentUri' requires Bucket and Key properties to be specified.");
@@ -254,7 +255,7 @@ class SamTransformProcessor {
                     content.put("S3ObjectVersion", match.group("version"));
                 }
             }
-            String retention = resolvedProperties.path("RetentionPolicy").asString(null);
+            String retention = JsonNodes.asText(resolvedProperties.path("RetentionPolicy"), null);
             if (retention != null && !List.of("Retain", "Delete").contains(retention)) {
                 throw invalidResource(id, "'RetentionPolicy' must be 'Retain' or 'Delete'.");
             }
@@ -297,20 +298,20 @@ class SamTransformProcessor {
 
     private void rewriteLayerReferences(JsonNode node, Map<String, String> ids) {
         if (node instanceof ObjectNode object) {
-            if (object.path("Ref").isString() && ids.containsKey(object.path("Ref").asString())) {
-                object.put("Ref", ids.get(object.path("Ref").asString()));
+            if (object.path("Ref").isString() && ids.containsKey(JsonNodes.asText(object.path("Ref")))) {
+                object.put("Ref", ids.get(JsonNodes.asText(object.path("Ref"))));
             }
             JsonNode getAtt = object.path("Fn::GetAtt");
-            if (getAtt instanceof ArrayNode array && !array.isEmpty() && ids.containsKey(array.get(0).asString())) {
-                array.set(0, StringNode.valueOf(ids.get(array.get(0).asString())));
+            if (getAtt instanceof ArrayNode array && !array.isEmpty() && ids.containsKey(JsonNodes.asText(array.get(0)))) {
+                array.set(0, StringNode.valueOf(ids.get(JsonNodes.asText(array.get(0)))));
             } else if (getAtt.isString()) {
-                object.put("Fn::GetAtt", rewriteLayerName(getAtt.asString(), ids));
+                object.put("Fn::GetAtt", rewriteLayerName(JsonNodes.asText(getAtt), ids));
             }
             JsonNode sub = object.path("Fn::Sub");
             if (sub.isString()) {
-                object.put("Fn::Sub", rewriteLayerSub(sub.asString(), ids, objectMapper.createObjectNode()));
+                object.put("Fn::Sub", rewriteLayerSub(JsonNodes.asText(sub), ids, objectMapper.createObjectNode()));
             } else if (sub instanceof ArrayNode array && array.size() == 2 && array.get(0).isString()) {
-                array.set(0, StringNode.valueOf(rewriteLayerSub(array.get(0).asString(), ids, array.get(1))));
+                array.set(0, StringNode.valueOf(rewriteLayerSub(JsonNodes.asText(array.get(0)), ids, array.get(1))));
                 // Only the map's values are intrinsic contexts; its keys are local variable names
                 // that may themselves be spelled Ref, so walk the values, never the map container.
                 if (array.get(1) instanceof ObjectNode variables) {
@@ -333,11 +334,11 @@ class SamTransformProcessor {
 
     private static void rewriteLayerDependencies(ObjectNode object, Map<String, String> ids) {
         JsonNode dependsOn = object.path("DependsOn");
-        if (dependsOn.isString() && ids.containsKey(dependsOn.asString())) {
-            object.put("DependsOn", ids.get(dependsOn.asString()));
+        if (dependsOn.isString() && ids.containsKey(JsonNodes.asText(dependsOn))) {
+            object.put("DependsOn", ids.get(JsonNodes.asText(dependsOn)));
         } else if (dependsOn instanceof ArrayNode array) {
             for (int i = 0; i < array.size(); i++) {
-                String replacement = ids.get(array.get(i).asString());
+                String replacement = ids.get(JsonNodes.asText(array.get(i)));
                 if (replacement != null) {
                     array.set(i, StringNode.valueOf(replacement));
                 }
@@ -373,7 +374,7 @@ class SamTransformProcessor {
         List<ApiRoute> routes = new ArrayList<>();
         for (String logicalId : samLogicalIds) {
             JsonNode resDef = resources.get(logicalId);
-            if (!"AWS::Serverless::Function".equals(resDef.path("Type").asString())) {
+            if (!"AWS::Serverless::Function".equals(JsonNodes.asText(resDef.path("Type")))) {
                 continue;
             }
             JsonNode events = resDef.path("Properties").path("Events");
@@ -383,7 +384,7 @@ class SamTransformProcessor {
             Iterator<Map.Entry<String, JsonNode>> it = events.properties().iterator();
             while (it.hasNext()) {
                 JsonNode ev = it.next().getValue();
-                if (!"Api".equals(ev.path("Type").asString())) {
+                if (!"Api".equals(JsonNodes.asText(ev.path("Type")))) {
                     continue;
                 }
                 JsonNode p = ev.path("Properties");
@@ -396,9 +397,9 @@ class SamTransformProcessor {
                     continue; // implicit routing needs a literal path; skip intrinsics (Ref/Fn::Sub)
                 }
                 JsonNode methodNode = p.path("Method");
-                String method = methodNode.isString() ? methodNode.asString() : "ANY";
-                String authorizerName = p.path("Auth").path("Authorizer").asString(null);
-                routes.add(new ApiRoute(logicalId, pathNode.asString(), method, authorizerName));
+                String method = methodNode.isString() ? JsonNodes.asText(methodNode) : "ANY";
+                String authorizerName = JsonNodes.asText(p.path("Auth").path("Authorizer"), null);
+                routes.add(new ApiRoute(logicalId, JsonNodes.asText(pathNode), method, authorizerName));
             }
         }
         return routes;
@@ -424,7 +425,7 @@ class SamTransformProcessor {
         List<HttpApiRoute> routes = new ArrayList<>();
         for (String logicalId : samLogicalIds) {
             JsonNode resDef = resources.get(logicalId);
-            if (!"AWS::Serverless::Function".equals(resDef.path("Type").asString())) {
+            if (!"AWS::Serverless::Function".equals(JsonNodes.asText(resDef.path("Type")))) {
                 continue;
             }
             JsonNode events = resDef.path("Properties").path("Events");
@@ -434,11 +435,11 @@ class SamTransformProcessor {
             Iterator<Map.Entry<String, JsonNode>> it = events.properties().iterator();
             while (it.hasNext()) {
                 JsonNode ev = it.next().getValue();
-                if (!"HttpApi".equals(ev.path("Type").asString())) {
+                if (!"HttpApi".equals(JsonNodes.asText(ev.path("Type")))) {
                     continue;
                 }
                 JsonNode p = ev.path("Properties");
-                String apiLogicalId = p.path("ApiId").path("Ref").asString(null);
+                String apiLogicalId = JsonNodes.asText(p.path("ApiId").path("Ref"), null);
                 if (apiLogicalId == null) {
                     continue; // no explicit ApiId (implicit HttpApi) — not handled by this path
                 }
@@ -447,9 +448,9 @@ class SamTransformProcessor {
                     continue; // needs a literal path; skip intrinsics (Ref/Fn::Sub)
                 }
                 JsonNode methodNode = p.path("Method");
-                String method = methodNode.isString() ? methodNode.asString() : "ANY";
-                boolean noAuthorizer = "NONE".equals(p.path("Auth").path("Authorizer").asString(null));
-                routes.add(new HttpApiRoute(logicalId, apiLogicalId, pathNode.asString(), method, noAuthorizer));
+                String method = methodNode.isString() ? JsonNodes.asText(methodNode) : "ANY";
+                boolean noAuthorizer = "NONE".equals(JsonNodes.asText(p.path("Auth").path("Authorizer"), null));
+                routes.add(new HttpApiRoute(logicalId, apiLogicalId, JsonNodes.asText(pathNode), method, noAuthorizer));
             }
         }
         return routes;
@@ -492,7 +493,7 @@ class SamTransformProcessor {
                 authorizerLogicalIdsByName.put(authorizerName, authorizerLogicalId);
             }
         }
-        String defaultAuthorizerName = auth.path("DefaultAuthorizer").asString(null);
+        String defaultAuthorizerName = JsonNodes.asText(auth.path("DefaultAuthorizer"), null);
         String defaultAuthorizerLogicalId = defaultAuthorizerName != null
                 ? authorizerLogicalIdsByName.get(defaultAuthorizerName) : null;
 
@@ -700,9 +701,9 @@ class SamTransformProcessor {
         ArrayNode identitySource = objectMapper.createArrayNode();
         JsonNode raw = samAuthorizer.path("IdentitySource");
         if (raw.isString()) {
-            identitySource.add(raw.asString());
+            identitySource.add(JsonNodes.asText(raw));
         } else if (raw.isArray() && !raw.isEmpty()) {
-            raw.forEach(v -> identitySource.add(v.asString()));
+            raw.forEach(v -> identitySource.add(JsonNodes.asText(v)));
         } else {
             throw new AwsException("ValidationError",
                     "OAuth2 Authorizer must define 'IdentitySource'; authorizer " + authorizerName, 400);
@@ -771,7 +772,7 @@ class SamTransformProcessor {
         Map<String, String> logicalIds = new LinkedHashMap<>();
         JsonNode authorizers = auth.path("Authorizers");
         if (authorizers.isString()) {
-            if (!"AWS_IAM".equals(authorizers.asString())) {
+            if (!"AWS_IAM".equals(JsonNodes.asText(authorizers))) {
                 throw new AwsException("ValidationError",
                         "SAM Api Auth.Authorizers must be AWS_IAM or an authorizer map.", 400);
             }
@@ -786,13 +787,13 @@ class SamTransformProcessor {
             String name = entry.getKey();
             JsonNode config = entry.getValue();
             if (config.has("UserPoolArn")
-                    || "COGNITO_USER_POOLS".equals(config.path("AuthType").asString())) {
+                    || "COGNITO_USER_POOLS".equals(JsonNodes.asText(config.path("AuthType")))) {
                 throw new AwsException("ValidationError",
                         "SAM implicit REST API authorizer " + name
                                 + " configures a Cognito user pool authorizer, which Floci does not "
                                 + "support for SAM implicit REST APIs yet.", 400);
             }
-            String payloadType = config.path("FunctionPayloadType").asString("TOKEN");
+            String payloadType = JsonNodes.asText(config.path("FunctionPayloadType"), "TOKEN");
             if (!"REQUEST".equals(payloadType)) {
                 throw new AwsException("ValidationError",
                         "SAM implicit REST API authorizer " + name + " uses unsupported FunctionPayloadType "
@@ -830,7 +831,7 @@ class SamTransformProcessor {
             JsonNode reauthorizeEvery = identity.path("ReauthorizeEvery");
             if (!reauthorizeEvery.isMissingNode() && !reauthorizeEvery.isNull()) {
                 if (!reauthorizeEvery.isIntegralNumber()
-                        || reauthorizeEvery.asInt() < 0 || reauthorizeEvery.asInt() > 3600) {
+                        || JsonNodes.asInt(reauthorizeEvery, 0) < 0 || JsonNodes.asInt(reauthorizeEvery, 0) > 3600) {
                     throw new AwsException("ValidationError",
                             "SAM REQUEST authorizer " + name
                                     + " Identity.ReauthorizeEvery must be an integer from 0 to 3600.", 400);
@@ -841,7 +842,7 @@ class SamTransformProcessor {
             resources.set(logicalId, def);
             logicalIds.put(name, logicalId);
 
-            if (!config.path("DisableFunctionDefaultPermissions").asBoolean(false)) {
+            if (!JsonNodes.asBoolean(config.path("DisableFunctionDefaultPermissions"), false)) {
                 ObjectNode permission = objectMapper.createObjectNode();
                 permission.put("Type", "AWS::Lambda::Permission");
                 ObjectNode permissionProps = objectMapper.createObjectNode();
@@ -872,8 +873,8 @@ class SamTransformProcessor {
             return;
         }
         for (JsonNode value : values) {
-            if (value.isString() && !value.asString().isBlank()) {
-                target.add(prefix + value.asString());
+            if (value.isString() && !JsonNodes.asText(value).isBlank()) {
+                target.add(prefix + JsonNodes.asText(value));
             }
         }
     }
@@ -929,9 +930,9 @@ class SamTransformProcessor {
 
         JsonNode auth = globals.path("Api").path("Auth");
         Map<String, String> authorizerLogicalIds = expandImplicitRestApiAuthorizers(apiId, auth, resources);
-        String defaultAuthorizer = auth.path("DefaultAuthorizer").asString(null);
+        String defaultAuthorizer = JsonNodes.asText(auth.path("DefaultAuthorizer"), null);
         if (defaultAuthorizer == null && auth.path("Authorizers").isString()
-                && "AWS_IAM".equals(auth.path("Authorizers").asString())) {
+                && "AWS_IAM".equals(JsonNodes.asText(auth.path("Authorizers")))) {
             defaultAuthorizer = "AWS_IAM";
         }
         if (defaultAuthorizer != null && !"AWS_IAM".equals(defaultAuthorizer)
@@ -1208,7 +1209,7 @@ class SamTransformProcessor {
         validateVersionProperties(functionLogicalId, properties);
         JsonNode aliasName = properties.path("AutoPublishAlias");
         if (aliasName.isMissingNode() || aliasName.isNull()
-                || (aliasName.isString() && aliasName.asString().isBlank())) {
+                || (aliasName.isString() && JsonNodes.asText(aliasName).isBlank())) {
             return null;
         }
 
@@ -1233,7 +1234,7 @@ class SamTransformProcessor {
         // Alias names may legally contain '-' and '_', neither of which is valid in a
         // CloudFormation logical id, so the suffix goes through the same sanitize() every other
         // derived id in this file uses.
-        String aliasSuffix = aliasName.isString() ? sanitize(aliasName.asString()) : "";
+        String aliasSuffix = aliasName.isString() ? sanitize(JsonNodes.asText(aliasName)) : "";
         String aliasId = uniqueId(functionLogicalId + "Alias" + aliasSuffix, resources);
         ObjectNode aliasDef = objectMapper.createObjectNode();
         aliasDef.put("Type", "AWS::Lambda::Alias");
@@ -1267,7 +1268,7 @@ class SamTransformProcessor {
         if (!isTruthy(description)) {
             functionProperties.put("Description", codeSha256);
         } else if (description.isString()) {
-            functionProperties.put("Description", description.asString() + " " + codeSha256);
+            functionProperties.put("Description", JsonNodes.asText(description) + " " + codeSha256);
         } else {
             ObjectNode joined = objectMapper.createObjectNode();
             joined.set("Fn::Join", objectMapper.createArrayNode().add(" ")
@@ -1309,7 +1310,7 @@ class SamTransformProcessor {
             return;
         }
         boolean allowed = versionDeletionPolicy.isString()
-                && List.of("Delete", "Retain").contains(versionDeletionPolicy.asString());
+                && List.of("Delete", "Retain").contains(JsonNodes.asText(versionDeletionPolicy));
         if (!allowed && !isOneKeyObject(versionDeletionPolicy)) {
             throw invalidResource(functionLogicalId,
                     "Property 'VersionDeletionPolicy' should be a one of the strings: 'Delete' or 'Retain'.");
@@ -1351,7 +1352,7 @@ class SamTransformProcessor {
         JsonNode code = resolveParameterRefs(functionProperties.path("Code"), template, parameterValues);
         ObjectNode hashed = objectMapper.createObjectNode();
         JsonNode snapStart = samProperties.path("SnapStart");
-        if (samProperties.path("AutoPublishAliasAllProperties").asBoolean(false)) {
+        if (JsonNodes.asBoolean(samProperties.path("AutoPublishAliasAllProperties"), false)) {
             hashed.setAll((ObjectNode) functionProperties.deepCopy());
             if (code.isObject()) {
                 hashed.set("Code", code);
@@ -1373,7 +1374,7 @@ class SamTransformProcessor {
             // SAM hashes a SnapStart that applies, so the id matches the one SAM gives. A missing
             // ApplyOn means None; a null one does not.
             JsonNode applyOn = snapStart.path("ApplyOn");
-            if (snapStart.isObject() && !applyOn.isMissingNode() && !"None".equals(applyOn.asString(null))) {
+            if (snapStart.isObject() && !applyOn.isMissingNode() && !"None".equals(JsonNodes.asText(applyOn, null))) {
                 hashed.set("SnapStart", snapStart.deepCopy());
             }
         }
@@ -1394,7 +1395,7 @@ class SamTransformProcessor {
         if (!resolved.isString()) {
             throw invalidResource(functionLogicalId, "AutoPublishCodeSha256 must be a string");
         }
-        return resolved.asString();
+        return JsonNodes.asText(resolved);
     }
 
     /**
@@ -1404,21 +1405,21 @@ class SamTransformProcessor {
      */
     private JsonNode resolveParameterRefs(JsonNode node, JsonNode template, Map<String, String> parameterValues) {
         if (node.isObject() && node.size() == 1 && node.path("Ref").isString()) {
-            String value = parameterValue(node.path("Ref").asString(), template, parameterValues);
+            String value = parameterValue(JsonNodes.asText(node.path("Ref")), template, parameterValues);
             return value == null ? node : StringNode.valueOf(value);
         }
         if (node.isObject() && node.size() == 1 && node.has("Fn::Sub")) {
             JsonNode sub = node.get("Fn::Sub");
             ObjectNode resolved = objectMapper.createObjectNode();
             if (sub.isString()) {
-                resolved.put("Fn::Sub", substituteParameters(sub.asString(), template, parameterValues, Set.of()));
+                resolved.put("Fn::Sub", substituteParameters(JsonNodes.asText(sub), template, parameterValues, Set.of()));
             } else if (sub.isArray() && !sub.isEmpty() && sub.get(0).isString()) {
                 Set<String> localVariables = new LinkedHashSet<>();
                 if (sub.size() > 1 && sub.get(1).isObject()) {
                     sub.get(1).propertyNames().iterator().forEachRemaining(localVariables::add);
                 }
                 ArrayNode arguments = (ArrayNode) resolveParameterRefs(sub, template, parameterValues);
-                arguments.set(0, StringNode.valueOf(substituteParameters(sub.get(0).asString(), template,
+                arguments.set(0, StringNode.valueOf(substituteParameters(JsonNodes.asText(sub.get(0)), template,
                         parameterValues, localVariables)));
                 resolved.set("Fn::Sub", arguments);
             } else {
@@ -1463,7 +1464,7 @@ class SamTransformProcessor {
             return parameterValues.get(name);
         }
         JsonNode defaultValue = template.path("Parameters").path(name).path("Default");
-        return defaultValue.isValueNode() ? defaultValue.asString() : null;
+        return defaultValue.isValueNode() ? JsonNodes.asText(defaultValue) : null;
     }
 
     private static final List<String> EVENT_INVOKE_DESTINATION_TYPES =
@@ -1488,7 +1489,7 @@ class SamTransformProcessor {
                                       Map<String, String> parameterValues) {
 
         String functionCondition() {
-            return passthrough.path("Condition").asString(null);
+            return JsonNodes.asText(passthrough.path("Condition"), null);
         }
     }
 
@@ -1597,12 +1598,12 @@ class SamTransformProcessor {
             boolean trueIsNoValue = isNoValue(branches.get(1));
             boolean falseIsNoValue = isNoValue(branches.get(2));
             if (trueIsNoValue && !falseIsNoValue) {
-                propertyCondition = branches.get(0).asString();
+                propertyCondition = JsonNodes.asText(branches.get(0));
                 otherBranch = branches.get(2);
             } else if (falseIsNoValue && !trueIsNoValue) {
-                propertyCondition = generatedConditionName("NOT" + branches.get(0).asString(), context.configLogicalId());
+                propertyCondition = generatedConditionName("NOT" + JsonNodes.asText(branches.get(0)), context.configLogicalId());
                 ObjectNode not = objectMapper.createObjectNode();
-                not.set("Fn::Not", objectMapper.createArrayNode().add(conditionRef(branches.get(0).asString())));
+                not.set("Fn::Not", objectMapper.createArrayNode().add(conditionRef(JsonNodes.asText(branches.get(0)))));
                 conditions(context.template()).set(propertyCondition, not);
                 otherBranch = branches.get(1);
             }
@@ -1646,9 +1647,9 @@ class SamTransformProcessor {
      * value the stack was given, or else to the parameter's {@code Default}.
      */
     private static String destinationType(JsonNode type, JsonNode template, Map<String, String> parameterValues) {
-        String value = type.isString() ? type.asString() : null;
+        String value = type.isString() ? JsonNodes.asText(type) : null;
         if (type.isObject() && type.size() == 1 && type.path("Ref").isString()) {
-            value = parameterValue(type.path("Ref").asString(), template, parameterValues);
+            value = parameterValue(JsonNodes.asText(type.path("Ref")), template, parameterValues);
         }
         return value != null && EVENT_INVOKE_DESTINATION_TYPES.contains(value) ? value : null;
     }
@@ -1763,7 +1764,7 @@ class SamTransformProcessor {
     }
 
     private static boolean isNoValue(JsonNode node) {
-        return node.isObject() && node.size() == 1 && "AWS::NoValue".equals(node.path("Ref").asString());
+        return node.isObject() && node.size() == 1 && "AWS::NoValue".equals(JsonNodes.asText(node.path("Ref")));
     }
 
     /** Python truthiness, which SAM applies to an optional property before reading it. */
@@ -1775,12 +1776,12 @@ class SamTransformProcessor {
             return !node.isEmpty();
         }
         if (node.isString()) {
-            return !node.asString().isEmpty();
+            return !JsonNodes.asText(node).isEmpty();
         }
         if (node.isBoolean()) {
-            return node.asBoolean();
+            return JsonNodes.asBoolean(node, false);
         }
-        return node.isNumber() ? node.asDouble() != 0 : true;
+        return node.isNumber() ? JsonNodes.asDouble(node, 0.0) != 0 : true;
     }
 
     /**
@@ -1789,7 +1790,7 @@ class SamTransformProcessor {
      * {@code None}.
      */
     private static String pythonRepr(JsonNode value) {
-        return value.isString() ? value.asString() : pythonNested(value);
+        return value.isString() ? JsonNodes.asText(value) : pythonNested(value);
     }
 
     private static String pythonRepr(List<String> values) {
@@ -1805,10 +1806,10 @@ class SamTransformProcessor {
             return "None";
         }
         if (value.isString()) {
-            return "'" + value.asString() + "'";
+            return "'" + JsonNodes.asText(value) + "'";
         }
         if (value.isBoolean()) {
-            return value.asBoolean() ? "True" : "False";
+            return JsonNodes.asBoolean(value, false) ? "True" : "False";
         }
         if (value.isArray()) {
             List<String> items = new ArrayList<>();
@@ -1820,7 +1821,7 @@ class SamTransformProcessor {
             value.properties().forEach(entry -> entries.add("'" + entry.getKey() + "': " + pythonNested(entry.getValue())));
             return "{" + String.join(", ", entries) + "}";
         }
-        return value.asString();
+        return JsonNodes.asText(value);
     }
 
     private static AwsException invalidResource(String logicalId, String reason) {
@@ -1859,11 +1860,11 @@ class SamTransformProcessor {
         if (userPolicies.isArray()) {
             for (JsonNode policy : userPolicies) {
                 if (policy.isString()) {
-                    managedPolicies.add(policy.asString());
+                    managedPolicies.add(JsonNodes.asText(policy));
                 }
             }
         } else if (userPolicies.isString()) {
-            managedPolicies.add(userPolicies.asString());
+            managedPolicies.add(JsonNodes.asText(userPolicies));
         }
         roleProps.set("ManagedPolicyArns", managedPolicies);
         if (!inlinePolicies.isEmpty()) {
@@ -1936,7 +1937,7 @@ class SamTransformProcessor {
 
         JsonNode codeUri = properties.path("CodeUri");
         if (codeUri.isString()) {
-            String uri = codeUri.asString();
+            String uri = JsonNodes.asText(codeUri);
             if (uri.startsWith("s3://")) {
                 String withoutScheme = uri.substring(5);
                 int slash = withoutScheme.indexOf('/');
@@ -1972,7 +1973,7 @@ class SamTransformProcessor {
 
     private void expandFunctionEvent(String functionLogicalId, String eventName,
                                      JsonNode eventDef, ObjectNode resources) {
-        String eventType = eventDef.path("Type").asString("");
+        String eventType = JsonNodes.asText(eventDef.path("Type"), "");
         JsonNode eventProps = eventDef.path("Properties");
 
         switch (eventType) {
@@ -2037,8 +2038,8 @@ class SamTransformProcessor {
         ArrayNode attrDefs = objectMapper.createArrayNode();
 
         if (primaryKey.isObject()) {
-            String pkName = primaryKey.path("Name").asString("id");
-            String pkType = mapSamAttributeType(primaryKey.path("Type").asString("String"));
+            String pkName = JsonNodes.asText(primaryKey.path("Name"), "id");
+            String pkType = mapSamAttributeType(JsonNodes.asText(primaryKey.path("Type"), "String"));
 
             ObjectNode hashKey = objectMapper.createObjectNode();
             hashKey.put("AttributeName", pkName);
@@ -2323,7 +2324,7 @@ class SamTransformProcessor {
      */
     private ObjectNode samUriToS3Location(JsonNode definitionUri) {
         if (definitionUri.isString()) {
-            Matcher matcher = S3_DEFINITION_URI.matcher(definitionUri.asString());
+            Matcher matcher = S3_DEFINITION_URI.matcher(JsonNodes.asText(definitionUri));
             if (!matcher.matches()) {
                 return null;
             }

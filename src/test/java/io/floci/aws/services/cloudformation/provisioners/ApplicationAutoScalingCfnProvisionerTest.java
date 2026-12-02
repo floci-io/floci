@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.applicationautoscaling.ApplicationAutoScalingService;
 import io.floci.aws.services.applicationautoscaling.model.ScalingPolicy;
 import io.floci.aws.services.applicationautoscaling.model.SuspendedState;
@@ -51,7 +52,7 @@ class ApplicationAutoScalingCfnProvisionerTest {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(inv -> {
             JsonNode node = resolveNode(inv.getArgument(0));
-            return node == null || node.isNull() ? null : node.asString();
+            return node == null || node.isNull() ? null : JsonNodes.asText(node);
         });
         when(engine.resolveNode(any())).thenAnswer(inv -> resolveNode(inv.getArgument(0)));
         return new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack");

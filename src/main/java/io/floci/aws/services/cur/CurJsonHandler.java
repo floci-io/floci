@@ -2,6 +2,7 @@ package io.floci.aws.services.cur;
 
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cur.model.ReportDefinition;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -124,13 +125,13 @@ public class CurJsonHandler {
     /** The tags of a request checked by {@link CurRequestShapes}; none when it has no {@code Tags}. */
     private static Map<String, String> parseTags(JsonNode node) {
         Map<String, String> tags = new LinkedHashMap<>();
-        node.forEach(tag -> tags.put(tag.get("Key").stringValue(), tag.get("Value").stringValue()));
+        node.forEach(tag -> tags.put(tag.get("Key").stringValue(null), tag.get("Value").stringValue(null)));
         return tags;
     }
 
     private static List<String> parseTagKeys(JsonNode node) {
         List<String> keys = new ArrayList<>();
-        node.forEach(key -> keys.add(key.stringValue()));
+        node.forEach(key -> keys.add(key.stringValue(null)));
         return keys;
     }
 
@@ -145,7 +146,7 @@ public class CurJsonHandler {
         d.setS3Region(stringOrNull(node, "S3Region"));
         d.setReportVersioning(stringOrNull(node, "ReportVersioning"));
         d.setBillingViewArn(stringOrNull(node, "BillingViewArn"));
-        d.setRefreshClosedReports(node.path("RefreshClosedReports").asBoolean(false));
+        d.setRefreshClosedReports(JsonNodes.asBoolean(node.path("RefreshClosedReports"), false));
         d.setAdditionalSchemaElements(parseStringList(node.path("AdditionalSchemaElements")));
         d.setAdditionalArtifacts(parseStringList(node.path("AdditionalArtifacts")));
         return d;
@@ -190,8 +191,8 @@ public class CurJsonHandler {
         List<String> out = new ArrayList<>();
         if (node.isArray()) {
             for (JsonNode v : node) {
-                if (!v.isNull() && !v.asString().isEmpty()) {
-                    out.add(v.asString());
+                if (!v.isNull() && !JsonNodes.asText(v).isEmpty()) {
+                    out.add(JsonNodes.asText(v));
                 }
             }
         }
@@ -200,6 +201,6 @@ public class CurJsonHandler {
 
     private static String stringOrNull(JsonNode node, String field) {
         JsonNode value = node == null ? null : node.get(field);
-        return (value != null && !value.isNull()) ? value.asString() : null;
+        return (value != null && !value.isNull()) ? JsonNodes.asText(value) : null;
     }
 }

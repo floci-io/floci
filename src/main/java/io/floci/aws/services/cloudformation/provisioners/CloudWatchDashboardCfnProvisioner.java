@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
 import io.floci.aws.services.cloudwatch.dashboards.CloudWatchDashboardsService;
@@ -218,14 +219,14 @@ public class CloudWatchDashboardCfnProvisioner implements CfnResourceProvisioner
             throw new IllegalStateException("Could not read the dashboard update snapshot for "
                     + resource.getLogicalId(), e);
         }
-        String region = snapshot.path("region").asString();
-        String name = snapshot.path("name").asString();
-        if (snapshot.path("absent").asBoolean(false)) {
+        String region = JsonNodes.asText(snapshot.path("region"));
+        String name = JsonNodes.asText(snapshot.path("name"));
+        if (JsonNodes.asBoolean(snapshot.path("absent"), false)) {
             delete(TYPE, name, region);
         } else {
             Map<String, String> tags = new LinkedHashMap<>();
-            snapshot.path("tags").properties().iterator().forEachRemaining(tag -> tags.put(tag.getKey(), tag.getValue().asString()));
-            Dashboard restored = dashboardsService.putDashboard(name, snapshot.path("body").asString(), tags, region);
+            snapshot.path("tags").properties().iterator().forEachRemaining(tag -> tags.put(tag.getKey(), JsonNodes.asText(tag.getValue())));
+            Dashboard restored = dashboardsService.putDashboard(name, JsonNodes.asText(snapshot.path("body")), tags, region);
             reconcileTags(restored.getDashboardArn(), tags, region);
         }
         resource.getAttributes().remove(CfnRollback.DASHBOARD_UPDATE_SNAPSHOT_ATTR);

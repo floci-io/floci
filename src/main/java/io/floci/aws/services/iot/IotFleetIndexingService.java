@@ -2,6 +2,7 @@ package io.floci.aws.services.iot;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -180,7 +181,7 @@ public class IotFleetIndexingService {
             throw serializationError("maxResults", JsonNodeType.NUMBER);
         }
         // AWS truncates maxResults toward zero and saturates it at the int range, as this cast does.
-        int pageSize = present(maxResults) ? (int) maxResults.asDouble() : Integer.MAX_VALUE;
+        int pageSize = present(maxResults) ? (int) JsonNodes.asDouble(maxResults, 0.0) : Integer.MAX_VALUE;
         String requestedIndexName = text(request.path("indexName"), "indexName");
         String queryVersion = text(request.path("queryVersion"), "queryVersion");
         String nextToken = text(request.path("nextToken"), "nextToken");
@@ -245,7 +246,7 @@ public class IotFleetIndexingService {
             return new IotService.Page<>(matches, null);
         }
         matches.removeLast();
-        return new IotService.Page<>(matches, pageToken(parameters, matches.getLast().path("thingName").asString()));
+        return new IotService.Page<>(matches, pageToken(parameters, JsonNodes.asText(matches.getLast().path("thingName"))));
     }
 
     /**
@@ -519,7 +520,7 @@ public class IotFleetIndexingService {
     private static List<String> texts(JsonNode node, String path) {
         List<String> values = new ArrayList<>();
         for (JsonNode value : list(node, path, JsonNodeType.STRING)) {
-            values.add(value.asString());
+            values.add(JsonNodes.asText(value));
         }
         return values;
     }

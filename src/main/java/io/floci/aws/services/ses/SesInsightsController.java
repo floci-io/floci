@@ -82,7 +82,7 @@ public class SesInsightsController {
     public Response getEmailAddressInsights(String body) {
         JsonNode request = readOptionBody(objectMapper, body);
         SesV2RequestShapes.check("GetEmailAddressInsights", request);
-        String emailAddress = request.path("EmailAddress").stringValue();
+        String emailAddress = request.path("EmailAddress").stringValue(null);
         if (emailAddress == null || emailAddress.isEmpty()) {
             throw new AwsException("BadRequestException", "Email address must not be null nor empty", 400);
         }

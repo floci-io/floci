@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.signer.SignerPlatforms;
 import io.floci.aws.services.signer.SignerService;
@@ -81,7 +82,7 @@ public class SignerCfnProvisioner implements CfnResourceProvisioner {
         JsonNode period = ctx.engine().resolveNodeOmittingNoValue(props.path("SignatureValidityPeriod"));
         Integer validityValue = validatePeriod(period, ctx);
         String createOnly = platformId + "|" + Objects.toString(explicitName, "") + "|"
-                + period.path("Type").asString() + "|" + period.path("Value").asString();
+                + JsonNodes.asText(period.path("Type")) + "|" + JsonNodes.asText(period.path("Value"));
         if (!createOnly.equals(r.getAttributes().get(CREATE_ONLY_ATTR))) {
             if (ctx.isUpdate() && explicitName != null && explicitName.equals(r.getAttributes().get("ProfileName"))) {
                 throw new AwsException("ValidationError",
@@ -103,7 +104,7 @@ public class SignerCfnProvisioner implements CfnResourceProvisioner {
         if (period.isMissingNode()) {
             return null;
         }
-        String type = period.path("Type").asString(null);
+        String type = JsonNodes.asText(period.path("Type"), null);
         if (type == null || !MAX_VALIDITY.containsKey(type)) {
             throw new AwsException("ValidationError",
                     "Signature validity period type must be one of [DAYS, MONTHS, YEARS]", 400);
@@ -131,7 +132,7 @@ public class SignerCfnProvisioner implements CfnResourceProvisioner {
         SigningProfile profile = signerService.putSigningProfile(
                 name,
                 platformId,
-                period.isMissingNode() ? null : period.path("Type").asString(null),
+                period.isMissingNode() ? null : JsonNodes.asText(period.path("Type"), null),
                 validityValue,
                 tags,
                 ctx.region());
@@ -209,13 +210,13 @@ public class SignerCfnProvisioner implements CfnResourceProvisioner {
     private void restorePriorTags(StackResource r, String snapshotJson) {
         try {
             JsonNode snapshot = MAPPER.readTree(snapshotJson);
-            String region = snapshot.path("region").asString(null);
+            String region = JsonNodes.asText(snapshot.path("region"), null);
             String name = r.getAttributes().get("ProfileName");
             if (region == null || name == null) {
                 return;
             }
             Map<String, String> tags = new LinkedHashMap<>();
-            snapshot.path("tags").properties().iterator().forEachRemaining(entry -> tags.put(entry.getKey(), entry.getValue().asString()));
+            snapshot.path("tags").properties().iterator().forEachRemaining(entry -> tags.put(entry.getKey(), JsonNodes.asText(entry.getValue())));
             signerService.replaceTags(name, tags, region);
         } catch (JacksonException e) {
             throw new AwsException("ValidationError", "Could not restore the profile's prior tags: "
@@ -235,11 +236,11 @@ public class SignerCfnProvisioner implements CfnResourceProvisioner {
         }
         Map<String, String> resolved = new LinkedHashMap<>();
         for (JsonNode tag : tags) {
-            String key = ctx.engine().resolveNodeOmittingNoValue(tag.path("Key")).asString(null);
+            String key = JsonNodes.asText(ctx.engine().resolveNodeOmittingNoValue(tag.path("Key")), null);
             if (key == null || key.isEmpty()) {
                 continue;
             }
-            resolved.put(key, ctx.engine().resolveNodeOmittingNoValue(tag.path("Value")).asString(""));
+            resolved.put(key, JsonNodes.asText(ctx.engine().resolveNodeOmittingNoValue(tag.path("Value")), ""));
         }
         return resolved;
     }

@@ -1,6 +1,7 @@
 package io.floci.aws.services.redshift.proxy;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
 import tools.jackson.core.JacksonException;
@@ -43,8 +44,8 @@ final class ManifestReader {
             if (urlNode == null || !urlNode.isString()) {
                 continue;
             }
-            String url = urlNode.asString();
-            boolean mandatory = entry.has("mandatory") && entry.get("mandatory").asBoolean(false);
+            String url = JsonNodes.asText(urlNode);
+            boolean mandatory = entry.has("mandatory") && JsonNodes.asBoolean(entry.get("mandatory"), false);
             if (!url.startsWith("s3://")) {
                 throw new S3CopySimulator.S3TransferException(SQLSTATE_INTERNAL,
                         "Invalid S3 URL in manifest: " + url, null);

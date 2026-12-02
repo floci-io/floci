@@ -1,5 +1,6 @@
 package io.floci.aws.services.stepfunctions;
 
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.emr.EmrHandler;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -101,14 +102,14 @@ public class EmrTaskInvoker {
             ObjectNode request = clusterRequest(job.clusterId());
             request.put("StepId", job.stepId());
             JsonNode described = call("DescribeStep", request, region);
-            String state = described.path("Step").path("Status").path("State").asString();
+            String state = JsonNodes.asText(described.path("Step").path("Status").path("State"));
             if (FAILED_STEP_STATES.contains(state)) {
                 throw failed(described);
             }
             return "COMPLETED".equals(state) ? Optional.of(merged(described, job.response())) : Optional.empty();
         }
         JsonNode described = call("DescribeCluster", clusterRequest(job.clusterId()), region);
-        String state = described.path("Cluster").path("Status").path("State").asString();
+        String state = JsonNodes.asText(described.path("Cluster").path("Status").path("State"));
         if ("terminateCluster".equals(job.api())) {
             return TERMINATED_STATES.contains(state)
                     ? Optional.of(merged(described, job.response())) : Optional.empty();
@@ -148,14 +149,14 @@ public class EmrTaskInvoker {
 
     private Job createCluster(JsonNode request, String region) {
         // The two differences the guide lists from RunJobFlow. No source gives the error AWS answers either with.
-        if (!request.path("Instances").path("KeepJobFlowAliveWhenNoSteps").booleanValue()) {
+        if (!request.path("Instances").path("KeepJobFlowAliveWhenNoSteps").booleanValue(false)) {
             throw refused("The field Instances.KeepJobFlowAliveWhenNoSteps is mandatory, "
                     + "and must have the Boolean value TRUE.");
         }
         if (request.has("Steps")) {
             throw refused("The field Steps is not allowed.");
         }
-        String clusterId = call("RunJobFlow", request, region).path("JobFlowId").asString();
+        String clusterId = JsonNodes.asText(call("RunJobFlow", request, region).path("JobFlowId"));
         return new Job("createCluster", clusterId, null, objectMapper.createObjectNode().put("ClusterId", clusterId));
     }
 
@@ -167,7 +168,7 @@ public class EmrTaskInvoker {
         add.remove(List.of("ClusterId", "Step"));
         add.put("JobFlowId", clusterId);
         add.putArray("Steps").add(request.get("Step"));
-        String stepId = call("AddJobFlowSteps", add, region).path("StepIds").path(0).asString();
+        String stepId = JsonNodes.asText(call("AddJobFlowSteps", add, region).path("StepIds").path(0));
         return new Job("addStep", clusterId, stepId, objectMapper.createObjectNode().put("StepId", stepId));
     }
 
@@ -214,8 +215,8 @@ public class EmrTaskInvoker {
     private static String idOfNamed(JsonNode members, String name, String kind) {
         List<String> ids = new ArrayList<>();
         for (JsonNode member : members) {
-            if (name.equals(member.path("Name").asString(null))) {
-                ids.add(member.path("Id").asString());
+            if (name.equals(JsonNodes.asText(member.path("Name"), null))) {
+                ids.add(JsonNodes.asText(member.path("Id")));
             }
         }
         if (ids.size() == 1) {
@@ -248,9 +249,9 @@ public class EmrTaskInvoker {
         Response response = RequestScopes.callAs(null, region, () -> emr.handle(action, request, region));
         if (response.getStatus() >= 400) {
             JsonNode error = objectMapper.valueToTree(response.getEntity());
-            String type = error.path("__type").asString();
+            String type = JsonNodes.asText(error.path("__type"));
             String name = MODELED_ERRORS.contains(type) ? type : BASE_ERROR;
-            throw new AslExecutor.FailStateException("EMR." + name, error.path("message").asString());
+            throw new AslExecutor.FailStateException("EMR." + name, JsonNodes.asText(error.path("message")));
         }
         return response.getEntity() instanceof ObjectNode body ? body : objectMapper.createObjectNode();
     }

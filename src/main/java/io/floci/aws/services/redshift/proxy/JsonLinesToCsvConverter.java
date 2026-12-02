@@ -1,6 +1,7 @@
 package io.floci.aws.services.redshift.proxy;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.JsonParser;
 import tools.jackson.databind.JsonNode;
@@ -85,9 +86,9 @@ final class JsonLinesToCsvConverter {
                         continue;
                     }
                     if (val.isNumber() || val.isBoolean()) {
-                        csvLine.append(val.asString());
+                        csvLine.append(JsonNodes.asText(val));
                     } else if (val.isString()) {
-                        String text = val.asString();
+                        String text = JsonNodes.asText(val);
                         if (text.isEmpty()) {
                             csvLine.append("\"\"");
                         } else {

@@ -2,6 +2,7 @@ package io.floci.aws.services.timestreaminfluxdb;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
@@ -105,7 +106,7 @@ final class TimestreamInfluxDbValidation {
         if (!node.isString()) {
             throw validation(field + " must be a string.");
         }
-        String value = node.asString();
+        String value = JsonNodes.asText(node);
         if (value.length() < min || value.length() > max) {
             throw validation(field + " must have length between " + min + " and " + max + ".");
         }
@@ -136,10 +137,10 @@ final class TimestreamInfluxDbValidation {
         if (node == null || node.isNull()) {
             return null;
         }
-        if (!node.isIntegralNumber() || node.asLong() < min || node.asLong() > max) {
+        if (!node.isIntegralNumber() || JsonNodes.asLong(node, 0L) < min || JsonNodes.asLong(node, 0L) > max) {
             throw validation(field + " must be an integer between " + min + " and " + max + ".");
         }
-        return node.asInt();
+        return JsonNodes.asInt(node, 0);
     }
 
     static Integer requiredInt(JsonNode request, String field, long min, long max) {
@@ -158,7 +159,7 @@ final class TimestreamInfluxDbValidation {
         if (!node.isBoolean()) {
             throw validation(field + " must be a boolean.");
         }
-        return node.asBoolean();
+        return JsonNodes.asBoolean(node, false);
     }
 
     static Integer port(JsonNode request) {
@@ -204,11 +205,11 @@ final class TimestreamInfluxDbValidation {
         }
         List<String> values = new ArrayList<>();
         for (JsonNode item : node) {
-            if (!item.isString() || item.asString().length() > 64
-                    || (member != null && !member.matcher(item.asString()).matches())) {
+            if (!item.isString() || JsonNodes.asText(item).length() > 64
+                    || (member != null && !member.matcher(JsonNodes.asText(item)).matches())) {
                 throw validation(field + " contains an invalid value.");
             }
-            values.add(item.asString());
+            values.add(JsonNodes.asText(item));
         }
         return values;
     }
@@ -234,7 +235,7 @@ final class TimestreamInfluxDbValidation {
         Iterator<Map.Entry<String, JsonNode>> fields = node.properties().iterator();
         while (fields.hasNext()) {
             Map.Entry<String, JsonNode> entry = fields.next();
-            String value = entry.getValue().isString() ? entry.getValue().asString() : null;
+            String value = entry.getValue().isString() ? JsonNodes.asText(entry.getValue()) : null;
             if (entry.getKey().isEmpty() || entry.getKey().length() > 128 || value == null || value.length() > 256) {
                 throw validation(field + " contains an invalid tag.");
             }
@@ -352,7 +353,7 @@ final class TimestreamInfluxDbValidation {
             if (value.isObject() && value.has("durationType")) {
                 requiredEnum(value, "durationType", DURATION_TYPES);
                 JsonNode amount = value.get("value");
-                if (amount == null || !amount.isIntegralNumber() || amount.asLong() < 0) {
+                if (amount == null || !amount.isIntegralNumber() || JsonNodes.asLong(amount, 0L) < 0) {
                     throw validation(entry.getKey() + ".value must be a non-negative integer.");
                 }
             }

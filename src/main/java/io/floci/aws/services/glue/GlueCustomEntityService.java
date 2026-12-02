@@ -217,7 +217,7 @@ final class GlueCustomEntityService {
         if (value == null || !value.isString()) {
             throw invalid(member + " must be a string.");
         }
-        String text = value.stringValue();
+        String text = value.stringValue(null);
         int length = text.codePointCount(0, text.length());
         if (length < minimum || length > maximum) {
             throw invalid(member + " must contain between " + minimum + " and " + maximum + " characters.");

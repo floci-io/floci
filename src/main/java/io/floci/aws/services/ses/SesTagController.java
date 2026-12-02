@@ -1,6 +1,7 @@
 package io.floci.aws.services.ses;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.ses.model.Tag;
 import jakarta.inject.Inject;
@@ -63,7 +64,7 @@ public class SesTagController {
                 throw new AwsException("BadRequestException", "Request body is required.", 400);
             }
             JsonNode request = readOptionBody(objectMapper, body);
-            String arn = request.path("ResourceArn").asString(null);
+            String arn = JsonNodes.asText(request.path("ResourceArn"), null);
             List<Tag> tags = parseTagsArray(request.path("Tags"));
             if (tags == null) {
                 throw new AwsException("BadRequestException", "Tags must be an array.", 400);

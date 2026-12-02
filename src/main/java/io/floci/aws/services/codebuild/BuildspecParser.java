@@ -2,6 +2,7 @@ package io.floci.aws.services.codebuild;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -72,7 +73,7 @@ class BuildspecParser {
         }
         List<String> result = new ArrayList<>();
         for (JsonNode cmd : phaseNode.path("commands")) {
-            result.add(cmd.asString());
+            result.add(JsonNodes.asText(cmd));
         }
         return result;
     }
@@ -82,7 +83,7 @@ class BuildspecParser {
         if (node.isMissingNode() || node.isNull()) {
             return result;
         }
-        node.properties().iterator().forEachRemaining(e -> result.put(e.getKey(), e.getValue().asString()));
+        node.properties().iterator().forEachRemaining(e -> result.put(e.getKey(), JsonNodes.asText(e.getValue())));
         return result;
     }
 
@@ -90,15 +91,15 @@ class BuildspecParser {
         if (node.isMissingNode() || node.isNull()) {
             return new ParsedArtifacts("NO_ARTIFACTS", List.of(), null, false, null, "ZIP");
         }
-        String type = node.path("type").asString("NO_ARTIFACTS");
+        String type = JsonNodes.asText(node.path("type"), "NO_ARTIFACTS");
         List<String> files = new ArrayList<>();
         for (JsonNode f : node.path("files")) {
-            files.add(f.asString());
+            files.add(JsonNodes.asText(f));
         }
-        String baseDir = node.has("base-directory") ? node.path("base-directory").asString(null) : null;
-        boolean discardPaths = node.path("discard-paths").asBoolean(false);
-        String name = node.has("name") ? node.path("name").asString(null) : null;
-        String packaging = node.path("packaging").asString("ZIP");
+        String baseDir = node.has("base-directory") ? JsonNodes.asText(node.path("base-directory"), null) : null;
+        boolean discardPaths = JsonNodes.asBoolean(node.path("discard-paths"), false);
+        String name = node.has("name") ? JsonNodes.asText(node.path("name"), null) : null;
+        String packaging = JsonNodes.asText(node.path("packaging"), "ZIP");
         return new ParsedArtifacts(type, files, baseDir, discardPaths, name, packaging);
     }
 }

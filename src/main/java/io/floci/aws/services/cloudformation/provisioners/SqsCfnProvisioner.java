@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.Queue;
@@ -126,15 +127,15 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
         if (rawSnapshot != null) {
             try {
                 JsonNode snapshot = MAPPER.readTree(rawSnapshot);
-                String queueUrl = snapshot.get("queueUrl").asString();
-                String region = snapshot.get("region").asString();
+                String queueUrl = JsonNodes.asText(snapshot.get("queueUrl"));
+                String region = JsonNodes.asText(snapshot.get("region"));
                 Map<String, String> restoreAttrs = new HashMap<>();
-                snapshot.path("attributes").properties().iterator().forEachRemaining(e -> restoreAttrs.put(e.getKey(), e.getValue().asString()));
+                snapshot.path("attributes").properties().iterator().forEachRemaining(e -> restoreAttrs.put(e.getKey(), JsonNodes.asText(e.getValue())));
                 if (!restoreAttrs.isEmpty()) {
                     sqsService.setQueueAttributes(queueUrl, restoreAttrs, region);
                 }
                 Map<String, String> restoreTags = new HashMap<>();
-                snapshot.path("tags").properties().iterator().forEachRemaining(e -> restoreTags.put(e.getKey(), e.getValue().asString()));
+                snapshot.path("tags").properties().iterator().forEachRemaining(e -> restoreTags.put(e.getKey(), JsonNodes.asText(e.getValue())));
                 reconcileTags(queueUrl, restoreTags, region);
                 return true;
             } catch (JacksonException e) {
@@ -353,8 +354,8 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
             }
             List<String> urls = new ArrayList<>();
             for (JsonNode entry : node) {
-                if (entry.isString() && !entry.asString().isBlank()) {
-                    urls.add(entry.asString());
+                if (entry.isString() && !JsonNodes.asText(entry).isBlank()) {
+                    urls.add(JsonNodes.asText(entry));
                 }
             }
             return urls;

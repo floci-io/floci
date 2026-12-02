@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.apigateway.ApiGatewayService;
 import io.floci.aws.services.apigateway.model.ApiGatewayResource;
 import io.floci.aws.services.apigateway.model.Authorizer;
@@ -216,9 +217,9 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private void deleteMovedStage(ObjectNode record) {
-        String name = record.path("name").asString();
-        deleteLocation(STAGE, name, new Location(record.path("restApiId").asString(), name, STAGE_KIND),
-                record.path("region").asString());
+        String name = JsonNodes.asText(record.path("name"));
+        deleteLocation(STAGE, name, new Location(JsonNodes.asText(record.path("restApiId")), name, STAGE_KIND),
+                JsonNodes.asText(record.path("region")));
     }
 
     /** Deletes the old stage a failed or unfinished cleanup still owes, {@code Retain} honoured. */
@@ -303,8 +304,8 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
                     (createdName, region) -> deleteEntity(resource, createdName, region))) {
                 return true;
             }
-            apiGatewayService.restoreModel(modelSnapshot.path("region").asString(),
-                    modelSnapshot.path("apiId").asString(), modelSnapshot.path("name").asString(),
+            apiGatewayService.restoreModel(JsonNodes.asText(modelSnapshot.path("region")),
+                    JsonNodes.asText(modelSnapshot.path("apiId")), JsonNodes.asText(modelSnapshot.path("name")),
                     CfnRollback.snapshotText(modelSnapshot, "description"),
                     CfnRollback.snapshotText(modelSnapshot, "schema"));
             resource.getAttributes().remove(MODEL_SNAPSHOT_ATTR);
@@ -317,12 +318,12 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
                     "RequestValidatorId", (createdId, region) -> deleteEntity(resource, createdId, region))) {
                 return true;
             }
-            apiGatewayService.updateRequestValidator(validatorSnapshot.path("region").asString(),
-                    validatorSnapshot.path("apiId").asString(), validatorSnapshot.path("validatorId").asString(),
+            apiGatewayService.updateRequestValidator(JsonNodes.asText(validatorSnapshot.path("region")),
+                    JsonNodes.asText(validatorSnapshot.path("apiId")), JsonNodes.asText(validatorSnapshot.path("validatorId")),
                     List.of(replacePatchOp("/validateRequestBody",
-                                    String.valueOf(validatorSnapshot.path("validateRequestBody").asBoolean())),
+                                    String.valueOf(JsonNodes.asBoolean(validatorSnapshot.path("validateRequestBody"), false))),
                             replacePatchOp("/validateRequestParameters",
-                                    String.valueOf(validatorSnapshot.path("validateRequestParameters").asBoolean()))));
+                                    String.valueOf(JsonNodes.asBoolean(validatorSnapshot.path("validateRequestParameters"), false)))));
             resource.getAttributes().remove(VALIDATOR_SNAPSHOT_ATTR);
             return true;
         }
@@ -346,7 +347,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
             return true;
         }
         JsonNode snapshot = readSnapshot(resource);
-        if (snapshot.path("body").asBoolean(false)) {
+        if (JsonNodes.asBoolean(snapshot.path("body"), false)) {
             return false;
         }
         // Spent only once the restore succeeded, so a restore that throws can be tried again.
@@ -390,8 +391,8 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         }
         try {
             objectMapper.readTree(recorded).properties().iterator().forEachRemaining(entry -> locations.put(entry.getKey(),
-                    new Location(entry.getValue().path(0).asString(), entry.getValue().path(1).asString(),
-                            entry.getValue().path(2).asString(null))));
+                    new Location(JsonNodes.asText(entry.getValue().path(0)), JsonNodes.asText(entry.getValue().path(1)),
+                            JsonNodes.asText(entry.getValue().path(2), null))));
         } catch (JacksonException e) {
             LOG.warnv("Unreadable API Gateway locations on {0}, ignoring them: {1}", r.getLogicalId(), e.getMessage());
         }
@@ -487,7 +488,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
                 () -> {
                     JsonNode snapshot = readSnapshot(r);
                     restore(api.getId(), snapshot);
-                    if (snapshot.path("body").asBoolean(false)) {
+                    if (JsonNodes.asBoolean(snapshot.path("body"), false)) {
                         throw new IllegalStateException("its OpenAPI document was already applied, and the"
                                 + " update keeps no copy of the definition it replaced");
                     }
@@ -588,14 +589,14 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
 
     /** Patches the API back to the name, description and endpoint configuration {@code snapshot} holds. */
     private void restore(String apiId, JsonNode snapshot) {
-        String region = snapshot.path("region").asString();
+        String region = JsonNodes.asText(snapshot.path("region"));
         List<String> vpcEndpointIds = new ArrayList<>();
-        snapshot.path("vpcEndpointIds").forEach(id -> vpcEndpointIds.add(id.asString()));
+        snapshot.path("vpcEndpointIds").forEach(id -> vpcEndpointIds.add(JsonNodes.asText(id)));
         List<Map<String, String>> operations = new ArrayList<>(List.of(
-                replacePatchOp("/name", snapshot.path("name").asString(null)),
-                replacePatchOp("/description", snapshot.path("description").asString(null))));
+                replacePatchOp("/name", JsonNodes.asText(snapshot.path("name"), null)),
+                replacePatchOp("/description", JsonNodes.asText(snapshot.path("description"), null))));
         operations.addAll(endpointPatchOps(apiGatewayService.getRestApi(region, apiId).getEndpointConfiguration(),
-                snapshot.path("endpointType").asString(), vpcEndpointIds));
+                JsonNodes.asText(snapshot.path("endpointType")), vpcEndpointIds));
         apiGatewayService.updateRestApi(region, apiId, operations);
     }
 
@@ -798,12 +799,12 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
                 (createdId, region) -> deleteEntity(resource, createdId, region))) {
             return true;
         }
-        String region = snapshot.path("region").asString();
-        String apiId = snapshot.path("apiId").asString();
+        String region = JsonNodes.asText(snapshot.path("region"));
+        String apiId = JsonNodes.asText(snapshot.path("apiId"));
         List<String> arns = new ArrayList<>();
-        snapshot.path("providerARNs").forEach(arn -> arns.add(arn.asString()));
+        snapshot.path("providerARNs").forEach(arn -> arns.add(JsonNodes.asText(arn)));
         Authorizer prior = new Authorizer();
-        prior.setId(snapshot.path("authorizerId").asString());
+        prior.setId(JsonNodes.asText(snapshot.path("authorizerId")));
         prior.setName(CfnRollback.snapshotText(snapshot, "name"));
         prior.setType(CfnRollback.snapshotText(snapshot, "type"));
         prior.setAuthorizerUri(CfnRollback.snapshotText(snapshot, "authorizerUri"));
@@ -842,7 +843,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         JsonNode schemaNode = props != null && props.has("Schema")
                 ? ctx.engine().resolveNode(props.get("Schema")) : null;
         String schema = schemaNode == null || schemaNode.isNull() ? null
-                : schemaNode.isString() ? schemaNode.asString() : schemaNode.toString();
+                : schemaNode.isString() ? JsonNodes.asText(schemaNode) : schemaNode.toString();
         String finalName = name;
         Model live = ctx.isUpdate() && !replaces ? findPrior("API model", finalName,
                 () -> apiGatewayService.getModel(region, apiId, finalName)) : null;
@@ -1219,7 +1220,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
                         throw CfnPropertyTypes.templateMismatch("AccessLogSetting." + property, "String",
                                 value.isArray() ? "JSONArray" : "JSONObject");
                     }
-                    fields.put(field, value.asString());
+                    fields.put(field, JsonNodes.asText(value));
                 }
             });
         }
@@ -1248,9 +1249,9 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
                 (createdId, region) -> deleteEntity(resource, createdId, region))) {
             return true;
         }
-        String region = snapshot.path("region").asString();
-        String apiId = snapshot.path("apiId").asString();
-        String stageName = snapshot.path("stageName").asString();
+        String region = JsonNodes.asText(snapshot.path("region"));
+        String apiId = JsonNodes.asText(snapshot.path("apiId"));
+        String stageName = JsonNodes.asText(snapshot.path("stageName"));
         String movedFrom = CfnRollback.snapshotText(snapshot, "movedFromApiId");
         if (movedFrom != null) {
             deleteLocation(STAGE, stageName, new Location(apiId, stageName, STAGE_KIND), region);
@@ -1261,7 +1262,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         } else {
             Map<String, String> fields = new HashMap<>();
             if (snapshot.has("stagePatch")) {
-                snapshot.path("stagePatch").properties().forEach(entry -> fields.put(entry.getKey(), entry.getValue().stringValue()));
+                snapshot.path("stagePatch").properties().forEach(entry -> fields.put(entry.getKey(), entry.getValue().stringValue(null)));
             } else {
                 fields.put("/deploymentId", CfnRollback.snapshotText(snapshot, "deploymentId"));
                 fields.put("/description", CfnRollback.snapshotText(snapshot, "description"));

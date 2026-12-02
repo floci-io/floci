@@ -10,6 +10,7 @@ import com.github.dockerjava.transport.DockerHttpClient;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -336,7 +337,7 @@ public class DockerClientProducer {
                 return null;
             }
             JsonNode contextNode = root.get("currentContext");
-            return contextNode == null || contextNode.isNull() ? null : contextNode.asString();
+            return contextNode == null || contextNode.isNull() ? null : JsonNodes.asText(contextNode);
         } catch (JacksonException e) {
             LOG.warnv("Could not read Docker config file ''{0}'' to resolve the active context: {1}",
                     configJsonPath, e.getMessage());
@@ -356,7 +357,7 @@ public class DockerClientProducer {
                 return null;
             }
             JsonNode hostNode = root.path("Endpoints").path("docker").get("Host");
-            return hostNode == null || hostNode.isNull() ? null : hostNode.asString();
+            return hostNode == null || hostNode.isNull() ? null : JsonNodes.asText(hostNode);
         } catch (JacksonException e) {
             LOG.warnv("Could not read Docker context metadata file ''{0}'' for context ''{1}'': {2}",
                     metaFile, contextName, e.getMessage());
@@ -380,7 +381,7 @@ public class DockerClientProducer {
             if (root == null || root.isMissingNode()) {
                 return false;
             }
-            return root.path("Endpoints").path("docker").path("SkipTLSVerify").asBoolean(false);
+            return JsonNodes.asBoolean(root.path("Endpoints").path("docker").path("SkipTLSVerify"), false);
         } catch (JacksonException e) {
             return false;
         }

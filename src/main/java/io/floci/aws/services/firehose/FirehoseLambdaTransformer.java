@@ -1,6 +1,7 @@
 package io.floci.aws.services.firehose;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription.ProcessingConfiguration;
@@ -356,7 +357,7 @@ public class FirehoseLambdaTransformer {
 
     private static String text(JsonNode node, String field) {
         JsonNode value = node.get(field);
-        return value == null || !value.isString() ? null : value.asString();
+        return value == null || !value.isString() ? null : JsonNodes.asText(value);
     }
 
     // ── error output ─────────────────────────────────────────────────────────

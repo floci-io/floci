@@ -3,6 +3,7 @@ package io.floci.aws.services.emrserverless;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -688,7 +689,7 @@ public class EmrServerlessJobRunService implements Resettable {
      */
     private boolean sameRun(JsonNode original, String applicationId, StartJobRunRequest retried) {
         ObjectNode first = ((ObjectNode) original).deepCopy();
-        String firstApplication = first.path("applicationId").asString(null);
+        String firstApplication = JsonNodes.asText(first.path("applicationId"), null);
         first.remove("applicationId");
         return applicationId.equals(firstApplication)
                 && held(objectMapper.convertValue(first, StartJobRunRequest.class)).equals(held(retried));

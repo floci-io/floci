@@ -183,7 +183,7 @@ class SsmSessionJsonHandler {
         if (!node.isString()) {
             throw serializationException(node, "a String");
         }
-        return node.stringValue();
+        return node.stringValue(null);
     }
 
     private static void validateLength(String path, String value, int min, int max) {

@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudwatch.logs;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudwatch.logs.model.LogEvent;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
@@ -436,7 +437,7 @@ final class LogsInsightsQuery {
                 if (node == null || node.isNull()) {
                     return null;
                 }
-                return node.isValueNode() ? node.asString() : node.toString();
+                return node.isValueNode() ? JsonNodes.asText(node) : node.toString();
         }
     }
 

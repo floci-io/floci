@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ses.SesIdentityService;
 import io.floci.aws.services.ses.SesService;
@@ -257,7 +258,7 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
             resource.getAttributes().remove(UPDATE_SNAPSHOT_ATTR);
             return true;
         }
-        String region = snapshot.path("region").asString();
+        String region = JsonNodes.asText(snapshot.path("region"));
         try {
             Identity previous = MAPPER.treeToValue(snapshot.path("identity"), Identity.class);
             identityService.save(previous, region);
@@ -273,7 +274,7 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
     private void restoreManagedTags(StackResource resource, JsonNode snapshot) {
         JsonNode managedTags = snapshot == null ? null : snapshot.path("managedTags");
         if (managedTags != null && managedTags.isString()) {
-            resource.getAttributes().put(MANAGED_TAGS_ATTR, managedTags.stringValue());
+            resource.getAttributes().put(MANAGED_TAGS_ATTR, managedTags.stringValue(null));
         } else {
             resource.getAttributes().remove(MANAGED_TAGS_ATTR);
         }
@@ -382,7 +383,7 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
             JsonNode stored = MAPPER.readTree(raw);
             List<Tag> tags = new ArrayList<>();
             for (JsonNode tag : stored) {
-                tags.add(new Tag(tag.path("Key").asString(), tag.path("Value").asString()));
+                tags.add(new Tag(JsonNodes.asText(tag.path("Key")), JsonNodes.asText(tag.path("Value"))));
             }
             return tags;
         } catch (Exception failure) {
@@ -535,7 +536,7 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
         if (node == null || !node.isString()) {
             throw invalid(name + " must be a string.");
         }
-        return node.stringValue();
+        return node.stringValue(null);
     }
 
     private Boolean optionalBoolean(JsonNode props, String name) {
@@ -546,7 +547,7 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
         if (!node.isBoolean()) {
             throw invalid(name + " must be a boolean.");
         }
-        return node.booleanValue();
+        return node.booleanValue(false);
     }
 
     private boolean same(String left, String right) {

@@ -2,6 +2,7 @@ package io.floci.aws.services.ses;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.Resettable;
@@ -140,7 +141,7 @@ public class SesExportJobService implements Resettable {
         if (!exportDestination.isObject()) {
             throw SmithyValidationErrors.badRequest(SmithyValidationErrors.notNullWithoutValue("exportDestination"));
         }
-        String dataFormat = exportDestination.path("DataFormat").stringValue();
+        String dataFormat = exportDestination.path("DataFormat").stringValue(null);
         if (dataFormat == null) {
             throw SmithyValidationErrors.badRequest(
                     SmithyValidationErrors.notNullWithoutValue("exportDestination.dataFormat"));
@@ -599,7 +600,7 @@ public class SesExportJobService implements Resettable {
         }
         if (node.isString()) {
             try {
-                return Instant.parse(node.asString());
+                return Instant.parse(JsonNodes.asText(node));
             } catch (DateTimeParseException e) {
                 throw new AwsException("SerializationException", e.getMessage(), 400);
             }

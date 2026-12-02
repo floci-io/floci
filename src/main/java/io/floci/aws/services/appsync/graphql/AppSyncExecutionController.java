@@ -1,6 +1,7 @@
 package io.floci.aws.services.appsync.graphql;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestScopes;
@@ -380,7 +381,7 @@ public class AppSyncExecutionController {
         }
         // Blank queries are valid GraphQL-over-HTTP JSON and become SyntaxError (HTTP 200)
         // via graphql-java — not MalformedHttpRequestException (400).
-        String query = queryNode.asString();
+        String query = JsonNodes.asText(queryNode);
 
         Map<String, Object> variables = null;
         JsonNode variablesNode = root.get("variables");
@@ -399,7 +400,7 @@ public class AppSyncExecutionController {
                 throw new AppSyncTransportException(400, "MalformedHttpRequestException",
                         AppSyncErrorFormatter.MSG_UNABLE_TO_PARSE);
             }
-            operationName = opNode.asString();
+            operationName = JsonNodes.asText(opNode);
         }
 
         return new ParsedRequest(query, variables, operationName);

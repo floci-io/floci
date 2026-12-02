@@ -45,9 +45,9 @@ public class LambdaWebPolicyPrincipals {
         }
         List<String> values = new ArrayList<>();
         if (aws.isString()) {
-            values.add(aws.stringValue());
+            values.add(aws.stringValue(null));
         } else {
-            aws.forEach(value -> values.add(value.stringValue()));
+            aws.forEach(value -> values.add(value.stringValue(null)));
         }
         for (String value : values) {
             requireExisting(partition, value);

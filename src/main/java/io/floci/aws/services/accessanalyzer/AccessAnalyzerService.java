@@ -170,17 +170,17 @@ public class AccessAnalyzerService implements Resettable, StoredResourceArns {
             String key = entry.getKey();
             JsonNode value = entry.getValue();
             if (key.length() < 1 || key.length() > 128 || key.startsWith("aws:") || !value.isString()
-                    || value.stringValue().length() > 256) {
+                    || value.stringValue(null).length() > 256) {
                 throw validation("tags contain an invalid key or value.");
             }
-            tags.put(key, value.stringValue());
+            tags.put(key, value.stringValue(null));
         });
         return tags;
     }
 
     private static String text(JsonNode request, String field) {
         JsonNode node = request == null ? null : request.get(field);
-        return node != null && node.isString() ? node.stringValue() : null;
+        return node != null && node.isString() ? node.stringValue(null) : null;
     }
 
     private static String storageKey(String region, String analyzerName) {

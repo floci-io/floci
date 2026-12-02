@@ -1,6 +1,7 @@
 package io.floci.aws.services.sns;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
 import tools.jackson.databind.JsonNode;
 
@@ -19,9 +20,9 @@ public final class SnsMessageAttributes {
         }
         attrsNode.properties().iterator().forEachRemaining(entry -> {
             JsonNode valueNode = entry.getValue();
-            String binaryValueBase64 = valueNode.path("BinaryValue").asString(null);
+            String binaryValueBase64 = JsonNodes.asText(valueNode.path("BinaryValue"), null);
             String defaultDataType = binaryValueBase64 != null ? "Binary" : "String";
-            String dataType = valueNode.path("DataType").asString(defaultDataType);
+            String dataType = JsonNodes.asText(valueNode.path("DataType"), defaultDataType);
             if (binaryValueBase64 != null) {
                 byte[] binaryValue;
                 try {
@@ -32,7 +33,7 @@ public final class SnsMessageAttributes {
                 }
                 attributes.put(entry.getKey(), new MessageAttributeValue(binaryValue, dataType));
             } else {
-                String stringValue = valueNode.path("StringValue").asString();
+                String stringValue = JsonNodes.asText(valueNode.path("StringValue"));
                 attributes.put(entry.getKey(), new MessageAttributeValue(stringValue, dataType));
             }
         });

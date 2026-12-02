@@ -2,6 +2,7 @@ package io.floci.aws.services.pipes;
 
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.pipes.model.DesiredState;
 import io.floci.aws.services.pipes.model.Pipe;
@@ -246,7 +247,7 @@ public class PipesController {
     private String textOrNull(JsonNode node, String field) {
         JsonNode value = node.get(field);
         if (value == null || value.isNull() || value.isMissingNode()) return null;
-        return value.asString();
+        return JsonNodes.asText(value);
     }
 
     private DesiredState parseDesiredState(String state) {
@@ -270,7 +271,7 @@ public class PipesController {
     private Map<String, String> parseTags(JsonNode tagsNode) {
         Map<String, String> tags = new HashMap<>();
         if (tagsNode != null && tagsNode.isObject()) {
-            tagsNode.properties().iterator().forEachRemaining(e -> tags.put(e.getKey(), e.getValue().asString()));
+            tagsNode.properties().iterator().forEachRemaining(e -> tags.put(e.getKey(), JsonNodes.asText(e.getValue())));
         }
         return tags;
     }

@@ -3,6 +3,7 @@ package io.floci.aws.services.msk;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -481,13 +482,13 @@ public class MskScramSecretsService {
             throw new AwsException("InvalidSecretArn", "The provided secret has an invalid schema.", 400);
         }
         JsonNode username = credentials.path("username");
-        if ((!username.isString() && !username.isNumber()) || username.asString().isBlank()) {
+        if ((!username.isString() && !username.isNumber()) || JsonNodes.asText(username).isBlank()) {
             throw new AwsException("InvalidSecretArn", "The provided secret has an invalid schema.", 400);
         }
         JsonNode password = credentials.path("password");
-        if ((!password.isString() && !password.isBoolean()) || password.asString().isBlank()) {
+        if ((!password.isString() && !password.isBoolean()) || JsonNodes.asText(password).isBlank()) {
             throw new AwsException("InvalidSecretArn", "The provided secret has an invalid schema.", 400);
         }
-        return new ScramCredentials(username.asString(), password.asString());
+        return new ScramCredentials(JsonNodes.asText(username), JsonNodes.asText(password));
     }
 }

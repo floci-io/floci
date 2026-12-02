@@ -1,6 +1,7 @@
 package io.floci.aws.services.ce;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.UsageLine;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -114,8 +115,8 @@ final class GroupAggregator {
             return out;
         }
         for (JsonNode entry : node) {
-            String type = entry.path("Type").asString("DIMENSION");
-            String key = entry.path("Key").asString(null);
+            String type = JsonNodes.asText(entry.path("Type"), "DIMENSION");
+            String key = JsonNodes.asText(entry.path("Key"), null);
             if (key == null || key.isEmpty()) {
                 throw new AwsException("ValidationException",
                         "GroupBy entries must include a Key.", 400);
@@ -129,8 +130,8 @@ final class GroupAggregator {
         Set<String> out = new LinkedHashSet<>();
         if (node.isArray()) {
             for (JsonNode v : node) {
-                if (!v.isNull() && !v.asString().isEmpty()) {
-                    out.add(v.asString());
+                if (!v.isNull() && !JsonNodes.asText(v).isEmpty()) {
+                    out.add(JsonNodes.asText(v));
                 }
             }
         }

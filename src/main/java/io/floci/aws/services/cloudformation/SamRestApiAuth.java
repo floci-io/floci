@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
@@ -39,7 +40,7 @@ final class SamRestApiAuth {
         }
         JsonNode version = document.path("openapi");
         JsonNode definitions = document.path("securityDefinitions");
-        if (version.isString() && OPENAPI_3.matcher(version.asString()).matches()
+        if (version.isString() && OPENAPI_3.matcher(JsonNodes.asText(version)).matches()
                 && SamTransformProcessor.isTruthy(definitions)) {
             if (!SamTransformProcessor.isTruthy(document.path("components"))) {
                 document.set("components", mapper.createObjectNode());
@@ -66,13 +67,13 @@ final class SamRestApiAuth {
         });
         boolean iam = auth.has("DefaultAuthorizer");
         if (iam && (!auth.path("DefaultAuthorizer").isString()
-                || !"AWS_IAM".equals(auth.path("DefaultAuthorizer").asString()))) {
+                || !"AWS_IAM".equals(JsonNodes.asText(auth.path("DefaultAuthorizer"))))) {
             throw invalid("DefaultAuthorizer currently supports AWS_IAM only.");
         }
         if (auth.has("ApiKeyRequired") && !auth.path("ApiKeyRequired").isBoolean()) {
             throw invalid("ApiKeyRequired must be a boolean.");
         }
-        boolean keyRequired = auth.path("ApiKeyRequired").asBoolean(false);
+        boolean keyRequired = JsonNodes.asBoolean(auth.path("ApiKeyRequired"), false);
         if (!(body instanceof ObjectNode document) || !body.path("paths").isObject()) {
             throw invalid("Auth requires an inline DefinitionBody with a paths object.");
         }
@@ -90,8 +91,8 @@ final class SamRestApiAuth {
         if (document.has("swagger") && document.has("openapi")) {
             throw invalid("Auth requires a DefinitionBody that declares swagger or openapi, not both.");
         }
-        boolean swagger = "2.0".equals(body.path("swagger").asString());
-        if (!swagger && !body.path("openapi").asString().startsWith("3.0.")) {
+        boolean swagger = "2.0".equals(JsonNodes.asText(body.path("swagger")));
+        if (!swagger && !JsonNodes.asText(body.path("openapi")).startsWith("3.0.")) {
             throw invalid("Auth currently supports Swagger 2.0 and OpenAPI 3.0 only.");
         }
         ObjectNode definitions = swagger ? object(document, "securityDefinitions")
@@ -163,7 +164,7 @@ final class SamRestApiAuth {
     private void requireSamDocument(ObjectNode document) {
         JsonNode openapi = document.path("openapi");
         if (!SamTransformProcessor.isTruthy(document.path("swagger"))
-                && !(SamTransformProcessor.isTruthy(openapi) && OPENAPI_3.matcher(openapi.asString()).matches())) {
+                && !(SamTransformProcessor.isTruthy(openapi) && OPENAPI_3.matcher(JsonNodes.asText(openapi)).matches())) {
             throw invalid("Auth requires a Swagger or OpenAPI 3 DefinitionBody.");
         }
         Iterator<JsonNode> paths = document.path("paths").values().iterator();
@@ -215,7 +216,7 @@ final class SamRestApiAuth {
     }
 
     private static boolean isNoValue(JsonNode node) {
-        return node.isObject() && node.size() == 1 && "AWS::NoValue".equals(node.path("Ref").asString());
+        return node.isObject() && node.size() == 1 && "AWS::NoValue".equals(JsonNodes.asText(node.path("Ref")));
     }
 
     private ArrayNode security(JsonNode value, ObjectNode definitions) {
@@ -273,11 +274,11 @@ final class SamRestApiAuth {
 
     private boolean isScheme(JsonNode scheme, boolean iam) {
         return !CloudFormationTemplateEngine.callsIntrinsic(scheme)
-                && "apiKey".equals(scheme.path("type").asString())
-                && "header".equals(scheme.path("in").asString())
-                && (iam ? "Authorization" : "x-api-key").equalsIgnoreCase(scheme.path("name").asString())
+                && "apiKey".equals(JsonNodes.asText(scheme.path("type")))
+                && "header".equals(JsonNodes.asText(scheme.path("in")))
+                && (iam ? "Authorization" : "x-api-key").equalsIgnoreCase(JsonNodes.asText(scheme.path("name")))
                 && !scheme.has("x-amazon-apigateway-authorizer")
-                && (iam ? "awsSigv4".equalsIgnoreCase(scheme.path("x-amazon-apigateway-authtype").asString())
+                && (iam ? "awsSigv4".equalsIgnoreCase(JsonNodes.asText(scheme.path("x-amazon-apigateway-authtype")))
                         : !scheme.has("x-amazon-apigateway-authtype"));
     }
 

@@ -167,7 +167,7 @@ public class TagDispatcher {
                             "Tag entries at '" + key
                                     + "' must contain string Key and Value members");
                 }
-                tags.put(k.asString(), v.asString());
+                tags.put(JsonNodes.asText(k), JsonNodes.asText(v));
             }
         } else {
             if (!tagNode.isObject()) {
@@ -182,7 +182,7 @@ public class TagDispatcher {
                     throw SmithyValidationErrors.validationException(
                             "Tag values at '" + key + "' must be strings");
                 }
-                tags.put(e.getKey(), e.getValue().asString());
+                tags.put(e.getKey(), JsonNodes.asText(e.getValue()));
             });
         }
         return tags;
@@ -202,7 +202,7 @@ public class TagDispatcher {
     public String readResourceArn(String body) {
         try {
             JsonNode node = objectMapper.readTree((body == null || body.isBlank()) ? "{}" : body);
-            return node.path("resourceArn").asString(null);
+            return JsonNodes.asText(node.path("resourceArn"), null);
         } catch (Exception e) {
             throw new AwsException("BadRequestException", e.getMessage(), 400);
         }

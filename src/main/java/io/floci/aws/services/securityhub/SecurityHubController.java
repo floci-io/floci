@@ -2,6 +2,7 @@ package io.floci.aws.services.securityhub;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonErrorResponseUtils;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -80,7 +81,7 @@ public class SecurityHubController {
     public Response enableOrganizationAdminAccount(@Context HttpHeaders headers, String body) {
         JsonNode request = readTree(body);
         SecurityHubState state = securityHubService.enableOrganizationAdminAccount(
-                region(headers), request.path("AdminAccountId").asString(null), request.path("Feature").asString(null));
+                region(headers), JsonNodes.asText(request.path("AdminAccountId"), null), JsonNodes.asText(request.path("Feature"), null));
         ObjectNode response = objectMapper.createObjectNode();
         response.put("AdminAccountId", state.getAdminAccountId());
         response.put("Feature", state.getAdminFeature());
@@ -92,7 +93,7 @@ public class SecurityHubController {
     public Response disableOrganizationAdminAccount(@Context HttpHeaders headers, String body) {
         JsonNode request = readTree(body);
         securityHubService.disableOrganizationAdminAccount(
-                region(headers), request.path("AdminAccountId").asString(null), request.path("Feature").asString(null));
+                region(headers), JsonNodes.asText(request.path("AdminAccountId"), null), JsonNodes.asText(request.path("Feature"), null));
         return empty();
     }
 
@@ -445,15 +446,15 @@ public class SecurityHubController {
         ObjectNode response = objectMapper.createObjectNode();
         response.put("Arn", securityHubService.policyArn(region, policyId));
         response.put("Id", policyId);
-        response.put("Name", policy.path("Name").asString());
+        response.put("Name", JsonNodes.asText(policy.path("Name")));
         if (policy.hasNonNull("Description")) {
-            response.put("Description", policy.path("Description").asString());
+            response.put("Description", JsonNodes.asText(policy.path("Description")));
         }
         JsonNode securityHub = policy.path("ConfigurationPolicy").path("SecurityHub");
         if (securityHub.path("ServiceEnabled").isBoolean()) {
-            response.put("ServiceEnabled", securityHub.path("ServiceEnabled").asBoolean());
+            response.put("ServiceEnabled", JsonNodes.asBoolean(securityHub.path("ServiceEnabled"), false));
         }
-        response.put("UpdatedAt", policy.path("UpdatedAt").asString(Instant.now().toString()));
+        response.put("UpdatedAt", JsonNodes.asText(policy.path("UpdatedAt"), Instant.now().toString()));
         return response;
     }
 
@@ -462,7 +463,7 @@ public class SecurityHubController {
         if (policy.has("ConfigurationPolicy")) {
             response.set("ConfigurationPolicy", policy.get("ConfigurationPolicy"));
         }
-        response.put("CreatedAt", policy.path("CreatedAt").asString(Instant.now().toString()));
+        response.put("CreatedAt", JsonNodes.asText(policy.path("CreatedAt"), Instant.now().toString()));
         return response;
     }
 

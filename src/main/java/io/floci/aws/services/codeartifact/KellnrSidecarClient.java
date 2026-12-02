@@ -1,5 +1,6 @@
 package io.floci.aws.services.codeartifact;
 
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.StreamingResponses;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -197,7 +198,7 @@ public class KellnrSidecarClient implements RepositorySidecarManager {
                 return result;
             }
             for (JsonNode entry : crates) {
-                String name = entry.path("name").asString(null);
+                String name = JsonNodes.asText(entry.path("name"), null);
                 if (name != null) {
                     result.add(new PackageIdentifier(null, name));
                 }
@@ -242,12 +243,12 @@ public class KellnrSidecarClient implements RepositorySidecarManager {
         List<JsonNode> entries = sparseIndexEntries(repositoryContainerId, packageName);
         List<PackageVersionTimestamp> result = new ArrayList<>();
         for (JsonNode entry : entries) {
-            String version = entry.path("vers").asString(null);
+            String version = JsonNodes.asText(entry.path("vers"), null);
             if (version == null) {
                 continue;
             }
             Instant published = null;
-            String publishedText = entry.path("pubtime").asString(null);
+            String publishedText = JsonNodes.asText(entry.path("pubtime"), null);
             if (publishedText != null) {
                 try {
                     published = Instant.parse(publishedText);
@@ -578,7 +579,7 @@ public class KellnrSidecarClient implements RepositorySidecarManager {
                     + response.statusCode());
         }
         try {
-            return mapper.readTree(response.body()).path("token").asString();
+            return JsonNodes.asText(mapper.readTree(response.body()).path("token"));
         } catch (Exception e) {
             throw new IllegalStateException("Could not parse Kellnr's token-mint response", e);
         }
@@ -630,7 +631,7 @@ public class KellnrSidecarClient implements RepositorySidecarManager {
      */
     private Optional<String> matchVersion(String repositoryContainerId, String packageName, String version) {
         for (JsonNode entry : sparseIndexEntries(repositoryContainerId, packageName)) {
-            String candidate = entry.path("vers").asString(null);
+            String candidate = JsonNodes.asText(entry.path("vers"), null);
             if (version.equals(candidate)) {
                 return Optional.of(candidate);
             }

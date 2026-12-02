@@ -1,6 +1,7 @@
 package io.floci.aws.services.bedrockagentcorecontrol;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -243,9 +244,9 @@ public class BedrockAgentCoreControlService {
         if (value.isMissingNode() || value.isNull()) {
             throw new AwsException("ValidationException", member + " is required", 400);
         }
-        if (!value.isString() || !allowed.contains(value.asString())) {
+        if (!value.isString() || !allowed.contains(JsonNodes.asText(value))) {
             throw SmithyValidationErrors.validationException(
-                    "Value '" + value.asString() + "' at '" + member
+                    "Value '" + JsonNodes.asText(value) + "' at '" + member
                             + "' failed to satisfy constraint: Member must satisfy enum value set: "
                             + allowed);
         }

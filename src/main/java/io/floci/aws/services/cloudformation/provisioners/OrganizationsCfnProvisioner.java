@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.organizations.OrganizationsService;
 import io.floci.aws.services.organizations.model.CreateAccountStatus;
@@ -295,9 +296,9 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
         }
         Map<String, String> tags = new LinkedHashMap<>();
         for (JsonNode tag : tagsNode) {
-            String key = tag.path("Key").asString(null);
+            String key = JsonNodes.asText(tag.path("Key"), null);
             if (key != null && !key.isBlank()) {
-                tags.put(key, tag.path("Value").asString(""));
+                tags.put(key, JsonNodes.asText(tag.path("Value"), ""));
             }
         }
         return tags;

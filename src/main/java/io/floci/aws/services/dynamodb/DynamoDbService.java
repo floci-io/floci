@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.SmithyValidationErrors;
@@ -1525,7 +1526,7 @@ public class DynamoDbService {
                     String attrName = entry.getKey();
                     touchedPaths.add(attrName);
                     JsonNode update = entry.getValue();
-                    String action = update.has("Action") ? update.get("Action").asString() : "PUT";
+                    String action = update.has("Action") ? JsonNodes.asText(update.get("Action")) : "PUT";
                     JsonNode value = update.get("Value");
 
                     switch (action) {
@@ -1564,9 +1565,9 @@ public class DynamoDbService {
                             if (value != null) {
                                 JsonNode curAttr = item.get(attrName);
                                 if (value.has("N")) {
-                                    BigDecimal delta = new BigDecimal(value.get("N").asString());
+                                    BigDecimal delta = new BigDecimal(JsonNodes.asText(value.get("N")));
                                     BigDecimal current = curAttr != null && curAttr.has("N")
-                                            ? new BigDecimal(curAttr.get("N").asString()) : BigDecimal.ZERO;
+                                            ? new BigDecimal(JsonNodes.asText(curAttr.get("N"))) : BigDecimal.ZERO;
                                     BigDecimal sum = current.add(delta);
                                     DynamoDbNumberUtils.checkArithmeticResult(sum);
                                     ObjectNode numNode = objectMapper.createObjectNode();
@@ -2254,24 +2255,24 @@ public class DynamoDbService {
             for (JsonNode transactItem : transactItems) {
                 if (transactItem.has("Put")) {
                     JsonNode put = transactItem.get("Put");
-                    String tableName = put.path("TableName").asString();
+                    String tableName = JsonNodes.asText(put.path("TableName"));
                     String storageKey = regionKey(region, canonicalTableName(region, tableName));
                     putItemInternal(tableName, put.get("Item"), null, null, null, region, "NONE", false,
                             pendingStreamEvents::add, staged, null, false);
                     affectedStorageKeys.add(storageKey);
                 } else if (transactItem.has("Delete")) {
                     JsonNode del = transactItem.get("Delete");
-                    String tableName = del.path("TableName").asString();
+                    String tableName = JsonNodes.asText(del.path("TableName"));
                     String storageKey = regionKey(region, canonicalTableName(region, tableName));
                     deleteItemInternal(tableName, del.get("Key"), null, null, null, region, "NONE", false,
                             pendingStreamEvents::add, staged, null, false);
                     affectedStorageKeys.add(storageKey);
                 } else if (transactItem.has("Update")) {
                     JsonNode upd = transactItem.get("Update");
-                    String tableName = upd.path("TableName").asString();
+                    String tableName = JsonNodes.asText(upd.path("TableName"));
                     String storageKey = regionKey(region, canonicalTableName(region, tableName));
                     updateItemInternal(tableName, upd.get("Key"), null,
-                            upd.has("UpdateExpression") ? upd.get("UpdateExpression").asString() : null,
+                            upd.has("UpdateExpression") ? JsonNodes.asText(upd.get("UpdateExpression")) : null,
                             upd.has("ExpressionAttributeNames") ? upd.get("ExpressionAttributeNames") : null,
                             upd.has("ExpressionAttributeValues") ? upd.get("ExpressionAttributeValues") : null,
                             "NONE", null, region, "NONE", false, pendingStreamEvents::add, staged,
@@ -2405,7 +2406,7 @@ public class DynamoDbService {
             return null;
         }
 
-        String tableName = canonicalTableName(region, target.path("TableName").asString());
+        String tableName = canonicalTableName(region, JsonNodes.asText(target.path("TableName")));
         JsonNode keyOrItem = isPut ? target.get("Item") : target.get("Key");
         if (keyOrItem == null) {
             return null;
@@ -2426,7 +2427,7 @@ public class DynamoDbService {
         for (JsonNode transactItem : transactItems) {
             JsonNode target = transactTarget(transactItem);
             if (target != null) {
-                requireActiveTable(regionKey(region, canonicalTableName(region, target.path("TableName").asString())));
+                requireActiveTable(regionKey(region, canonicalTableName(region, JsonNodes.asText(target.path("TableName")))));
             }
         }
         for (int i = 0; i < transactItems.size(); i++) {
@@ -2455,7 +2456,7 @@ public class DynamoDbService {
         if (isPut) {
             DynamoDbItemSize.validateSize(DynamoDbNumberUtils.normalizeNumbersInItem(key));
         }
-        String tableName = canonicalTableName(region, target.path("TableName").asString());
+        String tableName = canonicalTableName(region, JsonNodes.asText(target.path("TableName")));
         TableDefinition table = requireActiveTable(regionKey(region, tableName));
         List<String> keyNames = table.getSortKeyName() == null
                 ? List.of(table.getPartitionKeyName())
@@ -2472,7 +2473,7 @@ public class DynamoDbService {
             validateIndexKeyTypes(table, key, false);
         } else if (transactItem.has("Update") && target.has("UpdateExpression")) {
             JsonNode names = target.get("ExpressionAttributeNames");
-            DynamoDbItemSize.updateStatementSize(target.get("UpdateExpression").asString(),
+            DynamoDbItemSize.updateStatementSize(JsonNodes.asText(target.get("UpdateExpression")),
                     path -> parsePath(path, names), target.get("ExpressionAttributeValues"))
                     .ifPresent(DynamoDbService::requireUpdateStatementWithinSizeLimit);
         }
@@ -2528,14 +2529,14 @@ public class DynamoDbService {
         }
 
         String conditionExpression = target.has("ConditionExpression")
-                ? target.get("ConditionExpression").asString() : null;
+                ? JsonNodes.asText(target.get("ConditionExpression")) : null;
         if (conditionExpression == null) {
             return null;
         }
         String returnValuesOnConditionCheckFailure = target.has("ReturnValuesOnConditionCheckFailure")
-                ? target.get("ReturnValuesOnConditionCheckFailure").asString() : null;
+                ? JsonNodes.asText(target.get("ReturnValuesOnConditionCheckFailure")) : null;
 
-        String tableName = target.path("TableName").asString();
+        String tableName = JsonNodes.asText(target.path("TableName"));
         String canonicalTableName = canonicalTableName(region, tableName);
         JsonNode key = transactItem.has("Put") ? target.get("Item") : target.get("Key");
         JsonNode exprAttrNames = target.has("ExpressionAttributeNames") ? target.get("ExpressionAttributeNames") : null;
@@ -2593,7 +2594,7 @@ public class DynamoDbService {
                                       Map<String, ConcurrentSkipListMap<String, JsonNode>> stagedItems) {
         if (transactItem.has("Put")) {
             JsonNode put = transactItem.get("Put");
-            String tableName = canonicalTableName(region, put.path("TableName").asString());
+            String tableName = canonicalTableName(region, JsonNodes.asText(put.path("TableName")));
             String storageKey = regionKey(region, tableName);
             TableDefinition table = requireActiveTable(storageKey);
             JsonNode item = put.get("Item");
@@ -2607,7 +2608,7 @@ public class DynamoDbService {
             requireItemNestingWithinLimit(normalizedItem);
         } else if (transactItem.has("Delete")) {
             JsonNode del = transactItem.get("Delete");
-            String tableName = canonicalTableName(region, del.path("TableName").asString());
+            String tableName = canonicalTableName(region, JsonNodes.asText(del.path("TableName")));
             String storageKey = regionKey(region, tableName);
             TableDefinition table = requireActiveTable(storageKey);
             JsonNode key = del.get("Key");
@@ -2617,7 +2618,7 @@ public class DynamoDbService {
             buildItemKey(table, key, true);
         } else if (transactItem.has("Update")) {
             JsonNode upd = transactItem.get("Update");
-            String tableName = canonicalTableName(region, upd.path("TableName").asString());
+            String tableName = canonicalTableName(region, JsonNodes.asText(upd.path("TableName")));
             String storageKey = regionKey(region, tableName);
             TableDefinition table = requireActiveTable(storageKey);
             JsonNode key = upd.get("Key");
@@ -2629,7 +2630,7 @@ public class DynamoDbService {
             JsonNode existing = items != null ? items.get(itemKey) : null;
             ObjectNode item = existing != null ? (ObjectNode) existing.deepCopy() : (ObjectNode) key.deepCopy();
 
-            String updateExpression = upd.has("UpdateExpression") ? upd.get("UpdateExpression").asString() : null;
+            String updateExpression = upd.has("UpdateExpression") ? JsonNodes.asText(upd.get("UpdateExpression")) : null;
             JsonNode exprAttrNames = upd.has("ExpressionAttributeNames") ? upd.get("ExpressionAttributeNames") : null;
             JsonNode exprAttrValues = upd.has("ExpressionAttributeValues") ? upd.get("ExpressionAttributeValues") : null;
             if (updateExpression != null) {
@@ -2666,7 +2667,7 @@ public class DynamoDbService {
         for (JsonNode transactItem : transactItems) {
             if (transactItem.has("Get")) {
                 JsonNode get = transactItem.get("Get");
-                String tableName = get.path("TableName").asString();
+                String tableName = JsonNodes.asText(get.path("TableName"));
                 JsonNode key = get.get("Key");
                 try {
                     JsonNode item = getItem(tableName, key, region);
@@ -2711,7 +2712,7 @@ public class DynamoDbService {
      * TransactGetItems omits it.
      */
     private JsonNode projectTransactGet(JsonNode item, JsonNode get) {
-        String projectionExpression = get.path("ProjectionExpression").stringValue();
+        String projectionExpression = get.path("ProjectionExpression").stringValue(null);
         if (item == null || projectionExpression == null) {
             return item;
         }
@@ -3482,7 +3483,7 @@ public class DynamoDbService {
         JsonNode attr = item.get(table.getTtlAttributeName());
         if (attr == null || !attr.has("N")) return false;
         try {
-            return Long.parseLong(attr.get("N").asString()) < Instant.now().getEpochSecond();
+            return Long.parseLong(JsonNodes.asText(attr.get("N"))) < Instant.now().getEpochSecond();
         } catch (NumberFormatException e) {
             return false;
         }
@@ -3917,8 +3918,8 @@ public class DynamoDbService {
                 JsonNode leftVal = typedOperand(snapshot, leftExpr, "N", exprAttrNames, exprAttrValues);
                 JsonNode rightVal = typedOperand(snapshot, rightExpr, "N", exprAttrNames, exprAttrValues);
                 try {
-                    BigDecimal left = new BigDecimal(leftVal.get("N").asString());
-                    BigDecimal right = new BigDecimal(rightVal.get("N").asString());
+                    BigDecimal left = new BigDecimal(JsonNodes.asText(leftVal.get("N")));
+                    BigDecimal right = new BigDecimal(JsonNodes.asText(rightVal.get("N")));
                     BigDecimal result = (operator == '+') ? left.add(right) : left.subtract(right);
                     DynamoDbNumberUtils.checkArithmeticResult(result);
                     ObjectNode numNode = JsonNodeFactory.instance.objectNode();
@@ -4134,13 +4135,13 @@ public class DynamoDbService {
 
         // Handle number addition
         if (addValue.has("N")) {
-            String addNumStr = addValue.get("N").asString();
+            String addNumStr = JsonNodes.asText(addValue.get("N"));
             if (existingValue == null || !existingValue.has("N")) {
                 // Attribute doesn't exist — set to the add value
                 return addValue;
             }
             // Add the numbers
-            String existingNumStr = existingValue.get("N").asString();
+            String existingNumStr = JsonNodes.asText(existingValue.get("N"));
             try {
                 BigDecimal existingNum = new BigDecimal(existingNumStr);
                 BigDecimal addNum = new BigDecimal(addNumStr);
@@ -4160,8 +4161,8 @@ public class DynamoDbService {
                 return addValue;
             }
             Set<String> combined = new LinkedHashSet<>();
-            existingValue.get("SS").forEach(n -> combined.add(n.asString()));
-            addValue.get("SS").forEach(n -> combined.add(n.asString()));
+            existingValue.get("SS").forEach(n -> combined.add(JsonNodes.asText(n)));
+            addValue.get("SS").forEach(n -> combined.add(JsonNodes.asText(n)));
             ArrayNode arrayNode = result.putArray("SS");
             combined.forEach(arrayNode::add);
             return result;
@@ -4186,8 +4187,8 @@ public class DynamoDbService {
                 return addValue;
             }
             Set<String> combined = new LinkedHashSet<>();
-            existingValue.get("BS").forEach(n -> combined.add(n.asString()));
-            addValue.get("BS").forEach(n -> combined.add(n.asString()));
+            existingValue.get("BS").forEach(n -> combined.add(JsonNodes.asText(n)));
+            addValue.get("BS").forEach(n -> combined.add(JsonNodes.asText(n)));
             ArrayNode arrayNode = result.putArray("BS");
             combined.forEach(arrayNode::add);
             return result;
@@ -4264,10 +4265,10 @@ public class DynamoDbService {
 
         if (deleteValue.has("SS") && existingValue.has("SS")) {
             Set<String> toRemove = new LinkedHashSet<>();
-            deleteValue.get("SS").forEach(n -> toRemove.add(n.asString()));
+            deleteValue.get("SS").forEach(n -> toRemove.add(JsonNodes.asText(n)));
             List<String> remaining = new ArrayList<>();
             existingValue.get("SS").forEach(n -> {
-                if (!toRemove.contains(n.asString())) remaining.add(n.asString());
+                if (!toRemove.contains(JsonNodes.asText(n))) remaining.add(JsonNodes.asText(n));
             });
             if (remaining.isEmpty()) return null;
             ArrayNode arrayNode = result.putArray("SS");
@@ -4293,10 +4294,10 @@ public class DynamoDbService {
 
         if (deleteValue.has("BS") && existingValue.has("BS")) {
             Set<String> toRemove = new LinkedHashSet<>();
-            deleteValue.get("BS").forEach(n -> toRemove.add(n.asString()));
+            deleteValue.get("BS").forEach(n -> toRemove.add(JsonNodes.asText(n)));
             List<String> remaining = new ArrayList<>();
             existingValue.get("BS").forEach(n -> {
-                if (!toRemove.contains(n.asString())) remaining.add(n.asString());
+                if (!toRemove.contains(JsonNodes.asText(n))) remaining.add(JsonNodes.asText(n));
             });
             if (remaining.isEmpty()) return null;
             ArrayNode arrayNode = result.putArray("BS");
@@ -4310,7 +4311,7 @@ public class DynamoDbService {
 
     /** Set members compare as text, except number-set members, which compare by numeric value. */
     private static String setMemberKey(String setType, JsonNode member) {
-        return "NS".equals(setType) ? DynamoDbNumberUtils.validateAndNormalize(member.asString()) : member.asString();
+        return "NS".equals(setType) ? DynamoDbNumberUtils.validateAndNormalize(JsonNodes.asText(member)) : JsonNodes.asText(member);
     }
 
     String resolveAttributeName(String nameOrPlaceholder, JsonNode exprAttrNames) {
@@ -4318,7 +4319,7 @@ public class DynamoDbService {
         if (nameOrPlaceholder.startsWith("#") && exprAttrNames != null) {
             JsonNode resolved = exprAttrNames.get(nameOrPlaceholder);
             if (resolved != null) {
-                return resolved.asString();
+                return JsonNodes.asText(resolved);
             }
         }
         return nameOrPlaceholder;
@@ -5006,10 +5007,10 @@ public class DynamoDbService {
             }
             throw new KeySchemaMismatchException("The provided key element does not match the schema");
         }
-        if (attr.has("S") && attr.get("S").asString().isEmpty()) {
+        if (attr.has("S") && JsonNodes.asText(attr.get("S")).isEmpty()) {
             throw DynamoDbKeyValueErrors.emptyKeyValue("S", keyName);
         }
-        if (attr.has("B") && attr.get("B").asString().isEmpty()) {
+        if (attr.has("B") && JsonNodes.asText(attr.get("B")).isEmpty()) {
             throw DynamoDbKeyValueErrors.emptyKeyValue("B", keyName);
         }
     }
@@ -5098,10 +5099,10 @@ public class DynamoDbService {
                 throw DynamoDbKeyValueErrors.indexKeyTypeMismatch(attrName, expectedType,
                         attr.propertyNames().iterator().next(), indexName);
             }
-            if (attr.has("S") && attr.get("S").asString().isEmpty()) {
+            if (attr.has("S") && JsonNodes.asText(attr.get("S")).isEmpty()) {
                 throw emptyIndexKeyValue("S", indexName, attrName, isUpdate);
             }
-            if (attr.has("B") && attr.get("B").asString().isEmpty()) {
+            if (attr.has("B") && JsonNodes.asText(attr.get("B")).isEmpty()) {
                 throw emptyIndexKeyValue("B", indexName, attrName, isUpdate);
             }
         }
@@ -5200,15 +5201,15 @@ public class DynamoDbService {
 
     private String extractScalarValue(JsonNode attrValue) {
         if (attrValue == null) return null;
-        if (attrValue.has("S")) return attrValue.get("S").asString();
+        if (attrValue.has("S")) return JsonNodes.asText(attrValue.get("S"));
         if (attrValue.has("N")) {
-            String raw = attrValue.get("N").asString();
+            String raw = JsonNodes.asText(attrValue.get("N"));
             try { return DynamoDbNumberUtils.validateAndNormalize(raw); }
             catch (Exception e) { return raw; }
         }
-        if (attrValue.has("B")) return attrValue.get("B").asString();
-        if (attrValue.has("BOOL")) return attrValue.get("BOOL").asString();
-        return attrValue.asString();
+        if (attrValue.has("B")) return JsonNodes.asText(attrValue.get("B"));
+        if (attrValue.has("BOOL")) return JsonNodes.asText(attrValue.get("BOOL"));
+        return JsonNodes.asText(attrValue);
     }
 
     private boolean matchesAttributeValue(JsonNode attrValue, String expected) {
@@ -5228,7 +5229,7 @@ public class DynamoDbService {
 
     private boolean matchesKeyCondition(JsonNode attrValue, JsonNode condition) {
         if (condition == null) return true;
-        String op = condition.has("ComparisonOperator") ? condition.get("ComparisonOperator").asString() : "EQ";
+        String op = condition.has("ComparisonOperator") ? JsonNodes.asText(condition.get("ComparisonOperator")) : "EQ";
         JsonNode avl = condition.get("AttributeValueList");
         JsonNode compareAttr = avl != null && avl.isArray() && !avl.isEmpty() ? avl.get(0) : null;
         String compareValue = extractScalarValue(compareAttr);
@@ -5366,7 +5367,7 @@ public class DynamoDbService {
         if (values == null || values.isEmpty()) {
             return null;
         }
-        return switch (condition.path("ComparisonOperator").asString("EQ")) {
+        return switch (JsonNodes.asText(condition.path("ComparisonOperator"), "EQ")) {
             case "EQ" -> values.get(0);
             case "LE" -> forward ? values.get(0) : null;
             case "GE" -> forward ? null : values.get(0);
@@ -6081,9 +6082,9 @@ public class DynamoDbService {
      */
     static void validateBillingMode(JsonNode request, String memberPrefix) {
         JsonNode billingMode = request.path("BillingMode");
-        if (billingMode.isString() && !BILLING_MODES.contains(billingMode.asString())) {
+        if (billingMode.isString() && !BILLING_MODES.contains(JsonNodes.asText(billingMode))) {
             throw SmithyValidationErrors.validationException(SmithyValidationErrors.notInEnum(
-                    billingMode.asString(), memberPrefix + "billingMode", BILLING_MODES));
+                    JsonNodes.asText(billingMode), memberPrefix + "billingMode", BILLING_MODES));
         }
     }
 
@@ -6093,10 +6094,10 @@ public class DynamoDbService {
     }
 
     public ImportTableDescription validateImportRequest(JsonNode request) {
-        if (request.path("S3BucketSource").path("S3Bucket").asString("").isBlank()) {
+        if (JsonNodes.asText(request.path("S3BucketSource").path("S3Bucket"), "").isBlank()) {
             throw new AwsException("ValidationException", "S3BucketSource.S3Bucket is required", 400);
         }
-        String inputFormat = request.path("InputFormat").asString("");
+        String inputFormat = JsonNodes.asText(request.path("InputFormat"), "");
         switch (inputFormat) {
             case "DYNAMODB_JSON" -> { }
             case "" -> throw new AwsException("ValidationException", "InputFormat is required", 400);
@@ -6106,7 +6107,7 @@ public class DynamoDbService {
                     "Value '" + inputFormat
                     + "' at 'inputFormat' failed to satisfy constraint: Member must satisfy enum value set: [ION, CSV, DYNAMODB_JSON]");
         }
-        String compression = request.path("InputCompressionType").asString("NONE");
+        String compression = JsonNodes.asText(request.path("InputCompressionType"), "NONE");
         switch (compression) {
             case "NONE", "GZIP" -> { }
             case "ZSTD" -> throw new AwsException("ValidationException",
@@ -6115,9 +6116,9 @@ public class DynamoDbService {
                     "Value '" + compression
                     + "' at 'inputCompressionType' failed to satisfy constraint: Member must satisfy enum value set: [GZIP, ZSTD, NONE]");
         }
-        DynamoDbTableNames.requireShortName(request.path("TableCreationParameters").path("TableName").asString(null));
+        DynamoDbTableNames.requireShortName(JsonNodes.asText(request.path("TableCreationParameters").path("TableName"), null));
         validateBillingMode(request.path("TableCreationParameters"), "tableCreationParameters.");
-        String clientToken = request.path("ClientToken").asString(null);
+        String clientToken = JsonNodes.asText(request.path("ClientToken"), null);
         if (clientToken != null && clientToken.isBlank()) {
             throw SmithyValidationErrors.validationException(
                     SmithyValidationErrors.lengthTooShort("clientToken", clientToken, 1));
@@ -6141,9 +6142,9 @@ public class DynamoDbService {
     private static boolean sameImportParameters(ImportTableDescription existing, JsonNode request) {
         JsonNode options = request.hasNonNull("InputFormatOptions") ? request.get("InputFormatOptions") : null;
         return Objects.equals(existing.getS3BucketSource(), request.get("S3BucketSource"))
-                && Objects.equals(existing.getInputFormat(), request.path("InputFormat").asString())
+                && Objects.equals(existing.getInputFormat(), JsonNodes.asText(request.path("InputFormat")))
                 && Objects.equals(existing.getInputFormatOptions(), options)
-                && Objects.equals(existing.getInputCompressionType(), request.path("InputCompressionType").asString("NONE"))
+                && Objects.equals(existing.getInputCompressionType(), JsonNodes.asText(request.path("InputCompressionType"), "NONE"))
                 && Objects.equals(existing.getTableCreationParameters(), request.get("TableCreationParameters"));
     }
 
@@ -6158,13 +6159,13 @@ public class DynamoDbService {
         desc.setImportStatus("IN_PROGRESS");
         desc.setTableArn(table.getTableArn());
         desc.setTableId(table.getTableId());
-        desc.setClientToken(request.path("ClientToken").asString(null));
+        desc.setClientToken(JsonNodes.asText(request.path("ClientToken"), null));
         desc.setS3BucketSource(request.get("S3BucketSource"));
-        desc.setInputFormat(request.path("InputFormat").asString());
+        desc.setInputFormat(JsonNodes.asText(request.path("InputFormat")));
         if (request.hasNonNull("InputFormatOptions")) {
             desc.setInputFormatOptions(request.get("InputFormatOptions"));
         }
-        desc.setInputCompressionType(request.path("InputCompressionType").asString("NONE"));
+        desc.setInputCompressionType(JsonNodes.asText(request.path("InputCompressionType"), "NONE"));
         desc.setTableCreationParameters(request.get("TableCreationParameters"));
         desc.setCloudWatchLogGroupArn(AwsArnUtils.Arn.of("logs", region, accountId,
                 "log-group:/aws-dynamodb/imports:*").toString());
@@ -6182,9 +6183,9 @@ public class DynamoDbService {
 
     void runImport(ImportTableDescription desc, String tableName, String region) {
         JsonNode source = desc.getS3BucketSource();
-        String bucket = source.path("S3Bucket").asString();
-        String prefix = source.path("S3KeyPrefix").asString("");
-        String bucketOwner = source.path("S3BucketOwner").asString(null);
+        String bucket = JsonNodes.asText(source.path("S3Bucket"));
+        String prefix = JsonNodes.asText(source.path("S3KeyPrefix"), "");
+        String bucketOwner = JsonNodes.asText(source.path("S3BucketOwner"), null);
         try {
             // AWS reads another account's bucket only when its policy grants it. floci has no bucket policies.
             if (bucketOwner != null && !bucketOwner.equals(regionResolver.getAccountId())) {

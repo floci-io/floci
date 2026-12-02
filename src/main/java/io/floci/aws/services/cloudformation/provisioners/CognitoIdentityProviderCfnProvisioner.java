@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.CognitoPoolScopedLifecycle.Identity;
 import io.floci.aws.services.cloudformation.provisioners.CognitoPoolScopedLifecycle.Prior;
@@ -135,7 +136,7 @@ public class CognitoIdentityProviderCfnProvisioner implements CfnResourceProvisi
             if (!field.getValue().isValueNode() || field.getValue().isNull()) {
                 throw new AwsException("ValidationError", TYPE + " " + property + " must be a map of strings", 400);
             }
-            values.put(field.getKey(), field.getValue().asString());
+            values.put(field.getKey(), JsonNodes.asText(field.getValue()));
         }
         return values;
     }
@@ -154,13 +155,13 @@ public class CognitoIdentityProviderCfnProvisioner implements CfnResourceProvisi
 
     private static Map<String, String> snapshotMap(JsonNode node) {
         Map<String, String> values = new LinkedHashMap<>();
-        node.properties().iterator().forEachRemaining(field -> values.put(field.getKey(), field.getValue().asString()));
+        node.properties().iterator().forEachRemaining(field -> values.put(field.getKey(), JsonNodes.asText(field.getValue())));
         return values;
     }
 
     private static List<String> snapshotList(JsonNode node) {
         List<String> values = new ArrayList<>();
-        node.forEach(value -> values.add(value.asString()));
+        node.forEach(value -> values.add(JsonNodes.asText(value)));
         return values;
     }
 

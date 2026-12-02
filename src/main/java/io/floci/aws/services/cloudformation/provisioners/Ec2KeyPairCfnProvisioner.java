@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.KeyPair;
@@ -323,7 +324,7 @@ public class Ec2KeyPairCfnProvisioner implements CfnResourceProvisioner {
         Map<String, String> owed = new TreeMap<>();
         JsonNode recorded = readInputs(r.getAttributes().get(CREATED_KEYS_ATTR), r);
         if (recorded != null) {
-            recorded.properties().forEach(e -> owed.put(e.getKey(), e.getValue().asString()));
+            recorded.properties().forEach(e -> owed.put(e.getKey(), JsonNodes.asText(e.getValue())));
         }
         return owed;
     }

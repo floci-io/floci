@@ -1,6 +1,7 @@
 package io.floci.aws.services.redshift.spectrum;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PostgresWire;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -463,7 +464,7 @@ public class LambdaUdfEvaluator {
             }
             List<String> values = new ArrayList<>(node.size());
             for (JsonNode element : node) {
-                values.add(element == null || element.isNull() ? null : element.asString());
+                values.add(element == null || element.isNull() ? null : JsonNodes.asText(element));
             }
             return values;
         } catch (JacksonException exception) {
@@ -484,7 +485,7 @@ public class LambdaUdfEvaluator {
             List<List<String>> rows = new ArrayList<>(root.size());
             for (JsonNode entry : root) {
                 if (entry != null && entry.isArray() && entry.size() >= 2) {
-                    rows.add(List.of(entry.get(0).asString(), entry.get(1).asString()));
+                    rows.add(List.of(JsonNodes.asText(entry.get(0)), JsonNodes.asText(entry.get(1))));
                 }
             }
             return rows;

@@ -2,6 +2,7 @@ package io.floci.aws.services.eventbridge;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.appsync.GraphqlSidecarClient;
 import io.floci.aws.services.appsync.GraphqlSidecarClient.PlanResult;
@@ -230,7 +231,7 @@ class EventBridgeAppSyncTargetSettingsIntegrationTest {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(call -> {
             JsonNode node = call.getArgument(0);
-            return node == null ? null : node.asString();
+            return node == null ? null : JsonNodes.asText(node);
         });
         when(engine.resolveJsonAttribute(any())).thenCallRealMethod();
         when(engine.resolveNode(any())).thenAnswer(call -> call.getArgument(0));

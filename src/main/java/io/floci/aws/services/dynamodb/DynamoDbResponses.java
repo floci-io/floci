@@ -1,5 +1,6 @@
 package io.floci.aws.services.dynamodb;
 
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.JsonResponseBytes;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.MultivaluedMap;
@@ -30,7 +31,7 @@ public final class DynamoDbResponses {
         if (!(body instanceof ObjectNode error) || !error.path("__type").isString()) {
             return response;
         }
-        String type = error.path("__type").asString();
+        String type = JsonNodes.asText(error.path("__type"));
         if (type.startsWith("com.amazon.coral.")) {
             return response;
         }

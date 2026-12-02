@@ -1,6 +1,7 @@
 package io.floci.aws.services.backup;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -155,7 +156,7 @@ public class BackupController {
         // it would be stricter than AWS for no benefit to the caller.
         JsonNode policyNode = req.path("Policy");
         String policy = policyNode.isMissingNode() || policyNode.isNull() ? null
-                : (policyNode.isString() ? policyNode.asString() : policyNode.toString());
+                : (policyNode.isString() ? JsonNodes.asText(policyNode) : policyNode.toString());
         service.putBackupVaultAccessPolicy(vaultName, region, policy);
         return Response.noContent().build();
     }
@@ -260,7 +261,7 @@ public class BackupController {
         String region = regionResolver.resolveRegion(headers);
         JsonNode req = objectMapper.readTree(body);
         JsonNode planNode = req.path("BackupPlan");
-        String planName = planNode.path("BackupPlanName").asString();
+        String planName = JsonNodes.asText(planNode.path("BackupPlanName"));
         List<BackupRule> rules = readRules(planNode.path("Rules"));
         String creatorRequestId = textOrNull(req, "CreatorRequestId");
 
@@ -295,7 +296,7 @@ public class BackupController {
     public Response updateBackupPlan(@PathParam("backupPlanId") String planId, String body) throws IOException {
         JsonNode req = objectMapper.readTree(body);
         JsonNode planNode = req.path("BackupPlan");
-        String planName = planNode.has("BackupPlanName") ? planNode.path("BackupPlanName").asString() : null;
+        String planName = planNode.has("BackupPlanName") ? JsonNodes.asText(planNode.path("BackupPlanName")) : null;
         List<BackupRule> rules = readRules(planNode.path("Rules"));
 
         BackupPlan plan = service.updateBackupPlan(planId, planName, rules);
@@ -356,8 +357,8 @@ public class BackupController {
                                            String body) throws IOException {
         JsonNode req = objectMapper.readTree(body);
         JsonNode selNode = req.path("BackupSelection");
-        String selectionName    = selNode.path("SelectionName").asString();
-        String iamRoleArn       = selNode.path("IamRoleArn").asString();
+        String selectionName    = JsonNodes.asText(selNode.path("SelectionName"));
+        String iamRoleArn       = JsonNodes.asText(selNode.path("IamRoleArn"));
         List<String> resources  = readStringList(selNode.path("Resources"));
         List<String> notResources = readStringList(selNode.path("NotResources"));
         String creatorRequestId = textOrNull(req, "CreatorRequestId");
@@ -422,9 +423,9 @@ public class BackupController {
     public Response startBackupJob(@Context HttpHeaders headers, String body) throws IOException {
         String region = regionResolver.resolveRegion(headers);
         JsonNode req = objectMapper.readTree(body);
-        String vaultName   = req.path("BackupVaultName").asString();
-        String resourceArn = req.path("ResourceArn").asString();
-        String iamRoleArn  = req.path("IamRoleArn").asString();
+        String vaultName   = JsonNodes.asText(req.path("BackupVaultName"));
+        String resourceArn = JsonNodes.asText(req.path("ResourceArn"));
+        String iamRoleArn  = JsonNodes.asText(req.path("IamRoleArn"));
         Lifecycle lifecycle = req.has("Lifecycle")
                 ? objectMapper.treeToValue(req.path("Lifecycle"), Lifecycle.class)
                 : null;
@@ -563,16 +564,16 @@ public class BackupController {
         // retention checks as if the caller had sent it. Kinesis guards the same way
         // with canConvertToInt (KinesisJsonHandler#optionalMaxRecordSize). Rejecting
         // a value we cannot represent is the whole point of not coercing.
-        if (!n.isIntegralNumber() || !n.canConvertToLong()) {
+        if (!n.isIntegralNumber() || !JsonNodes.canConvertToLong(n)) {
             throw new AwsException("InvalidParameterValueException",
                     field + " must be an integer", 400);
         }
-        return n.longValue();
+        return JsonNodes.longValue(n);
     }
 
     private static String textOrNull(JsonNode node, String field) {
         JsonNode n = node.path(field);
-        return n.isMissingNode() || n.isNull() ? null : n.asString();
+        return n.isMissingNode() || n.isNull() ? null : JsonNodes.asText(n);
     }
 
     /**
@@ -598,7 +599,7 @@ public class BackupController {
             throw new AwsException("InvalidParameterValueException",
                     field + " must be a string", 400);
         }
-        return n.asString();
+        return JsonNodes.asText(n);
     }
 
     private Map<String, String> readStringMap(JsonNode node, String field) {
@@ -612,7 +613,7 @@ public class BackupController {
                     field + " must be an object with string values", 400);
         }
         Map<String, String> result = new HashMap<>();
-        mapNode.properties().forEach(entry -> result.put(entry.getKey(), entry.getValue().stringValue()));
+        mapNode.properties().forEach(entry -> result.put(entry.getKey(), entry.getValue().stringValue(null)));
         return result;
     }
 
@@ -621,7 +622,7 @@ public class BackupController {
         if (node == null || node.isMissingNode() || node.isNull()) {
             return result;
         }
-        node.forEach(n -> result.add(n.asString()));
+        node.forEach(n -> result.add(JsonNodes.asText(n)));
         return result;
     }
 

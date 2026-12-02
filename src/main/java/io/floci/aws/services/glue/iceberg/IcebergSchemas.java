@@ -1,5 +1,6 @@
 package io.floci.aws.services.glue.iceberg;
 
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.glue.model.Column;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
@@ -63,7 +64,7 @@ public final class IcebergSchemas {
         for (PartitionField partition : partitioning) {
             JsonNode source = null;
             for (JsonNode field : fields) {
-                if (field.path("name").asString().equalsIgnoreCase(partition.sourceColumn())) {
+                if (JsonNodes.asText(field.path("name")).equalsIgnoreCase(partition.sourceColumn())) {
                     source = field;
                 }
             }
@@ -71,7 +72,7 @@ public final class IcebergSchemas {
                 throw new IllegalArgumentException("PARTITIONED BY names no column: " + partition.sourceColumn());
             }
             String transform = partition.transform().toLowerCase(Locale.ROOT);
-            String sourceName = source.path("name").asString();
+            String sourceName = JsonNodes.asText(source.path("name"));
             ObjectNode specField = specFields.addObject();
             specField.put("name", switch (transform) {
                 case "identity" -> sourceName;
@@ -80,7 +81,7 @@ public final class IcebergSchemas {
             });
             specField.put("transform", partitionTransform(transform, partition.argument(), sourceName,
                     source.path("type")));
-            specField.put("source-id", source.path("id").asInt());
+            specField.put("source-id", JsonNodes.asInt(source.path("id"), 0));
             specField.put("field-id", partitionId++);
         }
         ObjectNode requestProperties = request.putObject("properties");
@@ -108,7 +109,7 @@ public final class IcebergSchemas {
             throw new IllegalArgumentException("Partition transform " + transform + " takes no width: " + transform
                     + "(" + column + ")");
         }
-        String typeName = type.isString() ? type.asString().replaceFirst("\\(.*", "") : type.path("type").asString();
+        String typeName = type.isString() ? JsonNodes.asText(type).replaceFirst("\\(.*", "") : JsonNodes.asText(type.path("type"));
         Set<String> accepted = switch (transform) {
             case "year", "month", "day" -> Set.of("date", "timestamp");
             case "hour" -> Set.of("timestamp");

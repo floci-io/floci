@@ -64,7 +64,7 @@ final class JsonLineReader implements RecordReader {
             if (!unsubscribeNode.isBoolean()) {
                 throw new InvalidRecordException("unsubscribeAll must be a boolean.");
             }
-            unsubscribeAll = unsubscribeNode.booleanValue();
+            unsubscribeAll = unsubscribeNode.booleanValue(false);
         }
         List<TopicPreference> prefs = null;
         JsonNode prefsNode = node.get("topicPreferences");
@@ -93,7 +93,7 @@ final class JsonLineReader implements RecordReader {
         if (!member.isString()) {
             throw new InvalidRecordException(field + " must be a JSON string.");
         }
-        return member.stringValue();
+        return member.stringValue(null);
     }
 
     private static String stripBom(String text) {

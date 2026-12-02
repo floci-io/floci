@@ -385,11 +385,11 @@ public class IamConditionContextResolver {
         Map<String, List<String>> conditions = new LinkedHashMap<>();
         List<String> keys = new ArrayList<>();
         if ("logs:UntagResource".equals(action)) {
-            body.path("tagKeys").forEach(key -> keys.add(key.asString()));
+            body.path("tagKeys").forEach(key -> keys.add(JsonNodes.asText(key)));
         } else if (body.path("tags").isObject()) {
             body.path("tags").properties().forEach(entry -> {
                 keys.add(entry.getKey());
-                conditions.put(REQUEST_TAG_PREFIX + entry.getKey(), List.of(entry.getValue().asString()));
+                conditions.put(REQUEST_TAG_PREFIX + entry.getKey(), List.of(JsonNodes.asText(entry.getValue())));
             });
         }
         if (!keys.isEmpty()) {
@@ -734,7 +734,7 @@ public class IamConditionContextResolver {
         }
         if (step == path.length) {
             if (node.isValueNode()) {
-                found.add(node.asString());
+                found.add(JsonNodes.asText(node));
             }
             return found;
         }
@@ -1408,7 +1408,7 @@ public class IamConditionContextResolver {
         for (Map.Entry<String, JsonNode> field : resource.properties()) {
             if (field.getKey().equalsIgnoreCase(member) && field.getValue().isValueNode()
                     && !field.getValue().isNull()) {
-                return field.getValue().asString();
+                return JsonNodes.asText(field.getValue());
             }
         }
         return null;
@@ -1669,7 +1669,7 @@ public class IamConditionContextResolver {
     /** The table targeted by a non-batch request. */
     private String targetTableName(JsonNode body) {
         if (body.hasNonNull("TableName")) {
-            String tableName = body.get("TableName").asString().trim();
+            String tableName = JsonNodes.asText(body.get("TableName")).trim();
             if (!tableName.isEmpty()) {
                 return tableName;
             }

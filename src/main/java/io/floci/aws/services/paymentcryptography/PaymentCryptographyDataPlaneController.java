@@ -1,6 +1,7 @@
 package io.floci.aws.services.paymentcryptography;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
@@ -55,7 +56,7 @@ public abstract class PaymentCryptographyDataPlaneController {
     /** The body of a request, with the key the path names. */
     protected JsonNode request(String body, String pathIdentifier, String member) {
         JsonNode request = parse(body);
-        String named = request.path(member).asString();
+        String named = JsonNodes.asText(request.path(member));
         if (!named.isEmpty() && !named.equals(pathIdentifier)) {
             throw new AwsException("ValidationException",
                     member + " in the body is not the key the path names", 400);

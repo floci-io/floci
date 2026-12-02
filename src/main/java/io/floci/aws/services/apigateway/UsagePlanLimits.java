@@ -2,6 +2,7 @@ package io.floci.aws.services.apigateway;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.apigateway.model.UsagePlan;
 import io.floci.aws.services.apigateway.model.UsagePlan.ApiStage;
@@ -524,12 +525,12 @@ public final class UsagePlanLimits {
     }
 
     private static int stageBurstLimit(JsonNode value) {
-        if (value.isNumber() && value.canConvertToInt()) {
-            return value.intValue();
+        if (value.isNumber() && JsonNodes.canConvertToInt(value)) {
+            return JsonNodes.intValue(value);
         }
         if (value.isString()) {
             try {
-                return Integer.parseInt(value.stringValue());
+                return Integer.parseInt(value.stringValue(null));
             } catch (NumberFormatException e) {
                 throw stageThrottleInvalid();
             }
@@ -543,7 +544,7 @@ public final class UsagePlanLimits {
             rate = value.doubleValue();
         } else if (value.isString()) {
             try {
-                rate = Double.parseDouble(value.stringValue());
+                rate = Double.parseDouble(value.stringValue(null));
             } catch (NumberFormatException e) {
                 throw stageThrottleInvalid();
             }
@@ -586,8 +587,8 @@ public final class UsagePlanLimits {
         List<String> violations = new ArrayList<>();
         for (int i = 0; i < patchOperations.size(); i++) {
             JsonNode op = patchOperations.get(i).path("op");
-            if (op.isString() && !OP_ENUM.contains(op.stringValue())) {
-                violations.add(SmithyValidationErrors.notInEnum(op.stringValue(),
+            if (op.isString() && !OP_ENUM.contains(op.stringValue(null))) {
+                violations.add(SmithyValidationErrors.notInEnum(op.stringValue(null),
                         "updateUsagePlanInput.patchOperations." + (i + 1) + ".member.op", OP_ENUM));
             }
         }

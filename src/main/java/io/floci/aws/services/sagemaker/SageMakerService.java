@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsJsonTimestamp;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -510,7 +511,7 @@ public class SageMakerService {
     public synchronized ObjectNode deleteTags(JsonNode request) {
         String arn = required(request, "ResourceArn");
         Map<String, String> tags = resourceTags(arn);
-        request.path("TagKeys").forEach(k -> tags.remove(k.asString()));
+        request.path("TagKeys").forEach(k -> tags.remove(JsonNodes.asText(k)));
         persistByArn(arn);
         return mapper.createObjectNode();
     }
@@ -767,7 +768,7 @@ public class SageMakerService {
 
     static String text(JsonNode node, String field) {
         JsonNode v = node.path(field);
-        return v.isMissingNode() || v.isNull() ? null : v.asString();
+        return v.isMissingNode() || v.isNull() ? null : JsonNodes.asText(v);
     }
 
     static Map<String, Object> map(JsonNode node) {
@@ -780,7 +781,7 @@ public class SageMakerService {
     static Map<String, String> stringMap(JsonNode node) {
         Map<String, String> out = new LinkedHashMap<>();
         if (node.isObject()) {
-            node.properties().iterator().forEachRemaining(e -> out.put(e.getKey(), e.getValue().asString()));
+            node.properties().iterator().forEachRemaining(e -> out.put(e.getKey(), JsonNodes.asText(e.getValue())));
         }
         return out;
     }
@@ -1019,20 +1020,20 @@ public class SageMakerService {
         }
         try {
             JsonNode cursor = STATIC_MAPPER.readTree(Base64Url.decode(token));
-            if (cursor == null || cursor.path("version").asInt() != 1
-                    || !scope.operation().equals(cursor.path("operation").asString(null))
-                    || !scope.region().equals(cursor.path("region").asString(null))
-                    || !sortBy.equals(cursor.path("sortBy").asString(null))
-                    || !sortOrder.equals(cursor.path("sortOrder").asString(null))
-                    || !scope.nameContains().equals(cursor.path("nameContains").asString(null))
-                    || !scope.statusEquals().equals(cursor.path("statusEquals").asString(null))
-                    || !scope.creationTimes().equals(cursor.path("creationTimes").asString(""))
+            if (cursor == null || JsonNodes.asInt(cursor.path("version"), 0) != 1
+                    || !scope.operation().equals(JsonNodes.asText(cursor.path("operation"), null))
+                    || !scope.region().equals(JsonNodes.asText(cursor.path("region"), null))
+                    || !sortBy.equals(JsonNodes.asText(cursor.path("sortBy"), null))
+                    || !sortOrder.equals(JsonNodes.asText(cursor.path("sortOrder"), null))
+                    || !scope.nameContains().equals(JsonNodes.asText(cursor.path("nameContains"), null))
+                    || !scope.statusEquals().equals(JsonNodes.asText(cursor.path("statusEquals"), null))
+                    || !scope.creationTimes().equals(JsonNodes.asText(cursor.path("creationTimes"), ""))
                     || !cursor.path("value").isString()
                     || !cursor.path("name").isString()
-                    || cursor.path("name").asString().isBlank()) {
+                    || JsonNodes.asText(cursor.path("name")).isBlank()) {
                 throw validation("Invalid NextToken.");
             }
-            return new SortCursor(sortBy, sortOrder, cursor.path("value").asString(), cursor.path("name").asString());
+            return new SortCursor(sortBy, sortOrder, JsonNodes.asText(cursor.path("value")), JsonNodes.asText(cursor.path("name")));
         } catch (IllegalArgumentException | JacksonException e) {
             throw validation("Invalid NextToken.");
         }
@@ -1071,7 +1072,7 @@ public class SageMakerService {
         if (node.isMissingNode() || node.isNull()) {
             return DEFAULT_LIMIT;
         }
-        int max = node.asInt();
+        int max = JsonNodes.asInt(node, 0);
         if (max < 1 || max > MAX_RESULTS_CEILING) {
             throw validation("MaxResults must be between 1 and " + MAX_RESULTS_CEILING + ".");
         }

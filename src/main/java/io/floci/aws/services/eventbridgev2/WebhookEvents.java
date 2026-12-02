@@ -2,6 +2,7 @@ package io.floci.aws.services.eventbridgev2;
 
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.StreamReadFeature;
 import tools.jackson.databind.DeserializationFeature;
@@ -86,7 +87,7 @@ final class WebhookEvents {
     static Map<String, String> metadata(JsonNode listed, Map<String, String> headers) {
         Map<String, String> copied = new HashMap<>(listed.size());
         for (JsonNode listedName : listed) {
-            String name = listedName.asString().toLowerCase(Locale.ROOT);
+            String name = JsonNodes.asText(listedName).toLowerCase(Locale.ROOT);
             String value = headers.get(name);
             if (value == null) {
                 continue;

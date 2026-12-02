@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.emr.EmrHandler;
 import io.floci.aws.services.emr.EmrService;
@@ -197,7 +198,7 @@ public class EmrCfnProvisioner implements CfnResourceProvisioner {
         restoreCluster(snapshot, every, true);
         Ec2Tags.restoreRecord(resource, CLUSTER_TAG_KEYS_ATTR, snapshot.path("tags"));
         // What the stack applied before this update, which the next update is compared with.
-        resource.getAttributes().put(CLUSTER_APPLIED_ATTR, snapshot.path("appliedBefore").asString());
+        resource.getAttributes().put(CLUSTER_APPLIED_ATTR, JsonNodes.asText(snapshot.path("appliedBefore")));
         resource.getAttributes().remove(CLUSTER_SNAPSHOT_ATTR);
         return true;
     }
@@ -224,7 +225,7 @@ public class EmrCfnProvisioner implements CfnResourceProvisioner {
 
     private void provisionSecurityConfiguration(StackResource r, JsonNode props, ProvisionContext ctx, boolean stub) {
         JsonNode template = new CfnPropertyTypes.HandlerReader(ctx.engine()).read(SECURITY_CONFIGURATION, props);
-        String explicitName = template.path("Name").stringValue();
+        String explicitName = template.path("Name").stringValue(null);
         if (ctx.isUpdate() && !stub && !ctx.changes(SECURITY_CONFIGURATION, props).requiresReplacement()) {
             r.setPhysicalId(ctx.priorPhysicalId());
             return;
@@ -236,7 +237,7 @@ public class EmrCfnProvisioner implements CfnResourceProvisioner {
                 : ctx.generatePhysicalName(r.getLogicalId(), NAME_MAX_LENGTH, false);
         JsonNode configuration = template.path("SecurityConfiguration");
         emrService.createSecurityConfiguration(name,
-                configuration.isString() ? configuration.stringValue() : configuration.toString(), ctx.region());
+                configuration.isString() ? configuration.stringValue(null) : configuration.toString(), ctx.region());
         r.setPhysicalId(name);
     }
 
@@ -252,7 +253,7 @@ public class EmrCfnProvisioner implements CfnResourceProvisioner {
         }
         requireUniqueTaskNames(template.path("Instances"));
         Map<String, String> tags = new LinkedHashMap<>();
-        template.path("Tags").forEach(tag -> tags.put(tag.path("Key").asString(), tag.path("Value").asString()));
+        template.path("Tags").forEach(tag -> tags.put(JsonNodes.asText(tag.path("Key")), JsonNodes.asText(tag.path("Value"))));
         String shape = instancesShape(template.path("Instances")).toString();
         ObjectNode applied = mutableSettings(template);
         boolean inPlace = ctx.isUpdate() && !stub && !ctx.changes(CLUSTER, props).requiresReplacement()
@@ -287,7 +288,7 @@ public class EmrCfnProvisioner implements CfnResourceProvisioner {
         for (String member : List.of("TaskInstanceGroups", "TaskInstanceFleets")) {
             Set<String> names = new HashSet<>();
             for (JsonNode task : instances.path(member)) {
-                String name = task.path("Name").asString("");
+                String name = JsonNodes.asText(task.path("Name"), "");
                 if (name.isBlank() || !names.add(name)) {
                     String kind = member.endsWith("Groups") ? "group" : "fleet";
                     throw new AwsException("InvalidRequest", "Each task instance " + kind + " must have a unique "
@@ -424,7 +425,7 @@ public class EmrCfnProvisioner implements CfnResourceProvisioner {
             list.forEach(config -> {
                 ObjectNode copy = ((ObjectNode) config).deepCopy();
                 copy.remove(List.of(mutable));
-                byName.set(config.path("Name").asString(), copy);
+                byName.set(JsonNodes.asText(config.path("Name")), copy);
             });
         }
         return byName;
@@ -437,19 +438,19 @@ public class EmrCfnProvisioner implements CfnResourceProvisioner {
     private static ObjectNode mutableSettings(JsonNode template) {
         JsonNode instances = template.path("Instances");
         ObjectNode settings = MAPPER.createObjectNode();
-        settings.put("TerminationProtected", instances.path("TerminationProtected").asBoolean(false));
-        settings.put("UnhealthyNodeReplacement", instances.path("UnhealthyNodeReplacement").asBoolean(false));
-        settings.put("VisibleToAllUsers", template.path("VisibleToAllUsers").asBoolean(true));
-        settings.put("StepConcurrencyLevel", template.path("StepConcurrencyLevel").asInt(1));
+        settings.put("TerminationProtected", JsonNodes.asBoolean(instances.path("TerminationProtected"), false));
+        settings.put("UnhealthyNodeReplacement", JsonNodes.asBoolean(instances.path("UnhealthyNodeReplacement"), false));
+        settings.put("VisibleToAllUsers", JsonNodes.asBoolean(template.path("VisibleToAllUsers"), true));
+        settings.put("StepConcurrencyLevel", JsonNodes.asInt(template.path("StepConcurrencyLevel"), 1));
         settings.set("ManagedScalingPolicy", template.get("ManagedScalingPolicy"));
         settings.set("AutoTerminationPolicy", template.get("AutoTerminationPolicy"));
         ObjectNode groups = settings.putObject(GROUPS);
         putGroup(groups, "CORE", instances.get("CoreInstanceGroup"));
-        instances.path("TaskInstanceGroups").forEach(group -> putGroup(groups, "TASK:" + group.path("Name").asString(),
+        instances.path("TaskInstanceGroups").forEach(group -> putGroup(groups, "TASK:" + JsonNodes.asText(group.path("Name")),
                 group));
         ObjectNode fleets = settings.putObject(FLEETS);
         putFleet(fleets, "CORE", instances.get("CoreInstanceFleet"));
-        instances.path("TaskInstanceFleets").forEach(fleet -> putFleet(fleets, "TASK:" + fleet.path("Name").asString(),
+        instances.path("TaskInstanceFleets").forEach(fleet -> putFleet(fleets, "TASK:" + JsonNodes.asText(fleet.path("Name")),
                 fleet));
         return settings;
     }
@@ -457,7 +458,7 @@ public class EmrCfnProvisioner implements CfnResourceProvisioner {
     private static void putGroup(ObjectNode groups, String key, JsonNode config) {
         if (config != null && config.isObject()) {
             ObjectNode group = groups.putObject(key);
-            group.put("InstanceCount", config.path("InstanceCount").asInt());
+            group.put("InstanceCount", JsonNodes.asInt(config.path("InstanceCount"), 0));
             group.set("AutoScalingPolicy", config.get("AutoScalingPolicy"));
         }
     }
@@ -465,8 +466,8 @@ public class EmrCfnProvisioner implements CfnResourceProvisioner {
     private static void putFleet(ObjectNode fleets, String key, JsonNode config) {
         if (config != null && config.isObject()) {
             ObjectNode fleet = fleets.putObject(key);
-            fleet.put("TargetOnDemandCapacity", config.path("TargetOnDemandCapacity").asInt(0));
-            fleet.put("TargetSpotCapacity", config.path("TargetSpotCapacity").asInt(0));
+            fleet.put("TargetOnDemandCapacity", JsonNodes.asInt(config.path("TargetOnDemandCapacity"), 0));
+            fleet.put("TargetSpotCapacity", JsonNodes.asInt(config.path("TargetSpotCapacity"), 0));
         }
     }
 
@@ -543,10 +544,10 @@ public class EmrCfnProvisioner implements CfnResourceProvisioner {
     private void apply(String clusterId, String region, String key, JsonNode value) {
         List<String> ids = List.of(clusterId);
         switch (key) {
-            case "TerminationProtected" -> emrService.setTerminationProtection(ids, value.asBoolean());
-            case "UnhealthyNodeReplacement" -> emrService.setUnhealthyNodeReplacement(ids, value.asBoolean());
-            case "VisibleToAllUsers" -> emrService.setVisibleToAllUsers(ids, value.asBoolean());
-            case "StepConcurrencyLevel" -> emrService.modifyCluster(clusterId, value.asInt());
+            case "TerminationProtected" -> emrService.setTerminationProtection(ids, JsonNodes.asBoolean(value, false));
+            case "UnhealthyNodeReplacement" -> emrService.setUnhealthyNodeReplacement(ids, JsonNodes.asBoolean(value, false));
+            case "VisibleToAllUsers" -> emrService.setVisibleToAllUsers(ids, JsonNodes.asBoolean(value, false));
+            case "StepConcurrencyLevel" -> emrService.modifyCluster(clusterId, JsonNodes.asInt(value, 0));
             case "ManagedScalingPolicy" -> {
                 if (value == null) {
                     emrService.removeManagedScalingPolicy(clusterId);
@@ -568,8 +569,8 @@ public class EmrCfnProvisioner implements CfnResourceProvisioner {
     private void applyInstanceSetting(String clusterId, String region, String key, JsonNode value) {
         if (key.startsWith("fleet:")) {
             EmrInstanceFleet fleet = fleet(clusterId, key.substring("fleet:".length()));
-            emrService.modifyInstanceFleet(clusterId, fleet.getId(), value.path("TargetOnDemandCapacity").asInt(),
-                    value.path("TargetSpotCapacity").asInt());
+            emrService.modifyInstanceFleet(clusterId, fleet.getId(), JsonNodes.asInt(value.path("TargetOnDemandCapacity"), 0),
+                    JsonNodes.asInt(value.path("TargetSpotCapacity"), 0));
             return;
         }
         String[] parts = key.split(":", 2);
@@ -577,7 +578,7 @@ public class EmrCfnProvisioner implements CfnResourceProvisioner {
         EmrInstanceGroup group = group(clusterId, parts[1].substring(0, parts[1].lastIndexOf(':')));
         if ("InstanceCount".equals(member)) {
             emrService.modifyInstanceGroups(clusterId, region,
-                    List.of(new InstanceGroupModification(group.getId(), value.asInt(), null)));
+                    List.of(new InstanceGroupModification(group.getId(), JsonNodes.asInt(value, 0), null)));
         } else if (value == null) {
             emrService.removeAutoScalingPolicy(clusterId, group.getId());
         } else {
@@ -604,8 +605,8 @@ public class EmrCfnProvisioner implements CfnResourceProvisioner {
 
     /** Puts back the settings named in {@code keys} at their snapshotted values, and the tags once touched. */
     private void restoreCluster(JsonNode snapshot, Set<String> keys, boolean tagsTouched) {
-        String id = snapshot.path("clusterId").asString();
-        String region = snapshot.path("region").asString();
+        String id = JsonNodes.asText(snapshot.path("clusterId"));
+        String region = JsonNodes.asText(snapshot.path("region"));
         snapshot.path("settings").properties().forEach(setting -> {
             if (keys.contains(setting.getKey())) {
                 apply(id, region, setting.getKey(), setting.getValue().isNull() ? null : setting.getValue());
@@ -614,7 +615,7 @@ public class EmrCfnProvisioner implements CfnResourceProvisioner {
         if (tagsTouched) {
             JsonNode tags = snapshot.path("tags");
             List<String> touched = new ArrayList<>();
-            tags.path("touched").forEach(key -> touched.add(key.asString()));
+            tags.path("touched").forEach(key -> touched.add(JsonNodes.asText(key)));
             reconcileTags(id, touched, CfnRollback.snapshotTags(tags));
         }
     }
@@ -726,7 +727,7 @@ public class EmrCfnProvisioner implements CfnResourceProvisioner {
                 s3.set("EncryptionKeyArn", template.get("EncryptionKeyArn"));
             }
         }
-        List<String> ids = emrService.addJobFlowSteps(template.path("JobFlowId").asString(),
+        List<String> ids = emrService.addJobFlowSteps(JsonNodes.asText(template.path("JobFlowId")),
                 emrHandler.stepsFrom(MAPPER.createArrayNode().add(step), null));
         r.setPhysicalId(ids.get(0));
         r.getAttributes().put("Id", ids.get(0));
@@ -741,7 +742,7 @@ public class EmrCfnProvisioner implements CfnResourceProvisioner {
         JsonNode template = new CfnPropertyTypes.HandlerReader(ctx.engine()).read(INSTANCE_GROUP, props);
         refuseReadOnly(template, "InstanceGroupId");
         requireTask(template, "InstanceRole");
-        String clusterId = template.path("JobFlowId").asString();
+        String clusterId = JsonNodes.asText(template.path("JobFlowId"));
         JsonNode policy = template.get("AutoScalingPolicy");
         if (ctx.isUpdate() && !stub && !ctx.changes(INSTANCE_GROUP, props).requiresReplacement()) {
             String id = ctx.priorPhysicalId();
@@ -750,7 +751,7 @@ public class EmrCfnProvisioner implements CfnResourceProvisioner {
                     .filter(group -> id.equals(group.getId())).findFirst()
                     .orElseThrow(() -> notFound(INSTANCE_GROUP, id));
             JsonNode lastPolicy = CfnRollback.updateSnapshot(r, GROUP_POLICY_ATTR);
-            int count = template.path("InstanceCount").asInt();
+            int count = JsonNodes.asInt(template.path("InstanceCount"), 0);
             ObjectNode snapshot = MAPPER.createObjectNode();
             snapshot.put("clusterId", clusterId);
             snapshot.put("groupId", id);
@@ -807,7 +808,7 @@ public class EmrCfnProvisioner implements CfnResourceProvisioner {
         JsonNode template = new CfnPropertyTypes.HandlerReader(ctx.engine()).read(INSTANCE_FLEET, props);
         refuseReadOnly(template, "InstanceFleetId");
         requireTask(template, "InstanceFleetType");
-        String clusterId = template.path("ClusterId").asString();
+        String clusterId = JsonNodes.asText(template.path("ClusterId"));
         PropertyChanges changes = ctx.isUpdate() && !stub ? ctx.changes(INSTANCE_FLEET, props) : null;
         if (changes != null && !changes.requiresReplacement()) {
             String id = ctx.priorPhysicalId();
@@ -824,8 +825,8 @@ public class EmrCfnProvisioner implements CfnResourceProvisioner {
                             + "them away", id, name);
                 }
             }
-            int onDemand = template.path("TargetOnDemandCapacity").asInt(0);
-            int spot = template.path("TargetSpotCapacity").asInt(0);
+            int onDemand = JsonNodes.asInt(template.path("TargetOnDemandCapacity"), 0);
+            int spot = JsonNodes.asInt(template.path("TargetSpotCapacity"), 0);
             // Checked before anything changes, as ModifyInstanceFleet checks its request.
             InstanceFleetModification modification = fleetModification(onDemand, spot, configs, resize);
             ObjectNode snapshot = MAPPER.createObjectNode();
@@ -916,12 +917,12 @@ public class EmrCfnProvisioner implements CfnResourceProvisioner {
     /** Adds to {@code configs} the live fleet's configs of the types they lack: ModifyInstanceFleet needs them all. */
     private void keepAddedInstanceTypes(String clusterId, String fleetId, ArrayNode configs) {
         List<String> named = new ArrayList<>();
-        configs.forEach(config -> named.add(config.path("InstanceType").asString()));
+        configs.forEach(config -> named.add(JsonNodes.asText(config.path("InstanceType"))));
         for (EmrInstanceFleet fleet : emrService.listInstanceFleets(clusterId)) {
             if (fleetId.equals(fleet.getId())) {
                 List<String> added = EmrService.instanceTypesLeftOut(fleet.getInstanceTypes(), named);
                 for (JsonNode config : configsOf(fleet)) {
-                    if (added.contains(config.path("InstanceType").asString())) {
+                    if (added.contains(JsonNodes.asText(config.path("InstanceType")))) {
                         configs.add(config);
                     }
                 }
@@ -950,23 +951,23 @@ public class EmrCfnProvisioner implements CfnResourceProvisioner {
 
     /** Puts back a group's count and policy, or a fleet's capacities, each once the update had changed it. */
     private void restoreCapacity(JsonNode snapshot, boolean first, boolean second) {
-        String clusterId = snapshot.path("clusterId").asString();
+        String clusterId = JsonNodes.asText(snapshot.path("clusterId"));
         if (snapshot.has("fleetId")) {
             if (first) {
-                String fleetId = snapshot.path("fleetId").asString();
+                String fleetId = JsonNodes.asText(snapshot.path("fleetId"));
                 ArrayNode configs = snapshot.get("configs") instanceof ArrayNode prior ? prior.deepCopy() : null;
                 if (configs != null) {
                     keepAddedInstanceTypes(clusterId, fleetId, configs);
                 }
-                emrService.modifyInstanceFleet(clusterId, fleetId, fleetModification(snapshot.path("onDemand").asInt(),
-                        snapshot.path("spot").asInt(), configs, snapshot.get("resize")));
+                emrService.modifyInstanceFleet(clusterId, fleetId, fleetModification(JsonNodes.asInt(snapshot.path("onDemand"), 0),
+                        JsonNodes.asInt(snapshot.path("spot"), 0), configs, snapshot.get("resize")));
             }
             return;
         }
-        String groupId = snapshot.path("groupId").asString();
+        String groupId = JsonNodes.asText(snapshot.path("groupId"));
         if (first) {
-            emrService.modifyInstanceGroups(clusterId, snapshot.path("region").asString(),
-                    List.of(new InstanceGroupModification(groupId, snapshot.path("count").asInt(), null)));
+            emrService.modifyInstanceGroups(clusterId, JsonNodes.asText(snapshot.path("region")),
+                    List.of(new InstanceGroupModification(groupId, JsonNodes.asInt(snapshot.path("count"), 0), null)));
         }
         if (second) {
             JsonNode policy = snapshot.get("policy");
@@ -985,7 +986,7 @@ public class EmrCfnProvisioner implements CfnResourceProvisioner {
      * wording is Floci's.
      */
     private static void requireTask(JsonNode template, String name) {
-        String role = template.path(name).asString();
+        String role = JsonNodes.asText(template.path(name));
         if (!"TASK".equals(role)) {
             throw new AwsException("InvalidRequest", name + " must be TASK, the one value the template reference "
                     + "allows, not " + role + ".", 400);

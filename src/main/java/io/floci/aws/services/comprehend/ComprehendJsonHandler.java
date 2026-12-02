@@ -1,6 +1,7 @@
 package io.floci.aws.services.comprehend;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
@@ -63,6 +64,6 @@ public class ComprehendJsonHandler {
             throw new AwsException("SerializationException",
                     "Unable to unmarshal request; the value for '" + field + "' is not a string.", 400);
         }
-        return value.asString();
+        return JsonNodes.asText(value);
     }
 }

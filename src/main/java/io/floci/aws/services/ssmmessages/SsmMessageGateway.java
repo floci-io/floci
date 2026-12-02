@@ -2,6 +2,7 @@ package io.floci.aws.services.ssmmessages;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.Resettable;
 import io.quarkus.runtime.annotations.RegisterForReflection;
@@ -228,11 +229,11 @@ public class SsmMessageGateway implements Resettable {
         }
         try {
             JsonNode opening = text.length() <= 16 * 1024 ? mapper.readTree(text) : null;
-            if (opening == null || !"1.0".equals(opening.path("MessageSchemaVersion").stringValue())) {
+            if (opening == null || !"1.0".equals(opening.path("MessageSchemaVersion").stringValue(null))) {
                 reject(connection, (short) 1002, "Malformed opening message");
                 return;
             }
-            String token = opening.path("TokenValue").stringValue();
+            String token = opening.path("TokenValue").stringValue(null);
             if (token != null && claim.test(token, opening)) {
                 connection.authenticated = true;
                 vertx.cancelTimer(connection.timer);
@@ -312,8 +313,8 @@ public class SsmMessageGateway implements Resettable {
         // The stock session worker can use an empty ClientId for both creation and opening.
         JsonNode clientId = opening.path("ClientId");
         return (clientId.isMissingNode() || clientId.isNull() || clientId.isString())
-                && Objects.equals(grant.binding(), clientId.stringValue())
-                && session.target.node().instanceId().equals(opening.path("ClientInstanceId").stringValue());
+                && Objects.equals(grant.binding(), clientId.stringValue(null))
+                && session.target.node().instanceId().equals(opening.path("ClientInstanceId").stringValue(null));
     }
 
     private void detach(Session session, Peer side, Peer other, Connection connection) {
@@ -422,10 +423,10 @@ public class SsmMessageGateway implements Resettable {
     }
 
     private void readSessionState(Session session, JsonNode payload) {
-        if (!session.id.equals(payload.path("SessionId").stringValue())) {
+        if (!session.id.equals(payload.path("SessionId").stringValue(null))) {
             throw new IllegalArgumentException("Session state is for a different session");
         }
-        switch (payload.path("SessionState").asString()) {
+        switch (JsonNodes.asText(payload.path("SessionState"))) {
             case "Connected" -> {
                 session.agentReady = true;
                 updateConnectivity(session);
@@ -452,8 +453,8 @@ public class SsmMessageGateway implements Resettable {
 
     private void completeTask(Node node, AgentMessage message) {
         JsonNode payload = readJson(message);
-        String id = payload.path("TaskId").asString("");
-        String topic = payload.path("Topic").asString("");
+        String id = JsonNodes.asText(payload.path("TaskId"), "");
+        String topic = JsonNodes.asText(payload.path("Topic"), "");
         if (id.isBlank() || topic.isBlank()) {
             throw new IllegalArgumentException("Invalid task completion");
         }
@@ -464,7 +465,7 @@ public class SsmMessageGateway implements Resettable {
         sendControl(node, frame("agent_task_acknowledge", Map.of("SchemaVersion", 1, "TaskId", id,
                 "Topic", topic, "MessageId", message.messageId().toString())));
         if (session != null && session.completion == null) {
-            session.completion = "Success".equals(payload.path("FinalTaskStatus").asString())
+            session.completion = "Success".equals(JsonNodes.asText(payload.path("FinalTaskStatus")))
                     ? SessionState.TERMINATED : SessionState.FAILED;
             if (session.agent.connection == null) {
                 finish(session, session.completion);

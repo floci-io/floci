@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ses.SesIdentityService;
 import io.floci.aws.services.ses.SesReceiptRuleService;
@@ -128,7 +129,7 @@ public class SesReceiptRuleCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private static Identity identity(JsonNode address) {
-        return new Identity(address.path("set").asString(), address.path("name").asString());
+        return new Identity(JsonNodes.asText(address.path("set")), JsonNodes.asText(address.path("name")));
     }
 
     private static ObjectNode address(Identity identity, String region) {
@@ -166,7 +167,7 @@ public class SesReceiptRuleCfnProvisioner implements CfnResourceProvisioner {
     private void deletePending(StackResource resource) {
         ObjectNode pending = read(resource, CLEANUP_ATTR);
         CfnLifecycleRecords.deletePending(resource, CLEANUP_ATTR, pending, true,
-                record -> delete(identity(record), record.path("region").asString()));
+                record -> delete(identity(record), JsonNodes.asText(record.path("region"))));
     }
 
     @Override
@@ -175,15 +176,15 @@ public class SesReceiptRuleCfnProvisioner implements CfnResourceProvisioner {
         if (snapshot == null) {
             return false;
         }
-        String region = snapshot.path("region").asString();
-        if (snapshot.path("replacement").asBoolean()) {
+        String region = JsonNodes.asText(snapshot.path("region"));
+        if (JsonNodes.asBoolean(snapshot.path("replacement"), false)) {
             // Ref is name-only, so both addresses must survive even when their names are equal.
-            if (!snapshot.path("rollbackStarted").asBoolean()) {
+            if (!JsonNodes.asBoolean(snapshot.path("rollbackStarted"), false)) {
                 setCleanup(resource, identity(snapshot.path("target")), region, false);
                 snapshot.put("rollbackStarted", true);
                 resource.getAttributes().put(UPDATE_ATTR, snapshot.toString());
             }
-            resource.setPhysicalId(snapshot.path("physicalId").asString());
+            resource.setPhysicalId(JsonNodes.asText(snapshot.path("physicalId")));
             if (snapshot.has("set")) {
                 setIdentity(resource, identity(snapshot));
             } else {
@@ -197,14 +198,14 @@ public class SesReceiptRuleCfnProvisioner implements CfnResourceProvisioner {
             } catch (JacksonException e) {
                 throw new IllegalStateException("Invalid SES receipt rule snapshot", e);
             }
-            rules.updateReceiptRule(snapshot.path("set").asString(), previous, region,
+            rules.updateReceiptRule(JsonNodes.asText(snapshot.path("set")), previous, region,
                     sender -> identities.isVerifiedSender(sender, region));
-            rules.setReceiptRulePosition(snapshot.path("set").asString(), previous.getName(),
-                    snapshot.path("after").asString(null), region);
+            rules.setReceiptRulePosition(JsonNodes.asText(snapshot.path("set")), previous.getName(),
+                    JsonNodes.asText(snapshot.path("after"), null), region);
         }
         resource.getAttributes().clear();
         snapshot.path("attributes").properties().iterator().forEachRemaining(e ->
-                resource.getAttributes().put(e.getKey(), e.getValue().asString()));
+                resource.getAttributes().put(e.getKey(), JsonNodes.asText(e.getValue())));
         return true;
     }
 
@@ -241,7 +242,7 @@ public class SesReceiptRuleCfnProvisioner implements CfnResourceProvisioner {
     public UpdateCleanupResult completeDeleteCleanup(StackResource resource) {
         ObjectNode pending = read(resource, CLEANUP_ATTR);
         return CfnLifecycleRecords.completePending(resource, CLEANUP_ATTR, UPDATE_ATTR, pending, true,
-                record -> delete(identity(record), record.path("region").asString()));
+                record -> delete(identity(record), JsonNodes.asText(record.path("region"))));
     }
 
     @Override
@@ -270,7 +271,7 @@ public class SesReceiptRuleCfnProvisioner implements CfnResourceProvisioner {
                 if (!recipient.isString()) {
                     throw invalid("Recipients must be an array of strings.");
                 }
-                rule.getRecipients().add(recipient.stringValue());
+                rule.getRecipients().add(recipient.stringValue(null));
             }
         }
         JsonNode actions = node.get("Actions");
@@ -297,7 +298,7 @@ public class SesReceiptRuleCfnProvisioner implements CfnResourceProvisioner {
                     if (!fields.contains(member.getKey()) || !member.getValue().isString()) {
                         throw invalid("Invalid " + entry.getKey() + " property: " + member.getKey());
                     }
-                    parsedAction.getProperties().put(member.getKey(), member.getValue().stringValue());
+                    parsedAction.getProperties().put(member.getKey(), member.getValue().stringValue(null));
                 });
                 parsed.add(parsedAction);
             }
@@ -314,10 +315,10 @@ public class SesReceiptRuleCfnProvisioner implements CfnResourceProvisioner {
             }
             return null;
         }
-        if (!value.isString() || value.stringValue().isBlank()) {
+        if (!value.isString() || value.stringValue(null).isBlank()) {
             throw invalid(key + " must be a nonempty string.");
         }
-        return value.stringValue();
+        return value.stringValue(null);
     }
 
     private static boolean bool(JsonNode node, String key) {
@@ -326,10 +327,10 @@ public class SesReceiptRuleCfnProvisioner implements CfnResourceProvisioner {
             return false;
         }
         if (!value.isBoolean() && !(value.isString()
-                && Set.of("true", "false").contains(value.stringValue()))) {
+                && Set.of("true", "false").contains(value.stringValue(null)))) {
             throw invalid(key + " must be a boolean.");
         }
-        return value.asBoolean();
+        return JsonNodes.asBoolean(value, false);
     }
 
     private static AwsException invalid(String message) {

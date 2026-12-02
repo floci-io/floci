@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.route53.Route53Service;
 import io.floci.aws.services.route53.model.AliasTarget;
@@ -217,10 +218,10 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
         JsonNode written = snapshot.path("written");
         String comment = "CloudFormation rollback " + resource.getLogicalId();
         String priorZoneId = before.attributes().get(RECORD_ZONE_ATTR);
-        String writtenZoneId = written.path("zoneId").asString(null);
+        String writtenZoneId = JsonNodes.asText(written.path("zoneId"), null);
         ResourceRecordSet writtenRecord = writtenZoneId != null && zoneExists(writtenZoneId)
-                ? findRecord(writtenZoneId, written.path("name").asString(), written.path("type").asString(),
-                        written.path("setIdentifier").asString(null))
+                ? findRecord(writtenZoneId, JsonNodes.asText(written.path("name")), JsonNodes.asText(written.path("type")),
+                        JsonNodes.asText(written.path("setIdentifier"), null))
                 : null;
         List<Map<String, Object>> changes = new ArrayList<>();
         boolean sameZone = Objects.equals(writtenZoneId, priorZoneId);
@@ -620,7 +621,7 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
     }
 
     private static GroupSnapshot snapshotFrom(JsonNode snapshot) {
-        return new GroupSnapshot(snapshot.path("physicalId").asString(null),
+        return new GroupSnapshot(JsonNodes.asText(snapshot.path("physicalId"), null),
                 MAPPER.convertValue(snapshot.path("attributes"), ATTRIBUTES));
     }
 
@@ -644,7 +645,7 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
         }
         try {
             JsonNode owed = MAPPER.readTree(raw);
-            return new OwedRecords(owed.path("zoneId").asString(), MAPPER.convertValue(owed.path("records"), RECORDS));
+            return new OwedRecords(JsonNodes.asText(owed.path("zoneId")), MAPPER.convertValue(owed.path("records"), RECORDS));
         } catch (JacksonException | IllegalArgumentException e) {
             throw new IllegalStateException(
                     "Could not read the records " + resource.getLogicalId() + " owes a delete", e);
@@ -769,9 +770,9 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
             return null;
         }
         AliasTarget target = new AliasTarget();
-        target.setDnsName(node.path("DNSName").asString(null));
-        target.setHostedZoneId(node.path("HostedZoneId").asString(null));
-        target.setEvaluateTargetHealth(node.path("EvaluateTargetHealth").asBoolean(false));
+        target.setDnsName(JsonNodes.asText(node.path("DNSName"), null));
+        target.setHostedZoneId(JsonNodes.asText(node.path("HostedZoneId"), null));
+        target.setEvaluateTargetHealth(JsonNodes.asBoolean(node.path("EvaluateTargetHealth"), false));
         return target;
     }
 
@@ -866,7 +867,7 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
             if (value == null || value.isNull() || value.isMissingNode()) {
                 values.putNull(member);
             } else {
-                values.put(member, value.asString());
+                values.put(member, JsonNodes.asText(value));
             }
         }
         return values.toString();
@@ -931,7 +932,7 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
     }
 
     private static HealthCheckConfig parseHealthCheckConfig(JsonNode node) {
-        String type = node.path("Type").asString(null);
+        String type = JsonNodes.asText(node.path("Type"), null);
         if (type == null || type.isBlank()) {
             throw new AwsException("ValidationError",
                     "AWS::Route53::HealthCheck HealthCheckConfig requires Type.", 400);
@@ -943,10 +944,10 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
         }
         HealthCheckConfig config = new HealthCheckConfig();
         config.setType(type);
-        config.setIpAddress(node.path("IPAddress").asString(null));
+        config.setIpAddress(JsonNodes.asText(node.path("IPAddress"), null));
         config.setPort(integerMember(node, "Port"));
-        config.setResourcePath(node.path("ResourcePath").asString(null));
-        config.setFullyQualifiedDomainName(node.path("FullyQualifiedDomainName").asString(null));
+        config.setResourcePath(JsonNodes.asText(node.path("ResourcePath"), null));
+        config.setFullyQualifiedDomainName(JsonNodes.asText(node.path("FullyQualifiedDomainName"), null));
         config.setRequestInterval(integerMember(node, "RequestInterval"));
         config.setFailureThreshold(integerMember(node, "FailureThreshold"));
         return config;
@@ -954,13 +955,13 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
 
     private static HealthCheckConfig configFromSnapshot(JsonNode node) {
         HealthCheckConfig config = new HealthCheckConfig();
-        config.setType(node.path("Type").asString(null));
-        config.setIpAddress(node.path("IPAddress").asString(null));
-        config.setPort(node.hasNonNull("Port") ? node.get("Port").asInt() : null);
-        config.setResourcePath(node.path("ResourcePath").asString(null));
-        config.setFullyQualifiedDomainName(node.path("FullyQualifiedDomainName").asString(null));
-        config.setRequestInterval(node.hasNonNull("RequestInterval") ? node.get("RequestInterval").asInt() : null);
-        config.setFailureThreshold(node.hasNonNull("FailureThreshold") ? node.get("FailureThreshold").asInt() : null);
+        config.setType(JsonNodes.asText(node.path("Type"), null));
+        config.setIpAddress(JsonNodes.asText(node.path("IPAddress"), null));
+        config.setPort(node.hasNonNull("Port") ? JsonNodes.asInt(node.get("Port"), 0) : null);
+        config.setResourcePath(JsonNodes.asText(node.path("ResourcePath"), null));
+        config.setFullyQualifiedDomainName(JsonNodes.asText(node.path("FullyQualifiedDomainName"), null));
+        config.setRequestInterval(node.hasNonNull("RequestInterval") ? JsonNodes.asInt(node.get("RequestInterval"), 0) : null);
+        config.setFailureThreshold(node.hasNonNull("FailureThreshold") ? JsonNodes.asInt(node.get("FailureThreshold"), 0) : null);
         return config;
     }
 
@@ -970,10 +971,10 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
             return null;
         }
         try {
-            return Integer.parseInt(value.asString().trim());
+            return Integer.parseInt(JsonNodes.asText(value).trim());
         } catch (NumberFormatException e) {
             throw new AwsException("ValidationError",
-                    "AWS::Route53::HealthCheck " + name + " must be an integer: " + value.asString(), 400);
+                    "AWS::Route53::HealthCheck " + name + " must be an integer: " + JsonNodes.asText(value), 400);
         }
     }
 
@@ -996,7 +997,7 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
         }
 
         JsonNode resolved = ctx.engine().resolveNode(props);
-        String comment = resolved.path("HostedZoneConfig").path("Comment").asString(null);
+        String comment = JsonNodes.asText(resolved.path("HostedZoneConfig").path("Comment"), null);
         List<VpcAssociation> vpcs = parseVpcs(resolved.path("VPCs"));
         String declaredDelegationSet = ctx.resolveOptional(props, "DelegationSetId");
         String delegationSetId = isSet(declaredDelegationSet) ? declaredDelegationSet : null;
@@ -1223,10 +1224,10 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
             throw new IllegalStateException("Could not read the health check update snapshot for "
                     + resource.getLogicalId(), e);
         }
-        String id = snapshot.path("id").asString();
+        String id = JsonNodes.asText(snapshot.path("id"));
         route53Service.updateHealthCheck(id, configFromSnapshot(snapshot.path("config")));
         Map<String, String> tags = new LinkedHashMap<>();
-        snapshot.path("tags").properties().iterator().forEachRemaining(tag -> tags.put(tag.getKey(), tag.getValue().asString()));
+        snapshot.path("tags").properties().iterator().forEachRemaining(tag -> tags.put(tag.getKey(), JsonNodes.asText(tag.getValue())));
         reconcileHealthCheckTags(id, tags);
         resource.getAttributes().remove(CfnRollback.HEALTH_CHECK_UPDATE_SNAPSHOT_ATTR);
         return true;
@@ -1324,8 +1325,8 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
         List<VpcAssociation> vpcs = new ArrayList<>();
         if (node.isArray()) {
             for (JsonNode item : node) {
-                String id = item.path("VPCId").asString(null);
-                String region = item.path("VPCRegion").asString(null);
+                String id = JsonNodes.asText(item.path("VPCId"), null);
+                String region = JsonNodes.asText(item.path("VPCRegion"), null);
                 if (id == null || id.isBlank() || region == null || region.isBlank()) {
                     // AWS requires both fields on every VPCs entry; silently dropping an
                     // incomplete one would create an unassociated public zone while the
@@ -1343,12 +1344,12 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
         List<Map<String, String>> tags = new ArrayList<>();
         if (node.isArray()) {
             for (JsonNode item : node) {
-                String key = item.path("Key").asString(null);
+                String key = JsonNodes.asText(item.path("Key"), null);
                 // Matches ProvisionContext.resolveTags: a blank key is skipped rather than
                 // persisted, since Route53Service.changeTagsForResource would otherwise write
                 // a tag AWS itself would reject for having an empty key.
                 if (key != null && !key.isBlank()) {
-                    tags.add(Map.of("Key", key, "Value", item.path("Value").asString("")));
+                    tags.add(Map.of("Key", key, "Value", JsonNodes.asText(item.path("Value"), "")));
                 }
             }
         }

@@ -1,5 +1,6 @@
 package io.floci.aws.services.redshift.spectrum;
 
+import io.floci.aws.core.common.JsonNodes;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.BooleanNode;
 import tools.jackson.databind.node.DecimalNode;
@@ -97,18 +98,18 @@ final class ExternalFunctionValues {
 
     private static String numericResult(String base, JsonNode value) {
         // PostgreSQL numeric can hold NaN, which travels as text because JSON has no NaN
-        if (value.isString() && "NaN".equalsIgnoreCase(value.stringValue())) {
+        if (value.isString() && "NaN".equalsIgnoreCase(value.stringValue(null))) {
             return "NaN";
         }
-        return number(base, value).decimalValue().toPlainString();
+        return JsonNodes.decimalValue(number(base, value)).toPlainString();
     }
 
     private static String floatResult(String base, JsonNode value) {
         // the non-finite values a float argument travels as come back the same way
-        if (value.isString() && NON_FINITE.contains(value.stringValue())) {
-            return value.stringValue();
+        if (value.isString() && NON_FINITE.contains(value.stringValue(null))) {
+            return value.stringValue(null);
         }
-        return Double.toString(number(base, value).doubleValue());
+        return Double.toString(JsonNodes.doubleValue(number(base, value)));
     }
 
     private static String whole(String base, JsonNode value, long min, long max) {
@@ -116,7 +117,7 @@ final class ExternalFunctionValues {
         if (!value.isNumber()) {
             throw mistyped(base, value);
         }
-        BigDecimal decimal = value.decimalValue();
+        BigDecimal decimal = JsonNodes.decimalValue(value);
         if (decimal.stripTrailingZeros().scale() > 0) {
             throw mistyped(base, value);
         }
@@ -139,14 +140,14 @@ final class ExternalFunctionValues {
         if (!value.isBoolean()) {
             throw mistyped(base, value);
         }
-        return value.booleanValue();
+        return value.booleanValue(false);
     }
 
     private static String text(String base, JsonNode value) {
         if (!value.isString()) {
             throw mistyped(base, value);
         }
-        return value.stringValue();
+        return value.stringValue(null);
     }
 
     private static String date(String text) {

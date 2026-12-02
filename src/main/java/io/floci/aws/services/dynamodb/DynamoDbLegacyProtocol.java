@@ -1,6 +1,7 @@
 package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Api;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Call;
@@ -75,7 +76,7 @@ final class DynamoDbLegacyProtocol {
             if (!request.get("Count").isBoolean()) {
                 throw invalid("Count must be a boolean");
             }
-            if (request.get("Count").booleanValue()) {
+            if (request.get("Count").booleanValue(false)) {
                 converted.put("Select", "COUNT");
             }
         }
@@ -109,7 +110,7 @@ final class DynamoDbLegacyProtocol {
         for (JsonNode capacity : reply.body().path("ConsumedCapacity")) {
             ObjectNode units = object();
             units.set("ConsumedCapacityUnits", capacity.get("CapacityUnits"));
-            capacities.set(capacity.path("TableName").asString(), units);
+            capacities.set(JsonNodes.asText(capacity.path("TableName")), units);
         }
         result.set("Responses", capacities);
         JsonNode unprocessed = reply.body().get("UnprocessedItems");
@@ -189,10 +190,10 @@ final class DynamoDbLegacyProtocol {
     private static ObjectNode legacySchema(JsonNode table) {
         ObjectNode result = object();
         for (JsonNode key : table.path("KeySchema")) {
-            String name = key.path("AttributeName").asString();
+            String name = JsonNodes.asText(key.path("AttributeName"));
             for (JsonNode definition : table.path("AttributeDefinitions")) {
-                if (name.equals(definition.path("AttributeName").asString())) {
-                    result.set("HASH".equals(key.path("KeyType").asString()) ? "HashKeyElement" : "RangeKeyElement",
+                if (name.equals(JsonNodes.asText(definition.path("AttributeName")))) {
+                    result.set("HASH".equals(JsonNodes.asText(key.path("KeyType"))) ? "HashKeyElement" : "RangeKeyElement",
                             fields(definition, "AttributeName", "AttributeType"));
                 }
             }
@@ -202,8 +203,8 @@ final class DynamoDbLegacyProtocol {
 
     private static String keyName(JsonNode table, String type) {
         for (JsonNode key : table.path("KeySchema")) {
-            if (type.equals(key.path("KeyType").asString())) {
-                return key.path("AttributeName").asString();
+            if (type.equals(JsonNodes.asText(key.path("KeyType")))) {
+                return JsonNodes.asText(key.path("AttributeName"));
             }
         }
         return null;
@@ -211,10 +212,10 @@ final class DynamoDbLegacyProtocol {
 
     private static String tableName(JsonNode request) {
         JsonNode value = request.get("TableName");
-        if (value == null || !value.isString() || value.asString().isBlank()) {
+        if (value == null || !value.isString() || JsonNodes.asText(value).isBlank()) {
             throw invalid("TableName is required");
         }
-        return value.asString();
+        return JsonNodes.asText(value);
     }
 
     private static JsonNode requiredObject(JsonNode parent, String name) {

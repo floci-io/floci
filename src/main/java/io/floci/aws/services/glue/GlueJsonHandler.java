@@ -3,6 +3,7 @@ package io.floci.aws.services.glue;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsJsonTimestamp;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.services.glue.model.*;
 import io.floci.aws.services.glue.schemaregistry.GlueSchemaRegistryService;
@@ -90,32 +91,32 @@ public class GlueJsonHandler {
                 yield Response.ok().build();
             }
             case "CreateCatalog" -> {
-                catalogService.createCatalog(request.path("Name").asString(null), request.get("CatalogInput"),
+                catalogService.createCatalog(JsonNodes.asText(request.path("Name"), null), request.get("CatalogInput"),
                         request.has("Tags") ? mapper.convertValue(request.get("Tags"), STRING_MAP) : null, region);
                 yield Response.ok(Map.of()).build();
             }
             case "GetCatalog" -> Response.ok(Map.of("Catalog",
-                    catalogService.getCatalog(request.path("CatalogId").asString(null), region))).build();
+                    catalogService.getCatalog(JsonNodes.asText(request.path("CatalogId"), null), region))).build();
             case "GetCatalogs" -> {
                 GlueService.Page<GlueCatalog> page = catalogService.getCatalogs(
-                        request.path("ParentCatalogId").asString(null), request.path("Recursive").asBoolean(false),
-                        request.path("IncludeRoot").asBoolean(false),
+                        JsonNodes.asText(request.path("ParentCatalogId"), null), JsonNodes.asBoolean(request.path("Recursive"), false),
+                        JsonNodes.asBoolean(request.path("IncludeRoot"), false),
                         Pagination.parseMaxResults(request, "MaxResults", "InvalidInputException"),
                         Pagination.parseNextToken(request, "NextToken", "InvalidInputException"), region);
                 yield Response.ok(pageResponse("CatalogList", page.items(), page.nextToken())).build();
             }
             case "UpdateCatalog" -> {
-                catalogService.updateCatalog(request.path("CatalogId").asString(null), request.get("CatalogInput"),
+                catalogService.updateCatalog(JsonNodes.asText(request.path("CatalogId"), null), request.get("CatalogInput"),
                         region);
                 yield Response.ok(Map.of()).build();
             }
             case "DeleteCatalog" -> {
-                catalogService.deleteCatalog(request.path("CatalogId").asString(null), region);
+                catalogService.deleteCatalog(JsonNodes.asText(request.path("CatalogId"), null), region);
                 yield Response.ok(Map.of()).build();
             }
             case "GetDatabase" -> {
-                String name = request.get("Name").asString();
-                String catalogId = request.path("CatalogId").asString(null);
+                String name = JsonNodes.asText(request.get("Name"));
+                String catalogId = JsonNodes.asText(request.path("CatalogId"), null);
                 Database db = catalogService.isDefaultCatalog(catalogId)
                         ? glueService.getDatabase(name)
                         : catalogService.getDatabase(catalogId, name, region);
@@ -123,49 +124,49 @@ public class GlueJsonHandler {
             }
             case "GetDatabases" -> handleGetDatabases(request, region);
             case "DeleteDatabase" -> {
-                String name = request.get("Name").asString();
+                String name = JsonNodes.asText(request.get("Name"));
                 glueService.deleteDatabase(name, region);
                 yield Response.ok().build();
             }
             case "UpdateDatabase" -> {
-                String name = request.get("Name").asString();
+                String name = JsonNodes.asText(request.get("Name"));
                 Database db = mapper.treeToValue(request.get("DatabaseInput"), Database.class);
                 glueService.updateDatabase(name, db);
                 yield Response.ok().build();
             }
             case "CreateTable" -> {
-                String dbName = request.get("DatabaseName").asString();
+                String dbName = JsonNodes.asText(request.get("DatabaseName"));
                 Table table = mapper.treeToValue(request.get("TableInput"), Table.class);
                 glueService.createTable(dbName, table);
                 yield Response.ok().build();
             }
             case "GetTable" -> {
-                String dbName = request.get("DatabaseName").asString();
-                String tableName = request.get("Name").asString();
-                String catalogId = request.path("CatalogId").asString(null);
+                String dbName = JsonNodes.asText(request.get("DatabaseName"));
+                String tableName = JsonNodes.asText(request.get("Name"));
+                String catalogId = JsonNodes.asText(request.path("CatalogId"), null);
                 Table table = catalogService.isDefaultCatalog(catalogId)
                         ? glueService.getTable(dbName, tableName)
                         : catalogService.getTable(catalogId, dbName, tableName, region);
                 yield Response.ok(Map.of("Table", GlueService.withReadDefaults(table))).build();
             }
             case "CreatePartitionIndex" -> {
-                String dbName = request.get("DatabaseName").asString();
-                String tableName = request.get("TableName").asString();
+                String dbName = JsonNodes.asText(request.get("DatabaseName"));
+                String tableName = JsonNodes.asText(request.get("TableName"));
                 PartitionIndex index = mapper.treeToValue(request.get("PartitionIndex"), PartitionIndex.class);
                 glueService.createPartitionIndex(dbName, tableName, index);
                 // AWS answers with an empty body, as it does for CreateTable above.
                 yield Response.ok().build();
             }
             case "DeletePartitionIndex" -> {
-                String dbName = request.get("DatabaseName").asString();
-                String tableName = request.get("TableName").asString();
-                String indexName = request.get("IndexName").asString();
+                String dbName = JsonNodes.asText(request.get("DatabaseName"));
+                String tableName = JsonNodes.asText(request.get("TableName"));
+                String indexName = JsonNodes.asText(request.get("IndexName"));
                 glueService.deletePartitionIndex(dbName, tableName, indexName);
                 yield Response.ok().build();
             }
             case "GetPartitionIndexes" -> {
-                String dbName = request.get("DatabaseName").asString();
-                String tableName = request.get("TableName").asString();
+                String dbName = JsonNodes.asText(request.get("DatabaseName"));
+                String tableName = JsonNodes.asText(request.get("TableName"));
                 // The service resolves the table first, so a missing one is reported as such
                 // rather than as an empty index list.
                 yield Response.ok(Map.of(
@@ -175,8 +176,8 @@ public class GlueJsonHandler {
             case "GetTables" -> {
                 Integer maxResults = Pagination.parseMaxResults(request, "MaxResults", "InvalidInputException");
                 String nextToken = Pagination.parseNextToken(request, "NextToken", "InvalidInputException");
-                String dbName = request.get("DatabaseName").asString();
-                String catalogId = request.path("CatalogId").asString(null);
+                String dbName = JsonNodes.asText(request.get("DatabaseName"));
+                String catalogId = JsonNodes.asText(request.path("CatalogId"), null);
                 GlueService.Page<Table> page = catalogService.isDefaultCatalog(catalogId)
                         ? glueService.getTables(dbName, maxResults, nextToken)
                         : catalogService.getTables(catalogId, dbName, maxResults, nextToken, region);
@@ -184,49 +185,49 @@ public class GlueJsonHandler {
                 yield Response.ok(pageResponse("TableList", tables, page.nextToken())).build();
             }
             case "UpdateTable" -> {
-                String dbName = request.get("DatabaseName").asString();
+                String dbName = JsonNodes.asText(request.get("DatabaseName"));
                 Table table = mapper.treeToValue(request.get("TableInput"), Table.class);
-                glueService.updateTable(dbName, table, request.path("VersionId").asString(null),
-                        request.path("SkipArchive").asBoolean(false));
+                glueService.updateTable(dbName, table, JsonNodes.asText(request.path("VersionId"), null),
+                        JsonNodes.asBoolean(request.path("SkipArchive"), false));
                 yield Response.ok().build();
             }
             case "GetTableVersions" -> {
                 Integer maxResults = Pagination.parseMaxResults(request, "MaxResults", "InvalidInputException");
                 String nextToken = Pagination.parseNextToken(request, "NextToken", "InvalidInputException");
-                String dbName = request.get("DatabaseName").asString();
-                String tableName = request.get("TableName").asString();
+                String dbName = JsonNodes.asText(request.get("DatabaseName"));
+                String tableName = JsonNodes.asText(request.get("TableName"));
                 GlueService.Page<Map<String, Object>> page = glueService.getTableVersions(
                         dbName, tableName, maxResults, nextToken);
                 yield Response.ok(pageResponse("TableVersions", page.items(), page.nextToken())).build();
             }
             case "GetTableVersion" -> {
-                String dbName = request.get("DatabaseName").asString();
-                String tableName = request.get("TableName").asString();
+                String dbName = JsonNodes.asText(request.get("DatabaseName"));
+                String tableName = JsonNodes.asText(request.get("TableName"));
                 yield Response.ok(Map.of("TableVersion", glueService.getTableVersion(
-                        dbName, tableName, request.path("VersionId").asString(null)))).build();
+                        dbName, tableName, JsonNodes.asText(request.path("VersionId"), null)))).build();
             }
             case "DeleteTableVersion" -> {
-                String dbName = request.get("DatabaseName").asString();
-                String tableName = request.get("TableName").asString();
-                glueService.deleteTableVersion(dbName, tableName, request.path("VersionId").asString(null));
+                String dbName = JsonNodes.asText(request.get("DatabaseName"));
+                String tableName = JsonNodes.asText(request.get("TableName"));
+                glueService.deleteTableVersion(dbName, tableName, JsonNodes.asText(request.path("VersionId"), null));
                 yield Response.ok().build();
             }
             case "BatchDeleteTableVersion" -> {
-                String dbName = request.get("DatabaseName").asString();
-                String tableName = request.get("TableName").asString();
+                String dbName = JsonNodes.asText(request.get("DatabaseName"));
+                String tableName = JsonNodes.asText(request.get("TableName"));
                 List<String> versionIds = mapper.convertValue(request.get("VersionIds"), STRING_LIST);
                 yield Response.ok(Map.of("Errors", glueService.batchDeleteTableVersions(
                         dbName, tableName, versionIds == null ? List.of() : versionIds))).build();
             }
             case "SearchTables" -> handleSearchTables(request);
             case "DeleteTable" -> {
-                String dbName = request.get("DatabaseName").asString();
-                String tableName = request.get("Name").asString();
+                String dbName = JsonNodes.asText(request.get("DatabaseName"));
+                String tableName = JsonNodes.asText(request.get("Name"));
                 glueService.deleteTable(dbName, tableName);
                 yield Response.ok().build();
             }
             case "BatchDeleteTable" -> {
-                String dbName = request.get("DatabaseName").asString();
+                String dbName = JsonNodes.asText(request.get("DatabaseName"));
                 List<String> tableNames = mapper.convertValue(request.get("TablesToDelete"), STRING_LIST);
                 yield Response.ok(Map.of("Errors", glueService.batchDeleteTables(dbName, tableNames))).build();
             }
@@ -234,8 +235,8 @@ public class GlueJsonHandler {
             case "GetColumnStatisticsForTable" -> handleGetColumnStatisticsForTable(request);
             case "DeleteColumnStatisticsForTable" -> handleDeleteColumnStatisticsForTable(request);
             case "CreatePartition" -> {
-                String dbName = request.get("DatabaseName").asString();
-                String tableName = request.get("TableName").asString();
+                String dbName = JsonNodes.asText(request.get("DatabaseName"));
+                String tableName = JsonNodes.asText(request.get("TableName"));
                 Partition partition = mapper.treeToValue(request.get("PartitionInput"), Partition.class);
                 glueService.createPartition(dbName, tableName, partition);
                 yield Response.ok().build();
@@ -247,9 +248,9 @@ public class GlueJsonHandler {
             case "GetPartitions" -> {
                 Integer maxResults = Pagination.parseMaxResults(request, "MaxResults", "InvalidInputException");
                 String nextToken = Pagination.parseNextToken(request, "NextToken", "InvalidInputException");
-                String dbName = request.get("DatabaseName").asString();
-                String tableName = request.get("TableName").asString();
-                String expression = request.path("Expression").asString(null);
+                String dbName = JsonNodes.asText(request.get("DatabaseName"));
+                String tableName = JsonNodes.asText(request.get("TableName"));
+                String expression = JsonNodes.asText(request.path("Expression"), null);
                 GlueService.Segment segment = request.hasNonNull("Segment") ? segment(request.get("Segment")) : null;
                 GlueService.Page<Partition> page = glueService.getPartitions(dbName, tableName, expression, segment,
                         maxResults, nextToken);
@@ -338,15 +339,15 @@ public class GlueJsonHandler {
                 yield Response.ok(response).build();
             }
             case "StartJobRun" -> {
-                JobRun run = jobRunService.startJobRun(request.path("JobName").asString(null),
-                        request.path("JobRunId").asString(null), jobRunOverrides(request));
+                JobRun run = jobRunService.startJobRun(JsonNodes.asText(request.path("JobName"), null),
+                        JsonNodes.asText(request.path("JobRunId"), null), jobRunOverrides(request));
                 yield Response.ok(Map.of("JobRunId", run.getId())).build();
             }
             case "GetJobRun" -> Response.ok(Map.of("JobRun", jobRunService.getJobRun(
-                    request.path("JobName").asString(null), request.path("RunId").asString(null)))).build();
+                    JsonNodes.asText(request.path("JobName"), null), JsonNodes.asText(request.path("RunId"), null)))).build();
             case "GetJobRuns" -> {
                 GlueService.Page<JobRun> page = jobRunService.getJobRuns(
-                        request.path("JobName").asString(null), readMaxResults(request), readNextToken(request));
+                        JsonNodes.asText(request.path("JobName"), null), readMaxResults(request), readNextToken(request));
                 yield Response.ok(pageResponse("JobRuns", page.items(), page.nextToken())).build();
             }
             case "BatchStopJobRun" -> handleBatchStopJobRun(request);
@@ -362,7 +363,7 @@ public class GlueJsonHandler {
                 yield Response.ok().build();
             }
             case "GetClassifier" -> Response.ok(Map.of(
-                    "Classifier", glueService.getClassifier(request.path("Name").asString(null)))).build();
+                    "Classifier", glueService.getClassifier(JsonNodes.asText(request.path("Name"), null)))).build();
             case "GetClassifiers" -> {
                 GlueService.Page<Classifier> page = glueService.getClassifiers(
                         readMaxResults(request), readNextToken(request));
@@ -374,7 +375,7 @@ public class GlueJsonHandler {
                 yield Response.ok().build();
             }
             case "DeleteClassifier" -> {
-                glueService.deleteClassifier(request.path("Name").asString(null));
+                glueService.deleteClassifier(JsonNodes.asText(request.path("Name"), null));
                 yield Response.ok().build();
             }
             case "CreateCrawler" -> {
@@ -426,11 +427,11 @@ public class GlueJsonHandler {
                 yield Response.ok(response).build();
             }
             case "StartCrawler" -> {
-                crawlerRunService.startCrawler(request.path("Name").asString(null));
+                crawlerRunService.startCrawler(JsonNodes.asText(request.path("Name"), null));
                 yield Response.ok(Map.of()).build();
             }
             case "StopCrawler" -> {
-                crawlerRunService.stopCrawler(request.path("Name").asString(null));
+                crawlerRunService.stopCrawler(JsonNodes.asText(request.path("Name"), null));
                 yield Response.ok(Map.of()).build();
             }
             case "GetCrawlerMetrics" -> {
@@ -442,16 +443,16 @@ public class GlueJsonHandler {
                 yield Response.ok(pageResponse("CrawlerMetricsList", page.items(), page.nextToken())).build();
             }
             case "UpdateCrawlerSchedule" -> {
-                crawlerRunService.updateCrawlerSchedule(request.path("CrawlerName").asString(null),
-                        request.path("Schedule").asString(null));
+                crawlerRunService.updateCrawlerSchedule(JsonNodes.asText(request.path("CrawlerName"), null),
+                        JsonNodes.asText(request.path("Schedule"), null));
                 yield Response.ok(Map.of()).build();
             }
             case "StartCrawlerSchedule" -> {
-                crawlerRunService.startCrawlerSchedule(request.path("CrawlerName").asString(null));
+                crawlerRunService.startCrawlerSchedule(JsonNodes.asText(request.path("CrawlerName"), null));
                 yield Response.ok(Map.of()).build();
             }
             case "StopCrawlerSchedule" -> {
-                crawlerRunService.stopCrawlerSchedule(request.path("CrawlerName").asString(null));
+                crawlerRunService.stopCrawlerSchedule(JsonNodes.asText(request.path("CrawlerName"), null));
                 yield Response.ok(Map.of()).build();
             }
             case "CreateConnection" -> handleCreateConnection(request, region);
@@ -459,7 +460,7 @@ public class GlueJsonHandler {
             case "GetConnections" -> handleGetConnections(request);
             case "UpdateConnection" -> handleUpdateConnection(request, region);
             case "DeleteConnection" -> {
-                glueService.deleteConnection(request.path("ConnectionName").asString(null), region);
+                glueService.deleteConnection(JsonNodes.asText(request.path("ConnectionName"), null), region);
                 yield Response.ok(Map.of()).build();
             }
             case "BatchDeleteConnection" -> {
@@ -471,10 +472,10 @@ public class GlueJsonHandler {
             case "TestConnection" -> handleTestConnection(request);
             case "PutResourcePolicy" -> {
                 String hash = glueService.putResourcePolicy(
-                        request.path("PolicyInJson").asString(null),
-                        request.path("PolicyHashCondition").asString(null),
-                        request.path("PolicyExistsCondition").asString(null),
-                        request.path("EnableHybrid").asString(null));
+                        JsonNodes.asText(request.path("PolicyInJson"), null),
+                        JsonNodes.asText(request.path("PolicyHashCondition"), null),
+                        JsonNodes.asText(request.path("PolicyExistsCondition"), null),
+                        JsonNodes.asText(request.path("EnableHybrid"), null));
                 yield Response.ok(Map.of("PolicyHash", hash)).build();
             }
             case "GetResourcePolicy" -> Response.ok(glueService.getResourcePolicy()).build();
@@ -484,7 +485,7 @@ public class GlueJsonHandler {
                 yield Response.ok(pageResponse("GetResourcePoliciesResponseList", page.items(), page.nextToken())).build();
             }
             case "DeleteResourcePolicy" -> {
-                glueService.deleteResourcePolicy(request.path("PolicyHashCondition").asString(null));
+                glueService.deleteResourcePolicy(JsonNodes.asText(request.path("PolicyHashCondition"), null));
                 yield Response.ok(Map.of()).build();
             }
             case "GetDataCatalogEncryptionSettings" -> Response.ok(Map.of(
@@ -498,18 +499,18 @@ public class GlueJsonHandler {
             }
             case "CreateSecurityConfiguration" -> {
                 SecurityConfiguration configuration = glueService.createSecurityConfiguration(
-                        request.path("Name").asString(null), request.get("EncryptionConfiguration"), region);
+                        JsonNodes.asText(request.path("Name"), null), request.get("EncryptionConfiguration"), region);
                 yield Response.ok(Map.of(
                         "Name", configuration.getName(),
                         "CreatedTimestamp", configuration.getCreatedTimeStamp().getEpochSecond())).build();
             }
             case "GetSecurityConfiguration" -> {
                 SecurityConfiguration configuration = glueService.getSecurityConfiguration(
-                        request.path("Name").asString(null), region);
+                        JsonNodes.asText(request.path("Name"), null), region);
                 yield Response.ok(Map.of("SecurityConfiguration", configuration)).build();
             }
             case "DeleteSecurityConfiguration" -> {
-                glueService.deleteSecurityConfiguration(request.path("Name").asString(null), region);
+                glueService.deleteSecurityConfiguration(JsonNodes.asText(request.path("Name"), null), region);
                 yield Response.ok(Map.of()).build();
             }
             case "GetSecurityConfigurations" -> {
@@ -522,16 +523,16 @@ public class GlueJsonHandler {
                         ? mapper.convertValue(request.get("Tags"), STRING_MAP)
                         : null;
                 DataQualityRuleset created = glueService.createDataQualityRuleset(
-                        request.path("Name").asString(null), request.path("Description").asString(null),
-                        request.path("Ruleset").asString(null), readTargetTable(request.get("TargetTable")),
-                        request.path("DataQualitySecurityConfiguration").asString(null), tags, region);
+                        JsonNodes.asText(request.path("Name"), null), JsonNodes.asText(request.path("Description"), null),
+                        JsonNodes.asText(request.path("Ruleset"), null), readTargetTable(request.get("TargetTable")),
+                        JsonNodes.asText(request.path("DataQualitySecurityConfiguration"), null), tags, region);
                 yield Response.ok(Map.of("Name", created.getName())).build();
             }
             case "GetDataQualityRuleset" ->
-                    Response.ok(glueService.getDataQualityRuleset(request.path("Name").asString(null), region)).build();
+                    Response.ok(glueService.getDataQualityRuleset(JsonNodes.asText(request.path("Name"), null), region)).build();
             case "UpdateDataQualityRuleset" -> {
-                DataQualityRuleset updated = glueService.updateDataQualityRuleset(request.path("Name").asString(null),
-                        request.path("Description").asString(null), request.path("Ruleset").asString(null), region);
+                DataQualityRuleset updated = glueService.updateDataQualityRuleset(JsonNodes.asText(request.path("Name"), null),
+                        JsonNodes.asText(request.path("Description"), null), JsonNodes.asText(request.path("Ruleset"), null), region);
                 Map<String, Object> response = new LinkedHashMap<>();
                 response.put("Name", updated.getName());
                 putIfNotNull(response, "Description", updated.getDescription());
@@ -539,7 +540,7 @@ public class GlueJsonHandler {
                 yield Response.ok(response).build();
             }
             case "DeleteDataQualityRuleset" -> {
-                glueService.deleteDataQualityRuleset(request.path("Name").asString(null), region);
+                glueService.deleteDataQualityRuleset(JsonNodes.asText(request.path("Name"), null), region);
                 yield Response.ok(Map.of()).build();
             }
             case "ListDataQualityRulesets" -> {
@@ -555,27 +556,27 @@ public class GlueJsonHandler {
             }
             case "CreateTrigger" -> {
                 Trigger trigger = toTrigger(request);
-                trigger.setName(request.path("Name").asString(null));
-                trigger.setWorkflowName(request.path("WorkflowName").asString(null));
-                trigger.setType(request.path("Type").asString(null));
+                trigger.setName(JsonNodes.asText(request.path("Name"), null));
+                trigger.setWorkflowName(JsonNodes.asText(request.path("WorkflowName"), null));
+                trigger.setType(JsonNodes.asText(request.path("Type"), null));
                 Map<String, String> tags = request.hasNonNull("Tags")
                         ? mapper.convertValue(request.get("Tags"), STRING_MAP)
                         : null;
-                triggerService.createTrigger(trigger, request.path("StartOnCreation").asBoolean(false), tags, region);
+                triggerService.createTrigger(trigger, JsonNodes.asBoolean(request.path("StartOnCreation"), false), tags, region);
                 yield Response.ok(Map.of("Name", trigger.getName())).build();
             }
             case "GetTrigger" -> Response.ok(Map.of(
-                    "Trigger", glueService.getTrigger(request.path("Name").asString(null)))).build();
+                    "Trigger", glueService.getTrigger(JsonNodes.asText(request.path("Name"), null)))).build();
             case "GetTriggers" -> {
                 GlueService.Page<Trigger> page = glueService.getTriggers(
-                        request.path("DependentJobName").asString(null), readMaxResults(request), readNextToken(request));
+                        JsonNodes.asText(request.path("DependentJobName"), null), readMaxResults(request), readNextToken(request));
                 yield Response.ok(pageResponse("Triggers", page.items(), page.nextToken())).build();
             }
             case "ListTriggers" -> {
                 Map<String, String> tags = request.hasNonNull("Tags")
                         ? mapper.convertValue(request.get("Tags"), STRING_MAP)
                         : null;
-                GlueService.Page<String> page = glueService.listTriggers(request.path("DependentJobName").asString(null),
+                GlueService.Page<String> page = glueService.listTriggers(JsonNodes.asText(request.path("DependentJobName"), null),
                         readMaxResults(request), readNextToken(request), tags, region);
                 yield Response.ok(pageResponse("TriggerNames", page.items(), page.nextToken())).build();
             }
@@ -592,37 +593,37 @@ public class GlueJsonHandler {
             case "UpdateTrigger" -> {
                 Trigger update = request.hasNonNull("TriggerUpdate") ? toTrigger(request.get("TriggerUpdate")) : null;
                 yield Response.ok(Map.of("Trigger",
-                        triggerService.updateTrigger(request.path("Name").asString(null), update))).build();
+                        triggerService.updateTrigger(JsonNodes.asText(request.path("Name"), null), update))).build();
             }
             case "DeleteTrigger" -> {
-                String name = request.path("Name").asString(null);
+                String name = JsonNodes.asText(request.path("Name"), null);
                 triggerService.deleteTrigger(name, region);
                 yield Response.ok(Map.of("Name", name)).build();
             }
             case "StartTrigger" -> {
-                String name = request.path("Name").asString(null);
+                String name = JsonNodes.asText(request.path("Name"), null);
                 triggerService.startTrigger(name);
                 yield Response.ok(Map.of("Name", name)).build();
             }
             case "StopTrigger" -> {
-                String name = request.path("Name").asString(null);
+                String name = JsonNodes.asText(request.path("Name"), null);
                 triggerService.stopTrigger(name);
                 yield Response.ok(Map.of("Name", name)).build();
             }
             case "CreateWorkflow" -> {
                 Workflow workflow = new Workflow();
-                workflow.setName(request.path("Name").asString(null));
-                workflow.setDescription(request.path("Description").asString(null));
+                workflow.setName(JsonNodes.asText(request.path("Name"), null));
+                workflow.setDescription(JsonNodes.asText(request.path("Description"), null));
                 workflow.setDefaultRunProperties(readStringMap(request, "DefaultRunProperties"));
                 if (request.hasNonNull("MaxConcurrentRuns")) {
-                    workflow.setMaxConcurrentRuns(request.get("MaxConcurrentRuns").asInt());
+                    workflow.setMaxConcurrentRuns(JsonNodes.asInt(request.get("MaxConcurrentRuns"), 0));
                 }
                 glueService.createWorkflow(workflow, readStringMap(request, "Tags"), region);
                 yield Response.ok(Map.of("Name", workflow.getName())).build();
             }
             case "GetWorkflow" -> Response.ok(Map.of("Workflow", triggerService.workflowView(
-                    glueService.getWorkflow(request.path("Name").asString(null)),
-                    request.path("IncludeGraph").asBoolean(false)))).build();
+                    glueService.getWorkflow(JsonNodes.asText(request.path("Name"), null)),
+                    JsonNodes.asBoolean(request.path("IncludeGraph"), false)))).build();
             case "ListWorkflows" -> {
                 GlueService.Page<String> page = glueService.listWorkflows(readMaxResults(request), readNextToken(request));
                 yield Response.ok(pageResponse("Workflows", page.items(), page.nextToken())).build();
@@ -634,7 +635,7 @@ public class GlueJsonHandler {
                 GlueService.BatchGetWorkflowsResult result = glueService.batchGetWorkflows(names);
                 List<Workflow> workflows = new ArrayList<>();
                 for (Workflow workflow : result.workflows()) {
-                    workflows.add(triggerService.workflowView(workflow, request.path("IncludeGraph").asBoolean(false)));
+                    workflows.add(triggerService.workflowView(workflow, JsonNodes.asBoolean(request.path("IncludeGraph"), false)));
                 }
                 Map<String, Object> response = new LinkedHashMap<>();
                 response.put("Workflows", workflows);
@@ -642,21 +643,21 @@ public class GlueJsonHandler {
                 yield Response.ok(response).build();
             }
             case "UpdateWorkflow" -> {
-                String name = request.path("Name").asString(null);
-                glueService.updateWorkflow(name, request.path("Description").asString(null),
+                String name = JsonNodes.asText(request.path("Name"), null);
+                glueService.updateWorkflow(name, JsonNodes.asText(request.path("Description"), null),
                         readStringMap(request, "DefaultRunProperties"),
-                        request.hasNonNull("MaxConcurrentRuns") ? request.get("MaxConcurrentRuns").asInt() : null);
+                        request.hasNonNull("MaxConcurrentRuns") ? JsonNodes.asInt(request.get("MaxConcurrentRuns"), 0) : null);
                 yield Response.ok(Map.of("Name", name)).build();
             }
             case "DeleteWorkflow" -> {
-                String name = request.path("Name").asString(null);
+                String name = JsonNodes.asText(request.path("Name"), null);
                 triggerService.deleteWorkflow(name, region);
                 yield Response.ok(Map.of("Name", name)).build();
             }
             case "StartWorkflowRun" -> Response.ok(Map.of("RunId", triggerService.startWorkflowRun(
-                    request.path("Name").asString(null), readStringMap(request, "RunProperties")))).build();
+                    JsonNodes.asText(request.path("Name"), null), readStringMap(request, "RunProperties")))).build();
             case "StopWorkflowRun" -> {
-                triggerService.stopWorkflowRun(request.path("Name").asString(null), request.path("RunId").asString(null));
+                triggerService.stopWorkflowRun(JsonNodes.asText(request.path("Name"), null), JsonNodes.asText(request.path("RunId"), null));
                 yield Response.ok(Map.of()).build();
             }
             case "ResumeWorkflowRun" -> {
@@ -664,26 +665,26 @@ public class GlueJsonHandler {
                         ? mapper.convertValue(request.get("NodeIds"), STRING_LIST)
                         : null;
                 GlueTriggerService.ResumedRun resumed = triggerService.resumeWorkflowRun(
-                        request.path("Name").asString(null), request.path("RunId").asString(null), nodeIds);
+                        JsonNodes.asText(request.path("Name"), null), JsonNodes.asText(request.path("RunId"), null), nodeIds);
                 Map<String, Object> response = new LinkedHashMap<>();
                 response.put("RunId", resumed.runId());
                 response.put("NodeIds", resumed.nodeIds());
                 yield Response.ok(response).build();
             }
             case "GetWorkflowRun" -> Response.ok(Map.of("Run", triggerService.getWorkflowRun(
-                    request.path("Name").asString(null), request.path("RunId").asString(null),
-                    request.path("IncludeGraph").asBoolean(false)))).build();
+                    JsonNodes.asText(request.path("Name"), null), JsonNodes.asText(request.path("RunId"), null),
+                    JsonNodes.asBoolean(request.path("IncludeGraph"), false)))).build();
             case "GetWorkflowRuns" -> {
-                GlueService.Page<WorkflowRun> page = triggerService.getWorkflowRuns(request.path("Name").asString(null),
-                        request.path("IncludeGraph").asBoolean(false), readMaxResults(request), readNextToken(request));
+                GlueService.Page<WorkflowRun> page = triggerService.getWorkflowRuns(JsonNodes.asText(request.path("Name"), null),
+                        JsonNodes.asBoolean(request.path("IncludeGraph"), false), readMaxResults(request), readNextToken(request));
                 yield Response.ok(pageResponse("Runs", page.items(), page.nextToken())).build();
             }
             case "GetWorkflowRunProperties" -> Response.ok(Map.of("RunProperties",
-                    triggerService.getWorkflowRunProperties(request.path("Name").asString(null),
-                            request.path("RunId").asString(null)))).build();
+                    triggerService.getWorkflowRunProperties(JsonNodes.asText(request.path("Name"), null),
+                            JsonNodes.asText(request.path("RunId"), null)))).build();
             case "PutWorkflowRunProperties" -> {
-                triggerService.putWorkflowRunProperties(request.path("Name").asString(null),
-                        request.path("RunId").asString(null), readStringMap(request, "RunProperties"));
+                triggerService.putWorkflowRunProperties(JsonNodes.asText(request.path("Name"), null),
+                        JsonNodes.asText(request.path("RunId"), null), readStringMap(request, "RunProperties"));
                 yield Response.ok(Map.of()).build();
             }
             default -> throw new AwsException("InvalidAction", "Action " + action + " is not supported", 400);
@@ -697,8 +698,8 @@ public class GlueJsonHandler {
     /** The definition members CreateTrigger and TriggerUpdate share. */
     private Trigger toTrigger(JsonNode node) throws Exception {
         Trigger trigger = new Trigger();
-        trigger.setDescription(node.path("Description").asString(null));
-        trigger.setSchedule(node.path("Schedule").asString(null));
+        trigger.setDescription(JsonNodes.asText(node.path("Description"), null));
+        trigger.setSchedule(JsonNodes.asText(node.path("Schedule"), null));
         if (node.hasNonNull("Actions")) {
             trigger.setActions(mapper.convertValue(node.get("Actions"), TRIGGER_ACTIONS));
         }
@@ -713,8 +714,8 @@ public class GlueJsonHandler {
     }
 
     private Response handleUpdateColumnStatisticsForTable(JsonNode request) {
-        String dbName = request.get("DatabaseName").asString();
-        String tableName = request.get("TableName").asString();
+        String dbName = JsonNodes.asText(request.get("DatabaseName"));
+        String tableName = JsonNodes.asText(request.get("TableName"));
         List<Map<String, Object>> columnStatistics =
                 mapper.convertValue(request.get("ColumnStatisticsList"), MAP_LIST);
         glueService.updateColumnStatisticsForTable(dbName, tableName, columnStatistics);
@@ -722,8 +723,8 @@ public class GlueJsonHandler {
     }
 
     private Response handleGetColumnStatisticsForTable(JsonNode request) {
-        String dbName = request.get("DatabaseName").asString();
-        String tableName = request.get("TableName").asString();
+        String dbName = JsonNodes.asText(request.get("DatabaseName"));
+        String tableName = JsonNodes.asText(request.get("TableName"));
         List<String> columnNames = mapper.convertValue(request.get("ColumnNames"), STRING_LIST);
         GlueService.ColumnStatisticsResult result =
                 glueService.getColumnStatisticsForTable(dbName, tableName, columnNames);
@@ -734,23 +735,23 @@ public class GlueJsonHandler {
     }
 
     private Response handleDeleteColumnStatisticsForTable(JsonNode request) {
-        String dbName = request.get("DatabaseName").asString();
-        String tableName = request.get("TableName").asString();
-        String columnName = request.get("ColumnName").asString();
+        String dbName = JsonNodes.asText(request.get("DatabaseName"));
+        String tableName = JsonNodes.asText(request.get("TableName"));
+        String columnName = JsonNodes.asText(request.get("ColumnName"));
         glueService.deleteColumnStatisticsForTable(dbName, tableName, columnName);
         return Response.ok().build();
     }
 
     private Response handleBatchCreatePartition(JsonNode request) {
-        String dbName = request.get("DatabaseName").asString();
-        String tableName = request.get("TableName").asString();
+        String dbName = JsonNodes.asText(request.get("DatabaseName"));
+        String tableName = JsonNodes.asText(request.get("TableName"));
         List<Partition> partitions = mapper.convertValue(request.get("PartitionInputList"), PARTITION_LIST);
         return Response.ok(Map.of("Errors", glueService.batchCreatePartitions(dbName, tableName, partitions))).build();
     }
 
     private Response handleBatchUpdatePartition(JsonNode request) {
-        String dbName = request.get("DatabaseName").asString();
-        String tableName = request.get("TableName").asString();
+        String dbName = JsonNodes.asText(request.get("DatabaseName"));
+        String tableName = JsonNodes.asText(request.get("TableName"));
         List<GlueService.BatchUpdatePartitionEntry> entries =
                 mapper.convertValue(request.get("Entries"), new TypeReference<>() {});
         return Response.ok(Map.of("Errors", glueService.batchUpdatePartitions(dbName, tableName, entries))).build();
@@ -774,15 +775,15 @@ public class GlueJsonHandler {
         if (value == null || value.isNull()) {
             return null;
         }
-        if (!value.isIntegralNumber() || !value.canConvertToInt()) {
+        if (!value.isIntegralNumber() || !JsonNodes.canConvertToInt(value)) {
             throw new AwsException("SerializationException", "Segment." + member + " must be an integer", 400);
         }
-        return value.intValue();
+        return JsonNodes.intValue(value);
     }
 
     private Response handleGetPartition(JsonNode request) {
-        String dbName = request.get("DatabaseName").asString();
-        String tableName = request.get("TableName").asString();
+        String dbName = JsonNodes.asText(request.get("DatabaseName"));
+        String tableName = JsonNodes.asText(request.get("TableName"));
         List<String> partitionValues = mapper.convertValue(request.get("PartitionValues"), STRING_LIST);
         return Response.ok(Map.of(
                 "Partition",
@@ -791,8 +792,8 @@ public class GlueJsonHandler {
     }
 
     private Response handleBatchGetPartition(JsonNode request) {
-        String dbName = request.get("DatabaseName").asString();
-        String tableName = request.get("TableName").asString();
+        String dbName = JsonNodes.asText(request.get("DatabaseName"));
+        String tableName = JsonNodes.asText(request.get("TableName"));
         List<Map<String, Object>> partitionsToGet = mapper.convertValue(request.get("PartitionsToGet"), MAP_LIST);
         List<List<String>> partitionValues = partitionsToGet.stream()
                 .map(partition -> mapper.convertValue(partition.get("Values"), STRING_LIST))
@@ -806,8 +807,8 @@ public class GlueJsonHandler {
     }
 
     private Response handleBatchDeletePartition(JsonNode request) {
-        String dbName = request.get("DatabaseName").asString();
-        String tableName = request.get("TableName").asString();
+        String dbName = JsonNodes.asText(request.get("DatabaseName"));
+        String tableName = JsonNodes.asText(request.get("TableName"));
         List<Map<String, Object>> partitionsToDelete = mapper.convertValue(request.get("PartitionsToDelete"), MAP_LIST);
         List<List<String>> partitionValues = (partitionsToDelete == null ? List.<Map<String, Object>>of() : partitionsToDelete)
                 .stream()
@@ -825,23 +826,23 @@ public class GlueJsonHandler {
                 ? mapper.convertValue(request.get("SortCriteria"), new TypeReference<List<GlueService.SearchSort>>() {})
                 : null;
         GlueService.Page<Table> page = glueService.searchTables(
-                request.path("SearchText").asString(null), filters, sortCriteria,
+                JsonNodes.asText(request.path("SearchText"), null), filters, sortCriteria,
                 readMaxResults(request), readNextToken(request));
         List<Table> tables = page.items().stream().map(GlueService::withReadDefaults).toList();
         return Response.ok(pageResponse("TableList", tables, page.nextToken())).build();
     }
 
     private Response handleDeletePartition(JsonNode request) {
-        String dbName = request.get("DatabaseName").asString();
-        String tableName = request.get("TableName").asString();
+        String dbName = JsonNodes.asText(request.get("DatabaseName"));
+        String tableName = JsonNodes.asText(request.get("TableName"));
         List<String> partitionValues = mapper.convertValue(request.get("PartitionValues"), STRING_LIST);
         glueService.deletePartition(dbName, tableName, partitionValues);
         return Response.ok().build();
     }
 
     private Response handleUpdatePartition(JsonNode request) throws Exception {
-        String dbName = request.get("DatabaseName").asString();
-        String tableName = request.get("TableName").asString();
+        String dbName = JsonNodes.asText(request.get("DatabaseName"));
+        String tableName = JsonNodes.asText(request.get("TableName"));
         List<String> partitionValues = mapper.convertValue(request.get("PartitionValueList"), STRING_LIST);
         Partition partition = mapper.treeToValue(request.get("PartitionInput"), Partition.class);
         glueService.updatePartition(dbName, tableName, partitionValues, partition);
@@ -849,8 +850,8 @@ public class GlueJsonHandler {
     }
 
     private Response handleUpdateColumnStatisticsForPartition(JsonNode request) {
-        String dbName = request.get("DatabaseName").asString();
-        String tableName = request.get("TableName").asString();
+        String dbName = JsonNodes.asText(request.get("DatabaseName"));
+        String tableName = JsonNodes.asText(request.get("TableName"));
         List<String> partitionValues = mapper.convertValue(request.get("PartitionValues"), STRING_LIST);
         List<Map<String, Object>> columnStatistics = mapper.convertValue(request.get("ColumnStatisticsList"), MAP_LIST);
         glueService.updateColumnStatisticsForPartition(dbName, tableName, partitionValues, columnStatistics);
@@ -858,8 +859,8 @@ public class GlueJsonHandler {
     }
 
     private Response handleGetColumnStatisticsForPartition(JsonNode request) {
-        String dbName = request.get("DatabaseName").asString();
-        String tableName = request.get("TableName").asString();
+        String dbName = JsonNodes.asText(request.get("DatabaseName"));
+        String tableName = JsonNodes.asText(request.get("TableName"));
         List<String> partitionValues = mapper.convertValue(request.get("PartitionValues"), STRING_LIST);
         List<String> columnNames = mapper.convertValue(request.get("ColumnNames"), STRING_LIST);
         GlueService.ColumnStatisticsResult result = glueService.getColumnStatisticsForPartition(
@@ -871,24 +872,24 @@ public class GlueJsonHandler {
     }
 
     private Response handleDeleteColumnStatisticsForPartition(JsonNode request) {
-        String dbName = request.get("DatabaseName").asString();
-        String tableName = request.get("TableName").asString();
+        String dbName = JsonNodes.asText(request.get("DatabaseName"));
+        String tableName = JsonNodes.asText(request.get("TableName"));
         List<String> partitionValues = mapper.convertValue(request.get("PartitionValues"), STRING_LIST);
-        String columnName = request.get("ColumnName").asString();
+        String columnName = JsonNodes.asText(request.get("ColumnName"));
         glueService.deleteColumnStatisticsForPartition(dbName, tableName, partitionValues, columnName);
         return Response.ok().build();
     }
 
     private Response handleCreateUserDefinedFunction(JsonNode request) throws Exception {
-        String dbName = request.get("DatabaseName").asString();
+        String dbName = JsonNodes.asText(request.get("DatabaseName"));
         UserDefinedFunction function = mapper.treeToValue(request.get("FunctionInput"), UserDefinedFunction.class);
         glueService.createUserDefinedFunction(dbName, function);
         return Response.ok().build();
     }
 
     private Response handleGetUserDefinedFunction(JsonNode request) {
-        String dbName = request.get("DatabaseName").asString();
-        String functionName = request.get("FunctionName").asString();
+        String dbName = JsonNodes.asText(request.get("DatabaseName"));
+        String functionName = JsonNodes.asText(request.get("FunctionName"));
         return Response.ok(Map.of(
                 "UserDefinedFunction",
                 glueService.getUserDefinedFunction(dbName, functionName)))
@@ -896,32 +897,32 @@ public class GlueJsonHandler {
     }
 
     private Response handleGetUserDefinedFunctions(JsonNode request) {
-        String dbName = request.path("DatabaseName").asString(null);
-        String pattern = request.path("Pattern").asString(null);
-        String functionType = request.path("FunctionType").asString(null);
+        String dbName = JsonNodes.asText(request.path("DatabaseName"), null);
+        String pattern = JsonNodes.asText(request.path("Pattern"), null);
+        String functionType = JsonNodes.asText(request.path("FunctionType"), null);
         GlueService.UserDefinedFunctionPage page = glueService.getUserDefinedFunctions(
                 dbName, pattern, functionType, readMaxResults(request), readNextToken(request));
         return Response.ok(pageResponse("UserDefinedFunctions", page.functions(), page.nextToken())).build();
     }
 
     private Response handleUpdateUserDefinedFunction(JsonNode request) throws Exception {
-        String dbName = request.get("DatabaseName").asString();
-        String functionName = request.get("FunctionName").asString();
+        String dbName = JsonNodes.asText(request.get("DatabaseName"));
+        String functionName = JsonNodes.asText(request.get("FunctionName"));
         UserDefinedFunction function = mapper.treeToValue(request.get("FunctionInput"), UserDefinedFunction.class);
         glueService.updateUserDefinedFunction(dbName, functionName, function);
         return Response.ok().build();
     }
 
     private Response handleDeleteUserDefinedFunction(JsonNode request) {
-        String dbName = request.get("DatabaseName").asString();
-        String functionName = request.get("FunctionName").asString();
+        String dbName = JsonNodes.asText(request.get("DatabaseName"));
+        String functionName = JsonNodes.asText(request.get("FunctionName"));
         glueService.deleteUserDefinedFunction(dbName, functionName);
         return Response.ok().build();
     }
 
     private Response handleCreateRegistry(JsonNode request, String region) {
-        String name = request.path("RegistryName").asString(null);
-        String description = request.path("Description").asString(null);
+        String name = JsonNodes.asText(request.path("RegistryName"), null);
+        String description = JsonNodes.asText(request.path("Description"), null);
         @SuppressWarnings("unchecked")
         Map<String, String> tags = request.has("Tags")
                 ? mapper.convertValue(request.get("Tags"), Map.class)
@@ -943,7 +944,7 @@ public class GlueJsonHandler {
 
     private Response handleUpdateRegistry(JsonNode request, String region) throws Exception {
         RegistryId registryId = readRegistryId(request);
-        String description = request.path("Description").asString(null);
+        String description = JsonNodes.asText(request.path("Description"), null);
         Registry registry = schemaRegistryService.updateRegistry(registryId, description, region);
         return Response.ok(Map.of(
                 "RegistryName", registry.getRegistryName(),
@@ -980,11 +981,11 @@ public class GlueJsonHandler {
     @SuppressWarnings("unchecked")
     private Response handleCreateSchema(JsonNode request, String region) throws Exception {
         RegistryId registryId = readRegistryId(request);
-        String schemaName = request.path("SchemaName").asString(null);
-        String dataFormat = request.path("DataFormat").asString(null);
-        String compatibility = request.path("Compatibility").asString(null);
-        String description = request.path("Description").asString(null);
-        String definition = request.path("SchemaDefinition").asString(null);
+        String schemaName = JsonNodes.asText(request.path("SchemaName"), null);
+        String dataFormat = JsonNodes.asText(request.path("DataFormat"), null);
+        String compatibility = JsonNodes.asText(request.path("Compatibility"), null);
+        String description = JsonNodes.asText(request.path("Description"), null);
+        String definition = JsonNodes.asText(request.path("SchemaDefinition"), null);
         Map<String, String> tags = request.has("Tags")
                 ? mapper.convertValue(request.get("Tags"), Map.class)
                 : null;
@@ -1012,7 +1013,7 @@ public class GlueJsonHandler {
 
     private Response handleRegisterSchemaVersion(JsonNode request, String region) throws Exception {
         SchemaId schemaId = readSchemaId(request);
-        String definition = request.path("SchemaDefinition").asString(null);
+        String definition = JsonNodes.asText(request.path("SchemaDefinition"), null);
         SchemaVersion version = schemaRegistryService.registerSchemaVersion(schemaId, definition, region);
         return Response.ok(Map.of(
                 "SchemaVersionId", version.getSchemaVersionId(),
@@ -1023,7 +1024,7 @@ public class GlueJsonHandler {
 
     private Response handleGetSchemaByDefinition(JsonNode request, String region) throws Exception {
         SchemaId schemaId = readSchemaId(request);
-        String definition = request.path("SchemaDefinition").asString(null);
+        String definition = JsonNodes.asText(request.path("SchemaDefinition"), null);
         SchemaVersion version = schemaRegistryService.getSchemaByDefinition(schemaId, definition, region);
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("SchemaVersionId", version.getSchemaVersionId());
@@ -1035,7 +1036,7 @@ public class GlueJsonHandler {
     }
 
     private Response handleGetSchemaVersion(JsonNode request, String region) throws Exception {
-        String schemaVersionId = request.path("SchemaVersionId").asString(null);
+        String schemaVersionId = JsonNodes.asText(request.path("SchemaVersionId"), null);
         SchemaId schemaId = readSchemaId(request);
         Long versionNumber = null;
         boolean latestVersion = false;
@@ -1043,11 +1044,11 @@ public class GlueJsonHandler {
         if (svn != null && !svn.isNull()) {
             JsonNode vn = svn.get("VersionNumber");
             if (vn != null && !vn.isNull()) {
-                versionNumber = vn.asLong();
+                versionNumber = JsonNodes.asLong(vn, 0L);
             }
             JsonNode lv = svn.get("LatestVersion");
             if (lv != null && !lv.isNull()) {
-                latestVersion = lv.asBoolean();
+                latestVersion = JsonNodes.asBoolean(lv, false);
             }
         }
         SchemaVersion version = schemaRegistryService.getSchemaVersion(
@@ -1063,8 +1064,8 @@ public class GlueJsonHandler {
 
     private Response handleUpdateSchema(JsonNode request, String region) throws Exception {
         SchemaId schemaId = readSchemaId(request);
-        String compatibility = request.path("Compatibility").asString(null);
-        String description = request.path("Description").asString(null);
+        String compatibility = JsonNodes.asText(request.path("Compatibility"), null);
+        String description = JsonNodes.asText(request.path("Description"), null);
         Long checkpointVersion = readVersionNumber(request, "SchemaVersionNumber");
         Schema schema = schemaRegistryService.updateSchema(
                 schemaId, compatibility, description, checkpointVersion, region);
@@ -1101,7 +1102,7 @@ public class GlueJsonHandler {
 
     private Response handleDeleteSchemaVersions(JsonNode request, String region) throws Exception {
         SchemaId schemaId = readSchemaId(request);
-        String versions = request.path("Versions").asString(null);
+        String versions = JsonNodes.asText(request.path("Versions"), null);
         List<GlueSchemaRegistryService.VersionDeletionResult> results = schemaRegistryService.deleteSchemaVersions(schemaId, versions, region);
 
         List<Map<String, Object>> errors = new ArrayList<>();
@@ -1130,8 +1131,8 @@ public class GlueJsonHandler {
     }
 
     private Response handleCheckSchemaVersionValidity(JsonNode request) {
-        String dataFormat = request.path("DataFormat").asString(null);
-        String definition = request.path("SchemaDefinition").asString(null);
+        String dataFormat = JsonNodes.asText(request.path("DataFormat"), null);
+        String definition = JsonNodes.asText(request.path("SchemaDefinition"), null);
         GlueSchemaRegistryService.CheckValidityResult result = schemaRegistryService.checkSchemaVersionValidity(dataFormat, definition);
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("Valid", result.valid());
@@ -1150,13 +1151,13 @@ public class GlueJsonHandler {
         if (vn == null || vn.isNull()) {
             return null;
         }
-        return vn.asLong();
+        return JsonNodes.asLong(vn, 0L);
     }
 
     private Response handleGetDatabases(JsonNode request, String region) {
         Integer maxResults = Pagination.parseMaxResults(request, "MaxResults", "InvalidInputException");
         String nextToken = Pagination.parseNextToken(request, "NextToken", "InvalidInputException");
-        String catalogId = request.path("CatalogId").asString(null);
+        String catalogId = JsonNodes.asText(request.path("CatalogId"), null);
         GlueService.Page<Database> page = catalogService.isDefaultCatalog(catalogId)
                 ? glueService.getDatabases(maxResults, nextToken)
                 : catalogService.getDatabases(catalogId, maxResults, nextToken, region);
@@ -1168,7 +1169,7 @@ public class GlueJsonHandler {
         if (node == null || node.isNull()) {
             return null;
         }
-        return node.asInt();
+        return JsonNodes.asInt(node, 0);
     }
 
     private String readNextToken(JsonNode request) {
@@ -1176,7 +1177,7 @@ public class GlueJsonHandler {
         if (node == null || node.isNull()) {
             return null;
         }
-        return node.asString(null);
+        return JsonNodes.asText(node, null);
     }
 
     private Map<String, Object> pageResponse(String field, List<?> items, String nextToken) {
@@ -1243,16 +1244,16 @@ public class GlueJsonHandler {
         if (node == null || node.isNull()) {
             return null;
         }
-        return new DataQualityRuleset.TargetTable(node.path("TableName").asString(null),
-                node.path("DatabaseName").asString(null), node.path("CatalogId").asString(null));
+        return new DataQualityRuleset.TargetTable(JsonNodes.asText(node.path("TableName"), null),
+                JsonNodes.asText(node.path("DatabaseName"), null), JsonNodes.asText(node.path("CatalogId"), null));
     }
 
     private static GlueService.DataQualityRulesetFilter readDataQualityFilter(JsonNode node) {
         if (node == null || node.isNull()) {
             return null;
         }
-        return new GlueService.DataQualityRulesetFilter(node.path("Name").asString(null),
-                node.path("Description").asString(null),
+        return new GlueService.DataQualityRulesetFilter(JsonNodes.asText(node.path("Name"), null),
+                JsonNodes.asText(node.path("Description"), null),
                 AwsJsonTimestamp.epochSeconds(node, "CreatedBefore", "InvalidInputException"),
                 AwsJsonTimestamp.epochSeconds(node, "CreatedAfter", "InvalidInputException"),
                 AwsJsonTimestamp.epochSeconds(node, "LastModifiedBefore", "InvalidInputException"),
@@ -1276,31 +1277,31 @@ public class GlueJsonHandler {
     }
 
     private Response handlePutSchemaVersionMetadata(JsonNode request, String region) {
-        String svId = request.path("SchemaVersionId").asString(null);
+        String svId = JsonNodes.asText(request.path("SchemaVersionId"), null);
         JsonNode kv = request.get("MetadataKeyValue");
-        String key = kv != null ? kv.path("MetadataKey").asString(null) : null;
-        String value = kv != null ? kv.path("MetadataValue").asString(null) : null;
+        String key = kv != null ? JsonNodes.asText(kv.path("MetadataKey"), null) : null;
+        String value = kv != null ? JsonNodes.asText(kv.path("MetadataValue"), null) : null;
         GlueSchemaRegistryService.MetadataPutResult result = schemaRegistryService.putSchemaVersionMetadata(svId, key, value, region);
         return Response.ok(buildMetadataPutResponse(result)).build();
     }
 
     private Response handleRemoveSchemaVersionMetadata(JsonNode request, String region) {
-        String svId = request.path("SchemaVersionId").asString(null);
+        String svId = JsonNodes.asText(request.path("SchemaVersionId"), null);
         JsonNode kv = request.get("MetadataKeyValue");
-        String key = kv != null ? kv.path("MetadataKey").asString(null) : null;
-        String value = kv != null ? kv.path("MetadataValue").asString(null) : null;
+        String key = kv != null ? JsonNodes.asText(kv.path("MetadataKey"), null) : null;
+        String value = kv != null ? JsonNodes.asText(kv.path("MetadataValue"), null) : null;
         GlueSchemaRegistryService.MetadataPutResult result = schemaRegistryService.removeSchemaVersionMetadata(svId, key, value, region);
         return Response.ok(buildMetadataPutResponse(result)).build();
     }
 
     private Response handleQuerySchemaVersionMetadata(JsonNode request, String region) {
-        String svId = request.path("SchemaVersionId").asString(null);
+        String svId = JsonNodes.asText(request.path("SchemaVersionId"), null);
         List<GlueSchemaRegistryService.MetadataKeyValueFilter> filters = new ArrayList<>();
         JsonNode list = request.get("MetadataList");
         if (list != null && list.isArray()) {
             for (JsonNode item : list) {
-                String k = item.path("MetadataKey").asString(null);
-                String v = item.path("MetadataValue").asString(null);
+                String k = JsonNodes.asText(item.path("MetadataKey"), null);
+                String v = JsonNodes.asText(item.path("MetadataValue"), null);
                 filters.add(new GlueSchemaRegistryService.MetadataKeyValueFilter(k, v));
             }
         }
@@ -1327,7 +1328,7 @@ public class GlueJsonHandler {
 
     @SuppressWarnings("unchecked")
     private Response handleTagResource(JsonNode request, String region) {
-        String arn = request.path("ResourceArn").asString(null);
+        String arn = JsonNodes.asText(request.path("ResourceArn"), null);
         Map<String, String> tagsToAdd = request.has("TagsToAdd")
                 ? mapper.convertValue(request.get("TagsToAdd"), Map.class)
                 : null;
@@ -1337,7 +1338,7 @@ public class GlueJsonHandler {
 
     @SuppressWarnings("unchecked")
     private Response handleUntagResource(JsonNode request, String region) {
-        String arn = request.path("ResourceArn").asString(null);
+        String arn = JsonNodes.asText(request.path("ResourceArn"), null);
         List<String> tagsToRemove = request.has("TagsToRemove")
                 ? mapper.convertValue(request.get("TagsToRemove"), List.class)
                 : null;
@@ -1358,7 +1359,7 @@ public class GlueJsonHandler {
 
     private Response handleGetConnection(JsonNode request) {
         Connection connection = glueService.getConnection(
-                request.path("Name").asString(null), request.path("HidePassword").asBoolean(false));
+                JsonNodes.asText(request.path("Name"), null), JsonNodes.asBoolean(request.path("HidePassword"), false));
         return Response.ok(Map.of("Connection", connection)).build();
     }
 
@@ -1367,13 +1368,13 @@ public class GlueJsonHandler {
         List<String> matchCriteria = filter.hasNonNull("MatchCriteria")
                 ? mapper.convertValue(filter.get("MatchCriteria"), STRING_LIST)
                 : null;
-        String connectionType = filter.path("ConnectionType").asString(null);
+        String connectionType = JsonNodes.asText(filter.path("ConnectionType"), null);
         Integer schemaVersion = filter.hasNonNull("ConnectionSchemaVersion")
-                ? filter.get("ConnectionSchemaVersion").asInt()
+                ? JsonNodes.asInt(filter.get("ConnectionSchemaVersion"), 0)
                 : null;
         GlueService.Page<Connection> page = glueService.getConnections(
                 matchCriteria, connectionType, schemaVersion,
-                request.path("HidePassword").asBoolean(false),
+                JsonNodes.asBoolean(request.path("HidePassword"), false),
                 readMaxResults(request), readNextToken(request));
         return Response.ok(pageResponse("ConnectionList", page.items(), page.nextToken())).build();
     }
@@ -1382,7 +1383,7 @@ public class GlueJsonHandler {
         ConnectionInput input = request.hasNonNull("ConnectionInput")
                 ? mapper.treeToValue(request.get("ConnectionInput"), ConnectionInput.class)
                 : null;
-        glueService.updateConnection(request.path("Name").asString(null), input, region);
+        glueService.updateConnection(JsonNodes.asText(request.path("Name"), null), input, region);
         return Response.ok(Map.of()).build();
     }
 
@@ -1392,8 +1393,8 @@ public class GlueJsonHandler {
                 ? mapper.convertValue(input.get("ConnectionProperties"), STRING_MAP)
                 : null;
         glueService.testConnection(
-                request.path("ConnectionName").asString(null),
-                input.path("ConnectionType").asString(null),
+                JsonNodes.asText(request.path("ConnectionName"), null),
+                JsonNodes.asText(input.path("ConnectionType"), null),
                 properties);
         return Response.ok(Map.of()).build();
     }
@@ -1404,32 +1405,32 @@ public class GlueJsonHandler {
             overrides.setArguments(mapper.convertValue(request.get("Arguments"), STRING_MAP));
         }
         if (request.hasNonNull("AllocatedCapacity")) {
-            overrides.setAllocatedCapacity(request.get("AllocatedCapacity").asInt());
+            overrides.setAllocatedCapacity(JsonNodes.asInt(request.get("AllocatedCapacity"), 0));
         }
         if (request.hasNonNull("Timeout")) {
-            overrides.setTimeout(request.get("Timeout").asInt());
+            overrides.setTimeout(JsonNodes.asInt(request.get("Timeout"), 0));
         }
         if (request.hasNonNull("MaxCapacity")) {
-            overrides.setMaxCapacity(request.get("MaxCapacity").asDouble());
+            overrides.setMaxCapacity(JsonNodes.asDouble(request.get("MaxCapacity"), 0.0));
         }
         if (request.hasNonNull("WorkerType")) {
-            overrides.setWorkerType(request.get("WorkerType").asString());
+            overrides.setWorkerType(JsonNodes.asText(request.get("WorkerType")));
         }
         if (request.hasNonNull("NumberOfWorkers")) {
-            overrides.setNumberOfWorkers(request.get("NumberOfWorkers").asInt());
+            overrides.setNumberOfWorkers(JsonNodes.asInt(request.get("NumberOfWorkers"), 0));
         }
         if (request.hasNonNull("SecurityConfiguration")) {
-            overrides.setSecurityConfiguration(request.get("SecurityConfiguration").asString());
+            overrides.setSecurityConfiguration(JsonNodes.asText(request.get("SecurityConfiguration")));
         }
         if (request.hasNonNull("NotificationProperty")) {
             overrides.setNotificationProperty(
                     mapper.treeToValue(request.get("NotificationProperty"), NotificationProperty.class));
         }
         if (request.hasNonNull("ExecutionClass")) {
-            overrides.setExecutionClass(request.get("ExecutionClass").asString());
+            overrides.setExecutionClass(JsonNodes.asText(request.get("ExecutionClass")));
         }
         if (request.hasNonNull("JobRunQueuingEnabled")) {
-            overrides.setJobRunQueuingEnabled(request.get("JobRunQueuingEnabled").asBoolean());
+            overrides.setJobRunQueuingEnabled(JsonNodes.asBoolean(request.get("JobRunQueuingEnabled"), false));
         }
         return overrides;
     }
@@ -1439,7 +1440,7 @@ public class GlueJsonHandler {
                 ? mapper.convertValue(request.get("JobRunIds"), STRING_LIST)
                 : null;
         GlueJobRunService.StopResult result =
-                jobRunService.batchStopJobRun(request.path("JobName").asString(null), runIds);
+                jobRunService.batchStopJobRun(JsonNodes.asText(request.path("JobName"), null), runIds);
         List<Map<String, Object>> submissions = new ArrayList<>();
         for (GlueJobRunService.StoppedRun stopped : result.stopped()) {
             Map<String, Object> entry = new LinkedHashMap<>();
@@ -1465,7 +1466,7 @@ public class GlueJsonHandler {
     }
 
     private Response handleGetTags(JsonNode request, String region) {
-        String arn = request.path("ResourceArn").asString(null);
+        String arn = JsonNodes.asText(request.path("ResourceArn"), null);
         Map<String, String> tags = glueService.getTags(arn, region);
         return Response.ok(Map.of("Tags", tags)).build();
     }

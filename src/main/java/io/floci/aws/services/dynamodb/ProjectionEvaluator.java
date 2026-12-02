@@ -2,6 +2,7 @@ package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.dynamodb.ExpressionEvaluator.Token;
 import io.floci.aws.services.dynamodb.ExpressionEvaluator.TokenType;
 import tools.jackson.databind.JsonNode;
@@ -283,7 +284,7 @@ final class ProjectionEvaluator {
         }
         JsonNode resolved = exprAttrNames != null ? exprAttrNames.get(seg) : null;
         if (resolved != null) {
-            return resolved.asString();
+            return JsonNodes.asText(resolved);
         }
         if (requireDefinedNames) {
             throw ExpressionEvaluator.undefinedName("ProjectionExpression", seg);

@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -1470,7 +1471,7 @@ public class EcrService implements ResourceProvider, Resettable {
         if (given != null && !given.isEmpty()) {
             return given;
         }
-        String own = root.path("mediaType").asString("");
+        String own = JsonNodes.asText(root.path("mediaType"), "");
         if (own.isEmpty()) {
             throw new AwsException("InvalidParameterException",
                     "imageManifestMediaType is required when the manifest has no mediaType", 400);
@@ -2171,11 +2172,11 @@ public class EcrService implements ResourceProvider, Resettable {
         Set<String> listed = new HashSet<>();
         for (JsonNode child : body.path("manifests")) {
             if (child.path("digest").isString()) {
-                listed.add(child.path("digest").asString());
+                listed.add(JsonNodes.asText(child.path("digest")));
             }
         }
         JsonNode subject = body.path("subject").path("digest");
-        return new ManifestReferences(Set.copyOf(listed), subject.isString() ? subject.asString() : null);
+        return new ManifestReferences(Set.copyOf(listed), subject.isString() ? JsonNodes.asText(subject) : null);
     }
 
     public Repository setRepositoryPolicy(String repoName, String registryId, String policyText, String region) {

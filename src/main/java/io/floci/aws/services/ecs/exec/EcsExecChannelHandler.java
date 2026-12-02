@@ -2,6 +2,7 @@ package io.floci.aws.services.ecs.exec;
 
 import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.model.Frame;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.services.ssmmessages.AgentMessage;
 import io.floci.aws.services.ssmmessages.DataChannelHandler;
@@ -123,7 +124,7 @@ public class EcsExecChannelHandler implements DataChannelHandler {
             String token;
             try {
                 JsonNode node = objectMapper.readTree(message);
-                token = node.path("TokenValue").asString(null);
+                token = JsonNodes.asText(node.path("TokenValue"), null);
             } catch (Exception e) {
                 LOG.debugv("ECS Exec channel {0} sent an unreadable opening frame: {1}",
                         sessionId, e.getMessage());
@@ -263,8 +264,8 @@ public class EcsExecChannelHandler implements DataChannelHandler {
             int cols;
             try {
                 JsonNode size = objectMapper.readTree(payload);
-                rows = size.path("rows").asInt(0);
-                cols = size.path("cols").asInt(0);
+                rows = JsonNodes.asInt(size.path("rows"), 0);
+                cols = JsonNodes.asInt(size.path("cols"), 0);
             } catch (Exception e) {
                 LOG.debugv("ECS Exec session {0} sent an unreadable terminal size: {1}",
                         sessionId, e.getMessage());

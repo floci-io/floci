@@ -1,6 +1,7 @@
 package io.floci.aws.services.ses;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.ses.model.EmailTemplate;
@@ -65,7 +66,7 @@ public class SesTemplateController {
         String region = regionResolver.resolveRegion(headers);
         try {
             JsonNode request = readOptionBody(objectMapper, body);
-            String templateName = request.path("TemplateName").asString(null);
+            String templateName = JsonNodes.asText(request.path("TemplateName"), null);
             if (templateName == null || templateName.isEmpty()) {
                 throw new AwsException("BadRequestException", "TemplateName is required.", 400);
             }
@@ -163,7 +164,7 @@ public class SesTemplateController {
                 throw new AwsException("BadRequestException",
                         "TemplateData must be a JSON-encoded string.", 400);
             }
-            String templateDataRaw = templateDataNode.asString("");
+            String templateDataRaw = JsonNodes.asText(templateDataNode, "");
             String rendered = templateService.renderTestTemplate(templateName, templateDataRaw,
                     region, regionResolver.getAccountId());
             ObjectNode result = objectMapper.createObjectNode();
@@ -175,9 +176,9 @@ public class SesTemplateController {
     }
 
     private EmailTemplate parseTemplateContent(String templateName, JsonNode content) {
-        String subject = content.path("Subject").asString(null);
-        String text = content.path("Text").asString(null);
-        String html = content.path("Html").asString(null);
+        String subject = JsonNodes.asText(content.path("Subject"), null);
+        String text = JsonNodes.asText(content.path("Text"), null);
+        String html = JsonNodes.asText(content.path("Html"), null);
         return new EmailTemplate(templateName, subject, text, html);
     }
 

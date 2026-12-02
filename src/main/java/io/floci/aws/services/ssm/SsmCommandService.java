@@ -1,6 +1,7 @@
 package io.floci.aws.services.ssm;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.Resettable;
@@ -98,7 +99,7 @@ public class SsmCommandService implements Resettable {
     // ── Agent registration ──────────────────────────────────────────────────
 
     public void updateInstanceInformation(JsonNode request, String region) {
-        String instanceId = request.path("InstanceId").asString("");
+        String instanceId = JsonNodes.asText(request.path("InstanceId"), "");
         if (instanceId.isEmpty()) {
             // Some older agent versions don't send InstanceId; fall back to a generated key
             instanceId = "mi-" + UUID.randomUUID().toString().replace("-", "").substring(0, 17);
@@ -108,15 +109,15 @@ public class SsmCommandService implements Resettable {
                 .orElse(new InstanceInformation());
 
         info.setInstanceId(instanceId);
-        info.setAgentName(request.path("AgentName").asString("amazon-ssm-agent"));
-        info.setAgentVersion(request.path("AgentVersion").asString("3.0.0.0"));
+        info.setAgentName(JsonNodes.asText(request.path("AgentName"), "amazon-ssm-agent"));
+        info.setAgentVersion(JsonNodes.asText(request.path("AgentVersion"), "3.0.0.0"));
         info.setPingStatus("Online");
         info.setLastPingDateTime(Instant.now());
-        info.setPlatformType(request.path("PlatformType").asString("Linux"));
-        info.setPlatformName(request.path("PlatformName").asString(""));
-        info.setPlatformVersion(request.path("PlatformVersion").asString(""));
-        info.setIpAddress(request.path("IPAddress").asString(""));
-        info.setComputerName(request.path("Hostname").asString(instanceId));
+        info.setPlatformType(JsonNodes.asText(request.path("PlatformType"), "Linux"));
+        info.setPlatformName(JsonNodes.asText(request.path("PlatformName"), ""));
+        info.setPlatformVersion(JsonNodes.asText(request.path("PlatformVersion"), ""));
+        info.setIpAddress(JsonNodes.asText(request.path("IPAddress"), ""));
+        info.setComputerName(JsonNodes.asText(request.path("Hostname"), instanceId));
         info.setRegion(region);
 
         boolean firstRegistration = info.getRegistrationDate() == null;
@@ -146,13 +147,13 @@ public class SsmCommandService implements Resettable {
     // ── Public SendCommand API ──────────────────────────────────────────────
 
     public Command sendCommand(JsonNode request, String region) {
-        String documentName = request.path("DocumentName").asString();
+        String documentName = JsonNodes.asText(request.path("DocumentName"));
         if (documentName.isEmpty()) {
             throw new AwsException("InvalidDocument", "DocumentName is required.", 400);
         }
 
         List<String> instanceIds = new ArrayList<>();
-        request.path("InstanceIds").forEach(n -> instanceIds.add(n.asString()));
+        request.path("InstanceIds").forEach(n -> instanceIds.add(JsonNodes.asText(n)));
         if (instanceIds.isEmpty()) {
             throw new AwsException("InvalidInstanceId", "At least one InstanceId is required.", 400);
         }
@@ -164,14 +165,14 @@ public class SsmCommandService implements Resettable {
         boolean publicShell = "AWS-RunShellScript".equals(documentName);
         Map<String, List<String>> parameters = publicShell
                 ? parseShellParameters(request.path("Parameters")) : parseParameters(request.path("Parameters"));
-        String comment = request.path("Comment").asString("");
+        String comment = JsonNodes.asText(request.path("Comment"), "");
         int timeoutSeconds = SsmJsonDeserialization.optionalInteger(request.path("TimeoutSeconds"), 3600);
         validateTimeoutSeconds(timeoutSeconds);
         int executionTimeoutSeconds = publicShell ? shellExecutionTimeout(parameters) : timeoutSeconds;
         int documentTimeoutDefault = publicShell ? DEFAULT_SHELL_EXECUTION_TIMEOUT_SECONDS : timeoutSeconds;
-        String documentVersion = request.path("DocumentVersion").asString("$DEFAULT");
-        String outputS3Bucket = request.path("OutputS3BucketName").asString("");
-        String outputS3Prefix = request.path("OutputS3KeyPrefix").asString("");
+        String documentVersion = JsonNodes.asText(request.path("DocumentVersion"), "$DEFAULT");
+        String outputS3Bucket = JsonNodes.asText(request.path("OutputS3BucketName"), "");
+        String outputS3Prefix = JsonNodes.asText(request.path("OutputS3KeyPrefix"), "");
 
         String commandId = UUID.randomUUID().toString();
         Instant now = Instant.now();
@@ -274,7 +275,7 @@ public class SsmCommandService implements Resettable {
                 if (!value.isString()) {
                     throw invalidShellParameters();
                 }
-                values.add(value.stringValue());
+                values.add(value.stringValue(null));
             }
             parameters.put(field.getKey(), values);
         }
@@ -498,10 +499,10 @@ public class SsmCommandService implements Resettable {
                 Iterator<Map.Entry<String, JsonNode>> it = statusNode.properties().iterator();
                 if (it.hasNext()) {
                     JsonNode plugin = it.next().getValue();
-                    status = plugin.path("status").asString("Success");
-                    returnCode = plugin.path("returnCode").asInt(plugin.path("code").asInt(0));
-                    stdout = plugin.path("standardOutput").asString(plugin.path("output").asString(""));
-                    stderr = plugin.path("standardError").asString("");
+                    status = JsonNodes.asText(plugin.path("status"), "Success");
+                    returnCode = JsonNodes.asInt(plugin.path("returnCode"), JsonNodes.asInt(plugin.path("code"), 0));
+                    stdout = JsonNodes.asText(plugin.path("standardOutput"), JsonNodes.asText(plugin.path("output"), ""));
+                    stderr = JsonNodes.asText(plugin.path("standardError"), "");
                 }
             }
 

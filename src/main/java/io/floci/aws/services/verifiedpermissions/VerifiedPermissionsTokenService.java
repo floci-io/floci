@@ -1,6 +1,7 @@
 package io.floci.aws.services.verifiedpermissions;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cognito.CognitoService;
 import io.floci.aws.services.verifiedpermissions.model.EntityIdentifier;
 import io.floci.aws.services.verifiedpermissions.model.IdentitySource;
@@ -73,7 +74,7 @@ public class VerifiedPermissionsTokenService {
 
     private TokenInfo validateToken(String store, String token, TokenKind requestedKind, String region) {
         JsonNode claims = decodeClaims(token);
-        String issuer = claims.path("iss").asString(null);
+        String issuer = JsonNodes.asText(claims.path("iss"), null);
         if (issuer == null || issuer.isBlank()) {
             throw VerifiedPermissionsService.validation("Token has no issuer claim.");
         }
@@ -110,19 +111,19 @@ public class VerifiedPermissionsTokenService {
 
     private TokenInfo validateCognito(IdentitySource source, JsonNode claims, TokenKind requestedKind) {
         String expectedUse = requestedKind == TokenKind.IDENTITY ? "id" : "access";
-        if (!expectedUse.equals(claims.path("token_use").asString())) {
+        if (!expectedUse.equals(JsonNodes.asText(claims.path("token_use")))) {
             throw VerifiedPermissionsService.validation("The submitted token has the wrong token_use claim.");
         }
         JsonNode config = source.configuration().get("cognitoUserPoolConfiguration");
         JsonNode clients = config.path("clientIds");
         if (clients.isArray() && !clients.isEmpty()) {
-            String actual = requestedKind == TokenKind.IDENTITY ? claims.path("aud").asString(null) : claims.path("client_id").asString(null);
+            String actual = requestedKind == TokenKind.IDENTITY ? JsonNodes.asText(claims.path("aud"), null) : JsonNodes.asText(claims.path("client_id"), null);
             if (actual == null || !arrayContains(clients, actual)) {
                 throw VerifiedPermissionsService.validation("The token client application isn't allowed by this identity source.");
             }
         }
         String sub = requiredClaim(claims, "sub");
-        String poolId = config.path("userPoolArn").asString().substring(config.path("userPoolArn").asString().lastIndexOf('/') + 1);
+        String poolId = JsonNodes.asText(config.path("userPoolArn")).substring(JsonNodes.asText(config.path("userPoolArn")).lastIndexOf('/') + 1);
         EntityIdentifier principal = new EntityIdentifier(source.principalEntityType(), poolId + "|" + sub);
         return new TokenInfo(source, claims, principal, groupParents(source, claims, poolId, "cognito:groups"));
     }
@@ -139,12 +140,12 @@ public class VerifiedPermissionsTokenService {
         if (accepted.isArray() && !accepted.isEmpty() && !audienceMatches(claims.get("aud"), accepted)) {
             throw VerifiedPermissionsService.validation("The token audience isn't allowed by this identity source.");
         }
-        String principalClaim = tokenConfig.path("principalIdClaim").asString("sub");
+        String principalClaim = JsonNodes.asText(tokenConfig.path("principalIdClaim"), "sub");
         String principalId = requiredClaim(claims, principalClaim);
-        String prefix = config.path("entityIdPrefix").asString("");
+        String prefix = JsonNodes.asText(config.path("entityIdPrefix"), "");
         String composed = prefix.isEmpty() ? principalId : prefix + "|" + principalId;
         EntityIdentifier principal = new EntityIdentifier(source.principalEntityType(), composed);
-        String groupClaim = config.path("groupConfiguration").path("groupClaim").asString(null);
+        String groupClaim = JsonNodes.asText(config.path("groupConfiguration").path("groupClaim"), null);
         return new TokenInfo(source, claims, principal, groupClaim == null ? List.of() : groupParents(source, claims, prefix, groupClaim));
     }
 
@@ -152,7 +153,7 @@ public class VerifiedPermissionsTokenService {
         JsonNode groupConfiguration = source.configuration().has("cognitoUserPoolConfiguration")
                 ? source.configuration().path("cognitoUserPoolConfiguration").path("groupConfiguration")
                 : source.configuration().path("openIdConnectConfiguration").path("groupConfiguration");
-        String groupType = groupConfiguration.path("groupEntityType").asString(null);
+        String groupType = JsonNodes.asText(groupConfiguration.path("groupEntityType"), null);
         if (groupType == null) {
             return List.of();
         }
@@ -162,9 +163,9 @@ public class VerifiedPermissionsTokenService {
         }
         List<EntityIdentifier> result = new ArrayList<>();
         if (groups.isArray()) {
-            groups.forEach(group -> result.add(new EntityIdentifier(groupType, qualify(prefix, group.asString()))));
+            groups.forEach(group -> result.add(new EntityIdentifier(groupType, qualify(prefix, JsonNodes.asText(group)))));
         } else if (groups.isString()) {
-            result.add(new EntityIdentifier(groupType, qualify(prefix, groups.asString())));
+            result.add(new EntityIdentifier(groupType, qualify(prefix, JsonNodes.asText(groups))));
         }
         return result;
     }
@@ -190,7 +191,7 @@ public class VerifiedPermissionsTokenService {
             if (existing == null || existing.isNull()) {
                 root = objectMapper.createObjectNode();
             } else if (existing.has("cedarJson")) {
-                JsonNode parsed = objectMapper.readTree(existing.path("cedarJson").asString());
+                JsonNode parsed = objectMapper.readTree(JsonNodes.asText(existing.path("cedarJson")));
                 if (!parsed.isObject()) {
                     throw VerifiedPermissionsService.validation("context.cedarJson must encode an object.");
                 }
@@ -243,7 +244,7 @@ public class VerifiedPermissionsTokenService {
         if (cognito == null) {
             return null;
         }
-        String arn = cognito.path("userPoolArn").asString("");
+        String arn = JsonNodes.asText(cognito.path("userPoolArn"), "");
         int slash = arn.indexOf("userpool/");
         return slash < 0 ? null : arn.substring(slash + "userpool/".length());
     }
@@ -257,7 +258,7 @@ public class VerifiedPermissionsTokenService {
         if (poolId == null) {
             return null;
         }
-        String configuredArn = configuration.path("cognitoUserPoolConfiguration").path("userPoolArn").asString();
+        String configuredArn = JsonNodes.asText(configuration.path("cognitoUserPoolConfiguration").path("userPoolArn"));
         try {
             if (!configuredArn.equals(cognitoService.describeUserPool(poolId).getArn())) {
                 return null;
@@ -287,25 +288,25 @@ public class VerifiedPermissionsTokenService {
 
     private static void validateTimes(JsonNode claims) {
         long now = Instant.now().getEpochSecond();
-        if (!claims.has("exp") || !claims.get("exp").canConvertToLong() || claims.get("exp").asLong() <= now) {
+        if (!claims.has("exp") || !JsonNodes.canConvertToLong(claims.get("exp")) || JsonNodes.asLong(claims.get("exp"), 0L) <= now) {
             throw VerifiedPermissionsService.validation("Token is expired or has no valid exp claim.");
         }
-        if (claims.has("nbf") && claims.get("nbf").canConvertToLong() && claims.get("nbf").asLong() > now) {
+        if (claims.has("nbf") && JsonNodes.canConvertToLong(claims.get("nbf")) && JsonNodes.asLong(claims.get("nbf"), 0L) > now) {
             throw VerifiedPermissionsService.validation("Token isn't valid yet.");
         }
     }
 
     private static String requiredClaim(JsonNode claims, String name) {
         JsonNode value = claims.get(name);
-        if (value == null || !value.isValueNode() || value.asString().isEmpty()) {
+        if (value == null || !value.isValueNode() || JsonNodes.asText(value).isEmpty()) {
             throw VerifiedPermissionsService.validation("Token is missing required principal claim " + name + ".");
         }
-        return value.asString();
+        return JsonNodes.asText(value);
     }
 
     private static boolean arrayContains(JsonNode array, String value) {
         for (JsonNode item : array) {
-            if (value.equals(item.asString())) {
+            if (value.equals(JsonNodes.asText(item))) {
                 return true;
             }
         }
@@ -317,11 +318,11 @@ public class VerifiedPermissionsTokenService {
             return false;
         }
         if (actual.isString()) {
-            return arrayContains(accepted, actual.asString());
+            return arrayContains(accepted, JsonNodes.asText(actual));
         }
         if (actual.isArray()) {
             for (JsonNode item : actual) {
-                if (arrayContains(accepted, item.asString())) {
+                if (arrayContains(accepted, JsonNodes.asText(item))) {
                     return true;
                 }
             }

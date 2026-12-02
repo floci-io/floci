@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsNamespaces;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.s3.S3Service;
@@ -533,7 +534,7 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
         if (eventBridge != null) {
             String eventBridgePath = path + "/EventBridgeConfiguration";
             JsonNode enabledNode = requiredNode(eventBridge, "EventBridgeEnabled", eventBridgePath);
-            String enabled = enabledNode.asString();
+            String enabled = JsonNodes.asText(enabledNode);
             if (!"true".equalsIgnoreCase(enabled) && !"false".equalsIgnoreCase(enabled)) {
                 throw typeMismatch(eventBridgePath + "/EventBridgeEnabled", "Boolean", enabledNode);
             }
@@ -588,7 +589,7 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
         if (value.isContainer()) {
             throw typeMismatch(path + "/" + name, "String", value);
         }
-        return value.asString();
+        return JsonNodes.asText(value);
     }
 
     /** A key the registry schema marks required, with its JSON pointer in the message. */

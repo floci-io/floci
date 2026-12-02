@@ -2,6 +2,7 @@ package io.floci.aws.services.timestreaminfluxdb;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -1093,9 +1094,9 @@ public class TimestreamInfluxDbService implements Resettable, StoredResourceArns
             case ENGINE_V3_CORE -> modes.add(List.of("INGEST", "QUERY", "COMPACT", "PROCESS"));
             case ENGINE_V3_ENTERPRISE -> {
                 JsonNode configuration = cluster.getClusterConfiguration();
-                int ingestQuery = configuration.path("ingestQueryInstances").asInt(1);
-                int queryOnly = configuration.path("queryOnlyInstances").asInt(0);
-                boolean dedicatedCompactor = configuration.path("dedicatedCompactor").asBoolean(false);
+                int ingestQuery = JsonNodes.asInt(configuration.path("ingestQueryInstances"), 1);
+                int queryOnly = JsonNodes.asInt(configuration.path("queryOnlyInstances"), 0);
+                boolean dedicatedCompactor = JsonNodes.asBoolean(configuration.path("dedicatedCompactor"), false);
                 for (int i = 0; i < ingestQuery; i++) {
                     modes.add(i == 0 && !dedicatedCompactor
                             ? List.of("INGEST", "QUERY", "COMPACT") : List.of("INGEST", "QUERY"));
@@ -1149,9 +1150,9 @@ public class TimestreamInfluxDbService implements Resettable, StoredResourceArns
 
     private ObjectNode clusterConfiguration(JsonNode enterpriseParameters) {
         ObjectNode configuration = objectMapper.createObjectNode();
-        configuration.put("ingestQueryInstances", enterpriseParameters.path("ingestQueryInstances").asInt());
-        configuration.put("queryOnlyInstances", enterpriseParameters.path("queryOnlyInstances").asInt());
-        configuration.put("dedicatedCompactor", enterpriseParameters.path("dedicatedCompactor").asBoolean());
+        configuration.put("ingestQueryInstances", JsonNodes.asInt(enterpriseParameters.path("ingestQueryInstances"), 0));
+        configuration.put("queryOnlyInstances", JsonNodes.asInt(enterpriseParameters.path("queryOnlyInstances"), 0));
+        configuration.put("dedicatedCompactor", JsonNodes.asBoolean(enterpriseParameters.path("dedicatedCompactor"), false));
         return configuration;
     }
 

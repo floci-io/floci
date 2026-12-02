@@ -1,6 +1,7 @@
 package io.floci.aws.services.iot;
 
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.iot.model.IotAuthorizer;
 import jakarta.inject.Inject;
@@ -106,7 +107,7 @@ public class IotAuthorizerController {
     @Path("/default-authorizer")
     public Response setDefaultAuthorizer(@Context HttpHeaders headers, String body) {
         return Response.ok(nameAndArn(authorizerService.setDefaultAuthorizer(
-                IotRequestBody.read(objectMapper, body).path("authorizerName").asString(null),
+                JsonNodes.asText(IotRequestBody.read(objectMapper, body).path("authorizerName"), null),
                 regionResolver.resolveRegion(headers)))).build();
     }
 

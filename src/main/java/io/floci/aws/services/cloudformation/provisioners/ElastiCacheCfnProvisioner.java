@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.elasticache.ElastiCacheMemcachedService;
 import io.floci.aws.services.elasticache.ElastiCacheService;
@@ -595,7 +596,7 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
     private UserAuthentication resolveAuthentication(JsonNode props, ProvisionContext ctx) {
         JsonNode mode = props.has("AuthenticationMode")
                 ? ctx.engine().resolveNode(props.get("AuthenticationMode")) : null;
-        String type = mode != null && mode.hasNonNull("Type") ? mode.get("Type").asString() : null;
+        String type = mode != null && mode.hasNonNull("Type") ? JsonNodes.asText(mode.get("Type")) : null;
         List<String> passwords = mode != null && mode.has("Passwords")
                 ? ctx.engine().resolveStringList(mode.get("Passwords")) : List.of();
         if (passwords.isEmpty()) {

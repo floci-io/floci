@@ -2,6 +2,7 @@ package io.floci.aws.services.apigatewayv2.proxy;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.apigatewayv2.model.IntegrationSubtype;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.DeserializationFeature;
@@ -112,7 +113,7 @@ public class AwsServiceIntegrationMapper {
 
     private static String unsupportedLeafExpression(JsonNode node) {
         if (node.isString()) {
-            return unsupportedExpression(node.asString(), false);
+            return unsupportedExpression(JsonNodes.asText(node), false);
         }
         for (JsonNode child : node) {
             String unsupported = unsupportedLeafExpression(child);
@@ -151,7 +152,7 @@ public class AwsServiceIntegrationMapper {
 
     private JsonNode resolveLeaves(JsonNode node, RequestContext ctx) {
         if (node.isString()) {
-            String resolved = resolveValue(node.asString(), ctx);
+            String resolved = resolveValue(JsonNodes.asText(node), ctx);
             return StringNode.valueOf(resolved != null ? resolved : "");
         }
         if (node.isObject()) {

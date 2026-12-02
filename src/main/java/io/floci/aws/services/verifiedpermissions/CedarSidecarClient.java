@@ -1,6 +1,7 @@
 package io.floci.aws.services.verifiedpermissions;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.verifiedpermissions.model.Policy;
 import io.floci.aws.services.verifiedpermissions.model.PolicyTemplate;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -52,7 +53,7 @@ public class CedarSidecarClient {
         body.put("statement", statement);
         body.put("template", template);
         JsonNode response = post("/v1/policy/parse", body, "policy parsing");
-        return new ParsedPolicy(response.path("effect").asString(), response.path("ast").deepCopy());
+        return new ParsedPolicy(JsonNodes.asText(response.path("effect")), response.path("ast").deepCopy());
     }
 
     public void validatePolicy(String schema, String statement, boolean template) {
@@ -73,7 +74,7 @@ public class CedarSidecarClient {
         templates.forEach((id, template) -> templateObject.set(id, mapper.valueToTree(template)));
         JsonNode response = post("/v1/authorize", body, "authorization");
         return new EvaluationResult(
-                response.path("decision").asString(),
+                JsonNodes.asText(response.path("decision")),
                 stringList(response.path("determiningPolicyIds")),
                 stringList(response.path("errors")));
     }
@@ -100,7 +101,7 @@ public class CedarSidecarClient {
             JsonNode responseBody = response.body() == null || response.body().isBlank()
                     ? mapper.createObjectNode() : mapper.readTree(response.body());
             if (response.statusCode() == 400) {
-                throw VerifiedPermissionsService.validation(responseBody.path("error").asString("Cedar " + operation + " failed."));
+                throw VerifiedPermissionsService.validation(JsonNodes.asText(responseBody.path("error"), "Cedar " + operation + " failed."));
             }
             if (response.statusCode() != 200) {
                 throw new AwsException("InternalServerException",

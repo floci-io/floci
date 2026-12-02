@@ -1,6 +1,7 @@
 package io.floci.aws.services.bedrockagentcorecontrol;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.bedrockagentcorecontrol.model.WorkloadIdentity;
@@ -111,7 +112,7 @@ public class BedrockAgentCoreIdentityController {
         String region = regionResolver.resolveRegion(headers);
         try {
             JsonNode req = objectMapper.readTree(body != null && !body.isBlank() ? body : "{}");
-            Integer maxResults = req.hasNonNull("maxResults") ? req.get("maxResults").asInt() : null;
+            Integer maxResults = req.hasNonNull("maxResults") ? JsonNodes.asInt(req.get("maxResults"), 0) : null;
             String nextToken = text(req, "nextToken");
             PaginatedResult<WorkloadIdentity> result = service.list(maxResults, nextToken, region);
             ObjectNode out = objectMapper.createObjectNode();
@@ -164,17 +165,17 @@ public class BedrockAgentCoreIdentityController {
         String region = regionResolver.resolveRegion(headers);
         try {
             ObjectNode req = object(body);
-            Integer maxResults = req.hasNonNull("maxResults") ? req.get("maxResults").asInt() : null;
+            Integer maxResults = req.hasNonNull("maxResults") ? JsonNodes.asInt(req.get("maxResults"), 0) : null;
             String nextToken = text(req, "nextToken");
             PaginatedResult<ObjectNode> result = credentialProviderService.listApiKeys(maxResults, nextToken, region);
             ObjectNode out = objectMapper.createObjectNode();
             ArrayNode providers = out.putArray("credentialProviders");
             for (ObjectNode item : result.items()) {
                 ObjectNode summary = providers.addObject();
-                summary.put("name", item.path("name").asString());
-                summary.put("credentialProviderArn", item.path("credentialProviderArn").asString());
-                summary.put("createdTime", item.path("createdTime").asLong());
-                summary.put("lastUpdatedTime", item.path("lastUpdatedTime").asLong());
+                summary.put("name", JsonNodes.asText(item.path("name")));
+                summary.put("credentialProviderArn", JsonNodes.asText(item.path("credentialProviderArn")));
+                summary.put("createdTime", JsonNodes.asLong(item.path("createdTime"), 0L));
+                summary.put("lastUpdatedTime", JsonNodes.asLong(item.path("lastUpdatedTime"), 0L));
             }
             if (result.nextToken() != null) {
                 out.put("nextToken", result.nextToken());
@@ -245,18 +246,18 @@ public class BedrockAgentCoreIdentityController {
         String region = regionResolver.resolveRegion(headers);
         try {
             ObjectNode req = object(body);
-            Integer maxResults = req.hasNonNull("maxResults") ? req.get("maxResults").asInt() : null;
+            Integer maxResults = req.hasNonNull("maxResults") ? JsonNodes.asInt(req.get("maxResults"), 0) : null;
             String nextToken = text(req, "nextToken");
             PaginatedResult<ObjectNode> result = credentialProviderService.listOauth2(maxResults, nextToken, region);
             ObjectNode out = objectMapper.createObjectNode();
             ArrayNode providers = out.putArray("credentialProviders");
             for (ObjectNode item : result.items()) {
                 ObjectNode summary = providers.addObject();
-                summary.put("name", item.path("name").asString());
-                summary.put("credentialProviderArn", item.path("credentialProviderArn").asString());
-                summary.put("credentialProviderVendor", item.path("credentialProviderVendor").asString());
-                summary.put("createdTime", item.path("createdTime").asLong());
-                summary.put("lastUpdatedTime", item.path("lastUpdatedTime").asLong());
+                summary.put("name", JsonNodes.asText(item.path("name")));
+                summary.put("credentialProviderArn", JsonNodes.asText(item.path("credentialProviderArn")));
+                summary.put("credentialProviderVendor", JsonNodes.asText(item.path("credentialProviderVendor")));
+                summary.put("createdTime", JsonNodes.asLong(item.path("createdTime"), 0L));
+                summary.put("lastUpdatedTime", JsonNodes.asLong(item.path("lastUpdatedTime"), 0L));
             }
             if (result.nextToken() != null) {
                 out.put("nextToken", result.nextToken());
@@ -333,7 +334,7 @@ public class BedrockAgentCoreIdentityController {
             return null;
         }
         List<String> list = new ArrayList<>();
-        node.forEach(n -> list.add(n.asString()));
+        node.forEach(n -> list.add(JsonNodes.asText(n)));
         return list;
     }
 

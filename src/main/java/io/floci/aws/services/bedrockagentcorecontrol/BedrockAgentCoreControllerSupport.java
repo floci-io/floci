@@ -2,6 +2,7 @@ package io.floci.aws.services.bedrockagentcorecontrol;
 
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
@@ -55,7 +56,7 @@ final class BedrockAgentCoreControllerSupport {
             return null;
         }
         Map<String, String> map = new HashMap<>();
-        node.properties().iterator().forEachRemaining(e -> map.put(e.getKey(), e.getValue().asString()));
+        node.properties().iterator().forEachRemaining(e -> map.put(e.getKey(), JsonNodes.asText(e.getValue())));
         return map;
     }
 
@@ -79,6 +80,6 @@ final class BedrockAgentCoreControllerSupport {
     /** Reads a text field from a JSON node, or null when the field is absent or JSON null. */
     static String text(JsonNode node, String field) {
         JsonNode v = node.get(field);
-        return (v == null || v.isNull()) ? null : v.asString();
+        return (v == null || v.isNull()) ? null : JsonNodes.asText(v);
     }
 }

@@ -2,6 +2,7 @@ package io.floci.aws.services.lambda.durable;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.Resettable;
@@ -1195,12 +1196,12 @@ public class DurableExecutionService implements Resettable {
             try {
                 JsonNode body = objectMapper.readTree(payload);
                 if (body.isObject() && body.hasNonNull("errorMessage")) {
-                    DurableErrorObject error = DurableErrorObject.of(body.get("errorMessage").asString(),
-                            body.path("errorType").isString() ? body.get("errorType").asString() : functionError);
+                    DurableErrorObject error = DurableErrorObject.of(JsonNodes.asText(body.get("errorMessage")),
+                            body.path("errorType").isString() ? JsonNodes.asText(body.get("errorType")) : functionError);
                     JsonNode stackTrace = body.get("stackTrace");
                     if (stackTrace != null && stackTrace.isArray()) {
                         List<String> lines = new ArrayList<>();
-                        stackTrace.forEach(line -> lines.add(line.isString() ? line.asString() : line.toString()));
+                        stackTrace.forEach(line -> lines.add(line.isString() ? JsonNodes.asText(line) : line.toString()));
                         error.setStackTrace(lines);
                     }
                     return error;

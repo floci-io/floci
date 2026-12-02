@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudmap;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsJson11Controller;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.services.cloudmap.model.Instance;
@@ -217,7 +218,7 @@ public class CloudMapHandler {
 
     private Response handleGetInstancesHealthStatus(JsonNode request, String region) {
         List<String> ids = new ArrayList<>();
-        request.path("Instances").forEach(n -> ids.add(n.asString()));
+        request.path("Instances").forEach(n -> ids.add(JsonNodes.asText(n)));
         Map<String, String> status = service.getInstancesHealthStatus(text(request, "ServiceId"), ids, region);
         ObjectNode response = objectMapper.createObjectNode();
         ObjectNode statusNode = response.putObject("Status");
@@ -228,7 +229,7 @@ public class CloudMapHandler {
     // ──────────────────────────── Discovery ────────────────────────────
 
     private Response handleDiscoverInstances(JsonNode request, String region) {
-        Integer maxResults = request.has("MaxResults") ? request.path("MaxResults").asInt() : null;
+        Integer maxResults = request.has("MaxResults") ? JsonNodes.asInt(request.path("MaxResults"), 0) : null;
         CloudMapService.DiscoverResult result = service.discoverInstances(
                 text(request, "NamespaceName"), text(request, "ServiceName"),
                 text(request, "HealthStatus"), parseAttributes(request.path("QueryParameters")),
@@ -265,7 +266,7 @@ public class CloudMapHandler {
 
     private Response handleUntagResource(JsonNode request, String region) {
         List<String> keys = new ArrayList<>();
-        request.path("TagKeys").forEach(k -> keys.add(k.asString()));
+        request.path("TagKeys").forEach(k -> keys.add(JsonNodes.asText(k)));
         service.untagResource(text(request, "ResourceARN"), keys, region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
@@ -393,12 +394,12 @@ public class CloudMapHandler {
         JsonNode filtersNode = request.path("Filters");
         if (filtersNode.isArray()) {
             for (JsonNode f : filtersNode) {
-                String name = f.path("Name").asString(null);
+                String name = JsonNodes.asText(f.path("Name"), null);
                 if (name == null) {
                     continue;
                 }
                 List<String> values = new ArrayList<>();
-                f.path("Values").forEach(v -> values.add(v.asString()));
+                f.path("Values").forEach(v -> values.add(JsonNodes.asText(v)));
                 filters.put(name, values);
             }
         }
@@ -408,7 +409,7 @@ public class CloudMapHandler {
     private Map<String, String> parseAttributes(JsonNode attributesNode) {
         Map<String, String> attributes = new LinkedHashMap<>();
         if (attributesNode != null && attributesNode.isObject()) {
-            attributesNode.properties().iterator().forEachRemaining(e -> attributes.put(e.getKey(), e.getValue().asString()));
+            attributesNode.properties().iterator().forEachRemaining(e -> attributes.put(e.getKey(), JsonNodes.asText(e.getValue())));
         }
         return attributes;
     }
@@ -418,9 +419,9 @@ public class CloudMapHandler {
         JsonNode tagsNode = request.path("Tags");
         if (tagsNode.isArray()) {
             for (JsonNode tag : tagsNode) {
-                String key = tag.path("Key").asString(null);
+                String key = JsonNodes.asText(tag.path("Key"), null);
                 if (key != null) {
-                    tags.put(key, tag.path("Value").asString(null));
+                    tags.put(key, JsonNodes.asText(tag.path("Value"), null));
                 }
             }
         }
@@ -429,7 +430,7 @@ public class CloudMapHandler {
 
     private String text(JsonNode request, String field) {
         JsonNode node = request.path(field);
-        return node.isMissingNode() || node.isNull() ? null : node.asString(null);
+        return node.isMissingNode() || node.isNull() ? null : JsonNodes.asText(node, null);
     }
 
     private String rawJson(JsonNode node) {

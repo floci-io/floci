@@ -2,6 +2,7 @@ package io.floci.aws.services.redshiftdata;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PostgresWire;
 import io.floci.aws.services.redshift.RedshiftService;
 import io.floci.aws.services.redshift.RedshiftZeroEtlEndpoints;
@@ -257,7 +258,7 @@ public class RedshiftZeroEtlWriter {
         setNullableString(statement, 3, text(record, "eventSource"));
         setNullableString(statement, 4, text(record, "awsRegion"));
         statement.setString(5, text(dynamodb, "SequenceNumber"));
-        long approximateCreationDateTime = dynamodb.path("ApproximateCreationDateTime").asLong();
+        long approximateCreationDateTime = JsonNodes.asLong(dynamodb.path("ApproximateCreationDateTime"), 0L);
         if (approximateCreationDateTime > 0) {
             // The PostgreSQL driver binds an OffsetDateTime to TIMESTAMPTZ but cannot infer a type for an Instant.
             statement.setObject(6, OffsetDateTime.ofInstant(Instant.ofEpochSecond(approximateCreationDateTime),
@@ -272,7 +273,7 @@ public class RedshiftZeroEtlWriter {
 
     private static String text(JsonNode node, String field) {
         JsonNode value = node.get(field);
-        return value == null || value.isNull() ? null : value.asString();
+        return value == null || value.isNull() ? null : JsonNodes.asText(value);
     }
 
     private void setNullableString(PreparedStatement statement, int index, String value) throws SQLException {

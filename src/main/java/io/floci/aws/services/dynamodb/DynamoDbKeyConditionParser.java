@@ -1,5 +1,6 @@
 package io.floci.aws.services.dynamodb;
 
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.dynamodb.ExpressionEvaluator.AndExpr;
 import io.floci.aws.services.dynamodb.ExpressionEvaluator.CompareExpr;
 import io.floci.aws.services.dynamodb.ExpressionEvaluator.Expr;
@@ -88,7 +89,7 @@ final class DynamoDbKeyConditionParser {
         }
         String segment = path.segments().getFirst();
         if (segment.startsWith("#") && exprAttrNames != null && exprAttrNames.has(segment)) {
-            return exprAttrNames.get(segment).asString();
+            return JsonNodes.asText(exprAttrNames.get(segment));
         }
         return segment;
     }
@@ -101,7 +102,7 @@ final class DynamoDbKeyConditionParser {
         for (String type : List.of("S", "N", "B")) {
             JsonNode payload = attributeValue.get(type);
             if (payload != null && payload.isString()) {
-                return payload.asString();
+                return JsonNodes.asText(payload);
             }
         }
         return null;

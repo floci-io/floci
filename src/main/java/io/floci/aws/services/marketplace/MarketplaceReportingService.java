@@ -2,6 +2,7 @@ package io.floci.aws.services.marketplace;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.marketplace.model.MarketplaceBuyerDashboard;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -40,10 +41,10 @@ public class MarketplaceReportingService {
         }
         List<String> copiedDomains = new ArrayList<>(domains.size());
         for (JsonNode domain : domains) {
-            if (!domain.isString() || domain.asString().length() > 2000 || !DOMAIN.matcher(domain.asString()).matches()) {
+            if (!domain.isString() || JsonNodes.asText(domain).length() > 2000 || !DOMAIN.matcher(JsonNodes.asText(domain)).matches()) {
                 throw badRequest("embeddingDomains contains an invalid domain.");
             }
-            copiedDomains.add(domain.asString());
+            copiedDomains.add(JsonNodes.asText(domain));
         }
         String token = UUID.randomUUID().toString().replace("-", "");
         String dashboardName = dashboard.substring(dashboard.lastIndexOf('/') + 1);
@@ -57,10 +58,10 @@ public class MarketplaceReportingService {
 
     private static String text(JsonNode request, String field) {
         JsonNode value = request == null ? null : request.get(field);
-        if (value == null || !value.isString() || value.asString().isBlank()) {
+        if (value == null || !value.isString() || JsonNodes.asText(value).isBlank()) {
             throw badRequest(field + " is required.");
         }
-        return value.asString();
+        return JsonNodes.asText(value);
     }
 
     private static AwsException badRequest(String message) {

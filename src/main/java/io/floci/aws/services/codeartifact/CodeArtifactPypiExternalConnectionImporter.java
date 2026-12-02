@@ -1,6 +1,7 @@
 package io.floci.aws.services.codeartifact;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.codeartifact.model.ExternalConnection;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -178,7 +179,7 @@ public class CodeArtifactPypiExternalConnectionImporter {
         List<String> versions = versionsOf(index);
         List<ExternalIndexFile> additional = new ArrayList<>();
         for (JsonNode file : index.path("files")) {
-            String filename = file.path("filename").asString(null);
+            String filename = JsonNodes.asText(file.path("filename"), null);
             if (filename == null || alreadyKnownFilenames.contains(filename)) {
                 continue;
             }
@@ -192,8 +193,8 @@ public class CodeArtifactPypiExternalConnectionImporter {
             } catch (AwsException e) {
                 continue;
             }
-            additional.add(new ExternalIndexFile(filename, file.path("yanked").asBoolean(false),
-                    file.path("requires-python").asString(null)));
+            additional.add(new ExternalIndexFile(filename, JsonNodes.asBoolean(file.path("yanked"), false),
+                    JsonNodes.asText(file.path("requires-python"), null)));
         }
         return additional;
     }
@@ -321,8 +322,8 @@ public class CodeArtifactPypiExternalConnectionImporter {
             JsonNode requestedCandidate = null;
             List<JsonNode> remainingSiblings = new ArrayList<>();
             for (JsonNode file : index.path("files")) {
-                String candidateFilename = file.path("filename").asString(null);
-                String url = file.path("url").asString(null);
+                String candidateFilename = JsonNodes.asText(file.path("filename"), null);
+                String url = JsonNodes.asText(file.path("url"), null);
                 if (candidateFilename == null || url == null || alreadyPresent.contains(candidateFilename)) {
                     continue;
                 }
@@ -413,7 +414,7 @@ public class CodeArtifactPypiExternalConnectionImporter {
         boolean importedAny = false;
         try {
             for (JsonNode file : siblings) {
-                String candidateFilename = file.path("filename").asString(null);
+                String candidateFilename = JsonNodes.asText(file.path("filename"), null);
                 FileImportStatus status = importOneCandidateFile(region, domain, owner, repository, repoId,
                         packageName, version, externalConnectionName, versionFenceSnapshot, packageFenceSnapshot,
                         episodeId, importLockKey, file, candidateFilename);
@@ -449,7 +450,7 @@ public class CodeArtifactPypiExternalConnectionImporter {
             String repoId, String packageName, String version, String externalConnectionName,
             long versionFenceSnapshot, long packageFenceSnapshot, long episodeId, String importLockKey,
             JsonNode file, String candidateFilename) {
-        String url = file.path("url").asString(null);
+        String url = JsonNodes.asText(file.path("url"), null);
         Path staged;
         try {
             staged = Files.createTempFile("codeartifact-pypi-import-", ".bin");
@@ -506,7 +507,7 @@ public class CodeArtifactPypiExternalConnectionImporter {
             // (PEP 691 makes the field optional, though pypi.org's own real responses always
             // include it): its absence is not itself proof of tampering, so this does not refuse a
             // file over a missing hash alone, only a mismatched one.
-            String expectedSha256 = file.path("hashes").path("sha256").asString(null);
+            String expectedSha256 = JsonNodes.asText(file.path("hashes").path("sha256"), null);
             if (expectedSha256 != null && !expectedSha256.equalsIgnoreCase(actualSha256)) {
                 LOG.warnv("Skipping {0}: its real bytes do not match the sha256 the registry''s own index "
                         + "names for it.", candidateFilename);
@@ -576,7 +577,7 @@ public class CodeArtifactPypiExternalConnectionImporter {
     private static List<String> versionsOf(JsonNode index) {
         List<String> versions = new ArrayList<>();
         for (JsonNode version : index.path("versions")) {
-            String text = version.asString(null);
+            String text = JsonNodes.asText(version, null);
             if (text != null) {
                 versions.add(text);
             }

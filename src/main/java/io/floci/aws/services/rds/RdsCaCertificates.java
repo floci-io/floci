@@ -1,6 +1,7 @@
 package io.floci.aws.services.rds;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.VendoredResources;
 import tools.jackson.databind.JsonNode;
 
@@ -49,10 +50,10 @@ final class RdsCaCertificates {
         for (Map.Entry<String, JsonNode> region : doc.path("regions").properties()) {
             List<CaCertificate> certificates = new ArrayList<>();
             for (JsonNode certificate : region.getValue()) {
-                certificates.add(new CaCertificate(certificate.path("certificateIdentifier").asString(),
-                        certificate.path("thumbprint").asString(),
-                        Instant.parse(certificate.path("validFrom").asString()),
-                        Instant.parse(certificate.path("validTill").asString())));
+                certificates.add(new CaCertificate(JsonNodes.asText(certificate.path("certificateIdentifier")),
+                        JsonNodes.asText(certificate.path("thumbprint")),
+                        Instant.parse(JsonNodes.asText(certificate.path("validFrom"))),
+                        Instant.parse(JsonNodes.asText(certificate.path("validTill")))));
             }
             byRegion.put(region.getKey(), List.copyOf(certificates));
         }

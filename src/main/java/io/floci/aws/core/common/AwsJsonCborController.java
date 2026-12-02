@@ -201,17 +201,17 @@ public class AwsJsonCborController {
             // string on the wire, never base64 text.
             gen.writeBinary(node.binaryValue());
         } else if (node.isString()) {
-            gen.writeString(node.stringValue());
+            gen.writeString(node.stringValue(null));
         } else if (node.isDouble() || node.isFloat()) {
             gen.writeNumber(node.doubleValue());
         } else if (node.isLong() || node.isInt()) {
-            gen.writeNumber(node.longValue());
+            gen.writeNumber(JsonNodes.longValue(node));
         } else if (node.isBoolean()) {
             gen.writeBoolean(node.booleanValue());
         } else if (node.isNull()) {
             gen.writeNull();
         } else {
-            gen.writeString(node.asString());
+            gen.writeString(JsonNodes.asText(node));
         }
     }
 
@@ -253,13 +253,13 @@ public class AwsJsonCborController {
         gen.writeTag(1);
         if (!legacyDialect) {
             if (node.isIntegralNumber()) {
-                gen.writeNumber(node.longValue());
+                gen.writeNumber(JsonNodes.longValue(node));
             } else {
-                gen.writeNumber(node.doubleValue());
+                gen.writeNumber(JsonNodes.doubleValue(node));
             }
             return;
         }
-        BigDecimal epochSeconds = node.decimalValue();
+        BigDecimal epochSeconds = JsonNodes.decimalValue(node);
         long epochMillis = epochSeconds.movePointRight(3).setScale(0, RoundingMode.HALF_UP).longValueExact();
         gen.writeNumber(epochMillis);
     }
@@ -320,7 +320,7 @@ public class AwsJsonCborController {
 
     /** Exact millis-to-seconds conversion (see {@link #normalizeLegacyCborTimestampsFromMillis}). */
     private static JsonNode millisToSeconds(JsonNode millisNode) {
-        BigDecimal epochMillis = millisNode.decimalValue();
+        BigDecimal epochMillis = JsonNodes.decimalValue(millisNode);
         return DecimalNode.valueOf(epochMillis.movePointLeft(3));
     }
 

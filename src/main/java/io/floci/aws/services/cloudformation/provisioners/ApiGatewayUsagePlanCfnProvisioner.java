@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.ReservedTags;
 import io.floci.aws.services.apigateway.ApiGatewayService;
 import io.floci.aws.services.apigateway.UsagePlanLimits;
@@ -411,13 +412,13 @@ public class ApiGatewayUsagePlanCfnProvisioner implements CfnResourceProvisioner
                 (createdId, region) -> delete(USAGE_PLAN, createdId, region))) {
             return true;
         }
-        String region = snapshot.path("region").asString();
-        String id = snapshot.path("id").asString();
+        String region = JsonNodes.asText(snapshot.path("region"));
+        String id = JsonNodes.asText(snapshot.path("id"));
         String name = CfnRollback.snapshotText(snapshot, "name");
         String description = CfnRollback.snapshotText(snapshot, "description");
         UsagePlan.Limits limits = MAPPER.convertValue(snapshot.path("limits"), UsagePlan.Limits.class);
         Map<String, String> tags = new HashMap<>();
-        snapshot.path("tags").properties().forEach(tag -> tags.put(tag.getKey(), tag.getValue().asString()));
+        snapshot.path("tags").properties().forEach(tag -> tags.put(tag.getKey(), JsonNodes.asText(tag.getValue())));
         apiGatewayService.restoreUsagePlan(region, id, name, description, limits, tags);
         resource.getAttributes().remove(CfnRollback.USAGE_PLAN_UPDATE_SNAPSHOT_ATTR);
         return true;

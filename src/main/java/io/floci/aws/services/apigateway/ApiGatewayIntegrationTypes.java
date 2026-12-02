@@ -1,6 +1,7 @@
 package io.floci.aws.services.apigateway;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 
@@ -37,10 +38,10 @@ final class ApiGatewayIntegrationTypes {
             }
             Map<String, String> types = new HashMap<>();
             for (JsonNode value : values) {
-                if (!value.isString() || value.asString().isBlank()) {
+                if (!value.isString() || JsonNodes.asText(value).isBlank()) {
                     throw new IllegalStateException(RESOURCE_NAME + " carries an invalid integration type");
                 }
-                types.put(value.asString().toLowerCase(Locale.ROOT), value.asString());
+                types.put(JsonNodes.asText(value).toLowerCase(Locale.ROOT), JsonNodes.asText(value));
             }
             return Map.copyOf(types);
         } catch (JacksonException | IOException error) {

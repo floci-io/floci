@@ -1,6 +1,7 @@
 package io.floci.aws.services.redshiftserverless;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.redshiftserverless.model.CustomDomainAssociation;
 import tools.jackson.databind.JsonNode;
@@ -68,7 +69,7 @@ final class ServerlessSupport {
         if (!node.isString()) {
             throw validation(field + " must be a string.");
         }
-        return node.stringValue();
+        return node.stringValue(null);
     }
 
     static Integer integer(JsonNode request, String field) {
@@ -76,10 +77,10 @@ final class ServerlessSupport {
         if (node.isMissingNode() || node.isNull()) {
             return null;
         }
-        if (!node.isIntegralNumber() || !node.canConvertToInt()) {
+        if (!node.isIntegralNumber() || !JsonNodes.canConvertToInt(node)) {
             throw validation(field + " must be an integer.");
         }
-        return node.asInt();
+        return JsonNodes.asInt(node, 0);
     }
 
     static Boolean bool(JsonNode request, String field) {
@@ -90,7 +91,7 @@ final class ServerlessSupport {
         if (!node.isBoolean()) {
             throw validation(field + " must be a boolean.");
         }
-        return node.asBoolean();
+        return JsonNodes.asBoolean(node, false);
     }
 
     static List<String> stringList(JsonNode request, String field) {
@@ -106,7 +107,7 @@ final class ServerlessSupport {
             if (!element.isString()) {
                 throw validation(field + " must contain only strings.");
             }
-            list.add(element.stringValue());
+            list.add(element.stringValue(null));
         }
         return list;
     }

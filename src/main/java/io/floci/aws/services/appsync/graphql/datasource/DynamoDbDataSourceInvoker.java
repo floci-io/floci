@@ -2,6 +2,7 @@ package io.floci.aws.services.appsync.graphql.datasource;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.appsync.model.DataSource;
 import io.floci.aws.services.appsync.model.DataSourceType;
 import io.floci.aws.services.dynamodb.DynamoDbJsonHandler;
@@ -54,7 +55,7 @@ public class DynamoDbDataSourceInvoker implements AppSyncDataSourceInvoker {
     public Object invoke(DataSource dataSource, Object request, String region) {
         JsonNode appSyncRequest = objectMapper.valueToTree(request == null ? Map.of() : request);
         String tableName = tableName(dataSource, appSyncRequest);
-        String operation = appSyncRequest.path("operation").asString("");
+        String operation = JsonNodes.asText(appSyncRequest.path("operation"), "");
         return switch (operation) {
             case "GetItem" -> getItem(tableName, appSyncRequest, region);
             case "PutItem" -> putItem(tableName, appSyncRequest, region);
@@ -75,7 +76,7 @@ public class DynamoDbDataSourceInvoker implements AppSyncDataSourceInvoker {
     private Object getItem(String tableName, JsonNode request, String region) {
         ObjectNode native0 = base(tableName);
         native0.set("Key", request.path("key"));
-        if (request.path("consistentRead").asBoolean(false)) {
+        if (JsonNodes.asBoolean(request.path("consistentRead"), false)) {
             native0.put("ConsistentRead", true);
         }
         applyProjection(native0, request.path("projection"));
@@ -104,7 +105,7 @@ public class DynamoDbDataSourceInvoker implements AppSyncDataSourceInvoker {
         }
         ObjectNode native0 = base(tableName);
         native0.set("Key", request.path("key"));
-        native0.put("UpdateExpression", update.path("expression").asString());
+        native0.put("UpdateExpression", JsonNodes.asText(update.path("expression")));
         applyExpressionMaps(native0, update);
         applyCondition(native0, request.path("condition"));
         native0.put("ReturnValues", "ALL_NEW");
@@ -130,24 +131,24 @@ public class DynamoDbDataSourceInvoker implements AppSyncDataSourceInvoker {
                 throw new AwsException("InternalFailureException",
                         "A Query request needs query.expression", 500);
             }
-            native0.put("KeyConditionExpression", query.path("expression").asString());
+            native0.put("KeyConditionExpression", JsonNodes.asText(query.path("expression")));
             applyExpressionMaps(native0, query);
         }
         applyFilter(native0, request.path("filter"));
         if (request.hasNonNull("index")) {
-            native0.put("IndexName", request.path("index").asString());
+            native0.put("IndexName", JsonNodes.asText(request.path("index")));
         }
         if (request.hasNonNull("limit")) {
-            native0.put("Limit", request.path("limit").asInt());
+            native0.put("Limit", JsonNodes.asInt(request.path("limit"), 0));
         }
         if (request.has("scanIndexForward")) {
-            native0.put("ScanIndexForward", request.path("scanIndexForward").asBoolean(true));
+            native0.put("ScanIndexForward", JsonNodes.asBoolean(request.path("scanIndexForward"), true));
         }
-        if (request.path("consistentRead").asBoolean(false)) {
+        if (JsonNodes.asBoolean(request.path("consistentRead"), false)) {
             native0.put("ConsistentRead", true);
         }
         if (request.hasNonNull("nextToken")) {
-            native0.set("ExclusiveStartKey", decodeNextToken(request.path("nextToken").asString()));
+            native0.set("ExclusiveStartKey", decodeNextToken(JsonNodes.asText(request.path("nextToken"))));
         }
         applyProjection(native0, request.path("projection"));
 
@@ -158,7 +159,7 @@ public class DynamoDbDataSourceInvoker implements AppSyncDataSourceInvoker {
         }
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("items", items);
-        result.put("scannedCount", response.path("ScannedCount").asInt(items.size()));
+        result.put("scannedCount", JsonNodes.asInt(response.path("ScannedCount"), items.size()));
         result.put("nextToken", encodeNextToken(response.get("LastEvaluatedKey")));
         return result;
     }
@@ -191,7 +192,7 @@ public class DynamoDbDataSourceInvoker implements AppSyncDataSourceInvoker {
             return;
         }
         if (projection.hasNonNull("expression")) {
-            target.put("ProjectionExpression", projection.path("expression").asString());
+            target.put("ProjectionExpression", JsonNodes.asText(projection.path("expression")));
         }
         applyExpressionMaps(target, projection);
     }
@@ -200,7 +201,7 @@ public class DynamoDbDataSourceInvoker implements AppSyncDataSourceInvoker {
         if (filter == null || !filter.isObject() || !filter.hasNonNull("expression")) {
             return;
         }
-        target.put("FilterExpression", filter.path("expression").asString());
+        target.put("FilterExpression", JsonNodes.asText(filter.path("expression")));
         applyExpressionMaps(target, filter);
     }
 
@@ -208,7 +209,7 @@ public class DynamoDbDataSourceInvoker implements AppSyncDataSourceInvoker {
         if (condition == null || !condition.isObject() || !condition.hasNonNull("expression")) {
             return;
         }
-        target.put("ConditionExpression", condition.path("expression").asString());
+        target.put("ConditionExpression", JsonNodes.asText(condition.path("expression")));
         applyExpressionMaps(target, condition);
     }
 
@@ -278,23 +279,23 @@ public class DynamoDbDataSourceInvoker implements AppSyncDataSourceInvoker {
             return null;
         }
         if (value.has("S")) {
-            return value.get("S").asString();
+            return JsonNodes.asText(value.get("S"));
         }
         if (value.has("N")) {
-            return number(value.get("N").asString());
+            return number(JsonNodes.asText(value.get("N")));
         }
         if (value.has("BOOL")) {
-            return value.get("BOOL").asBoolean();
+            return JsonNodes.asBoolean(value.get("BOOL"), false);
         }
         if (value.has("B")) {
-            return value.get("B").asString();
+            return JsonNodes.asText(value.get("B"));
         }
         if (value.has("SS")) {
             return toList(value.get("SS"));
         }
         if (value.has("NS")) {
             List<Object> numbers = new ArrayList<>();
-            value.get("NS").forEach(element -> numbers.add(number(element.asString())));
+            value.get("NS").forEach(element -> numbers.add(number(JsonNodes.asText(element))));
             return numbers;
         }
         if (value.has("BS")) {
@@ -333,7 +334,7 @@ public class DynamoDbDataSourceInvoker implements AppSyncDataSourceInvoker {
 
     private List<Object> toList(JsonNode array) {
         List<Object> values = new ArrayList<>();
-        array.forEach(element -> values.add(element.asString()));
+        array.forEach(element -> values.add(JsonNodes.asText(element)));
         return values;
     }
 

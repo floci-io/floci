@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.FlowLogService;
@@ -98,7 +99,7 @@ public class Ec2FlowLogCfnProvisioner implements CfnResourceProvisioner {
                 ctx.resolveOptional(props, "DeliverLogsPermissionArn"),
                 ctx.resolveOptional(props, "LogFormat"),
                 props != null && props.hasNonNull("MaxAggregationInterval")
-                        ? props.get("MaxAggregationInterval").asInt()
+                        ? JsonNodes.asInt(props.get("MaxAggregationInterval"), 0)
                         : DEFAULT_MAX_AGGREGATION_INTERVAL);
         String flowLogId = fl.getFlowLogId();
         r.setPhysicalId(flowLogId);
@@ -171,7 +172,7 @@ public class Ec2FlowLogCfnProvisioner implements CfnResourceProvisioner {
         if (prior == null) {
             return;
         }
-        Ec2Tags.restoreOwned(ec2Service, prior.path("region").asString(), prior.path("flowLogId").asString(), r,
+        Ec2Tags.restoreOwned(ec2Service, JsonNodes.asText(prior.path("region")), JsonNodes.asText(prior.path("flowLogId")), r,
                 TAG_KEYS_ATTR, prior);
         r.getAttributes().remove(SNAPSHOT_ATTR);
     }
@@ -206,7 +207,7 @@ public class Ec2FlowLogCfnProvisioner implements CfnResourceProvisioner {
                 ctx.resolveOptional(props, "DeliverLogsPermissionArn"));
         rejectIfChanged("LogFormat", existing.getLogFormat(), ctx.resolveOptional(props, "LogFormat"));
         int requestedInterval = props != null && props.hasNonNull("MaxAggregationInterval")
-                ? props.get("MaxAggregationInterval").asInt()
+                ? JsonNodes.asInt(props.get("MaxAggregationInterval"), 0)
                 : DEFAULT_MAX_AGGREGATION_INTERVAL;
         if (requestedInterval != existing.getMaxAggregationInterval()) {
             throw new AwsException("ValidationError",

@@ -3,6 +3,7 @@ package io.floci.aws.services.rdsdata;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.DatabaseSecretCredentials;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.SqlParameterParser.ParsedSql;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
@@ -195,7 +196,7 @@ public class RdsDataService implements Resettable {
 
         String sql = requiredText(request, "sql");
         Map<String, JsonNode> parameters = parseParameters(request);
-        boolean includeMetadata = request.path("includeResultMetadata").asBoolean(false);
+        boolean includeMetadata = JsonNodes.asBoolean(request.path("includeResultMetadata"), false);
 
         try {
             return onTargetConnection(request, region, (connection, engine) ->
@@ -916,7 +917,7 @@ public class RdsDataService implements Resettable {
         if (node == null || node.isNull()) {
             return null;
         }
-        return node.asString();
+        return JsonNodes.asText(node);
     }
 
     private static AwsException databaseError(SQLException e) {

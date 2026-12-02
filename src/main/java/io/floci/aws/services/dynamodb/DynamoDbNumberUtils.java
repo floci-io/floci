@@ -1,6 +1,7 @@
 package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.JsonNodeFactory;
@@ -71,7 +72,7 @@ final class DynamoDbNumberUtils {
     static void requirePartiQLParameterNumberSet(JsonNode members) {
         Set<BigDecimal> seen = new TreeSet<>();
         for (JsonNode member : members) {
-            if (!seen.add(requirePartiQLParameterNumber(member.asString()))) {
+            if (!seen.add(requirePartiQLParameterNumber(JsonNodes.asText(member)))) {
                 throw new AwsException("ValidationException", "Input collection contains duplicates", 400);
             }
         }
@@ -205,7 +206,7 @@ final class DynamoDbNumberUtils {
         }
 
         if (attr.has("N")) {
-            String raw = attr.get("N").asString();
+            String raw = JsonNodes.asText(attr.get("N"));
             String normalized = validateAndNormalize(raw);
             ObjectNode result = JsonNodeFactory.instance.objectNode();
             result.put("N", normalized);
@@ -217,7 +218,7 @@ final class DynamoDbNumberUtils {
             ObjectNode result = JsonNodeFactory.instance.objectNode();
             ArrayNode ns = JsonNodeFactory.instance.arrayNode();
             for (JsonNode elem : attr.get("NS")) {
-                ns.add(validateAndNormalize(elem.asString()));
+                ns.add(validateAndNormalize(JsonNodes.asText(elem)));
             }
             result.set("NS", DynamoDbSetOrder.sorted("NS", ns));
             return result;

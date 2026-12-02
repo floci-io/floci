@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudwatch.metrics;
 
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricDatum;
 import tools.jackson.databind.JsonNode;
 
@@ -42,7 +43,7 @@ final class MetricValues {
             if (!value.isNumber()) {
                 throw CloudWatchMetricsException.invalidParameterValue(field + " must contain numbers.");
             }
-            numbers.add(value.doubleValue());
+            numbers.add(JsonNodes.doubleValue(value));
         }
         return numbers;
     }

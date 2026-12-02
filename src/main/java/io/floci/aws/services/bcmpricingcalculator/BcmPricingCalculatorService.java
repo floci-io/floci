@@ -2,6 +2,7 @@ package io.floci.aws.services.bcmpricingcalculator;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.common.UuidShapes;
@@ -226,16 +227,16 @@ public class BcmPricingCalculatorService implements StoredResourceArns {
             throw validation("Pricing data is unavailable for the supplied serviceCode, usageType, and operation.");
         }
         try {
-            JsonNode product = objectMapper.readTree(prices.get(0).asString());
+            JsonNode product = objectMapper.readTree(JsonNodes.asText(prices.get(0)));
             JsonNode attrs = product.path("product").path("attributes");
-            String location = attrs.path("location").asString(null);
+            String location = JsonNodes.asText(attrs.path("location"), null);
             JsonNode onDemand = product.path("terms").path("OnDemand");
             JsonNode term = onDemand.values().iterator().hasNext() ? onDemand.values().iterator().next() : null;
             JsonNode dimensions = term == null ? null : term.path("priceDimensions");
             JsonNode dimension = dimensions != null && dimensions.values().iterator().hasNext() ? dimensions.values().iterator().next() : null;
             if (dimension == null) throw new IllegalArgumentException();
-            double rate = Double.parseDouble(dimension.path("pricePerUnit").path("USD").asString());
-            return new PricingMatch(rate, dimension.path("unit").asString("Usage"), location);
+            double rate = Double.parseDouble(JsonNodes.asText(dimension.path("pricePerUnit").path("USD")));
+            return new PricingMatch(rate, JsonNodes.asText(dimension.path("unit"), "Usage"), location);
         } catch (Exception e) {
             throw validation("Pricing data is unavailable for the supplied usage.");
         }

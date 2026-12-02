@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.codebuild.CodeBuildJsonHandler;
@@ -51,7 +52,7 @@ public class CodeBuildCfnProvisioner implements CfnResourceProvisioner {
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
         ObjectNode request = (ObjectNode) CfnApiShapeConverter.convert(ctx.engine().resolveNode(props), API_SHAPE);
         boolean update = r.getPhysicalId() != null && !r.getPhysicalId().isBlank();
-        String name = request.path("name").asString(null);
+        String name = JsonNodes.asText(request.path("name"), null);
         if (name == null || name.isBlank()) {
             name = update ? r.getPhysicalId() : ctx.generatePhysicalName(r.getLogicalId(), 150, false);
             request.put("name", name);
@@ -62,8 +63,7 @@ public class CodeBuildCfnProvisioner implements CfnResourceProvisioner {
 
         r.setPhysicalId(name);
         r.getAttributes().put("Arn",
-                response.path("project").path("arn").asString(
-                        AwsArnUtils.Arn.of("codebuild", ctx.region(), ctx.accountId(), "project/" + name).toString()));
+                JsonNodes.asText(response.path("project").path("arn"), AwsArnUtils.Arn.of("codebuild", ctx.region(), ctx.accountId(), "project/" + name).toString()));
     }
 
     @Override

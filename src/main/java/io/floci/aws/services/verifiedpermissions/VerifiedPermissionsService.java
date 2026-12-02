@@ -3,6 +3,7 @@ package io.floci.aws.services.verifiedpermissions;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -135,7 +136,7 @@ public class VerifiedPermissionsService implements Resettable {
         String deletionProtection = request.has("deletionProtection")
                 ? requiredText(request, "deletionProtection") : current.deletionProtection();
         validateDeletionProtection(deletionProtection);
-        String description = request.has("description") ? request.path("description").asString() : current.description();
+        String description = request.has("description") ? JsonNodes.asText(request.path("description")) : current.description();
         validateDescription(description);
         PolicyStore updated = current.withSettings(mode, deletionProtection, description, Instant.now());
         policyStores.put(storeKey(region, updated.policyStoreId()), updated);
@@ -176,7 +177,7 @@ public class VerifiedPermissionsService implements Resettable {
         if (!definition.has("cedarJson") || !definition.get("cedarJson").isString()) {
             throw validation("definition.cedarJson is required.");
         }
-        String schema = definition.get("cedarJson").asString();
+        String schema = JsonNodes.asText(definition.get("cedarJson"));
         validateSchemaJson(schema);
         Instant now = Instant.now();
         Instant created = store.schemaCreatedDate() == null ? now : store.schemaCreatedDate();
@@ -238,7 +239,7 @@ public class VerifiedPermissionsService implements Resettable {
             throw validation("The identity provider type can't be changed by UpdateIdentitySource.");
         }
         String principalType = request.has("principalEntityType")
-                ? request.path("principalEntityType").asString() : current.principalEntityType();
+                ? JsonNodes.asText(request.path("principalEntityType")) : current.principalEntityType();
         validateEntityType(principalType, "principalEntityType");
         String issuer = identityIssuer(normalized);
         boolean duplicate = identitySources.scan(k -> k.startsWith(region + ":" + current.policyStoreId() + ":")).stream()
@@ -312,9 +313,9 @@ public class VerifiedPermissionsService implements Resettable {
         ensureProtectedScopeUnchanged(current.statement(), statement, true);
         PolicyStore store = getPolicyStore(current.policyStoreId(), region);
         validateStrictPolicy(store, statement, true);
-        String name = request.has("name") ? normalizeOptionalName(request.get("name").asString()) : current.name();
+        String name = request.has("name") ? normalizeOptionalName(JsonNodes.asText(request.get("name"))) : current.name();
         ensureTemplateNameAvailable(region, current.policyStoreId(), name, current.policyTemplateId());
-        String description = request.has("description") ? request.path("description").asString() : current.description();
+        String description = request.has("description") ? JsonNodes.asText(request.path("description")) : current.description();
         validateDescription(description);
         PolicyTemplate updated = current.updated(name, statement, description, Instant.now());
         policyTemplates.put(templateKey(region, current.policyStoreId(), current.policyTemplateId()), updated);
@@ -423,11 +424,11 @@ public class VerifiedPermissionsService implements Resettable {
             PolicyStore store = getPolicyStore(current.policyStoreId(), region);
             validateStrictPolicy(store, statement, false);
             if (body.has("description")) {
-                description = body.path("description").asString();
+                description = JsonNodes.asText(body.path("description"));
             }
         }
         validateDescription(description);
-        String name = request.has("name") ? normalizeOptionalName(request.get("name").asString()) : current.name();
+        String name = request.has("name") ? normalizeOptionalName(JsonNodes.asText(request.get("name"))) : current.name();
         ensurePolicyNameAvailable(region, current.policyStoreId(), name, current.policyId());
         Policy updated = current.updated(name, statement, description, Instant.now());
         policies.put(policyKey(region, current.policyStoreId(), current.policyId()), updated);
@@ -642,7 +643,7 @@ public class VerifiedPermissionsService implements Resettable {
             validateStringArray(tokenConfig.get(listName), listName,
                     selection.has("accessTokenOnly") ? 1 : 0,
                     selection.has("accessTokenOnly") ? 255 : 1000);
-            if (tokenConfig.has("principalIdClaim") && tokenConfig.path("principalIdClaim").asString().isBlank()) {
+            if (tokenConfig.has("principalIdClaim") && JsonNodes.asText(tokenConfig.path("principalIdClaim")).isBlank()) {
                 throw validation("principalIdClaim can't be empty.");
             }
             JsonNode group = oidc.get("groupConfiguration");
@@ -663,7 +664,7 @@ public class VerifiedPermissionsService implements Resettable {
     static String identityIssuer(JsonNode configuration) {
         JsonNode body = configuration.has("cognitoUserPoolConfiguration")
                 ? configuration.get("cognitoUserPoolConfiguration") : configuration.get("openIdConnectConfiguration");
-        return body.path("issuer").asString();
+        return JsonNodes.asText(body.path("issuer"));
     }
 
     private void validateIdentityFilters(JsonNode filters) {
@@ -689,7 +690,7 @@ public class VerifiedPermissionsService implements Resettable {
         }
         for (JsonNode filter : filters) {
             if (filter.has("principalEntityType")
-                    && !filter.path("principalEntityType").asString().equals(source.principalEntityType())) {
+                    && !JsonNodes.asText(filter.path("principalEntityType")).equals(source.principalEntityType())) {
                 return false;
             }
         }
@@ -711,7 +712,7 @@ public class VerifiedPermissionsService implements Resettable {
             throw validation(field + " has an invalid number of items.");
         }
         node.forEach(value -> {
-            if (!value.isString() || value.asString().isEmpty() || value.asString().length() > 255) {
+            if (!value.isString() || JsonNodes.asText(value).isEmpty() || JsonNodes.asText(value).length() > 255) {
                 throw validation(field + " must contain strings between 1 and 255 characters.");
             }
         });
@@ -871,7 +872,7 @@ public class VerifiedPermissionsService implements Resettable {
     }
 
     private static String optionalName(JsonNode request, String field) {
-        return request.has(field) ? normalizeOptionalName(request.get(field).asString()) : null;
+        return request.has(field) ? normalizeOptionalName(JsonNodes.asText(request.get(field))) : null;
     }
 
     private static String normalizeOptionalName(String value) {
@@ -1002,8 +1003,8 @@ public class VerifiedPermissionsService implements Resettable {
         if (entity == null || !entity.isObject()) {
             return null;
         }
-        String type = entity.path("type").asString(null);
-        String id = entity.path("id").asString(null);
+        String type = JsonNodes.asText(entity.path("type"), null);
+        String id = JsonNodes.asText(entity.path("id"), null);
         if (type == null || id == null) {
             return null;
         }
@@ -1016,10 +1017,10 @@ public class VerifiedPermissionsService implements Resettable {
         if (filter == null || filter.isNull()) {
             return true;
         }
-        if (filter.has("policyType") && !filter.path("policyType").asString().equals(policy.policyType())) {
+        if (filter.has("policyType") && !JsonNodes.asText(filter.path("policyType")).equals(policy.policyType())) {
             return false;
         }
-        if (filter.has("policyTemplateId") && !filter.path("policyTemplateId").asString().equals(policy.policyTemplateId())) {
+        if (filter.has("policyTemplateId") && !JsonNodes.asText(filter.path("policyTemplateId")).equals(policy.policyTemplateId())) {
             return false;
         }
         if (filter.has("principal") && !matchesReference(policy.principal(), filter.get("principal"))) {
@@ -1033,12 +1034,12 @@ public class VerifiedPermissionsService implements Resettable {
             return false;
         }
         if (reference.has("unspecified")) {
-            return reference.path("unspecified").asBoolean(false) && entity == null;
+            return JsonNodes.asBoolean(reference.path("unspecified"), false) && entity == null;
         }
         JsonNode id = reference.get("identifier");
         return entity != null && id != null && id.isObject()
-                && entity.entityType().equals(id.path("entityType").asString())
-                && entity.entityId().equals(id.path("entityId").asString());
+                && entity.entityType().equals(JsonNodes.asText(id.path("entityType")))
+                && entity.entityId().equals(JsonNodes.asText(id.path("entityId")));
     }
 
     private void ensureStrictSchemaPresent(PolicyStore store) {
@@ -1119,7 +1120,7 @@ public class VerifiedPermissionsService implements Resettable {
             if (!e.getValue().isString()) {
                 throw validation("Tag values must be strings.");
             }
-            result.put(e.getKey(), e.getValue().asString());
+            result.put(e.getKey(), JsonNodes.asText(e.getValue()));
         });
         return result;
     }
@@ -1162,10 +1163,10 @@ public class VerifiedPermissionsService implements Resettable {
     }
     static String requiredText(JsonNode node, String name) {
         JsonNode value = node == null ? null : node.get(name);
-        if (value == null || !value.isString() || value.asString().isEmpty()) {
+        if (value == null || !value.isString() || JsonNodes.asText(value).isEmpty()) {
             throw validation(name + " is required.");
         }
-        return value.asString();
+        return JsonNodes.asText(value);
     }
     static JsonNode requiredObject(JsonNode node, String name) {
         JsonNode value = node == null ? null : node.get(name);
@@ -1176,11 +1177,11 @@ public class VerifiedPermissionsService implements Resettable {
     }
     static String text(JsonNode node, String name, String defaultValue) {
         JsonNode value = node == null ? null : node.get(name);
-        return value == null || value.isNull() ? defaultValue : value.asString();
+        return value == null || value.isNull() ? defaultValue : JsonNodes.asText(value);
     }
     static Integer optionalInt(JsonNode node, String name) {
         JsonNode value = node == null ? null : node.get(name);
-        return value == null || value.isNull() ? null : value.asInt();
+        return value == null || value.isNull() ? null : JsonNodes.asInt(value, 0);
     }
     static AwsException validation(String message) { return new AwsException("ValidationException", message, 400); }
     static AwsException notFound(String message) { return new AwsException("ResourceNotFoundException", message, 400); }

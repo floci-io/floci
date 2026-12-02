@@ -127,7 +127,7 @@ public final class AwsRegionFacts {
         String suffix = "";
         if (entry != null) {
             if (contains(entry.path("vpcEndpointPrefixServices"), service)) {
-                prefix = entry.path("vpcEndpointExceptionPrefix").asString(DEFAULT_VPC_ENDPOINT_PREFIX);
+                prefix = JsonNodes.asText(entry.path("vpcEndpointExceptionPrefix"), DEFAULT_VPC_ENDPOINT_PREFIX);
             }
             if (contains(entry.path("vpcEndpointCnSuffixServices"), service)) {
                 suffix = ".cn";
@@ -141,14 +141,14 @@ public final class AwsRegionFacts {
         Set<String> services = new LinkedHashSet<>();
         JsonNode entry = regionNode(region);
         if (entry != null) {
-            entry.path("vpcEndpointPrefixServices").forEach(node -> services.add(node.asString()));
+            entry.path("vpcEndpointPrefixServices").forEach(node -> services.add(JsonNodes.asText(node)));
         }
         return services;
     }
 
     private static boolean contains(JsonNode array, String value) {
         for (JsonNode node : array) {
-            if (node.asString().equals(value)) {
+            if (JsonNodes.asText(node).equals(value)) {
                 return true;
             }
         }
@@ -157,7 +157,7 @@ public final class AwsRegionFacts {
 
     private static Optional<String> regionText(String region, String field) {
         JsonNode entry = regionNode(region);
-        return entry == null || !entry.hasNonNull(field) ? Optional.empty() : Optional.of(entry.get(field).asString());
+        return entry == null || !entry.hasNonNull(field) ? Optional.empty() : Optional.of(JsonNodes.asText(entry.get(field)));
     }
 
     private static Optional<String> partitionText(String partition, String field) {
@@ -165,7 +165,7 @@ public final class AwsRegionFacts {
             return Optional.empty();
         }
         JsonNode entry = Holder.FACTS.path("partitions").get(partition.trim().toLowerCase(Locale.ROOT));
-        return entry == null || !entry.hasNonNull(field) ? Optional.empty() : Optional.of(entry.get(field).asString());
+        return entry == null || !entry.hasNonNull(field) ? Optional.empty() : Optional.of(JsonNodes.asText(entry.get(field)));
     }
 
     private static JsonNode regionNode(String region) {

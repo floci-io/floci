@@ -8,6 +8,7 @@ import com.squareup.wire.schema.internal.parser.ProtoFileElement;
 import com.squareup.wire.schema.internal.parser.ProtoParser;
 import com.squareup.wire.schema.internal.parser.TypeElement;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.glue.model.Column;
 import org.apache.avro.LogicalType;
 import org.apache.avro.LogicalTypes;
@@ -137,7 +138,7 @@ public final class SchemaToColumnsConverter {
             LOG.warnv("Invalid JSON Schema: {0}", e.getMessage());
             return List.of();
         }
-        if (!"object".equals(root.path("type").asString())) {
+        if (!"object".equals(JsonNodes.asText(root.path("type")))) {
             return List.of();
         }
         JsonNode properties = root.get("properties");
@@ -153,7 +154,7 @@ public final class SchemaToColumnsConverter {
     }
 
     private static String jsonToHive(JsonNode node) {
-        String t = node.path("type").asString("string");
+        String t = JsonNodes.asText(node.path("type"), "string");
         return switch (t) {
             case "string" -> "string";
             case "integer" -> "bigint";

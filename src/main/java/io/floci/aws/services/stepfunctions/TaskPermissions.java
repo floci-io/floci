@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.RequestChecks;
 import io.floci.aws.core.common.RequestResources;
@@ -286,12 +287,12 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
 
     private static TaskPermissions sqsSendMessage(String errorPrefix, JsonNode input, StateMachine machine) {
         JsonNode queueUrl = input.path("QueueUrl");
-        if (!queueUrl.isString() || queueUrl.asString().isBlank()) {
+        if (!queueUrl.isString() || JsonNodes.asText(queueUrl).isBlank()) {
             return new TaskPermissions(errorPrefix + "AccessDeniedException", List.of());
         }
         AwsArnUtils.Arn owner = AwsArnUtils.parse(machine.getStateMachineArn());
         return new TaskPermissions(errorPrefix + "AccessDeniedException", List.of(new Permission("sqs:SendMessage",
-                SqsService.queueArn(queueUrl.asString(), owner.partition(), owner.region(), owner.accountId()))));
+                SqsService.queueArn(JsonNodes.asText(queueUrl), owner.partition(), owner.region(), owner.accountId()))));
     }
 
     /**
@@ -303,11 +304,11 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
      */
     private static TaskPermissions snsPublish(String errorPrefix, JsonNode input) {
         String deniedError = errorPrefix + "AuthorizationErrorException";
-        if (input.path("PhoneNumber").asString(null) != null) {
+        if (JsonNodes.asText(input.path("PhoneNumber"), null) != null) {
             return new TaskPermissions(deniedError, List.of(new Permission("sns:Publish", "*")));
         }
-        String topicArn = input.path("TopicArn").asString(null);
-        String resourceArn = topicArn != null ? topicArn : input.path("TargetArn").asString(null);
+        String topicArn = JsonNodes.asText(input.path("TopicArn"), null);
+        String resourceArn = topicArn != null ? topicArn : JsonNodes.asText(input.path("TargetArn"), null);
         if (!AwsArnUtils.isArnFor(resourceArn, "sns")) {
             return new TaskPermissions(deniedError, List.of());
         }
@@ -330,7 +331,7 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
             for (JsonNode entry : entries) {
                 if (entry.isObject()) {
                     String account = NestedTaskCredentials.putEventsAccount(entry, ownAccount);
-                    EventBridgeService.eventBusArn(entry.path("EventBusName").asString(null), owner.partition(),
+                    EventBridgeService.eventBusArn(JsonNodes.asText(entry.path("EventBusName"), null), owner.partition(),
                             owner.region(), account != null ? account : owner.accountId()).ifPresent(buses::add);
                 }
             }
@@ -435,8 +436,8 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
      * bucket's own. A request naming no bucket or key is answered by the integration.
      */
     private static TaskPermissions s3PutObject(JsonNode input, StateMachine machine) {
-        String bucket = input.path("Bucket").asString("");
-        String key = input.path("Key").asString(null);
+        String bucket = JsonNodes.asText(input.path("Bucket"), "");
+        String key = JsonNodes.asText(input.path("Key"), null);
         if (bucket.isBlank() || key == null) {
             return accessDenied("S3.", List.of());
         }
@@ -485,7 +486,7 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
         if (bucket == null || !(prefix.isMissingNode() || prefix.isString())) {
             return List.of();
         }
-        String base = resultWriterBase(prefix.asString(""), mapRunId);
+        String base = resultWriterBase(JsonNodes.asText(prefix, ""), mapRunId);
         List<String> files = failedChildren
                 ? List.of(RESULT_WRITER_SUCCEEDED, RESULT_WRITER_FAILED, RESULT_WRITER_MANIFEST)
                 : List.of(RESULT_WRITER_SUCCEEDED, RESULT_WRITER_MANIFEST);
@@ -542,11 +543,11 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
      */
     private static TaskPermissions rdsDataExecuteStatement(JsonNode input) {
         JsonNode request = AslExecutor.recaseKeys(MAPPER, input, false);
-        String resourceArn = request.path("resourceArn").asString(null);
+        String resourceArn = JsonNodes.asText(request.path("resourceArn"), null);
         if (!AwsArnUtils.isArn(resourceArn)) {
             return accessDenied(RDS_DATA_PREFIX, List.of());
         }
-        String secretArn = request.path("secretArn").asString(null);
+        String secretArn = JsonNodes.asText(request.path("secretArn"), null);
         Permission execute = new Permission("rds-data:ExecuteStatement", resourceArn);
         return accessDenied(RDS_DATA_PREFIX, AwsArnUtils.isArn(secretArn)
                 ? List.of(execute, new Permission("secretsmanager:GetSecretValue", secretArn)) : List.of(execute));
@@ -801,6 +802,6 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
 
     /** The value when it is the non-blank string an id has to be, as the integrations require of one. */
     private static String text(JsonNode value) {
-        return value.isString() && !value.asString().isBlank() ? value.asString() : null;
+        return value.isString() && !JsonNodes.asText(value).isBlank() ? JsonNodes.asText(value) : null;
     }
 }

@@ -11,6 +11,7 @@ import io.floci.aws.core.common.ClosedAccountLookup;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MultipartFormParser;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
@@ -4530,7 +4531,7 @@ public class S3Controller {
                 throw new AwsException("AccessDenied",
                         "Invalid according to Policy: Policy is missing required field expiration.", 403);
             }
-            Instant expiration = Instant.parse(expirationNode.asString());
+            Instant expiration = Instant.parse(JsonNodes.asText(expirationNode));
             if (Instant.now().isAfter(expiration)) {
                 throw new AwsException("AccessDenied",
                         "Invalid according to Policy: Policy expired.", 403);
@@ -4571,7 +4572,7 @@ public class S3Controller {
         while (fieldIter.hasNext()) {
             Map.Entry<String, JsonNode> entry = fieldIter.next();
             String fieldName = entry.getKey();
-            String expectedValue = entry.getValue().asString();
+            String expectedValue = JsonNodes.asText(entry.getValue());
             String actualValue;
             String lookupKey = fieldName.toLowerCase(Locale.ROOT);
             if ("bucket".equals(lookupKey)) {
@@ -4590,7 +4591,7 @@ public class S3Controller {
         if (condition.size() < 3) {
             return;
         }
-        String operator = condition.get(0).asString().toLowerCase(Locale.ROOT);
+        String operator = JsonNodes.asText(condition.get(0)).toLowerCase(Locale.ROOT);
         if ("content-length-range".equals(operator)) {
             long min = contentLengthBound(condition, 1);
             long max = contentLengthBound(condition, 2);
@@ -4601,16 +4602,16 @@ public class S3Controller {
                 throw S3Service.entityTooLarge(contentLength, max);
             }
         } else if ("eq".equals(operator)) {
-            String fieldRef = condition.get(1).asString();
-            String expectedValue = condition.get(2).asString();
+            String fieldRef = JsonNodes.asText(condition.get(1));
+            String expectedValue = JsonNodes.asText(condition.get(2));
             String fieldName = fieldRef.startsWith("$") ? fieldRef.substring(1) : fieldRef;
             String actualValue = resolveFieldValue(fieldName.toLowerCase(Locale.ROOT), bucket, fields);
             if (actualValue == null || !actualValue.equals(expectedValue)) {
                 throw policyConditionFailed("[\"eq\", \"$" + fieldName + "\", \"" + expectedValue + "\"]");
             }
         } else if ("starts-with".equals(operator)) {
-            String fieldRef = condition.get(1).asString();
-            String prefix = condition.get(2).asString();
+            String fieldRef = JsonNodes.asText(condition.get(1));
+            String prefix = JsonNodes.asText(condition.get(2));
             String fieldName = fieldRef.startsWith("$") ? fieldRef.substring(1) : fieldRef;
             String actualValue = resolveFieldValue(fieldName.toLowerCase(Locale.ROOT), bucket, fields);
             if (actualValue == null || !actualValue.startsWith(prefix)) {
@@ -4626,12 +4627,12 @@ public class S3Controller {
      */
     private static long contentLengthBound(JsonNode condition, int index) {
         JsonNode bound = condition.get(index);
-        if (bound.isNumber() && bound.canConvertToLong()) {
-            return bound.longValue();
+        if (bound.isNumber() && JsonNodes.canConvertToLong(bound)) {
+            return JsonNodes.longValue(bound);
         }
         if (bound.isString()) {
             try {
-                return Long.parseLong(bound.stringValue());
+                return Long.parseLong(bound.stringValue(null));
             } catch (NumberFormatException e) {
                 throw policyConditionFailed(policyConditionText(condition));
             }

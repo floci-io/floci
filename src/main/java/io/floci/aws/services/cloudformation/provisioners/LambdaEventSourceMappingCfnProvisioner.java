@@ -85,7 +85,7 @@ public class LambdaEventSourceMappingCfnProvisioner implements CfnResourceProvis
         for (String name : List.of("FilterCriteria", "DestinationConfig", "ScalingConfig")) {
             if (props != null && props.has(name)) {
                 JsonNode resolved = ctx.engine().resolveNode(props.get(name));
-                if (resolved == null || resolved.isNull() || (resolved.isString() && resolved.stringValue().isEmpty())) {
+                if (resolved == null || resolved.isNull() || (resolved.isString() && resolved.stringValue(null).isEmpty())) {
                     continue;
                 }
                 if (!resolved.isObject()) {
@@ -210,7 +210,7 @@ public class LambdaEventSourceMappingCfnProvisioner implements CfnResourceProvis
      * members. Returns null for an empty text node.
      */
     private static JsonNode withoutNoValue(JsonNode node) {
-        if (node.isString() && node.stringValue().isEmpty()) {
+        if (node.isString() && node.stringValue(null).isEmpty()) {
             return null;
         }
         if (node.isObject()) {

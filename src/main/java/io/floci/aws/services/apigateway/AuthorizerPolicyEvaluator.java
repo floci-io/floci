@@ -1,5 +1,6 @@
 package io.floci.aws.services.apigateway;
 
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.model.CallerContext;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -44,7 +45,7 @@ public class AuthorizerPolicyEvaluator {
     }
 
     private static void validateStatement(JsonNode statement) {
-        String effect = statement.path("Effect").asString();
+        String effect = JsonNodes.asText(statement.path("Effect"));
         if (!statement.isObject() || (!"Allow".equals(effect) && !"Deny".equals(effect))
                 || (statement.has("Action") == statement.has("NotAction"))
                 || (statement.has("Resource") == statement.has("NotResource"))
@@ -100,13 +101,13 @@ public class AuthorizerPolicyEvaluator {
 
     private static boolean validStringOrList(JsonNode value) {
         if (value.isString()) {
-            return !value.asString().isEmpty();
+            return !JsonNodes.asText(value).isEmpty();
         }
         if (!value.isArray() || value.isEmpty()) {
             return false;
         }
         for (JsonNode item : value) {
-            if (!item.isString() || item.asString().isEmpty()) {
+            if (!item.isString() || JsonNodes.asText(item).isEmpty()) {
                 return false;
             }
         }

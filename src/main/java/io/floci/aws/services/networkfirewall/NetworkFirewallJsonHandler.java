@@ -1,6 +1,7 @@
 package io.floci.aws.services.networkfirewall;
 
 import io.floci.aws.core.common.AwsErrorResponse;
+import io.floci.aws.core.common.JsonNodes;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
@@ -71,6 +72,6 @@ public class NetworkFirewallJsonHandler {
 
     private static String textOrNull(JsonNode request, String field) {
         JsonNode value = request == null ? null : request.get(field);
-        return value == null || value.isNull() ? null : value.asString();
+        return value == null || value.isNull() ? null : JsonNodes.asText(value);
     }
 }

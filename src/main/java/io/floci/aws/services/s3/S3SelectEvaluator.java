@@ -2,6 +2,7 @@ package io.floci.aws.services.s3;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.CsvParser;
+import io.floci.aws.core.common.JsonNodes;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.JsonParser;
@@ -495,19 +496,19 @@ class S3SelectEvaluator {
                 yield negate ? !isNull : isNull;
             }
             case BetweenNode(var col, var lo, var hi) -> {
-                String v = row.path(col).asString(null);
+                String v = JsonNodes.asText(row.path(col), null);
                 yield v != null && cmp(v, lo) >= 0 && cmp(v, hi) <= 0;
             }
             case InNode(var col, var vals) -> {
-                String v = row.path(col).asString(null);
+                String v = JsonNodes.asText(row.path(col), null);
                 yield v != null && vals.stream().anyMatch(v::equals);
             }
             case LikeNode(var col, var pattern) -> {
-                String v = row.path(col).asString(null);
+                String v = JsonNodes.asText(row.path(col), null);
                 yield v != null && matchLike(v, pattern);
             }
             case CompNode(var col, var op, var val) -> {
-                String v = row.path(col).asString(null);
+                String v = JsonNodes.asText(row.path(col), null);
                 yield v != null && compareOp(v, op, val);
             }
         };
@@ -517,14 +518,14 @@ class S3SelectEvaluator {
         if (columns == null) {
             if (toCsv) {
                 List<String> vals = new ArrayList<>();
-                row.properties().iterator().forEachRemaining(e -> vals.add(csvEscape(e.getValue().asString(""))));
+                row.properties().iterator().forEachRemaining(e -> vals.add(csvEscape(JsonNodes.asText(e.getValue(), ""))));
                 return String.join(",", vals);
             }
             return mapper.writeValueAsString(row);
         }
         if (toCsv) {
             return Arrays.stream(columns)
-                    .map(col -> csvEscape(row.path(col).asString("")))
+                    .map(col -> csvEscape(JsonNodes.asText(row.path(col), "")))
                     .collect(Collectors.joining(","));
         }
         ObjectNode projected = mapper.createObjectNode();

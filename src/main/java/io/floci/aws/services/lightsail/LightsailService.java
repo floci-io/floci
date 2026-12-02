@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
@@ -58,11 +59,11 @@ public class LightsailService implements ResourceProvider {
         requireText(request, "availabilityZone");
         String blueprintId = requireText(request, "blueprintId");
         String bundleId = requireText(request, "bundleId");
-        String availabilityZone = request.path("availabilityZone").asString();
+        String availabilityZone = JsonNodes.asText(request.path("availabilityZone"));
         ArrayNode operations = mapper.createArrayNode();
 
         for (JsonNode nameNode : request.path("instanceNames")) {
-            String name = nameNode.asString(null);
+            String name = JsonNodes.asText(nameNode, null);
             requireName(name, "instanceNames");
             ensureNotExists(region, RESOURCE_INSTANCE, name);
 
@@ -75,13 +76,13 @@ public class LightsailService implements ResourceProvider {
             instance.put("privateIpAddress", privateIpFor(name));
             instance.put("publicIpAddress", publicIpFor(name));
             instance.set("ipv6Addresses", mapper.createArrayNode());
-            instance.put("ipAddressType", request.path("ipAddressType").asString("ipv4"));
+            instance.put("ipAddressType", JsonNodes.asText(request.path("ipAddressType"), "ipv4"));
             instance.set("hardware", hardware(bundleId));
             instance.set("networking", defaultNetworking());
             instance.set("state", instanceState("running"));
             instance.put("username", defaultUsername(blueprintId));
             if (request.hasNonNull("keyPairName")) {
-                instance.put("sshKeyName", request.path("keyPairName").asString());
+                instance.put("sshKeyName", JsonNodes.asText(request.path("keyPairName")));
             }
             instance.set("tags", tags(request.path("tags")));
             instance.set("metadataOptions", mapper.createObjectNode()
@@ -201,9 +202,9 @@ public class LightsailService implements ResourceProvider {
 
         ObjectNode disk = baseResource(region, availabilityZone, RESOURCE_DISK, name);
         disk.set("addOns", mapper.createArrayNode());
-        disk.put("sizeInGb", request.path("sizeInGb").asInt(8));
+        disk.put("sizeInGb", JsonNodes.asInt(request.path("sizeInGb"), 8));
         disk.put("isSystemDisk", false);
-        disk.put("iops", Math.max(100, request.path("sizeInGb").asInt(8) * 3));
+        disk.put("iops", Math.max(100, JsonNodes.asInt(request.path("sizeInGb"), 8) * 3));
         disk.put("path", "/dev/xvdf");
         disk.put("state", "available");
         disk.put("isAttached", false);
@@ -231,24 +232,24 @@ public class LightsailService implements ResourceProvider {
         String instanceName = requireText(request, "instanceName");
         ObjectNode disk = requireResource(region, RESOURCE_DISK, diskName);
         requireResource(region, RESOURCE_INSTANCE, instanceName);
-        if (disk.path("isAttached").asBoolean(false)) {
+        if (JsonNodes.asBoolean(disk.path("isAttached"), false)) {
             throw new AwsException("InvalidInputException",
                     "Disk " + diskName + " is already attached to instance "
-                            + disk.path("attachedTo").asString() + ".",
+                            + JsonNodes.asText(disk.path("attachedTo")) + ".",
                     400);
         }
         disk.put("attachedTo", instanceName);
         disk.put("isAttached", true);
         disk.put("attachmentState", "attached");
         disk.put("state", "in-use");
-        disk.put("path", request.path("diskPath").asString("/dev/xvdf"));
+        disk.put("path", JsonNodes.asText(request.path("diskPath"), "/dev/xvdf"));
         resourceStore.put(resourceKey(region, RESOURCE_DISK, diskName), disk);
         return operations(region, RESOURCE_DISK, diskName, "AttachDisk");
     }
 
     public ObjectNode detachDisk(String region, String name) {
         ObjectNode disk = requireResource(region, RESOURCE_DISK, name);
-        if (!disk.path("isAttached").asBoolean(false)) {
+        if (!JsonNodes.asBoolean(disk.path("isAttached"), false)) {
             throw new AwsException("InvalidInputException",
                     "Disk " + name + " is not attached to any instance.",
                     400);
@@ -263,9 +264,9 @@ public class LightsailService implements ResourceProvider {
 
     public ObjectNode deleteDisk(String region, String name) {
         ObjectNode disk = requireResource(region, RESOURCE_DISK, name);
-        if (disk.path("isAttached").asBoolean(false)) {
+        if (JsonNodes.asBoolean(disk.path("isAttached"), false)) {
             throw new AwsException("InvalidInputException",
-                    "Disk " + name + " is attached to instance " + disk.path("attachedTo").asString()
+                    "Disk " + name + " is attached to instance " + JsonNodes.asText(disk.path("attachedTo"))
                             + " and cannot be deleted. Detach the disk first and then try again.",
                     400);
         }
@@ -299,15 +300,15 @@ public class LightsailService implements ResourceProvider {
         String instanceName = requireText(request, "instanceName");
         ObjectNode ip = requireResource(region, RESOURCE_STATIC_IP, staticIpName);
         ObjectNode instance = requireResource(region, RESOURCE_INSTANCE, instanceName);
-        if (ip.path("isAttached").asBoolean(false)) {
+        if (JsonNodes.asBoolean(ip.path("isAttached"), false)) {
             throw new AwsException("InvalidInputException",
                     "StaticIp " + staticIpName + " is already attached to instance "
-                            + ip.path("attachedTo").asString() + ".",
+                            + JsonNodes.asText(ip.path("attachedTo")) + ".",
                     400);
         }
         ip.put("attachedTo", instanceName);
         ip.put("isAttached", true);
-        instance.put("publicIpAddress", ip.path("ipAddress").asString());
+        instance.put("publicIpAddress", JsonNodes.asText(ip.path("ipAddress")));
         instance.put("isStaticIp", true);
         resourceStore.put(resourceKey(region, RESOURCE_STATIC_IP, staticIpName), ip);
         resourceStore.put(resourceKey(region, RESOURCE_INSTANCE, instanceName), instance);
@@ -316,7 +317,7 @@ public class LightsailService implements ResourceProvider {
 
     public ObjectNode detachStaticIp(String region, String name) {
         ObjectNode ip = requireResource(region, RESOURCE_STATIC_IP, name);
-        String instanceName = ip.path("attachedTo").asString(null);
+        String instanceName = JsonNodes.asText(ip.path("attachedTo"), null);
         if (instanceName != null) {
             resourceStore.get(resourceKey(region, RESOURCE_INSTANCE, instanceName)).ifPresent(instance -> {
                 instance.put("isStaticIp", false);
@@ -332,7 +333,7 @@ public class LightsailService implements ResourceProvider {
 
     public ObjectNode releaseStaticIp(String region, String name) {
         ObjectNode ip = requireResource(region, RESOURCE_STATIC_IP, name);
-        String instanceName = ip.path("attachedTo").asString(null);
+        String instanceName = JsonNodes.asText(ip.path("attachedTo"), null);
         if (instanceName != null) {
             resourceStore.get(resourceKey(region, RESOURCE_INSTANCE, instanceName)).ifPresent(instance -> {
                 instance.put("isStaticIp", false);
@@ -347,12 +348,12 @@ public class LightsailService implements ResourceProvider {
     public ObjectNode createKeyPair(String region, JsonNode request) {
         String name = requireText(request, "keyPairName");
         ensureNotExists(region, RESOURCE_KEY_PAIR, name);
-        ObjectNode keyPair = keyPair(region, name, request.path("publicKeyBase64").asString(null), tags(request.path("tags")));
+        ObjectNode keyPair = keyPair(region, name, JsonNodes.asText(request.path("publicKeyBase64"), null), tags(request.path("tags")));
         resourceStore.put(resourceKey(region, RESOURCE_KEY_PAIR, name), keyPair);
 
         ObjectNode response = mapper.createObjectNode();
         response.set("keyPair", keyPair.deepCopy());
-        response.put("publicKeyBase64", keyPair.path("publicKeyBase64").asString());
+        response.put("publicKeyBase64", JsonNodes.asText(keyPair.path("publicKeyBase64")));
         response.put("privateKeyBase64", privateKeyBase64(name));
         response.set("operation", operation(region, RESOURCE_KEY_PAIR, name, "CreateKeyPair"));
         return response;
@@ -406,7 +407,7 @@ public class LightsailService implements ResourceProvider {
     }
 
     public ObjectNode getRegions(JsonNode request) {
-        boolean includeAzs = request.path("includeAvailabilityZones").asBoolean(false);
+        boolean includeAzs = JsonNodes.asBoolean(request.path("includeAvailabilityZones"), false);
         ObjectNode response = mapper.createObjectNode();
         ArrayNode regions = response.putArray("regions");
         // Lightsail exists only in the commercial partition (endpoints.json lists it nowhere else).
@@ -445,8 +446,8 @@ public class LightsailService implements ResourceProvider {
         String arn = textOrNull(request, "resourceArn");
         ObjectNode resource = requireAnyResource(region, name, arn);
         mergeTags((ArrayNode) resource.withArray("tags"), tags(request.path("tags")));
-        resourceStore.put(resourceKey(region, resource.path("resourceType").asString(), resource.path("name").asString()), resource);
-        return operations(region, resource.path("resourceType").asString(), resource.path("name").asString(), "TagResource");
+        resourceStore.put(resourceKey(region, JsonNodes.asText(resource.path("resourceType")), JsonNodes.asText(resource.path("name"))), resource);
+        return operations(region, JsonNodes.asText(resource.path("resourceType")), JsonNodes.asText(resource.path("name")), "TagResource");
     }
 
     public ObjectNode untagResource(String region, JsonNode request) {
@@ -459,20 +460,20 @@ public class LightsailService implements ResourceProvider {
         }
         ArrayNode tags = mapper.createArrayNode();
         for (JsonNode tag : resource.path("tags")) {
-            if (!containsText(tagKeys, tag.path("key").asString())) {
+            if (!containsText(tagKeys, JsonNodes.asText(tag.path("key")))) {
                 tags.add(tag.deepCopy());
             }
         }
         resource.set("tags", tags);
-        resourceStore.put(resourceKey(region, resource.path("resourceType").asString(), resource.path("name").asString()), resource);
-        return operations(region, resource.path("resourceType").asString(), resource.path("name").asString(), "UntagResource");
+        resourceStore.put(resourceKey(region, JsonNodes.asText(resource.path("resourceType")), JsonNodes.asText(resource.path("name"))), resource);
+        return operations(region, JsonNodes.asText(resource.path("resourceType")), JsonNodes.asText(resource.path("name")), "UntagResource");
     }
 
     public ObjectNode getActiveNames(String region) {
         ObjectNode response = mapper.createObjectNode();
         ArrayNode names = response.putArray("activeNames");
         listResources(region, null).stream()
-                .map(resource -> resource.path("name").asString())
+                .map(resource -> JsonNodes.asText(resource.path("name")))
                 .sorted()
                 .forEach(names::add);
         return response;
@@ -489,7 +490,7 @@ public class LightsailService implements ResourceProvider {
         ObjectNode response = mapper.createObjectNode();
         ArrayNode operations = response.putArray("operations");
         listOperations(region).stream()
-                .filter(operation -> resourceName.equals(operation.path("resourceName").asString()))
+                .filter(operation -> resourceName.equals(JsonNodes.asText(operation.path("resourceName"))))
                 .forEach(operations::add);
         return response;
     }
@@ -513,14 +514,14 @@ public class LightsailService implements ResourceProvider {
     public List<ExplorerResource> getResources() {
         List<ExplorerResource> resources = new ArrayList<>();
         for (ObjectNode node : resourceStore.scan(key -> true)) {
-            String arn = node.path("arn").asString(null);
+            String arn = JsonNodes.asText(node.path("arn"), null);
             if (arn == null) {
                 continue;
             }
             AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
             resources.add(new ExplorerResource(
                     arn,
-                    SERVICE + ":" + node.path("resourceType").asString(),
+                    SERVICE + ":" + JsonNodes.asText(node.path("resourceType")),
                     SERVICE,
                     parsed.region(),
                     parsed.accountId(),
@@ -541,16 +542,16 @@ public class LightsailService implements ResourceProvider {
     }
 
     private static Instant reportedAt(ObjectNode node) {
-        double createdAt = node.path("createdAt").asDouble(0);
+        double createdAt = JsonNodes.asDouble(node.path("createdAt"), 0);
         return createdAt > 0 ? Instant.ofEpochMilli(Math.round(createdAt * 1000)) : Instant.now();
     }
 
     private static Map<String, String> tagsOf(ObjectNode node) {
         Map<String, String> tags = new LinkedHashMap<>();
         for (JsonNode tag : node.path("tags")) {
-            String key = tag.path("key").asString(null);
+            String key = JsonNodes.asText(tag.path("key"), null);
             if (key != null) {
-                tags.put(key, tag.path("value").asString(""));
+                tags.put(key, JsonNodes.asText(tag.path("value"), ""));
             }
         }
         return tags;
@@ -602,7 +603,7 @@ public class LightsailService implements ResourceProvider {
     private ObjectNode requireAnyResource(String region, String name, String arn) {
         if (arn != null && !arn.isBlank()) {
             return listResources(region, null).stream()
-                    .filter(resource -> arn.equals(resource.path("arn").asString()))
+                    .filter(resource -> arn.equals(JsonNodes.asText(resource.path("arn"))))
                     .findFirst()
                     .orElseThrow(() -> new AwsException("NotFoundException", "Resource " + arn + " was not found", 400));
         }
@@ -610,7 +611,7 @@ public class LightsailService implements ResourceProvider {
             throw new AwsException("InvalidInputException", "resourceName is required", 400);
         }
         return listResources(region, null).stream()
-                .filter(resource -> name.equals(resource.path("name").asString()))
+                .filter(resource -> name.equals(JsonNodes.asText(resource.path("name"))))
                 .findFirst()
                 .orElseThrow(() -> new AwsException("NotFoundException", "Resource " + name + " was not found", 400));
     }
@@ -621,7 +622,7 @@ public class LightsailService implements ResourceProvider {
                         && (resourceType == null || key.startsWith(resourceKeyPrefix(region, resourceType))))
                 .stream()
                 .map(ObjectNode::deepCopy)
-                .sorted(Comparator.comparing(node -> node.path("name").asString()))
+                .sorted(Comparator.comparing(node -> JsonNodes.asText(node.path("name"))))
                 .toList();
     }
 
@@ -629,7 +630,7 @@ public class LightsailService implements ResourceProvider {
         String prefix = region + ":";
         return operationStore.scan(key -> key.startsWith(prefix)).stream()
                 .map(ObjectNode::deepCopy)
-                .sorted(Comparator.comparing(node -> node.path("createdAt").asDouble()))
+                .sorted(Comparator.comparing(node -> JsonNodes.asDouble(node.path("createdAt"), 0.0)))
                 .toList();
     }
 
@@ -643,7 +644,7 @@ public class LightsailService implements ResourceProvider {
         for (String key : new ArrayList<>(resourceStore.keys())) {
             if (key.contains(":" + RESOURCE_STATIC_IP + ":")) {
                 resourceStore.get(key).ifPresent(ip -> {
-                    if (instanceName.equals(ip.path("attachedTo").asString(null))) {
+                    if (instanceName.equals(JsonNodes.asText(ip.path("attachedTo"), null))) {
                         ip.remove("attachedTo");
                         ip.put("isAttached", false);
                         resourceStore.put(key, ip);
@@ -657,7 +658,7 @@ public class LightsailService implements ResourceProvider {
         for (String key : new ArrayList<>(resourceStore.keys())) {
             if (key.contains(":" + RESOURCE_DISK + ":")) {
                 resourceStore.get(key).ifPresent(disk -> {
-                    if (instanceName.equals(disk.path("attachedTo").asString(null))) {
+                    if (instanceName.equals(JsonNodes.asText(disk.path("attachedTo"), null))) {
                         disk.remove("attachedTo");
                         disk.put("isAttached", false);
                         disk.put("attachmentState", "detached");
@@ -808,10 +809,10 @@ public class LightsailService implements ResourceProvider {
 
     private void mergeTags(ArrayNode existing, ArrayNode updates) {
         for (JsonNode update : updates) {
-            String key = update.path("key").asString();
+            String key = JsonNodes.asText(update.path("key"));
             boolean replaced = false;
             for (int i = 0; i < existing.size(); i++) {
-                if (key.equals(existing.get(i).path("key").asString())) {
+                if (key.equals(JsonNodes.asText(existing.get(i).path("key")))) {
                     existing.set(i, update.deepCopy());
                     replaced = true;
                     break;
@@ -824,14 +825,14 @@ public class LightsailService implements ResourceProvider {
     }
 
     private boolean samePort(JsonNode left, JsonNode right) {
-        return left.path("fromPort").asInt(-1) == right.path("fromPort").asInt(-2)
-                && left.path("toPort").asInt(-1) == right.path("toPort").asInt(-2)
-                && left.path("protocol").asString("").equals(right.path("protocol").asString(""));
+        return JsonNodes.asInt(left.path("fromPort"), -1) == JsonNodes.asInt(right.path("fromPort"), -2)
+                && JsonNodes.asInt(left.path("toPort"), -1) == JsonNodes.asInt(right.path("toPort"), -2)
+                && JsonNodes.asText(left.path("protocol"), "").equals(JsonNodes.asText(right.path("protocol"), ""));
     }
 
     private boolean containsText(JsonNode array, String value) {
         for (JsonNode node : array) {
-            if (value.equals(node.asString())) {
+            if (value.equals(JsonNodes.asText(node))) {
                 return true;
             }
         }
@@ -843,7 +844,7 @@ public class LightsailService implements ResourceProvider {
     }
 
     private static String requireText(JsonNode request, String field) {
-        String value = request.path(field).asString(null);
+        String value = JsonNodes.asText(request.path(field), null);
         if (value == null || value.isBlank()) {
             throw new AwsException("InvalidInputException", field + " is required", 400);
         }
@@ -864,7 +865,7 @@ public class LightsailService implements ResourceProvider {
 
     private static String textOrNull(JsonNode node, String field) {
         JsonNode value = node == null ? null : node.get(field);
-        return value == null || value.isNull() ? null : value.asString();
+        return value == null || value.isNull() ? null : JsonNodes.asText(value);
     }
 
     private static String resourceKey(String region, String resourceType, String name) {

@@ -1,6 +1,7 @@
 package io.floci.aws.services.verifiedpermissions;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.services.verifiedpermissions.model.EntityIdentifier;
 import io.floci.aws.services.verifiedpermissions.model.IdentitySource;
@@ -54,7 +55,7 @@ public class VerifiedPermissionsJsonHandler {
         return switch (action) {
             case "CreatePolicyStore" -> ok(policyStoreCreate(service.createPolicyStore(request, region)));
             case "GetPolicyStore" -> ok(policyStoreDetail(service.getPolicyStore(
-                    VerifiedPermissionsService.requiredText(request, "policyStoreId"), region), request.path("tags").asBoolean(false)));
+                    VerifiedPermissionsService.requiredText(request, "policyStoreId"), region), JsonNodes.asBoolean(request.path("tags"), false)));
             case "UpdatePolicyStore" -> ok(policyStoreUpdate(service.updatePolicyStore(request, region)));
             case "DeletePolicyStore" -> {
                 service.deletePolicyStore(VerifiedPermissionsService.requiredText(request, "policyStoreId"), region);
@@ -239,9 +240,9 @@ public class VerifiedPermissionsJsonHandler {
             if (cognito.path("clientIds").isArray()) {
                 cognito.path("clientIds").forEach(clients::add);
             }
-            details.put("discoveryUrl", cognito.path("issuer").asString() + "/.well-known/openid-configuration");
+            details.put("discoveryUrl", JsonNodes.asText(cognito.path("issuer")) + "/.well-known/openid-configuration");
             details.put("openIdIssuer", "COGNITO");
-            details.put("userPoolArn", cognito.path("userPoolArn").asString());
+            details.put("userPoolArn", JsonNodes.asText(cognito.path("userPoolArn")));
         }
         return out;
     }
@@ -567,7 +568,7 @@ public class VerifiedPermissionsJsonHandler {
             if (!e.getValue().isString()) {
                 throw VerifiedPermissionsService.validation("Tag values must be strings.");
             }
-            out.put(e.getKey(), e.getValue().asString());
+            out.put(e.getKey(), JsonNodes.asText(e.getValue()));
         });
         return out;
     }
@@ -581,7 +582,7 @@ public class VerifiedPermissionsJsonHandler {
             if (!v.isString()) {
                 throw VerifiedPermissionsService.validation("tagKeys must contain strings.");
             }
-            out.add(v.asString());
+            out.add(JsonNodes.asText(v));
         });
         return out;
     }

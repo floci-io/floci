@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudcontrol;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -470,11 +471,11 @@ public class CloudControlService {
     private static String identifierOf(String typeName, String physicalId, JsonNode desiredState) {
         if ("AWS::ApiGatewayV2::ApiMapping".equals(typeName) && desiredState != null
                 && desiredState.path("DomainName").isString()) {
-            return physicalId + "|" + desiredState.path("DomainName").asString();
+            return physicalId + "|" + JsonNodes.asText(desiredState.path("DomainName"));
         }
         if ("AWS::VerifiedPermissions::Policy".equals(typeName) && desiredState != null
                 && desiredState.path("PolicyStoreId").isString()) {
-            return physicalId + "|" + desiredState.path("PolicyStoreId").asString();
+            return physicalId + "|" + JsonNodes.asText(desiredState.path("PolicyStoreId"));
         }
         return physicalId;
     }

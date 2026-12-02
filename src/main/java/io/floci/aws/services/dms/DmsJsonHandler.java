@@ -1,5 +1,6 @@
 package io.floci.aws.services.dms;
 
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.services.dms.model.DmsResource;
 import io.floci.aws.services.dms.model.ReplicationSubnetGroup;
@@ -117,7 +118,7 @@ public class DmsJsonHandler {
      */
     private ObjectNode instance(DmsResource resource, String region) {
         ObjectNode node = resource.getAttributes().deepCopy();
-        String groupId = node.path("ReplicationSubnetGroup").path("ReplicationSubnetGroupIdentifier").asString(null);
+        String groupId = JsonNodes.asText(node.path("ReplicationSubnetGroup").path("ReplicationSubnetGroupIdentifier"), null);
         if (groupId != null) {
             service.findReplicationSubnetGroup(region, groupId)
                     .ifPresent(group -> node.set("ReplicationSubnetGroup", subnetGroup(group)));

@@ -1,6 +1,7 @@
 package io.floci.aws.services.s3;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.VendoredResources;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -67,8 +68,8 @@ public final class S3BucketSubresources {
         }
         Map<String, Map<String, TreeSet<String>>> found = new TreeMap<>();
         model.properties().forEach(operation -> {
-            String method = operation.getValue().path("method").asString("");
-            String requestUri = operation.getValue().path("requestUri").asString("");
+            String method = JsonNodes.asText(operation.getValue().path("method"), "");
+            String requestUri = JsonNodes.asText(operation.getValue().path("requestUri"), "");
             if (method.isEmpty() || !requestUri.startsWith("/")) {
                 throw new IllegalStateException(RESOURCE_NAME + " gives s3 " + operation.getKey()
                         + " no HTTP method or no request URI");

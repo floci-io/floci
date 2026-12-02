@@ -1,6 +1,7 @@
 package io.floci.aws.services.opensearch;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
@@ -137,11 +138,11 @@ public class ElasticsearchController {
         JsonNode version = req.remove("ElasticsearchVersion");
         if (version != null && !version.isNull()) {
             // ElasticsearchVersionString is a pattern no blank or non-string value matches.
-            if (!version.isString() || version.asString().isBlank()) {
+            if (!version.isString() || JsonNodes.asText(version).isBlank()) {
                 throw new AwsException("ValidationException",
                         "ElasticsearchVersion must be a version string such as 7.10.", 400);
             }
-            req.put("EngineVersion", toEngineVersion(version.asString()));
+            req.put("EngineVersion", toEngineVersion(JsonNodes.asText(version)));
         } else if (create) {
             req.put("EngineVersion", DEFAULT_VERSION);
         }
@@ -161,7 +162,7 @@ public class ElasticsearchController {
             swapInstanceTypeSuffix(config.path("ElasticsearchClusterConfig").path("Options"),
                     SEARCH_SUFFIX, LEGACY_SUFFIX);
             if (config.remove("EngineVersion") instanceof ObjectNode version) {
-                version.put("Options", toLegacyVersion(version.path("Options").asString(null)));
+                version.put("Options", toLegacyVersion(JsonNodes.asText(version.path("Options"), null)));
                 config.set("ElasticsearchVersion", version);
             }
         }
@@ -173,7 +174,7 @@ public class ElasticsearchController {
         swapInstanceTypeSuffix(status.path("ElasticsearchClusterConfig"), SEARCH_SUFFIX, LEGACY_SUFFIX);
         JsonNode version = status.remove("EngineVersion");
         if (version != null) {
-            status.put("ElasticsearchVersion", toLegacyVersion(version.asString(null)));
+            status.put("ElasticsearchVersion", toLegacyVersion(JsonNodes.asText(version, null)));
         }
     }
 
@@ -185,7 +186,7 @@ public class ElasticsearchController {
     private static void swapInstanceTypeSuffix(JsonNode cluster, String from, String to) {
         // The store keeps no WarmType to respell.
         for (String member : List.of("InstanceType", "DedicatedMasterType")) {
-            String type = cluster.path(member).asString("");
+            String type = JsonNodes.asText(cluster.path(member), "");
             if (cluster instanceof ObjectNode node && type.endsWith(from)) {
                 node.put(member, type.substring(0, type.length() - from.length()) + to);
             }

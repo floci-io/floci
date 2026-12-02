@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -1118,7 +1119,7 @@ public class CodeDeployService {
         try {
             JsonNode root = yamlMapper.readTree(content);
             if (root.has("os")) {
-                info.os = root.get("os").asString("linux");
+                info.os = JsonNodes.asText(root.get("os"), "linux");
             }
             JsonNode hooksNode = root.get("hooks");
             if (hooksNode != null && hooksNode.isObject()) {
@@ -1129,16 +1130,16 @@ public class CodeDeployService {
                     if (steps.isArray()) {
                         steps.forEach(s -> {
                             Map<String, Object> step = new java.util.LinkedHashMap<>();
-                            if (s.has("location")) { step.put("location", s.get("location").asString()); }
+                            if (s.has("location")) { step.put("location", JsonNodes.asText(s.get("location"))); }
                             if (s.hasNonNull("timeout")) {
                                 JsonNode value = s.get("timeout");
-                                int timeout = value.asInt(0);
+                                int timeout = JsonNodes.asInt(value, 0);
                                 if ((!value.isNumber() && !value.isString()) || timeout <= 0) {
                                     throw new IllegalArgumentException("Invalid script timeout");
                                 }
                                 step.put("timeout", timeout);
                             }
-                            if (s.has("runas")) { step.put("runas", s.get("runas").asString("root")); }
+                            if (s.has("runas")) { step.put("runas", JsonNodes.asText(s.get("runas"), "root")); }
                             stepList.add(step);
                         });
                     }
@@ -1257,20 +1258,20 @@ public class CodeDeployService {
                 if (firstResource.isObject()) {
                     JsonNode resourceNode = firstResource.properties().iterator().next().getValue();
                     JsonNode props = resourceNode.path("Properties");
-                    info.functionName = props.path("Name").asString(null);
-                    info.aliasName = props.path("Alias").asString(null);
-                    info.currentVersion = props.path("CurrentVersion").asString(null);
-                    info.targetVersion = props.path("TargetVersion").asString(null);
+                    info.functionName = JsonNodes.asText(props.path("Name"), null);
+                    info.aliasName = JsonNodes.asText(props.path("Alias"), null);
+                    info.currentVersion = JsonNodes.asText(props.path("CurrentVersion"), null);
+                    info.targetVersion = JsonNodes.asText(props.path("TargetVersion"), null);
                 }
             }
             JsonNode hooks = root.get("Hooks");
             if (hooks != null && hooks.isArray()) {
                 for (JsonNode hook : hooks) {
                     if (hook.has("BeforeAllowTraffic")) {
-                        info.beforeAllowTraffic = hook.get("BeforeAllowTraffic").asString(null);
+                        info.beforeAllowTraffic = JsonNodes.asText(hook.get("BeforeAllowTraffic"), null);
                     }
                     if (hook.has("AfterAllowTraffic")) {
-                        info.afterAllowTraffic = hook.get("AfterAllowTraffic").asString(null);
+                        info.afterAllowTraffic = JsonNodes.asText(hook.get("AfterAllowTraffic"), null);
                     }
                 }
             }
@@ -1308,11 +1309,11 @@ public class CodeDeployService {
                 if (firstResource.isObject()) {
                     JsonNode resourceNode = firstResource.properties().iterator().next().getValue();
                     JsonNode props = resourceNode.path("Properties");
-                    info.taskDefinition = props.path("TaskDefinition").asString(null);
+                    info.taskDefinition = JsonNodes.asText(props.path("TaskDefinition"), null);
                     JsonNode lbInfo = props.path("LoadBalancerInfo");
                     if (!lbInfo.isMissingNode()) {
-                        info.containerName = lbInfo.path("ContainerName").asString(null);
-                        info.containerPort = lbInfo.path("ContainerPort").asInt(80);
+                        info.containerName = JsonNodes.asText(lbInfo.path("ContainerName"), null);
+                        info.containerPort = JsonNodes.asInt(lbInfo.path("ContainerPort"), 80);
                     }
                 }
             }
@@ -1320,16 +1321,16 @@ public class CodeDeployService {
             if (hooks != null && hooks.isArray()) {
                 for (JsonNode hook : hooks) {
                     if (hook.has("BeforeInstall")) {
-                        info.beforeInstall = hook.get("BeforeInstall").asString(null);
+                        info.beforeInstall = JsonNodes.asText(hook.get("BeforeInstall"), null);
                     }
                     if (hook.has("AfterInstall")) {
-                        info.afterInstall = hook.get("AfterInstall").asString(null);
+                        info.afterInstall = JsonNodes.asText(hook.get("AfterInstall"), null);
                     }
                     if (hook.has("BeforeAllowTraffic")) {
-                        info.beforeAllowTraffic = hook.get("BeforeAllowTraffic").asString(null);
+                        info.beforeAllowTraffic = JsonNodes.asText(hook.get("BeforeAllowTraffic"), null);
                     }
                     if (hook.has("AfterAllowTraffic")) {
-                        info.afterAllowTraffic = hook.get("AfterAllowTraffic").asString(null);
+                        info.afterAllowTraffic = JsonNodes.asText(hook.get("AfterAllowTraffic"), null);
                     }
                 }
             }

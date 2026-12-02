@@ -3,6 +3,7 @@ package io.floci.aws.services.ses;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonBooleanCoercion;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.JsonNumberCoercion;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.ses.model.CustomVerificationEmailTemplate;
@@ -138,7 +139,7 @@ final class SesV2Json {
             if (nonStringMember(key) || nonStringMember(value)) {
                 throw new AwsException(SERIALIZATION_EXCEPTION, null, 400);
             }
-            out.add(new Tag(key.asString(null), value.asString(null)));
+            out.add(new Tag(JsonNodes.asText(key, null), JsonNodes.asText(value, null)));
         }
         return out;
     }
@@ -187,7 +188,7 @@ final class SesV2Json {
         if (!node.isString()) {
             throw new AwsException("BadRequestException", field + " must be a JSON string.", 400);
         }
-        return node.asString();
+        return JsonNodes.asText(node);
     }
 
     // AWS-verified coercion for a SES v2 boolean field: a JSON string coerces only when it names a
@@ -198,7 +199,7 @@ final class SesV2Json {
             return node.booleanValue();
         }
         if (node.isString()) {
-            return JsonBooleanCoercion.fromString(node.stringValue());
+            return JsonBooleanCoercion.fromString(node.stringValue(null));
         }
         if (node.isNull()) {
             throw new AwsException(SERIALIZATION_EXCEPTION, null, 400);
@@ -213,7 +214,7 @@ final class SesV2Json {
             return null;
         }
         if (node.isString()) {
-            return node.stringValue();
+            return node.stringValue(null);
         }
         throw scalarTypeError(node, "String");
     }
@@ -294,7 +295,7 @@ final class SesV2Json {
         }
         if (node.isBoolean()) {
             return new AwsException(SERIALIZATION_EXCEPTION,
-                    CONVERSION.formatted(node.booleanValue() ? "TRUE_VALUE" : "FALSE_VALUE", target), 400);
+                    CONVERSION.formatted(node.booleanValue(false) ? "TRUE_VALUE" : "FALSE_VALUE", target), 400);
         }
         return unexpectedStartError(node);
     }
@@ -331,7 +332,7 @@ final class SesV2Json {
         if (!n.isString()) {
             throw new AwsException(SERIALIZATION_EXCEPTION, null, 400);
         }
-        return n.stringValue();
+        return n.stringValue(null);
     }
 
     // Parse an optional array of strings: absent/null returns null, an empty array stays an empty
@@ -350,7 +351,7 @@ final class SesV2Json {
             if (!item.isString()) {
                 throw new AwsException(SERIALIZATION_EXCEPTION, null, 400);
             }
-            values.add(item.stringValue());
+            values.add(item.stringValue(null));
         }
         return values;
     }
@@ -368,7 +369,7 @@ final class SesV2Json {
         }
         if (n.isBoolean()) {
             throw new AwsException(SERIALIZATION_EXCEPTION,
-                    INTEGER_CONVERSION.formatted(n.booleanValue() ? "TRUE_VALUE" : "FALSE_VALUE"), 400);
+                    INTEGER_CONVERSION.formatted(n.booleanValue(false) ? "TRUE_VALUE" : "FALSE_VALUE"), 400);
         }
         if (n.isContainer()) {
             throw unexpectedStartError(n);
@@ -381,7 +382,7 @@ final class SesV2Json {
         if (node.isMissingNode() || node.isNull() || !node.isString()) {
             throw new AwsException("BadRequestException", fieldName + " is required.", 400);
         }
-        return node.asString();
+        return JsonNodes.asText(node);
     }
 
     /**

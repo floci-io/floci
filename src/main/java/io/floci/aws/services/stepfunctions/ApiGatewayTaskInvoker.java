@@ -3,6 +3,7 @@ package io.floci.aws.services.stepfunctions;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsEndpoints;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.auth.LocalAwsSigningSession;
 import io.floci.aws.core.common.auth.SigV4Canonicalization;
@@ -75,13 +76,13 @@ public class ApiGatewayTaskInvoker {
     }
 
     public JsonNode invoke(JsonNode input, StateMachine machine, String credentialsRoleArn) throws Exception {
-        if (!"IAM_ROLE".equals(input.path("AuthType").asString())
-                || !"POST".equals(input.path("Method").asString())
+        if (!"IAM_ROLE".equals(JsonNodes.asText(input.path("AuthType")))
+                || !"POST".equals(JsonNodes.asText(input.path("Method")))
                 || input.has("QueryParameters") || input.has("AllowNullValues")) {
             throw unsupported("only REST POST with IAM_ROLE and JSON request body is supported");
         }
         AwsArnUtils.Arn owner = AwsArnUtils.parse(machine.getStateMachineArn());
-        String endpoint = input.path("ApiEndpoint").asString();
+        String endpoint = JsonNodes.asText(input.path("ApiEndpoint"));
         int separator = endpoint.indexOf('.');
         String apiId = separator < 0 ? "" : endpoint.substring(0, separator);
         if (!apiId.matches("[a-z0-9]+")
@@ -101,8 +102,8 @@ public class ApiGatewayTaskInvoker {
         if (api.getPolicy() != null && !api.getPolicy().isBlank()) {
             throw unsupported("API resource policies are not supported by this integration");
         }
-        String stage = input.path("Stage").asString();
-        String path = input.path("Path").asString();
+        String stage = JsonNodes.asText(input.path("Stage"));
+        String path = JsonNodes.asText(input.path("Path"));
         if (path.startsWith("/")) {
             path = path.substring(1);
         }
@@ -226,10 +227,10 @@ public class ApiGatewayTaskInvoker {
             }
             List<String> strings = new ArrayList<>();
             for (JsonNode value : values) {
-                if (!value.isString() || value.asString().chars().anyMatch(ch -> ch < 32 && ch != '\t' || ch == 127 || ch > 255)) {
+                if (!value.isString() || JsonNodes.asText(value).chars().anyMatch(ch -> ch < 32 && ch != '\t' || ch == 127 || ch > 255)) {
                     throw unsupported("header name or value is not supported");
                 }
-                strings.add(value.asString());
+                strings.add(JsonNodes.asText(value));
             }
             result.put(name, strings);
         });

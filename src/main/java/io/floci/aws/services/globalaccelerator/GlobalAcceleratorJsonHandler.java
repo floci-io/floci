@@ -1,6 +1,7 @@
 package io.floci.aws.services.globalaccelerator;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.services.globalaccelerator.model.Accelerator;
 import io.floci.aws.services.globalaccelerator.model.EndpointGroup;
@@ -62,7 +63,7 @@ public class GlobalAcceleratorJsonHandler {
             case "ListAccelerators" -> {
                 JsonNode maxResults = request.get("MaxResults");
                 if (maxResults != null && !maxResults.isNull()
-                        && (!maxResults.isIntegralNumber() || !maxResults.canConvertToInt())) {
+                        && (!maxResults.isIntegralNumber() || !JsonNodes.canConvertToInt(maxResults))) {
                     throw new AwsException("InvalidArgumentException", "MaxResults must be between 1 and 100", 400);
                 }
                 JsonNode nextToken = request.get("NextToken");
@@ -167,22 +168,22 @@ public class GlobalAcceleratorJsonHandler {
 
     private static String text(JsonNode request, String field) {
         JsonNode node = request.path(field);
-        return node.isMissingNode() || node.isNull() ? null : node.asString();
+        return node.isMissingNode() || node.isNull() ? null : JsonNodes.asText(node);
     }
 
     private static Boolean bool(JsonNode request, String field) {
         JsonNode node = request.path(field);
-        return node.isMissingNode() || node.isNull() ? null : node.asBoolean();
+        return node.isMissingNode() || node.isNull() ? null : JsonNodes.asBoolean(node, false);
     }
 
     private static Integer integer(JsonNode request, String field) {
         JsonNode node = request.path(field);
-        return node.isMissingNode() || node.isNull() ? null : node.asInt();
+        return node.isMissingNode() || node.isNull() ? null : JsonNodes.asInt(node, 0);
     }
 
     private static Float floatValue(JsonNode request, String field) {
         JsonNode node = request.path(field);
-        return node.isMissingNode() || node.isNull() ? null : (float) node.asDouble();
+        return node.isMissingNode() || node.isNull() ? null : (float) JsonNodes.asDouble(node, 0.0);
     }
 
     private static JsonNode nodeOrNull(JsonNode request, String field) {
@@ -195,7 +196,7 @@ public class GlobalAcceleratorJsonHandler {
             return null;
         }
         List<String> values = new ArrayList<>();
-        node.forEach(element -> values.add(element.asString()));
+        node.forEach(element -> values.add(JsonNodes.asText(element)));
         return values;
     }
 
@@ -204,7 +205,7 @@ public class GlobalAcceleratorJsonHandler {
             return null;
         }
         List<String> endpointIds = new ArrayList<>();
-        node.forEach(element -> endpointIds.add(element.path("EndpointId").asString()));
+        node.forEach(element -> endpointIds.add(JsonNodes.asText(element.path("EndpointId"))));
         return endpointIds;
     }
 
@@ -228,11 +229,11 @@ public class GlobalAcceleratorJsonHandler {
         }
         Map<String, String> tags = new LinkedHashMap<>();
         for (JsonNode tag : node) {
-            String key = tag.path("Key").asString(null);
+            String key = JsonNodes.asText(tag.path("Key"), null);
             if (key == null) {
                 throw new AwsException("InvalidArgumentException", "Every tag must carry a Key.", 400);
             }
-            tags.put(key, tag.path("Value").asString(""));
+            tags.put(key, JsonNodes.asText(tag.path("Value"), ""));
         }
         return tags;
     }

@@ -2,6 +2,7 @@ package io.floci.aws.services.sns;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.Pem;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -137,7 +138,7 @@ public class SnsMessageSigner implements Resettable {
     }
 
     static String canonicalString(JsonNode node) {
-        String type = node.path("Type").asString("");
+        String type = JsonNodes.asText(node.path("Type"), "");
         List<String> fields = "Notification".equals(type) ? NOTIFICATION_FIELDS : CONFIRMATION_FIELDS;
         StringBuilder canonical = new StringBuilder();
         for (String field : fields) {
@@ -145,7 +146,7 @@ public class SnsMessageSigner implements Resettable {
             if (value == null || value.isNull()) {
                 continue;
             }
-            canonical.append(field).append('\n').append(value.asString()).append('\n');
+            canonical.append(field).append('\n').append(JsonNodes.asText(value)).append('\n');
         }
         return canonical.toString();
     }

@@ -3,6 +3,7 @@ package io.floci.aws.services.ecs.container;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -70,7 +71,7 @@ record SecretsManagerSelector(String secretId, String jsonKey, String versionSta
             throw new AwsException("ResourceNotFoundException",
                     "retrieved secret from Secrets Manager did not contain json key " + jsonKey, 400);
         }
-        return value.isValueNode() ? value.asString() : value.toString();
+        return value.isValueNode() ? JsonNodes.asText(value) : value.toString();
     }
 
     private static String emptyToNull(String segment) {

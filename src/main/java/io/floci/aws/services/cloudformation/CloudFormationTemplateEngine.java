@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.provisioners.CfnDynamicReferences;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
@@ -218,7 +219,7 @@ public class CloudFormationTemplateEngine {
      * substituted regardless of which of the two a caller uses.
      */
     public String resolve(JsonNode node) {
-        return resolveDynamicReferences(resolveIntrinsic(node)).asString();
+        return JsonNodes.asText(resolveDynamicReferences(resolveIntrinsic(node)));
     }
 
     /** Resolves a string-only context, preserving literal and parameter coercion. */
@@ -249,17 +250,17 @@ public class CloudFormationTemplateEngine {
             return "";
         }
         if (node.isString()) {
-            return node.stringValue();
+            return node.stringValue(null);
         }
         if (node.isNumber()) {
-            return node.asString();
+            return JsonNodes.asText(node);
         }
         if (node.isBoolean()) {
-            return node.asString();
+            return JsonNodes.asText(node);
         }
         if (node.isObject()) {
             if (node.has("Ref")) {
-                return resolveRef(node.get("Ref").asString());
+                return resolveRef(JsonNodes.asText(node.get("Ref")));
             }
             if (node.has("Fn::Sub")) {
                 return resolveSub(node.get("Fn::Sub"));
@@ -300,7 +301,7 @@ public class CloudFormationTemplateEngine {
                 return resolveGetStackOutput(node.get(GET_STACK_OUTPUT));
             }
         }
-        return node.asString();
+        return JsonNodes.asText(node);
     }
 
     public JsonNode resolveNode(JsonNode node) {
@@ -308,7 +309,7 @@ public class CloudFormationTemplateEngine {
             return node;
         }
         if (node.isString()) {
-            return resolveDynamicReferences(node.stringValue());
+            return resolveDynamicReferences(node.stringValue(null));
         }
         if (node.isNumber() || node.isBoolean()) {
             return node;
@@ -328,7 +329,7 @@ public class CloudFormationTemplateEngine {
             }
             if (node.has("Fn::GetAtt")) {
                 JsonNode attribute = resolveGetAttNode(node.get("Fn::GetAtt"));
-                return attribute.isString() ? resolveDynamicReferences(attribute.stringValue()) : attribute;
+                return attribute.isString() ? resolveDynamicReferences(attribute.stringValue(null)) : attribute;
             }
             if (node.has("Fn::Select")) {
                 // The chosen element becomes the value, so AWS::NoValue inside it is left out as it is
@@ -396,7 +397,7 @@ public class CloudFormationTemplateEngine {
             return node;
         }
         if (node.isObject()) {
-            if (node.size() == 1 && "AWS::NoValue".equals(node.path("Ref").asString())) {
+            if (node.size() == 1 && "AWS::NoValue".equals(JsonNodes.asText(node.path("Ref")))) {
                 return MissingNode.getInstance();
             }
             if (node.size() == 1 && node.has("Fn::If")) {
@@ -482,7 +483,7 @@ public class CloudFormationTemplateEngine {
         if (resolved == null || resolved.isNull() || resolved.isMissingNode()) {
             return null;
         }
-        return resolved.isString() ? resolved.asString() : resolved.toString();
+        return resolved.isString() ? JsonNodes.asText(resolved) : resolved.toString();
     }
 
     public String resolveJsonAttributeStrict(JsonNode node) {
@@ -532,9 +533,9 @@ public class CloudFormationTemplateEngine {
         String template;
         Map<String, String> vars = new HashMap<>();
         if (sub.isString()) {
-            template = sub.stringValue();
+            template = sub.stringValue(null);
         } else if (sub.isArray() && sub.size() == 2) {
-            template = sub.get(0).stringValue();
+            template = sub.get(0).stringValue(null);
             JsonNode varMap = sub.get(1);
             if (varMap.isObject()) {
                 varMap.properties().iterator().forEachRemaining(e -> {
@@ -545,7 +546,7 @@ public class CloudFormationTemplateEngine {
                 });
             }
         } else {
-            return sub.asString();
+            return JsonNodes.asText(sub);
         }
 
         StringBuilder result = new StringBuilder();
@@ -589,7 +590,7 @@ public class CloudFormationTemplateEngine {
         if (!join.isArray() || join.size() < 2) {
             return "";
         }
-        String delimiter = join.get(0).asString("");
+        String delimiter = JsonNodes.asText(join.get(0), "");
         requireStringAttribute(join.get(1),
                 "Template error: every Fn::Join object requires two parameters, (1) a string delimiter"
                         + " and (2) a list of strings to be joined or a function that returns a list"
@@ -699,7 +700,7 @@ public class CloudFormationTemplateEngine {
             if (node.has("Fn::GetAtt")) {
                 JsonNode attribute = resolveGetAttNode(node.get("Fn::GetAtt"));
                 if (attribute.isArray()) {
-                    attribute.forEach(member -> out.add(member.asString()));
+                    attribute.forEach(member -> out.add(JsonNodes.asText(member)));
                     return out;
                 }
             }
@@ -806,7 +807,7 @@ public class CloudFormationTemplateEngine {
             return true;
         }
         if (node.has("Ref")) {
-            String name = node.get("Ref").asString();
+            String name = JsonNodes.asText(node.get("Ref"));
             if (name.startsWith("AWS::")) {
                 return !"AWS::NotificationARNs".equals(name) && !"AWS::NoValue".equals(name);
             }
@@ -942,13 +943,13 @@ public class CloudFormationTemplateEngine {
         if (!ifNode.isArray() || ifNode.size() < 3) {
             return null;
         }
-        String conditionName = ifNode.get(0).asString();
+        String conditionName = JsonNodes.asText(ifNode.get(0));
         boolean condValue = conditions.getOrDefault(conditionName, false);
         return condValue ? ifNode.get(1) : ifNode.get(2);
     }
 
     private String resolveGetAtt(JsonNode getAtt) {
-        return resolveGetAttNode(getAtt).asString();
+        return JsonNodes.asText(resolveGetAttNode(getAtt));
     }
 
     private JsonNode resolveGetAttNode(JsonNode getAtt) {
@@ -988,10 +989,10 @@ public class CloudFormationTemplateEngine {
             }
             JsonNode attribute = getAtt.get(1);
             String attributeName = attribute.has("Ref")
-                    ? resolveRef(attribute.get("Ref").asString()) : attribute.asString();
-            return new String[] {getAtt.get(0).asString(), attributeName};
+                    ? resolveRef(JsonNodes.asText(attribute.get("Ref"))) : JsonNodes.asText(attribute);
+            return new String[] {JsonNodes.asText(getAtt.get(0)), attributeName};
         }
-        return getAtt.isString() ? getAtt.stringValue().split("\\.", 2) : null;
+        return getAtt.isString() ? getAtt.stringValue(null).split("\\.", 2) : null;
     }
 
     /** The attribute a GetAtt reads by the rule of {@link #getAttParts}, empty when the node names none. */

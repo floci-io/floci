@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -141,7 +142,7 @@ public class IotDomainConfigurationService {
         String authenticationType = enumValue(body, "authenticationType", AUTHENTICATION_TYPES, null);
         String applicationProtocol = enumValue(body, "applicationProtocol", APPLICATION_PROTOCOLS, null);
         AuthorizerConfig authorizerConfig = parseAuthorizerConfig(body.path("authorizerConfig"));
-        boolean removeAuthorizerConfig = body.path("removeAuthorizerConfig").asBoolean(false);
+        boolean removeAuthorizerConfig = JsonNodes.asBoolean(body.path("removeAuthorizerConfig"), false);
         TlsConfig tlsConfig = present(body.path("tlsConfig")) ? parseTlsConfig(body.path("tlsConfig")) : null;
         ServerCertificateConfig serverCertificateConfig = present(body.path("serverCertificateConfig"))
                 ? parseServerCertificateConfig(body.path("serverCertificateConfig")) : null;
@@ -403,7 +404,7 @@ public class IotDomainConfigurationService {
         if (value.isContainer()) {
             throw invalid(field + " must be a string");
         }
-        return value.asString();
+        return JsonNodes.asText(value);
     }
 
     /** A boolean, or the strings "true" and "false" a CloudFormation template may carry instead. */
@@ -415,8 +416,8 @@ public class IotDomainConfigurationService {
         if (value.isBoolean()) {
             return value.booleanValue();
         }
-        if (value.isString() && ("true".equalsIgnoreCase(value.asString()) || "false".equalsIgnoreCase(value.asString()))) {
-            return Boolean.parseBoolean(value.asString());
+        if (value.isString() && ("true".equalsIgnoreCase(JsonNodes.asText(value)) || "false".equalsIgnoreCase(JsonNodes.asText(value)))) {
+            return Boolean.parseBoolean(JsonNodes.asText(value));
         }
         throw invalid(field + " must be a boolean");
     }
@@ -434,8 +435,8 @@ public class IotDomainConfigurationService {
             if (item.isContainer()) {
                 throw invalid(field + " must be a list of strings");
             }
-            if (!item.isNull() && !item.asString().isBlank()) {
-                values.add(item.asString());
+            if (!item.isNull() && !JsonNodes.asText(item).isBlank()) {
+                values.add(JsonNodes.asText(item));
             }
         }
         return values;

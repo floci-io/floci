@@ -1,6 +1,7 @@
 package io.floci.aws.services.rekognition;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
@@ -110,7 +111,7 @@ public class RekognitionJsonHandler {
         if (bucket == null || !bucket.isString() || name == null || !name.isString()) {
             return null;
         }
-        return bucket.asString() + "/" + name.asString();
+        return JsonNodes.asText(bucket) + "/" + JsonNodes.asText(name);
     }
     /**
      * Bytes (a blob shape, base64-encoded string on the wire) and S3Object (a structure)

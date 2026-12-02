@@ -4,6 +4,7 @@ import com.github.dockerjava.api.exception.DockerClientException;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Container;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerDetector;
@@ -671,7 +672,7 @@ public class FlociUiManager {
             try (InputStream input = conn.getInputStream()) {
                 health = objectMapper.readTree(input);
             }
-            String reported = health.path(console.healthReadyField()).asString("");
+            String reported = JsonNodes.asText(health.path(console.healthReadyField()), "");
             if (console.healthReadyValue().equalsIgnoreCase(reported)) {
                 return new RuntimeProbe(true, null);
             }
@@ -764,8 +765,8 @@ public class FlociUiManager {
      * optional, and a console that omits them still gets a usable sentence.
      */
     private static String unavailableMessage(ConsoleProfile console, JsonNode health) {
-        String endpoint = health.path("endpoint").asString("");
-        String error = health.path("error").asString("");
+        String endpoint = JsonNodes.asText(health.path("endpoint"), "");
+        String error = JsonNodes.asText(health.path("error"), "");
         StringBuilder message = new StringBuilder(capitalize(console.displayName()))
                 .append(" cannot reach Floci");
         if (!endpoint.isBlank()) {

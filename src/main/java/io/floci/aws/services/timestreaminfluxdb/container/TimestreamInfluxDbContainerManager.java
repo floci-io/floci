@@ -2,6 +2,7 @@ package io.floci.aws.services.timestreaminfluxdb.container;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.ContainerTeardown;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.ContainerExec;
@@ -273,15 +274,15 @@ public class TimestreamInfluxDbContainerManager implements ContainerTeardown {
         while (fields.hasNext()) {
             Map.Entry<String, JsonNode> field = fields.next();
             JsonNode value = field.getValue();
-            String rendered = value.isObject() ? duration(value) : value.asString();
+            String rendered = value.isObject() ? duration(value) : JsonNodes.asText(value);
             environment.put("INFLUXD_" + upperSnake(field.getKey()), rendered);
         }
         return environment;
     }
 
     private static String duration(JsonNode value) {
-        long amount = value.path("value").asLong();
-        return switch (value.path("durationType").asString()) {
+        long amount = JsonNodes.asLong(value.path("value"), 0L);
+        return switch (JsonNodes.asText(value.path("durationType"))) {
             case "days" -> (amount * 24) + "h";
             case "hours" -> amount + "h";
             case "minutes" -> amount + "m";

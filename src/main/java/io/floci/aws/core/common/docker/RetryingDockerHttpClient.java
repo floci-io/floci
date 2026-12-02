@@ -2,6 +2,7 @@ package io.floci.aws.core.common.docker;
 
 import com.github.dockerjava.transport.DockerHttpClient;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
@@ -205,7 +206,7 @@ public final class RetryingDockerHttpClient implements DockerHttpClient {
         }
         try {
             JsonNode name = JSON.readTree(body).get("Name");
-            return name != null && name.isString() && !name.asString().isBlank();
+            return name != null && name.isString() && !JsonNodes.asText(name).isBlank();
         } catch (JacksonException e) {
             LOG.debugv(e, "Not replaying a volume create whose body is not JSON");
             return false;

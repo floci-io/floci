@@ -3,6 +3,7 @@ package io.floci.aws.services.scheduler;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServiceRegistry;
@@ -492,9 +493,9 @@ public class ScheduleInvoker {
         }
         attrsNode.properties().iterator().forEachRemaining(entry -> {
             JsonNode valueNode = entry.getValue();
-            String dataType = valueNode.path("DataType").asString(null);
-            String stringValue = valueNode.path("StringValue").asString(null);
-            String binaryValueText = valueNode.path("BinaryValue").asString(null);
+            String dataType = JsonNodes.asText(valueNode.path("DataType"), null);
+            String stringValue = JsonNodes.asText(valueNode.path("StringValue"), null);
+            String binaryValueText = JsonNodes.asText(valueNode.path("BinaryValue"), null);
             if (dataType == null) {
                 return;
             }
@@ -514,7 +515,7 @@ public class ScheduleInvoker {
 
     private static String text(JsonNode node, String field) {
         JsonNode value = node.get(field);
-        return value != null && !value.isNull() ? value.asString() : null;
+        return value != null && !value.isNull() ? JsonNodes.asText(value) : null;
     }
 
     private static boolean isEventBridgePutEventsArn(String arn) {

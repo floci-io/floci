@@ -2,6 +2,7 @@ package io.floci.aws.services.marketplace;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -88,7 +89,7 @@ public class MarketplaceDeploymentService implements Resettable {
         if (clientToken != null) {
             JsonNode replay = idempotency.get(clientToken).orElse(null);
             if (replay != null) {
-                if (!logicalKey.equals(replay.path("logicalKey").asString())
+                if (!logicalKey.equals(JsonNodes.asText(replay.path("logicalKey")))
                         || !replay.path("request").equals(request)) {
                     throw new AwsException("ConflictException",
                             "clientToken was already used with different request parameters.", 409);
@@ -97,9 +98,9 @@ public class MarketplaceDeploymentService implements Resettable {
                         .filter(JsonNode::isObject)
                         .map(value -> (ObjectNode) value.deepCopy())
                         .orElse(null);
-                String replayId = replay.path("response").path("deploymentParameterId").asString();
+                String replayId = JsonNodes.asText(replay.path("response").path("deploymentParameterId"));
                 if (current != null && !isExpired(current)
-                        && replayId.equals(current.path("deploymentParameterId").asString())) {
+                        && replayId.equals(JsonNodes.asText(current.path("deploymentParameterId")))) {
                     return response((ObjectNode) replay.path("response").deepCopy());
                 }
                 if (current != null && isExpired(current)) {
@@ -119,11 +120,11 @@ public class MarketplaceDeploymentService implements Resettable {
         }
         boolean create = existing == null;
         ObjectNode record = create ? mapper.createObjectNode() : existing;
-        String id = create ? "dp-" + compactId() : record.path("deploymentParameterId").asString();
+        String id = create ? "dp-" + compactId() : JsonNodes.asText(record.path("deploymentParameterId"));
         String arn = create
                 ? AwsArnUtils.Arn.of("aws-marketplace", region, accountId,
                     "DeploymentParameter:catalogs/" + catalog + "/products/" + productId + "/" + id).toString()
-                : record.path("resourceArn").asString();
+                : JsonNodes.asText(record.path("resourceArn"));
 
         record.put("catalog", parameter.catalog());
         record.put("productId", parameter.productId());
@@ -197,7 +198,7 @@ public class MarketplaceDeploymentService implements Resettable {
             throw validation("resourceArn is required.");
         }
         for (JsonNode value : parameters.scan(key -> true)) {
-            if (resourceArn.equals(value.path("resourceArn").asString())) {
+            if (resourceArn.equals(JsonNodes.asText(value.path("resourceArn")))) {
                 ObjectNode record = (ObjectNode) value.deepCopy();
                 if (isExpired(record)) {
                     throw notFound(resourceArn);
@@ -209,22 +210,22 @@ public class MarketplaceDeploymentService implements Resettable {
     }
 
     private void saveRecord(ObjectNode record) {
-        String key = record.path("catalog").asString() + "/" + record.path("productId").asString()
-                + "/" + record.path("agreementId").asString() + "/" + record.path("name").asString();
+        String key = JsonNodes.asText(record.path("catalog")) + "/" + JsonNodes.asText(record.path("productId"))
+                + "/" + JsonNodes.asText(record.path("agreementId")) + "/" + JsonNodes.asText(record.path("name"));
         record.put("updatedAt", Instant.now().toString());
         parameters.put(key, record);
     }
 
     private boolean isExpired(JsonNode record) {
-        String value = record.path("expirationDate").asString(null);
+        String value = JsonNodes.asText(record.path("expirationDate"), null);
         return value != null && Instant.parse(value).isBefore(Instant.now());
     }
 
     private ObjectNode response(ObjectNode record) {
         ObjectNode out = mapper.createObjectNode();
-        out.put("agreementId", record.path("agreementId").asString());
-        out.put("deploymentParameterId", record.path("deploymentParameterId").asString());
-        out.put("resourceArn", record.path("resourceArn").asString());
+        out.put("agreementId", JsonNodes.asText(record.path("agreementId")));
+        out.put("deploymentParameterId", JsonNodes.asText(record.path("deploymentParameterId")));
+        out.put("resourceArn", JsonNodes.asText(record.path("resourceArn")));
         out.set("tags", record.path("tags").deepCopy());
         return out;
     }
@@ -244,10 +245,10 @@ public class MarketplaceDeploymentService implements Resettable {
             if (!TAG_KEY.matcher(entry.getKey()).matches()) {
                 throw validation("Tag key contains unsupported characters or length.");
             }
-            if (!entry.getValue().isString() || !TAG_VALUE.matcher(entry.getValue().asString()).matches()) {
+            if (!entry.getValue().isString() || !TAG_VALUE.matcher(JsonNodes.asText(entry.getValue())).matches()) {
                 throw validation("Tag value contains unsupported characters or length.");
             }
-            result.put(entry.getKey(), entry.getValue().asString());
+            result.put(entry.getKey(), JsonNodes.asText(entry.getValue()));
         });
         return result;
     }
@@ -261,7 +262,7 @@ public class MarketplaceDeploymentService implements Resettable {
     private static Map<String, String> tagsMap(JsonNode node) {
         Map<String, String> result = new LinkedHashMap<>();
         if (node != null && node.isObject()) {
-            node.properties().iterator().forEachRemaining(entry -> result.put(entry.getKey(), entry.getValue().asString()));
+            node.properties().iterator().forEachRemaining(entry -> result.put(entry.getKey(), JsonNodes.asText(entry.getValue())));
         }
         return result;
     }
@@ -271,13 +272,13 @@ public class MarketplaceDeploymentService implements Resettable {
             return null;
         }
         if (value.isNumber()) {
-            double seconds = value.asDouble();
+            double seconds = JsonNodes.asDouble(value, 0.0);
             long millis = Math.round(seconds * 1000.0d);
             return Instant.ofEpochMilli(millis);
         }
         if (value.isString()) {
             try {
-                return Instant.parse(value.asString());
+                return Instant.parse(JsonNodes.asText(value));
             } catch (DateTimeParseException e) {
                 throw validation("expirationDate must be a valid timestamp.");
             }
@@ -301,10 +302,10 @@ public class MarketplaceDeploymentService implements Resettable {
         if (value == null || value.isNull()) {
             return null;
         }
-        if (!value.isString() || value.asString().isBlank()) {
+        if (!value.isString() || JsonNodes.asText(value).isBlank()) {
             throw validation(field + " must be a non-empty string.");
         }
-        return value.asString();
+        return JsonNodes.asText(value);
     }
 
     private static void validateRegion(String region) {

@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sns.model.Subscription;
@@ -92,7 +93,7 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
             snapshot.path("attributes").properties().iterator().forEachRemaining(e ->
                     prior.put(e.getKey(), CfnRollback.snapshotText(snapshot.path("attributes"), e.getKey())));
             List<String> added = new ArrayList<>();
-            snapshot.path("subscriptions").forEach(arn -> added.add(arn.asString()));
+            snapshot.path("subscriptions").forEach(arn -> added.add(JsonNodes.asText(arn)));
             restoreAdoptedTopic(CfnRollback.snapshotText(snapshot, "topicArn"),
                     CfnRollback.snapshotText(snapshot, "region"), prior, added);
             resource.getAttributes().remove(ADOPTED_ATTR);

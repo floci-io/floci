@@ -1,6 +1,7 @@
 package io.floci.aws.services.ses;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.ses.model.Contact;
@@ -77,10 +78,10 @@ public class SesContactController {
             SesV2RequestShapes.check("CreateContactList", request);
             // Read leniently; the service surfaces a missing ContactListName as the AWS Smithy
             // validation error rather than a custom "required" message.
-            String name = request.path("ContactListName").asString(null);
+            String name = JsonNodes.asText(request.path("ContactListName"), null);
             List<Topic> topics = parseTopicsArray(request.path("Topics"));
             List<Tag> tags = parseTagsArray(request.path("Tags"));
-            String description = request.path("Description").asString(null);
+            String description = JsonNodes.asText(request.path("Description"), null);
             contactService.createContactList(name, description, topics, tags, region);
             LOG.infov("SES V2 CreateContactList: {0}", name);
             return Response.ok(objectMapper.createObjectNode()).build();
@@ -134,7 +135,7 @@ public class SesContactController {
                     ? null : parseTopicsArray(topicsNode);
             JsonNode descNode = request.path("Description");
             boolean descriptionPresent = !descNode.isMissingNode() && !descNode.isNull();
-            String description = descNode.asString(null);
+            String description = JsonNodes.asText(descNode, null);
             contactService.updateContactList(contactListName, description, descriptionPresent,
                     topics, region);
             LOG.infov("SES V2 UpdateContactList: {0}", contactListName);
@@ -161,10 +162,10 @@ public class SesContactController {
         }
         for (JsonNode t : topicsNode) {
             out.add(new Topic(
-                    t.path("TopicName").asString(null),
-                    t.path("DisplayName").asString(null),
-                    t.path("DefaultSubscriptionStatus").asString(null),
-                    t.path("Description").asString(null)));
+                    JsonNodes.asText(t.path("TopicName"), null),
+                    JsonNodes.asText(t.path("DisplayName"), null),
+                    JsonNodes.asText(t.path("DefaultSubscriptionStatus"), null),
+                    JsonNodes.asText(t.path("Description"), null)));
         }
         return out;
     }
@@ -207,10 +208,10 @@ public class SesContactController {
             }
             JsonNode request = readOptionBody(objectMapper, body);
             SesV2RequestShapes.check("CreateContact", request);
-            String emailAddress = request.path("EmailAddress").asString(null);
+            String emailAddress = JsonNodes.asText(request.path("EmailAddress"), null);
             List<TopicPreference> prefs = parseTopicPreferences(request.path("TopicPreferences"));
             Boolean unsubscribeAll = parseUnsubscribeAll(request);
-            String attributesData = request.path("AttributesData").asString(null);
+            String attributesData = JsonNodes.asText(request.path("AttributesData"), null);
             contactService.createContact(contactListName, emailAddress, prefs, unsubscribeAll,
                     attributesData, region);
             LOG.infov("SES V2 CreateContact: {0} in {1}", emailAddress, contactListName);
@@ -229,7 +230,7 @@ public class SesContactController {
             JsonNode request = readOptionBody(objectMapper, body);
             SesV2RequestShapes.check("ListContacts", request);
             Integer pageSize = intMemberOrAbsent(request, "PageSize");
-            String nextToken = request.path("NextToken").asString(null);
+            String nextToken = JsonNodes.asText(request.path("NextToken"), null);
             SesContactService.ContactPage listed = contactService.listContacts(contactListName, region,
                     SesListPaging.V2_LIST_CONTACTS, pageSize, nextToken, parseContactFilter(request));
             ObjectNode result = objectMapper.createObjectNode();
@@ -252,10 +253,10 @@ public class SesContactController {
         JsonNode topicNode = filterNode.path("TopicFilter");
         SesContactService.TopicFilter topicFilter = null;
         if (!topicNode.isMissingNode() && !topicNode.isNull()) {
-            topicFilter = new SesContactService.TopicFilter(topicNode.path("TopicName").asString(null),
+            topicFilter = new SesContactService.TopicFilter(JsonNodes.asText(topicNode.path("TopicName"), null),
                     coerceBooleanOrFalse(topicNode.path("UseDefaultIfPreferenceUnavailable")));
         }
-        return new SesContactService.ContactFilter(filterNode.path("FilteredStatus").asString(null),
+        return new SesContactService.ContactFilter(JsonNodes.asText(filterNode.path("FilteredStatus"), null),
                 topicFilter);
     }
 
@@ -283,7 +284,7 @@ public class SesContactController {
             boolean prefsPresent = !prefsNode.isMissingNode() && !prefsNode.isNull();
             List<TopicPreference> prefs = prefsPresent ? parseTopicPreferences(prefsNode) : null;
             Boolean unsubscribeAll = parseUnsubscribeAll(request);
-            String attributesData = request.path("AttributesData").asString(null);
+            String attributesData = JsonNodes.asText(request.path("AttributesData"), null);
             contactService.updateContact(contactListName, emailAddress, prefs, prefsPresent,
                     unsubscribeAll, attributesData, region);
             LOG.infov("SES V2 UpdateContact: {0} in {1}", emailAddress, contactListName);
@@ -311,8 +312,8 @@ public class SesContactController {
         List<TopicPreference> out = new ArrayList<>();
         for (JsonNode p : node) {
             out.add(new TopicPreference(
-                    p.path("TopicName").asString(null),
-                    p.path("SubscriptionStatus").asString(null)));
+                    JsonNodes.asText(p.path("TopicName"), null),
+                    JsonNodes.asText(p.path("SubscriptionStatus"), null)));
         }
         return out;
     }

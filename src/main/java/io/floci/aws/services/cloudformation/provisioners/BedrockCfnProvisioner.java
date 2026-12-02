@@ -109,7 +109,7 @@ public class BedrockCfnProvisioner implements CfnResourceProvisioner {
                 TYPE + " Tags");
         Map<String, String> tags = new LinkedHashMap<>();
         for (JsonNode tag : resolved) {
-            tags.put(tag.path("Key").stringValue(), tag.path("Value").stringValue());
+            tags.put(tag.path("Key").stringValue(null), tag.path("Value").stringValue(null));
         }
         return tags;
     }
@@ -182,7 +182,7 @@ public class BedrockCfnProvisioner implements CfnResourceProvisioner {
                 if (!key.isString()) {
                     throw new IllegalArgumentException("managed tag key is not a string");
                 }
-                result.add(key.stringValue());
+                result.add(key.stringValue(null));
             }
             return result;
         } catch (JacksonException | IllegalArgumentException e) {

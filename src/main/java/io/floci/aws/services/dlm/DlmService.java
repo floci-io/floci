@@ -2,6 +2,7 @@ package io.floci.aws.services.dlm;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.TagHandler;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -285,7 +286,7 @@ public class DlmService implements Resettable, TagHandler {
                     || !resourceTypes.get(0).isString()) {
                 throw invalidRequest("PolicyDetails.ResourceTypes must contain exactly one string value.");
             }
-            validateEnum("PolicyDetails.ResourceTypes", resourceTypes.get(0).stringValue(), RESOURCE_TYPES);
+            validateEnum("PolicyDetails.ResourceTypes", resourceTypes.get(0).stringValue(null), RESOURCE_TYPES);
         }
         return node.deepCopy();
     }
@@ -350,7 +351,7 @@ public class DlmService implements Resettable, TagHandler {
             if (!entry.getValue().isString()) {
                 throw invalidRequest("Tag values must be strings.");
             }
-            tags.put(entry.getKey(), entry.getValue().stringValue());
+            tags.put(entry.getKey(), entry.getValue().stringValue(null));
         });
         validateTags(tags, required);
         return tags;
@@ -402,10 +403,10 @@ public class DlmService implements Resettable, TagHandler {
         if (node == null || node.isNull()) {
             return null;
         }
-        if (!node.isIntegralNumber() || !node.canConvertToInt() || node.intValue() < 1) {
+        if (!node.isIntegralNumber() || !JsonNodes.canConvertToInt(node) || JsonNodes.intValue(node) < 1) {
             throw invalidRequest(field + " must be a positive integer.");
         }
-        return node.intValue();
+        return JsonNodes.intValue(node);
     }
 
     private static Boolean optionalBoolean(JsonNode request, String field) {
@@ -416,7 +417,7 @@ public class DlmService implements Resettable, TagHandler {
         if (!node.isBoolean()) {
             throw invalidRequest(field + " must be a boolean.");
         }
-        return node.booleanValue();
+        return node.booleanValue(false);
     }
 
     private static String optionalEnum(JsonNode request, String field, Set<String> values) {
@@ -443,7 +444,7 @@ public class DlmService implements Resettable, TagHandler {
         if (!node.isString()) {
             throw invalidRequest(field + " must be a string.");
         }
-        return node.stringValue();
+        return node.stringValue(null);
     }
 
     private static void validateDescription(String description) {
@@ -504,13 +505,13 @@ public class DlmService implements Resettable, TagHandler {
             if (list != null && list.isArray()) {
                 list.forEach(node -> {
                     if (node.isString()) {
-                        values.add(node.stringValue());
+                        values.add(node.stringValue(null));
                     }
                 });
             }
             JsonNode single = details.get("ResourceType");
             if (single != null && single.isString()) {
-                values.add(single.stringValue());
+                values.add(single.stringValue(null));
             }
         }
         if (policy.getDefaultPolicyType() != null) {
@@ -541,7 +542,7 @@ public class DlmService implements Resettable, TagHandler {
                 JsonNode key = tag.get("Key");
                 JsonNode value = tag.get("Value");
                 if (key != null && key.isString() && value != null && value.isString()) {
-                    values.add(key.stringValue() + "=" + value.stringValue());
+                    values.add(key.stringValue(null) + "=" + value.stringValue(null));
                 }
             }
         }

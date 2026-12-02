@@ -319,7 +319,7 @@ public class RedshiftServerlessAdminJsonHandler {
             if (!tag.path("key").isString() || !tag.path("value").isString()) {
                 throw ServerlessSupport.validation("every tag needs a string key and a string value.");
             }
-            parsed.put(tag.path("key").stringValue(), tag.path("value").stringValue());
+            parsed.put(tag.path("key").stringValue(null), tag.path("value").stringValue(null));
         }
         return parsed;
     }

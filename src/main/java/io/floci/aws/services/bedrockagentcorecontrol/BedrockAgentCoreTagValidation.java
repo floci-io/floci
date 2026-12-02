@@ -2,6 +2,7 @@ package io.floci.aws.services.bedrockagentcorecontrol;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.BedrockTagKeyValueRules;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import tools.jackson.databind.JsonNode;
 
@@ -36,7 +37,7 @@ final class BedrockAgentCoreTagValidation {
             if (!rawValue.isString()) {
                 throw new AwsException("ValidationException", "tag value must be a string", 400);
             }
-            validateValue(rawValue.asString());
+            validateValue(JsonNodes.asText(rawValue));
         });
     }
 

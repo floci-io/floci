@@ -85,7 +85,7 @@ public class WebIdentityTokenVerifier {
      * is not a parseable JWT at all — the caller must reject it.
      */
     public Optional<String> peekIssuer(String token) {
-        return parseClaims(token).map(claims -> claims.path("iss").asString(null))
+        return parseClaims(token).map(claims -> JsonNodes.asText(claims.path("iss"), null))
                 .filter(iss -> iss != null && !iss.isBlank());
     }
 
@@ -98,7 +98,7 @@ public class WebIdentityTokenVerifier {
         if (parts.length != 3) {
             return Optional.empty();
         }
-        return decodeJson(parts[0]).map(header -> header.path("kid").asString(null))
+        return decodeJson(parts[0]).map(header -> JsonNodes.asText(header.path("kid"), null))
                 .filter(kid -> kid != null && !kid.isBlank());
     }
 
@@ -129,7 +129,7 @@ public class WebIdentityTokenVerifier {
 
         JsonNode header = decodeJson(parts[0])
                 .orElseThrow(() -> new InvalidTokenException("The web identity token header is not valid JSON"));
-        String alg = header.path("alg").asString("");
+        String alg = JsonNodes.asText(header.path("alg"), "");
         if (!"RS256".equals(alg)) {
             throw new InvalidTokenException("Unsupported web identity token algorithm: "
                     + (alg.isEmpty() ? "none" : alg));
@@ -142,7 +142,7 @@ public class WebIdentityTokenVerifier {
         JsonNode claims = decodeJson(parts[1])
                 .orElseThrow(() -> new InvalidTokenException("The web identity token payload is not valid JSON"));
 
-        String issuer = claims.path("iss").asString(null);
+        String issuer = JsonNodes.asText(claims.path("iss"), null);
         if (issuer == null || !issuer.equals(expectedIssuer)) {
             throw new InvalidTokenException("The web identity token issuer does not match the "
                     + "OIDC provider: " + issuer);
@@ -156,7 +156,7 @@ public class WebIdentityTokenVerifier {
 
         verifyValidityWindow(claims);
 
-        String subject = claims.path("sub").asString(null);
+        String subject = JsonNodes.asText(claims.path("sub"), null);
         if (subject == null || subject.isBlank()) {
             throw new InvalidTokenException("The web identity token has no subject claim");
         }
@@ -172,12 +172,12 @@ public class WebIdentityTokenVerifier {
         if (exp == null || !exp.isNumber()) {
             throw new InvalidTokenException("The web identity token has no expiration claim");
         }
-        if (now > exp.asLong() + CLOCK_SKEW_SECONDS) {
+        if (now > JsonNodes.asLong(exp, 0L) + CLOCK_SKEW_SECONDS) {
             throw new ExpiredTokenException("The web identity token has expired");
         }
 
         JsonNode nbf = claims.get("nbf");
-        if (nbf != null && nbf.isNumber() && now + CLOCK_SKEW_SECONDS < nbf.asLong()) {
+        if (nbf != null && nbf.isNumber() && now + CLOCK_SKEW_SECONDS < JsonNodes.asLong(nbf, 0L)) {
             throw new InvalidTokenException("The web identity token is not yet valid");
         }
     }
@@ -260,7 +260,7 @@ public class WebIdentityTokenVerifier {
             return;
         }
         if (claim.isString()) {
-            keys.add(claim.asString());
+            keys.add(JsonNodes.asText(claim));
             return;
         }
         if (!claim.isArray()) {
@@ -270,17 +270,17 @@ public class WebIdentityTokenVerifier {
             if (!key.isString()) {
                 throw new InvalidTokenException(TRANSITIVE_KEYS_MALFORMED);
             }
-            keys.add(key.asString());
+            keys.add(JsonNodes.asText(key));
         }
     }
 
     /** The one value a tag claim carries, written as a string or as an array holding it alone. */
     private static String singleValue(String key, JsonNode value) throws InvalidTokenException {
         if (value.isString()) {
-            return value.asString();
+            return JsonNodes.asText(value);
         }
         if (value.isArray() && value.size() == 1 && value.get(0).isString()) {
-            return value.get(0).asString();
+            return JsonNodes.asText(value.get(0));
         }
         throw new InvalidTokenException("The web identity token's session tag " + key
                 + " does not carry a single value");
@@ -293,11 +293,11 @@ public class WebIdentityTokenVerifier {
             return audiences;
         }
         if (aud.isString()) {
-            audiences.add(aud.asString());
+            audiences.add(JsonNodes.asText(aud));
         } else if (aud.isArray()) {
             for (JsonNode entry : aud) {
                 if (entry.isString()) {
-                    audiences.add(entry.asString());
+                    audiences.add(JsonNodes.asText(entry));
                 }
             }
         }

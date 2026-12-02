@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.wafv2.WafV2Service;
 import io.floci.aws.services.wafv2.model.IpSet;
@@ -328,7 +329,7 @@ public class WafV2CfnProvisioner implements CfnResourceProvisioner {
         List<String> tokenDomains = new ArrayList<>();
         JsonNode tokens = props.path("TokenDomains");
         if (tokens.isArray()) {
-            tokens.forEach(token -> tokenDomains.add(token.asString()));
+            tokens.forEach(token -> tokenDomains.add(JsonNodes.asText(token)));
         }
         acl.setTokenDomains(tokenDomains);
         acl.setTags(tags(props));
@@ -355,7 +356,7 @@ public class WafV2CfnProvisioner implements CfnResourceProvisioner {
             throw new AwsException("ValidationError", IP_SET + " requires Addresses", 400);
         }
         List<String> addresses = new ArrayList<>();
-        node.forEach(address -> addresses.add(address.asString()));
+        node.forEach(address -> addresses.add(JsonNodes.asText(address)));
         return addresses;
     }
 
@@ -421,7 +422,7 @@ public class WafV2CfnProvisioner implements CfnResourceProvisioner {
 
     private String text(JsonNode node, String field) {
         JsonNode value = node == null ? null : node.get(field);
-        return value == null || value.isNull() ? null : value.asString();
+        return value == null || value.isNull() ? null : JsonNodes.asText(value);
     }
 
     private String raw(JsonNode node, String field) {
@@ -430,7 +431,7 @@ public class WafV2CfnProvisioner implements CfnResourceProvisioner {
             return null;
         }
         if (value.isString()) {
-            return value.asString();
+            return JsonNodes.asText(value);
         }
         return value.isEmpty() ? null : value.toString();
     }

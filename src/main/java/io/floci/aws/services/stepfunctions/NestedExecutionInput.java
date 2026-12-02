@@ -1,5 +1,6 @@
 package io.floci.aws.services.stepfunctions;
 
+import io.floci.aws.core.common.JsonNodes;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -54,7 +55,7 @@ public final class NestedExecutionInput {
         }
         JsonNode inputDollar = rawParameters.get("Input.$");
         return inputDollar != null && inputDollar.isString()
-                && "States.JsonToString".equals(intrinsicFunctionName(inputDollar.asString()));
+                && "States.JsonToString".equals(intrinsicFunctionName(JsonNodes.asText(inputDollar)));
     }
 
     /**
@@ -76,8 +77,8 @@ public final class NestedExecutionInput {
         // is). This guards a malformed template with colliding Input / Input.$ keys, where the winning
         // resolved value may not be JSON despite the Input.$ provenance. Such a value is quoted instead
         // of sent verbatim (avoiding parseInput's {} fallback).
-        if (fromJsonToString && inputNode.isString() && isJsonText(inputNode.asString(), mapper)) {
-            return inputNode.asString();
+        if (fromJsonToString && inputNode.isString() && isJsonText(JsonNodes.asText(inputNode), mapper)) {
+            return JsonNodes.asText(inputNode);
         }
         return mapper.writeValueAsString(inputNode);
     }

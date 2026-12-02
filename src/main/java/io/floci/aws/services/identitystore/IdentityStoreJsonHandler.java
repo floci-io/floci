@@ -1,6 +1,7 @@
 package io.floci.aws.services.identitystore;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.services.identitystore.model.Group;
@@ -73,7 +74,7 @@ public class IdentityStoreJsonHandler {
      * one it cannot see as not found, and a change from an account that may only read the store as access denied.
      */
     private void requireAccess(String action, JsonNode request) {
-        String storeId = request == null ? null : request.path("IdentityStoreId").asString(null);
+        String storeId = request == null ? null : JsonNodes.asText(request.path("IdentityStoreId"), null);
         if (storeId == null) {
             return;
         }
@@ -260,7 +261,7 @@ public class IdentityStoreJsonHandler {
             throw validation("Extensions must contain between 1 and 10 extension names.");
         }
         for (JsonNode extension : extensions) {
-            if (!extension.isString() || !ENTERPRISE_EXTENSION.equals(extension.stringValue())) {
+            if (!extension.isString() || !ENTERPRISE_EXTENSION.equals(extension.stringValue(null))) {
                 throw validation("Only aws:identitystore:enterprise is supported in Extensions.");
             }
         }

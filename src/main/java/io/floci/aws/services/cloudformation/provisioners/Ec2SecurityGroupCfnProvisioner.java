@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
@@ -278,8 +279,8 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
         if (prior == null) {
             return;
         }
-        String region = prior.path("region").asString();
-        String groupId = prior.path("groupId").asString();
+        String region = JsonNodes.asText(prior.path("region"));
+        String groupId = JsonNodes.asText(prior.path("groupId"));
         SecurityGroup current = ec2Service.describeSecurityGroups(region, List.of(groupId), List.of(), Map.of())
                 .getFirst();
         UnaryOperator<String> peerGroupId = peerGroupIdResolver(region, current.getVpcId());

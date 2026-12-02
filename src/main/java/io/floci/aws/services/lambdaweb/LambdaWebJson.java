@@ -130,7 +130,7 @@ final class LambdaWebJson {
 
     private static String textValue(JsonNode value) {
         if (value.isString()) {
-            return value.stringValue();
+            return value.stringValue(null);
         }
         if (value.isArray()) {
             throw serialization(START_OF_LIST);

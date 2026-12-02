@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cognito.CognitoService;
 import io.floci.aws.services.cognito.model.CognitoUser;
@@ -86,10 +87,10 @@ public class CognitoUserPoolUserCfnProvisioner implements CfnResourceProvisioner
         }
         Map<String, String> clientMetadata = new LinkedHashMap<>();
         for (Map.Entry<String, JsonNode> entry : resolved.path("ClientMetadata").properties()) {
-            clientMetadata.put(entry.getKey(), entry.getValue().asString());
+            clientMetadata.put(entry.getKey(), JsonNodes.asText(entry.getValue()));
         }
         List<String> desiredDeliveryMediums = new ArrayList<>();
-        resolved.path("DesiredDeliveryMediums").forEach(medium -> desiredDeliveryMediums.add(medium.asString()));
+        resolved.path("DesiredDeliveryMediums").forEach(medium -> desiredDeliveryMediums.add(JsonNodes.asText(medium)));
         CognitoUser user = cognitoService.adminCreateUser(userPoolId, name, userAttributes, null, messageAction,
                 Boolean.parseBoolean(text(resolved, "ForceAliasCreation")), desiredDeliveryMediums,
                 attributeMap(resolved.path("ValidationData")), clientMetadata);
@@ -179,7 +180,7 @@ public class CognitoUserPoolUserCfnProvisioner implements CfnResourceProvisioner
 
     private static String poolFor(Map<String, String> attributes, String physicalId) {
         JsonNode pool = physicalId == null ? null : pools(attributes).get(physicalId);
-        return pool != null && pool.isString() ? pool.stringValue() : null;
+        return pool != null && pool.isString() ? pool.stringValue(null) : null;
     }
 
     private static ObjectNode pools(Map<String, String> attributes) {
@@ -213,13 +214,13 @@ public class CognitoUserPoolUserCfnProvisioner implements CfnResourceProvisioner
     private static Map<String, String> attributeMap(JsonNode attributes) {
         Map<String, String> map = new LinkedHashMap<>();
         for (JsonNode attribute : attributes) {
-            map.put(attribute.path("Name").asString(), attribute.path("Value").asString());
+            map.put(JsonNodes.asText(attribute.path("Name")), JsonNodes.asText(attribute.path("Value")));
         }
         return map;
     }
 
     private static String text(JsonNode node, String name) {
         JsonNode value = node.path(name);
-        return value.isMissingNode() || value.isNull() ? null : value.asString();
+        return value.isMissingNode() || value.isNull() ? null : JsonNodes.asText(value);
     }
 }

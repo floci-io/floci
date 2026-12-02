@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.common.TagHandler;
@@ -150,13 +151,13 @@ public class FisService implements TagHandler, StoredResourceArns {
         ObjectNode template = mapper.createObjectNode();
         template.put("id", id);
         template.put("arn", regionResolver.buildArn(SERVICE, region, "experiment-template/" + id));
-        template.put("description", input.path("description").asString());
+        template.put("description", JsonNodes.asText(input.path("description")));
         template.set("targets", copyObject(input.path("targets")));
         template.set("actions", input.path("actions").deepCopy());
         template.set("stopConditions", input.path("stopConditions").deepCopy());
         template.put("creationTime", timestamp);
         template.put("lastUpdateTime", timestamp);
-        template.put("roleArn", input.path("roleArn").asString());
+        template.put("roleArn", JsonNodes.asText(input.path("roleArn")));
         template.set("tags", tagsNode(readTagsInput(input.path("tags"))));
         template.set("experimentOptions", templateOptions(input.path("experimentOptions")));
         template.put("targetAccountConfigurationsCount", 0L);
@@ -180,7 +181,7 @@ public class FisService implements TagHandler, StoredResourceArns {
             return existing;
         }
         ObjectNode template = requireTemplate(region, experimentTemplateId);
-        if (!"multi-account".equals(template.path("experimentOptions").path("accountTargeting").asString())) {
+        if (!"multi-account".equals(JsonNodes.asText(template.path("experimentOptions").path("accountTargeting")))) {
             throw conflict("Target account configurations require accountTargeting to be multi-account.");
         }
         if (stores.targetAccounts.get(targetAccountKey(region, experimentTemplateId, accountId)).isPresent()) {
@@ -199,7 +200,7 @@ public class FisService implements TagHandler, StoredResourceArns {
         configuration.put("accountId", accountId);
         configuration.put("roleArn", roleArn);
         if (input.has("description")) {
-            configuration.put("description", input.path("description").asString());
+            configuration.put("description", JsonNodes.asText(input.path("description")));
         }
         putTargetAccountConfiguration(
                 targetAccountKey(region, experimentTemplateId, accountId), configuration);
@@ -273,9 +274,9 @@ public class FisService implements TagHandler, StoredResourceArns {
 
     public ObjectNode listActions(String region, Integer maxResults, String nextToken) {
         List<ObjectNode> actions = catalog.actionSummaries(region);
-        actions.forEach(action -> action.set("tags", actionTags(region, action.path("id").asString())));
+        actions.forEach(action -> action.set("tags", actionTags(region, JsonNodes.asText(action.path("id")))));
         return page("actions", actions, maxResults, nextToken, scope(region, "actions"),
-                node -> node.path("id").asString());
+                node -> JsonNodes.asText(node.path("id")));
     }
 
     public ObjectNode listExperimentResolvedTargets(
@@ -287,7 +288,7 @@ public class FisService implements TagHandler, StoredResourceArns {
         List<ObjectNode> resolvedTargets =
                 copiedScan(stores.resolvedTargets, resolvedTargetPrefix(region, experimentId));
         if (targetName != null) {
-            resolvedTargets.removeIf(target -> !targetName.equals(target.path("targetName").asString()));
+            resolvedTargets.removeIf(target -> !targetName.equals(JsonNodes.asText(target.path("targetName"))));
         }
         String filter = targetName == null ? "" : targetName;
         return page("resolvedTargets", resolvedTargets, maxResults, nextToken,
@@ -301,14 +302,14 @@ public class FisService implements TagHandler, StoredResourceArns {
                 copiedScan(stores.targetAccounts, experimentTargetAccountPrefix(region, experimentId));
         return page("targetAccountConfigurations", configurations, null, nextToken,
                 scope(region, "experiment-target-accounts:" + experimentId),
-                node -> node.path("accountId").asString());
+                node -> JsonNodes.asText(node.path("accountId")));
     }
 
     public ObjectNode listExperimentTemplates(String region, Integer maxResults, String nextToken) {
         List<ObjectNode> summaries = copiedScan(stores.templates, templatePrefix(region)).stream()
                 .map(this::templateSummary).toList();
         return page("experimentTemplates", summaries, maxResults, nextToken,
-                scope(region, "templates"), node -> node.path("id").asString());
+                scope(region, "templates"), node -> JsonNodes.asText(node.path("id")));
     }
 
     public synchronized ObjectNode listExperiments(
@@ -317,12 +318,12 @@ public class FisService implements TagHandler, StoredResourceArns {
         if (experimentTemplateId != null) {
             validateName(experimentTemplateId, "experimentTemplateId");
             experiments.removeIf(experiment ->
-                    !experimentTemplateId.equals(experiment.path("experimentTemplateId").asString()));
+                    !experimentTemplateId.equals(JsonNodes.asText(experiment.path("experimentTemplateId"))));
         }
         List<ObjectNode> summaries = experiments.stream().map(this::experimentSummary).toList();
         String filter = experimentTemplateId == null ? "" : experimentTemplateId;
         return page("experiments", summaries, maxResults, nextToken,
-                scope(region, "experiments:" + filter), node -> node.path("id").asString());
+                scope(region, "experiments:" + filter), node -> JsonNodes.asText(node.path("id")));
     }
 
     public ObjectNode listTargetAccountConfigurations(
@@ -330,12 +331,12 @@ public class FisService implements TagHandler, StoredResourceArns {
         requireTemplate(region, experimentTemplateId);
         return page("targetAccountConfigurations", targetAccountConfigurations(region, experimentTemplateId),
                 maxResults, nextToken, scope(region, "target-accounts:" + experimentTemplateId),
-                node -> node.path("accountId").asString());
+                node -> JsonNodes.asText(node.path("accountId")));
     }
 
     public ObjectNode listTargetResourceTypes(String region, Integer maxResults, String nextToken) {
         return page("targetResourceTypes", catalog.targetResourceTypeSummaries(), maxResults, nextToken,
-                scope(region, "target-resource-types"), node -> node.path("resourceType").asString());
+                scope(region, "target-resource-types"), node -> JsonNodes.asText(node.path("resourceType")));
     }
 
     public synchronized ObjectNode startExperiment(String region, JsonNode request) {
@@ -349,13 +350,13 @@ public class FisService implements TagHandler, StoredResourceArns {
         ObjectNode template = requireTemplate(region, templateId);
         // A template stored before its inject-api parameters were checked is checked before it runs.
         template.path("actions").forEach(action -> {
-            String actionId = action.path("actionId").asString();
+            String actionId = JsonNodes.asText(action.path("actionId"));
             if (FisApiFault.isInjectApiAction(actionId)) {
                 validateInjectApiParameters(actionId, action.path("parameters"));
             }
         });
         List<ObjectNode> configurations = targetAccountConfigurations(region, templateId);
-        if ("multi-account".equals(template.path("experimentOptions").path("accountTargeting").asString())
+        if ("multi-account".equals(JsonNodes.asText(template.path("experimentOptions").path("accountTargeting")))
                 && configurations.isEmpty()) {
             throw validation("A multi-account experiment requires at least one target account configuration.");
         }
@@ -372,7 +373,7 @@ public class FisService implements TagHandler, StoredResourceArns {
         experiment.put("id", id);
         experiment.put("arn", regionResolver.buildArn(SERVICE, region, "experiment/" + id));
         experiment.put("experimentTemplateId", templateId);
-        experiment.put("roleArn", template.path("roleArn").asString());
+        experiment.put("roleArn", JsonNodes.asText(template.path("roleArn")));
         experiment.put("creationTime", timestamp);
         experiment.set("targets", copyObject(template.path("targets")));
         experiment.set("stopConditions", template.path("stopConditions").deepCopy());
@@ -385,18 +386,18 @@ public class FisService implements TagHandler, StoredResourceArns {
 
         experiment.put("targetAccountConfigurationsCount", configurations.size());
         configurations.forEach(configuration -> putTargetAccountConfiguration(
-                experimentTargetAccountKey(region, id, configuration.path("accountId").asString()),
+                experimentTargetAccountKey(region, id, JsonNodes.asText(configuration.path("accountId"))),
                 configuration));
         Set<String> unresolvedTargets = persistResolvedTargets(region, id, experiment.path("targets"));
 
         ObjectNode safetyLever = requireSafetyLever(region, "default");
-        boolean cancelled = "engaged".equals(safetyLever.path("state").path("status").asString());
+        boolean cancelled = "engaged".equals(JsonNodes.asText(safetyLever.path("state").path("status")));
         boolean skipAll = "skip-all".equals(actionsMode);
         boolean unresolvedUniqueIdentifier = unresolvedTargets.stream()
                 .anyMatch(name -> experiment.path("targets").path(name).path("resourceArns").isArray());
         boolean failedResolution = !unresolvedTargets.isEmpty()
                 && (unresolvedUniqueIdentifier
-                || "fail".equals(options.path("emptyTargetResolutionMode").asString()));
+                || "fail".equals(JsonNodes.asText(options.path("emptyTargetResolutionMode"))));
         ObjectNode experimentActions = experiment.putObject("actions");
         template.path("actions").properties().iterator().forEachRemaining(entry -> {
             ObjectNode action = (ObjectNode) entry.getValue().deepCopy();
@@ -465,7 +466,7 @@ public class FisService implements TagHandler, StoredResourceArns {
 
     public synchronized ObjectNode stopExperiment(String region, String id) {
         ObjectNode experiment = progressed(region, requireExperiment(region, id));
-        String current = experiment.path("state").path("status").asString();
+        String current = JsonNodes.asText(experiment.path("state").path("status"));
         if (!TERMINAL_EXPERIMENT_STATES.contains(current)) {
             stopExperimentNode(experiment, "The experiment was stopped by the user.");
             putExperiment(region, id, experiment);
@@ -521,17 +522,17 @@ public class FisService implements TagHandler, StoredResourceArns {
         if (!reasonNode.isString()) {
             throw validation("reason must be a string.");
         }
-        String reason = reasonNode.asString();
+        String reason = JsonNodes.asText(reasonNode);
         if (!Set.of("engaged", "disengaged").contains(status)) {
             throw validation("Safety lever status must be engaged or disengaged.");
         }
         if ("engaged".equals(status)) {
             apiFaults.clear();
             for (ObjectNode experiment : progressedExperiments(region)) {
-                String experimentStatus = experiment.path("state").path("status").asString();
+                String experimentStatus = JsonNodes.asText(experiment.path("state").path("status"));
                 if (!TERMINAL_EXPERIMENT_STATES.contains(experimentStatus)) {
                     stopExperimentNode(experiment, "The experiment was stopped because the safety lever was engaged.");
-                    putExperiment(region, experiment.path("id").asString(), experiment);
+                    putExperiment(region, JsonNodes.asText(experiment.path("id")), experiment);
                 }
             }
         }
@@ -548,7 +549,7 @@ public class FisService implements TagHandler, StoredResourceArns {
         boolean changed = false;
         if (input.has("description")) {
             validateOptionalDescription(input, "description", true);
-            configuration.put("description", input.path("description").asString());
+            configuration.put("description", JsonNodes.asText(input.path("description")));
             changed = true;
         }
         if (input.has("roleArn")) {
@@ -696,8 +697,8 @@ public class FisService implements TagHandler, StoredResourceArns {
         candidate.set("actions", input.path("actions").deepCopy());
         candidate.set("targets", copyObject(input.path("targets")));
         candidate.set("stopConditions", input.path("stopConditions").deepCopy());
-        candidate.put("description", input.path("description").asString());
-        candidate.put("roleArn", input.path("roleArn").asString());
+        candidate.put("description", JsonNodes.asText(input.path("description")));
+        candidate.put("roleArn", JsonNodes.asText(input.path("roleArn")));
         candidate.set("experimentOptions", templateOptions(input.path("experimentOptions")));
         validateStoredTemplate(candidate);
     }
@@ -739,7 +740,7 @@ public class FisService implements TagHandler, StoredResourceArns {
             }
             if (condition.hasNonNull("value")) {
                 JsonNode value = condition.path("value");
-                if (!value.isString() || value.asString().length() < 20 || value.asString().length() > 2048) {
+                if (!value.isString() || JsonNodes.asText(value).length() < 20 || JsonNodes.asText(value).length() > 2048) {
                     throw validation("Stop condition values must contain between 20 and 2048 characters.");
                 }
             }
@@ -783,9 +784,9 @@ public class FisService implements TagHandler, StoredResourceArns {
                 }
                 resourceArns.forEach(arn -> {
                     if (!arn.isString()
-                            || arn.asString().length() < 20
-                            || arn.asString().length() > 2048
-                            || arn.asString().chars().anyMatch(Character::isWhitespace)) {
+                            || JsonNodes.asText(arn).length() < 20
+                            || JsonNodes.asText(arn).length() > 2048
+                            || JsonNodes.asText(arn).chars().anyMatch(Character::isWhitespace)) {
                         throw validation("Every resource ARN must contain between 20 and 2048 "
                                 + "non-whitespace characters.");
                     }
@@ -800,7 +801,7 @@ public class FisService implements TagHandler, StoredResourceArns {
                 }
                 resourceTags.properties().iterator().forEachRemaining(tag -> {
                     if (tag.getKey().isEmpty() || tag.getKey().length() > 128
-                            || !tag.getValue().isString() || tag.getValue().asString().length() > 256) {
+                            || !tag.getValue().isString() || JsonNodes.asText(tag.getValue()).length() > 256) {
                         throw validation("Resource tags must be string-to-string entries.");
                     }
                 });
@@ -815,13 +816,13 @@ public class FisService implements TagHandler, StoredResourceArns {
                 if (parameter.getKey().length() > 64 || !parameter.getValue().isString()) {
                     throw validation("Target parameters must be string-to-string entries.");
                 }
-                String value = parameter.getValue().asString();
+                String value = JsonNodes.asText(parameter.getValue());
                 if (value.length() > 1024 || !TARGET_PARAMETER_VALUE.matcher(value).matches()) {
                     throw validation("Target parameter values must contain between 1 and 1024 valid characters.");
                 }
             });
             parameterDefinitions.properties().iterator().forEachRemaining(parameter -> {
-                if (parameter.getValue().path("required").asBoolean()
+                if (JsonNodes.asBoolean(parameter.getValue().path("required"), false)
                         && !parameters.hasNonNull(parameter.getKey())) {
                     throw validation("Target resource type " + resourceType
                             + " requires parameter " + parameter.getKey() + ".");
@@ -849,8 +850,8 @@ public class FisService implements TagHandler, StoredResourceArns {
                 throw validation("Filter values must contain at least one value.");
             }
             values.forEach(value -> {
-                if (!value.isString() || value.asString().isEmpty() || value.asString().length() > 128
-                        || value.asString().chars().anyMatch(Character::isWhitespace)) {
+                if (!value.isString() || JsonNodes.asText(value).isEmpty() || JsonNodes.asText(value).length() > 128
+                        || JsonNodes.asText(value).chars().anyMatch(Character::isWhitespace)) {
                     throw validation("Filter values must be non-whitespace strings of at most 128 characters.");
                 }
             });
@@ -870,8 +871,8 @@ public class FisService implements TagHandler, StoredResourceArns {
             if (action.hasNonNull("description")) {
                 JsonNode description = action.path("description");
                 if (!description.isString()
-                        || description.asString().isEmpty()
-                        || description.asString().length() > 512) {
+                        || JsonNodes.asText(description).isEmpty()
+                        || JsonNodes.asText(description).length() > 512) {
                     throw validation("Action descriptions must contain between 1 and 512 characters.");
                 }
             }
@@ -881,9 +882,9 @@ public class FisService implements TagHandler, StoredResourceArns {
             parameters.properties().iterator().forEachRemaining(parameter -> {
                 validateName(parameter.getKey(), "action parameter name");
                 if (!parameter.getValue().isString()
-                        || parameter.getValue().asString().isEmpty()
-                        || parameter.getValue().asString().length() > 1024
-                        || parameter.getValue().asString().chars().anyMatch(Character::isWhitespace)) {
+                        || JsonNodes.asText(parameter.getValue()).isEmpty()
+                        || JsonNodes.asText(parameter.getValue()).length() > 1024
+                        || JsonNodes.asText(parameter.getValue()).chars().anyMatch(Character::isWhitespace)) {
                     throw validation("Action parameters must contain between 1 and 1024 "
                             + "non-whitespace characters.");
                 }
@@ -893,7 +894,7 @@ public class FisService implements TagHandler, StoredResourceArns {
                 }
             });
             actionDefinition.path("parameters").properties().iterator().forEachRemaining(parameter -> {
-                if (parameter.getValue().path("required").asBoolean()
+                if (JsonNodes.asBoolean(parameter.getValue().path("required"), false)
                         && !parameters.hasNonNull(parameter.getKey())) {
                     throw validation("Action " + actionId + " requires parameter " + parameter.getKey() + ".");
                 }
@@ -909,13 +910,13 @@ public class FisService implements TagHandler, StoredResourceArns {
                 if (!actionTargets.hasNonNull(slot) || !actionTargets.path(slot).isString()) {
                     throw validation("Action " + actionId + " requires target " + slot + ".");
                 }
-                String targetName = actionTargets.path(slot).asString();
+                String targetName = JsonNodes.asText(actionTargets.path(slot));
                 validateName(targetName, "action target reference");
                 if (!targets.has(targetName)) {
                     throw validation("Action target " + targetName + " is not defined.");
                 }
-                String expectedType = target.getValue().path("resourceType").asString();
-                if (!expectedType.equals(targets.path(targetName).path("resourceType").asString())) {
+                String expectedType = JsonNodes.asText(target.getValue().path("resourceType"));
+                if (!expectedType.equals(JsonNodes.asText(targets.path(targetName).path("resourceType")))) {
                     throw validation("Action target " + targetName + " must use resource type " + expectedType + ".");
                 }
             });
@@ -924,9 +925,9 @@ public class FisService implements TagHandler, StoredResourceArns {
                 if (!target.getValue().isString()) {
                     throw validation("Action target references must be strings.");
                 }
-                validateName(target.getValue().asString(), "action target reference");
-                if (!targets.has(target.getValue().asString())) {
-                    throw validation("Action target " + target.getValue().asString() + " is not defined.");
+                validateName(JsonNodes.asText(target.getValue()), "action target reference");
+                if (!targets.has(JsonNodes.asText(target.getValue()))) {
+                    throw validation("Action target " + JsonNodes.asText(target.getValue()) + " is not defined.");
                 }
                 if (!actionDefinition.path("targets").has(target.getKey())) {
                     throw validation("Unsupported target " + target.getKey() + " for action " + actionId + ".");
@@ -942,8 +943,8 @@ public class FisService implements TagHandler, StoredResourceArns {
                     if (!dependency.isString()) {
                         throw validation("startAfter entries must be strings.");
                     }
-                    validateName(dependency.asString(), "startAfter action name");
-                    if (!actions.has(dependency.asString()) || actionName.equals(dependency.asString())) {
+                    validateName(JsonNodes.asText(dependency), "startAfter action name");
+                    if (!actions.has(JsonNodes.asText(dependency)) || actionName.equals(JsonNodes.asText(dependency))) {
                         throw validation("Invalid startAfter dependency for action " + actionName + ".");
                     }
                 });
@@ -966,7 +967,7 @@ public class FisService implements TagHandler, StoredResourceArns {
             JsonNode dependencies = actions.path(names.get(actionIndex)).path("startAfter");
             if (dependencies.isArray()) {
                 for (JsonNode dependency : dependencies) {
-                    precedes[indexes.get(dependency.asString())][actionIndex] = true;
+                    precedes[indexes.get(JsonNodes.asText(dependency))][actionIndex] = true;
                 }
             }
         }
@@ -1012,7 +1013,7 @@ public class FisService implements TagHandler, StoredResourceArns {
     private void validateActionTargetRestrictions(
             String actionId, ObjectNode actionTargets, ObjectNode targets) {
         if ("aws:ec2:api-insufficient-instance-capacity-error".equals(actionId)) {
-            JsonNode target = targets.path(actionTargets.path("Roles").asString());
+            JsonNode target = targets.path(JsonNodes.asText(actionTargets.path("Roles")));
             JsonNode arns = target.path("resourceArns");
             if (!arns.isArray() || arns.isEmpty()
                     || target.hasNonNull("resourceTags")
@@ -1023,7 +1024,7 @@ public class FisService implements TagHandler, StoredResourceArns {
             }
         }
         if ("aws:eks:inject-kubernetes-custom-resource".equals(actionId)) {
-            JsonNode target = targets.path(actionTargets.path("Cluster").asString());
+            JsonNode target = targets.path(JsonNodes.asText(actionTargets.path("Cluster")));
             JsonNode arns = target.path("resourceArns");
             if (!arns.isArray() || arns.size() != 1
                     || target.hasNonNull("resourceTags")
@@ -1034,7 +1035,7 @@ public class FisService implements TagHandler, StoredResourceArns {
             }
         }
         if ("aws:s3:bucket-pause-replication".equals(actionId)) {
-            JsonNode target = targets.path(actionTargets.path("Buckets").asString());
+            JsonNode target = targets.path(JsonNodes.asText(actionTargets.path("Buckets")));
             if (!target.path("resourceTags").isObject() || target.path("resourceTags").isEmpty()
                     || target.hasNonNull("resourceArns")
                     || target.hasNonNull("filters")
@@ -1060,7 +1061,7 @@ public class FisService implements TagHandler, StoredResourceArns {
         states.put(name, 1);
         JsonNode dependencies = actions.path(name).path("startAfter");
         if (dependencies.isArray()) {
-            dependencies.forEach(dependency -> visitAction(actions, dependency.asString(), states));
+            dependencies.forEach(dependency -> visitAction(actions, JsonNodes.asText(dependency), states));
         }
         states.put(name, 2);
     }
@@ -1077,12 +1078,12 @@ public class FisService implements TagHandler, StoredResourceArns {
             if (!TEMPLATE_OPTION_FIELDS.contains(entry.getKey()) || !entry.getValue().isString()) {
                 throw validation("Invalid experiment option: " + entry.getKey() + ".");
             }
-            options.put(entry.getKey(), entry.getValue().asString());
+            options.put(entry.getKey(), JsonNodes.asText(entry.getValue()));
         });
-        if (!Set.of("single-account", "multi-account").contains(options.path("accountTargeting").asString())) {
+        if (!Set.of("single-account", "multi-account").contains(JsonNodes.asText(options.path("accountTargeting")))) {
             throw validation("accountTargeting must be single-account or multi-account.");
         }
-        if (!Set.of("fail", "skip").contains(options.path("emptyTargetResolutionMode").asString())) {
+        if (!Set.of("fail", "skip").contains(JsonNodes.asText(options.path("emptyTargetResolutionMode")))) {
             throw validation("emptyTargetResolutionMode must be fail or skip.");
         }
         return options;
@@ -1095,7 +1096,7 @@ public class FisService implements TagHandler, StoredResourceArns {
         }
         if (configuration.has("logSchemaVersion")) {
             JsonNode version = configuration.path("logSchemaVersion");
-            if (!version.isIntegralNumber() || !version.canConvertToInt()) {
+            if (!version.isIntegralNumber() || !JsonNodes.canConvertToInt(version)) {
                 throw validation("logConfiguration.logSchemaVersion must be an integer.");
             }
         }
@@ -1116,7 +1117,7 @@ public class FisService implements TagHandler, StoredResourceArns {
                     "logConfiguration.s3Configuration.bucketName");
             if (s3.has("prefix")) {
                 JsonNode prefix = s3.path("prefix");
-                if (!prefix.isString() || prefix.asString().isEmpty() || prefix.asString().length() > 700) {
+                if (!prefix.isString() || JsonNodes.asText(prefix).isEmpty() || JsonNodes.asText(prefix).length() > 700) {
                     throw validation("logConfiguration.s3Configuration.prefix must contain between 1 and 700 "
                             + "characters.");
                 }
@@ -1182,9 +1183,9 @@ public class FisService implements TagHandler, StoredResourceArns {
             ObjectNode input, String field, int minimumLength, int maximumLength, String displayName) {
         JsonNode value = input.path(field);
         if (!value.isString()
-                || value.asString().length() < minimumLength
-                || value.asString().length() > maximumLength
-                || value.asString().chars().anyMatch(Character::isWhitespace)) {
+                || JsonNodes.asText(value).length() < minimumLength
+                || JsonNodes.asText(value).length() > maximumLength
+                || JsonNodes.asText(value).chars().anyMatch(Character::isWhitespace)) {
             throw validation(displayName + " must contain between " + minimumLength + " and "
                     + maximumLength + " non-whitespace characters.");
         }
@@ -1200,7 +1201,7 @@ public class FisService implements TagHandler, StoredResourceArns {
                 throw validation("Invalid start experiment option: " + name + ".");
             }
         });
-        String mode = options.path("actionsMode").asString("run-all");
+        String mode = JsonNodes.asText(options.path("actionsMode"), "run-all");
         if (!Set.of("run-all", "skip-all").contains(mode)) {
             throw validation("actionsMode must be run-all or skip-all.");
         }
@@ -1214,12 +1215,12 @@ public class FisService implements TagHandler, StoredResourceArns {
             Map.Entry<String, JsonNode> entry = iterator.next();
             String targetName = entry.getKey();
             JsonNode target = entry.getValue();
-            String resourceType = target.path("resourceType").asString();
+            String resourceType = JsonNodes.asText(target.path("resourceType"));
             int resolvedBeforeTarget = index;
             if (target.path("resourceArns").isArray()) {
                 List<String> arns = new ArrayList<>();
-                target.path("resourceArns").forEach(arn -> arns.add(arn.asString()));
-                int count = selectedCount(target.path("selectionMode").asString(), arns.size());
+                target.path("resourceArns").forEach(arn -> arns.add(JsonNodes.asText(arn)));
+                int count = selectedCount(JsonNodes.asText(target.path("selectionMode")), arns.size());
                 if (count < arns.size()) {
                     shuffle(arns);
                 }
@@ -1247,7 +1248,7 @@ public class FisService implements TagHandler, StoredResourceArns {
             return false;
         }
         for (JsonNode targetName : action.path("targets")) {
-            if (targetNames.contains(targetName.asString())) {
+            if (targetNames.contains(JsonNodes.asText(targetName))) {
                 return true;
             }
         }
@@ -1256,7 +1257,7 @@ public class FisService implements TagHandler, StoredResourceArns {
 
     private boolean allActionsHaveStatus(ObjectNode actions, String status) {
         for (JsonNode action : actions) {
-            if (!status.equals(action.path("state").path("status").asString())) {
+            if (!status.equals(JsonNodes.asText(action.path("state").path("status")))) {
                 return false;
             }
         }
@@ -1312,7 +1313,7 @@ public class FisService implements TagHandler, StoredResourceArns {
      * to 12 hours in ISO 8601 format.
      */
     private void validateInjectApiParameters(String actionId, JsonNode parameters) {
-        String service = parameters.path("service").asString();
+        String service = JsonNodes.asText(parameters.path("service"));
         if (!injectApiAnyService.getAsBoolean() && !FisApiFault.AWS_SERVICES.contains(service)) {
             throw validation("Action " + actionId + " supports the services ec2 and kinesis, not " + service + ".");
         }
@@ -1335,7 +1336,7 @@ public class FisService implements TagHandler, StoredResourceArns {
     /** An inject-api action's {@code percentage}, or 0 when it is not a whole number. */
     private static int percentage(JsonNode parameters) {
         try {
-            return Integer.parseInt(parameters.path("percentage").asString());
+            return Integer.parseInt(JsonNodes.asText(parameters.path("percentage")));
         } catch (NumberFormatException e) {
             return 0;
         }
@@ -1343,7 +1344,7 @@ public class FisService implements TagHandler, StoredResourceArns {
 
     /** The operations an inject-api action names, or none when an entry between its commas is empty. */
     private static Set<String> operations(JsonNode parameters) {
-        String[] names = parameters.path("operations").asString().split(",", -1);
+        String[] names = JsonNodes.asText(parameters.path("operations")).split(",", -1);
         Set<String> operations = new HashSet<>();
         for (String name : names) {
             if (name.isEmpty()) {
@@ -1357,7 +1358,7 @@ public class FisService implements TagHandler, StoredResourceArns {
     /** An action's {@code duration} parameter, or null when it has none or it is not an ISO 8601 duration. */
     private static Duration actionDuration(JsonNode parameters) {
         try {
-            return Duration.parse(parameters.path("duration").asString());
+            return Duration.parse(JsonNodes.asText(parameters.path("duration")));
         } catch (DateTimeParseException e) {
             return null;
         }
@@ -1394,7 +1395,7 @@ public class FisService implements TagHandler, StoredResourceArns {
         for (Experiment stored : experiments) {
             ObjectNode experiment = toObjectNode(stored);
             if (holdsInjectApiAction(experiment)) {
-                AwsArnUtils.Arn arn = AwsArnUtils.parse(experiment.path("arn").asString());
+                AwsArnUtils.Arn arn = AwsArnUtils.parse(JsonNodes.asText(experiment.path("arn")));
                 apiFaultKeys.add(arn.accountId() + "::" + arn.region());
             }
         }
@@ -1417,24 +1418,24 @@ public class FisService implements TagHandler, StoredResourceArns {
             held = true;
             Map<String, Set<String>> resolvedArns = null;
             for (JsonNode action : experiment.path("actions")) {
-                String actionId = action.path("actionId").asString();
+                String actionId = JsonNodes.asText(action.path("actionId"));
                 if (!FisApiFault.isInjectApiAction(actionId)
-                        || !"running".equals(action.path("state").path("status").asString())) {
+                        || !"running".equals(JsonNodes.asText(action.path("state").path("status")))) {
                     continue;
                 }
                 if (resolvedArns == null) {
-                    resolvedArns = resolvedArnsByTarget(region, experiment.path("id").asString());
+                    resolvedArns = resolvedArnsByTarget(region, JsonNodes.asText(experiment.path("id")));
                 }
                 JsonNode parameters = action.path("parameters");
-                double endTime = action.path("startTime").asDouble() + durationSeconds(parameters);
+                double endTime = JsonNodes.asDouble(action.path("startTime"), 0.0) + durationSeconds(parameters);
                 validUntil = Math.min(validUntil, endTime);
-                String service = parameters.path("service").asString();
+                String service = JsonNodes.asText(parameters.path("service"));
                 if (injectApiAnyService.getAsBoolean() || FisApiFault.AWS_SERVICES.contains(service)) {
                     // An experiment started before its parameters were checked can still name a service out of
                     // scope; it impairs nothing then, as its percentage of 0 would not either.
                     faults.add(new FisApiFault(FisApiFault.Kind.of(actionId), service,
                             Set.copyOf(operations(parameters)), percentage(parameters),
-                            resolvedArns.getOrDefault(action.path("targets").path("Roles").asString(), Set.of()),
+                            resolvedArns.getOrDefault(JsonNodes.asText(action.path("targets").path("Roles")), Set.of()),
                             endTime));
                 }
             }
@@ -1451,12 +1452,12 @@ public class FisService implements TagHandler, StoredResourceArns {
 
     /** Whether a running experiment holds an inject-api action that is running or still to start. */
     private static boolean holdsInjectApiAction(ObjectNode experiment) {
-        if (!"running".equals(experiment.path("state").path("status").asString())) {
+        if (!"running".equals(JsonNodes.asText(experiment.path("state").path("status")))) {
             return false;
         }
         for (JsonNode action : experiment.path("actions")) {
-            String status = action.path("state").path("status").asString();
-            if (FisApiFault.isInjectApiAction(action.path("actionId").asString())
+            String status = JsonNodes.asText(action.path("state").path("status"));
+            if (FisApiFault.isInjectApiAction(JsonNodes.asText(action.path("actionId")))
                     && ("running".equals(status) || "pending".equals(status))) {
                 return true;
             }
@@ -1472,8 +1473,8 @@ public class FisService implements TagHandler, StoredResourceArns {
     private Map<String, Set<String>> resolvedArnsByTarget(String region, String experimentId) {
         Map<String, Set<String>> arns = new HashMap<>();
         for (ObjectNode resolved : copiedScan(stores.resolvedTargets, resolvedTargetPrefix(region, experimentId))) {
-            arns.computeIfAbsent(resolved.path("targetName").asString(), name -> new HashSet<>())
-                    .add(resolved.path("targetInformation").path("arn").asString());
+            arns.computeIfAbsent(JsonNodes.asText(resolved.path("targetName")), name -> new HashSet<>())
+                    .add(JsonNodes.asText(resolved.path("targetInformation").path("arn")));
         }
         return arns;
     }
@@ -1494,7 +1495,7 @@ public class FisService implements TagHandler, StoredResourceArns {
     /** The experiment as it stands now, stored again when time has moved it on. */
     private ObjectNode progressed(String region, ObjectNode experiment) {
         if (advance(experiment)) {
-            putExperiment(region, experiment.path("id").asString(), experiment);
+            putExperiment(region, JsonNodes.asText(experiment.path("id")), experiment);
         }
         return experiment;
     }
@@ -1508,7 +1509,7 @@ public class FisService implements TagHandler, StoredResourceArns {
      * @return whether anything changed
      */
     private boolean advance(ObjectNode experiment) {
-        if (!"running".equals(experiment.path("state").path("status").asString())
+        if (!"running".equals(JsonNodes.asText(experiment.path("state").path("status")))
                 || !(experiment.path("actions") instanceof ObjectNode actions)) {
             return false;
         }
@@ -1519,7 +1520,7 @@ public class FisService implements TagHandler, StoredResourceArns {
             moved = false;
             for (JsonNode node : actions) {
                 ObjectNode action = (ObjectNode) node;
-                String status = action.path("state").path("status").asString();
+                String status = JsonNodes.asText(action.path("state").path("status"));
                 if ("pending".equals(status)) {
                     OptionalDouble start = dependenciesCompleted(actions, action);
                     if (start.isPresent() && start.getAsDouble() <= now) {
@@ -1528,8 +1529,8 @@ public class FisService implements TagHandler, StoredResourceArns {
                         moved = true;
                     }
                 } else if ("running".equals(status)
-                        && FisApiFault.isInjectApiAction(action.path("actionId").asString())) {
-                    double end = action.path("startTime").asDouble() + durationSeconds(action.path("parameters"));
+                        && FisApiFault.isInjectApiAction(JsonNodes.asText(action.path("actionId")))) {
+                    double end = JsonNodes.asDouble(action.path("startTime"), 0.0) + durationSeconds(action.path("parameters"));
                     if (end <= now) {
                         action.set("state", state("completed", "The action completed."));
                         action.put("endTime", end);
@@ -1542,7 +1543,7 @@ public class FisService implements TagHandler, StoredResourceArns {
         if (changed && allActionsFinished(actions)) {
             double end = 0;
             for (JsonNode action : actions) {
-                end = Math.max(end, action.path("endTime").asDouble());
+                end = Math.max(end, JsonNodes.asDouble(action.path("endTime"), 0.0));
             }
             experiment.set("state", state("completed", "The experiment completed."));
             experiment.put("endTime", end);
@@ -1554,18 +1555,18 @@ public class FisService implements TagHandler, StoredResourceArns {
     private static OptionalDouble dependenciesCompleted(ObjectNode actions, ObjectNode action) {
         double start = 0;
         for (JsonNode dependency : action.path("startAfter")) {
-            JsonNode before = actions.path(dependency.asString());
-            if (!"completed".equals(before.path("state").path("status").asString())) {
+            JsonNode before = actions.path(JsonNodes.asText(dependency));
+            if (!"completed".equals(JsonNodes.asText(before.path("state").path("status")))) {
                 return OptionalDouble.empty();
             }
-            start = Math.max(start, before.path("endTime").asDouble());
+            start = Math.max(start, JsonNodes.asDouble(before.path("endTime"), 0.0));
         }
         return OptionalDouble.of(start);
     }
 
     private static boolean allActionsFinished(ObjectNode actions) {
         for (JsonNode action : actions) {
-            String status = action.path("state").path("status").asString();
+            String status = JsonNodes.asText(action.path("state").path("status"));
             if (!"completed".equals(status) && !"skipped".equals(status)) {
                 return false;
             }
@@ -1584,7 +1585,7 @@ public class FisService implements TagHandler, StoredResourceArns {
         experiment.put("endTime", timestamp);
         experiment.path("actions").forEach(actionNode -> {
             ObjectNode action = (ObjectNode) actionNode;
-            String current = action.path("state").path("status").asString();
+            String current = JsonNodes.asText(action.path("state").path("status"));
             if (Set.of("running", "initiating", "stopping").contains(current)) {
                 action.set("state", state("stopped", reason));
                 action.put("endTime", timestamp);
@@ -1697,7 +1698,7 @@ public class FisService implements TagHandler, StoredResourceArns {
     }
 
     private String resolvedTargetCursor(ObjectNode target) {
-        return target.path("targetName").asString() + "|" + target.path("resourceType").asString()
+        return JsonNodes.asText(target.path("targetName")) + "|" + JsonNodes.asText(target.path("resourceType"))
                 + "|" + target.path("targetInformation").toString();
     }
 
@@ -1788,7 +1789,7 @@ public class FisService implements TagHandler, StoredResourceArns {
             if (!entry.getValue().isString()) {
                 throw validation("Tag values must be strings.");
             }
-            result.put(entry.getKey(), entry.getValue().asString());
+            result.put(entry.getKey(), JsonNodes.asText(entry.getValue()));
         });
         validateTags(result);
         return result;
@@ -1833,7 +1834,7 @@ public class FisService implements TagHandler, StoredResourceArns {
     private Map<String, String> tagsMap(JsonNode tags) {
         Map<String, String> result = new LinkedHashMap<>();
         if (tags != null && tags.isObject()) {
-            tags.properties().iterator().forEachRemaining(entry -> result.put(entry.getKey(), entry.getValue().asString()));
+            tags.properties().iterator().forEachRemaining(entry -> result.put(entry.getKey(), JsonNodes.asText(entry.getValue())));
         }
         return result;
     }
@@ -1861,7 +1862,7 @@ public class FisService implements TagHandler, StoredResourceArns {
     private long activeExperimentCount(String region) {
         return progressedExperiments(region).stream()
                 .filter(experiment -> !TERMINAL_EXPERIMENT_STATES.contains(
-                        experiment.path("state").path("status").asString()))
+                        JsonNodes.asText(experiment.path("state").path("status"))))
                 .count();
     }
 
@@ -1944,10 +1945,10 @@ public class FisService implements TagHandler, StoredResourceArns {
 
     private String requireText(ObjectNode input, String field, int maximumLength) {
         JsonNode value = input.path(field);
-        if (!value.isString() || value.asString().isBlank() || value.asString().length() > maximumLength) {
+        if (!value.isString() || JsonNodes.asText(value).isBlank() || JsonNodes.asText(value).length() > maximumLength) {
             throw validation(field + " must be a non-empty string no longer than " + maximumLength + " characters.");
         }
-        return value.asString();
+        return JsonNodes.asText(value);
     }
 
     private String requireToken(ObjectNode input, String field) {
@@ -1980,8 +1981,8 @@ public class FisService implements TagHandler, StoredResourceArns {
             return;
         }
         JsonNode value = input.path(field);
-        if (!value.isString() || value.asString().length() > 512
-                || (!allowEmpty && value.asString().isEmpty())) {
+        if (!value.isString() || JsonNodes.asText(value).length() > 512
+                || (!allowEmpty && JsonNodes.asText(value).isEmpty())) {
             throw validation(field + " must be a " + (allowEmpty ? "" : "non-empty ")
                     + "string no longer than 512 characters.");
         }

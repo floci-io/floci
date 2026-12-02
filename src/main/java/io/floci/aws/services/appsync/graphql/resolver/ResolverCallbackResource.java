@@ -1,6 +1,7 @@
 package io.floci.aws.services.appsync.graphql.resolver;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.appsync.model.Resolver;
 import jakarta.inject.Inject;
@@ -92,7 +93,7 @@ public class ResolverCallbackResource {
     }
 
     private Map<String, Object> answer(ResolverCallbackSessions.Session session, JsonNode node) {
-        String id = node.path("id").asString();
+        String id = JsonNodes.asText(node.path("id"));
         ResolverInvocation invocation = invocationFrom(session, node);
         Resolver resolver;
         try {
@@ -114,8 +115,8 @@ public class ResolverCallbackResource {
     private ResolverInvocation invocationFrom(ResolverCallbackSessions.Session session, JsonNode node) {
         return new ResolverInvocation(
                 session.apiId(),
-                node.path("typeName").asString(),
-                node.path("fieldName").asString(),
+                JsonNodes.asText(node.path("typeName")),
+                JsonNodes.asText(node.path("fieldName")),
                 asMap(node.get("arguments")),
                 asPlain(node.get("source")),
                 asList(node.get("path")),
@@ -173,7 +174,7 @@ public class ResolverCallbackResource {
     private List<String> asStrings(JsonNode node) {
         List<String> values = new ArrayList<>();
         if (node != null && node.isArray()) {
-            node.forEach(entry -> values.add(entry.asString()));
+            node.forEach(entry -> values.add(JsonNodes.asText(entry)));
         }
         return values;
     }

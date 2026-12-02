@@ -189,7 +189,7 @@ public class ControlCatalogService implements Resettable {
         if (!node.isArray() || node.size() != 1 || !node.get(0).isString()) {
             throw validation(field + " must contain exactly one string value.");
         }
-        String value = node.get(0).stringValue();
+        String value = node.get(0).stringValue(null);
         if (!pattern.matcher(value).matches()) {
             throw validation(field + " contains an invalid value.");
         }
@@ -228,10 +228,10 @@ public class ControlCatalogService implements Resettable {
 
     private String requireControlArn(JsonNode request) {
         JsonNode value = request == null ? null : request.get("ControlArn");
-        if (value == null || !value.isString() || value.stringValue().isBlank()) {
+        if (value == null || !value.isString() || value.stringValue(null).isBlank()) {
             throw validation("ControlArn is required.");
         }
-        String controlArn = value.stringValue();
+        String controlArn = value.stringValue(null);
         if (controlArn.length() < 34 || controlArn.length() > 2048) {
             throw validation("ControlArn must be between 34 and 2048 characters.");
         }

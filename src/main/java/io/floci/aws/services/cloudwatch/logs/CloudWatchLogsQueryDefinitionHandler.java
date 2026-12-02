@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudwatch.logs;
 
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.services.cloudwatch.logs.model.QueryDefinition;
 import io.floci.aws.services.cloudwatch.logs.model.QueryDefinition.QueryParameter;
@@ -36,7 +37,7 @@ class CloudWatchLogsQueryDefinitionHandler {
     private Response put(JsonNode request, String region) {
         List<String> groups = new ArrayList<>();
         for (JsonNode group : request.path("logGroupNames")) {
-            groups.add(group.stringValue());
+            groups.add(group.stringValue(null));
         }
         List<QueryParameter> parameters = new ArrayList<>();
         for (JsonNode parameter : request.path("parameters")) {
@@ -53,7 +54,7 @@ class CloudWatchLogsQueryDefinitionHandler {
     private Response describe(JsonNode request, String region) {
         PaginatedResult<QueryDefinition> page = service.describeQueryDefinitions(
                 text(request, "queryDefinitionNamePrefix"), text(request, "queryLanguage"),
-                request.hasNonNull("maxResults") ? request.get("maxResults").intValue() : null,
+                request.hasNonNull("maxResults") ? JsonNodes.intValue(request.get("maxResults")) : null,
                 text(request, "nextToken"), region);
         ObjectNode response = mapper.createObjectNode();
         ArrayNode definitions = response.putArray("queryDefinitions");
@@ -85,6 +86,6 @@ class CloudWatchLogsQueryDefinitionHandler {
 
     private static String text(JsonNode request, String field) {
         JsonNode value = request.get(field);
-        return value == null || value.isNull() ? null : value.stringValue();
+        return value == null || value.isNull() ? null : value.stringValue(null);
     }
 }

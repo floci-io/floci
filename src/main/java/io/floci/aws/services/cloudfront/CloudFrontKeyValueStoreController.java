@@ -125,11 +125,11 @@ public class CloudFrontKeyValueStoreController {
             }
             Map<String, String> puts = new LinkedHashMap<>();
             for (JsonNode put : request.path("Puts")) {
-                puts.put(put.get(KEY).stringValue(), put.get(VALUE).stringValue());
+                puts.put(put.get(KEY).stringValue(null), put.get(VALUE).stringValue(null));
             }
             List<String> deletes = new ArrayList<>();
             for (JsonNode delete : request.path("Deletes")) {
-                deletes.add(delete.get(KEY).stringValue());
+                deletes.add(delete.get(KEY).stringValue(null));
             }
             return sizeResponse(service.updateKeys(kvsArn, ifMatch, puts, deletes));
         });
@@ -161,7 +161,7 @@ public class CloudFrontKeyValueStoreController {
         return handle(() -> {
             ObjectNode request = operationRequest(requestBody, kvsArn, key, ifMatch);
             CloudFrontKeyValueStoreRequestShapes.check("PutKey", request);
-            return sizeResponse(service.putKey(kvsArn, ifMatch, key, request.get(VALUE).stringValue()));
+            return sizeResponse(service.putKey(kvsArn, ifMatch, key, request.get(VALUE).stringValue(null)));
         });
     }
 

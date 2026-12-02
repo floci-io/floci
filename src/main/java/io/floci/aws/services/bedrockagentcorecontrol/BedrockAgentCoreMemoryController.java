@@ -1,6 +1,7 @@
 package io.floci.aws.services.bedrockagentcorecontrol;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -66,7 +67,7 @@ public class BedrockAgentCoreMemoryController {
         String region = regionResolver.resolveRegion(headers);
         try {
             JsonNode req = objectMapper.readTree(body != null && !body.isBlank() ? body : "{}");
-            Integer expiry = req.hasNonNull("eventExpiryDuration") ? req.get("eventExpiryDuration").asInt() : null;
+            Integer expiry = req.hasNonNull("eventExpiryDuration") ? JsonNodes.asInt(req.get("eventExpiryDuration"), 0) : null;
             Memory memory = service.create(text(req, "name"), expiry, text(req, "description"),
                     text(req, "encryptionKeyArn"), text(req, "memoryExecutionRoleArn"),
                     stringMap(req.get("tags")), text(req, "clientToken"), region);
@@ -94,7 +95,7 @@ public class BedrockAgentCoreMemoryController {
         String region = regionResolver.resolveRegion(headers);
         try {
             JsonNode req = objectMapper.readTree(body != null && !body.isBlank() ? body : "{}");
-            Integer expiry = req.hasNonNull("eventExpiryDuration") ? req.get("eventExpiryDuration").asInt() : null;
+            Integer expiry = req.hasNonNull("eventExpiryDuration") ? JsonNodes.asInt(req.get("eventExpiryDuration"), 0) : null;
             Memory memory = service.update(id, text(req, "description"), expiry,
                     text(req, "memoryExecutionRoleArn"), region);
             return Response.status(202).entity(wrapped(memory, region)).build();

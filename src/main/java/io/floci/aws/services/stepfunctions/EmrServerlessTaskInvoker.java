@@ -1,6 +1,7 @@
 package io.floci.aws.services.stepfunctions;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.RequestShapeModel;
 import io.floci.aws.services.emrserverless.EmrServerlessController;
@@ -118,7 +119,7 @@ public class EmrServerlessTaskInvoker {
                 // on as its JSON, for the cancel to refuse as it refuses one in the query string.
                 JsonNode grace = field(request, "ShutdownGracePeriodInSeconds");
                 String gracePeriod = grace.isMissingNode() || grace.isNull() ? null
-                        : grace.isValueNode() ? grace.asString() : grace.toString();
+                        : grace.isValueNode() ? JsonNodes.asText(grace) : grace.toString();
                 ObjectNode response = toStates(call(region,
                         () -> emrServerless.cancelJobRun(applicationId, jobRunId, gracePeriod)),
                         "CancelJobRunResponse");
@@ -140,11 +141,11 @@ public class EmrServerlessTaskInvoker {
         if (job.jobRunId() != null) {
             described = toStates(call(region, () -> emrServerless.getJobRun(job.applicationId(), job.jobRunId(), null)),
                     "GetJobRunResponse");
-            state = described.path("JobRun").path("State").asString();
+            state = JsonNodes.asText(described.path("JobRun").path("State"));
         } else {
             described = toStates(call(region, () -> emrServerless.getApplication(job.applicationId())),
                     "GetApplicationResponse");
-            state = described.path("Application").path("State").asString();
+            state = JsonNodes.asText(described.path("Application").path("State"));
         }
         Wait wait = WAITS.get(job.api());
         if (wait.deadEnds().contains(state)) {
@@ -189,7 +190,7 @@ public class EmrServerlessTaskInvoker {
         }
         ObjectNode response = toStates(call(region, () -> emrServerless.createApplication(create)),
                 "CreateApplicationResponse");
-        return new Job("createApplication", response.path("ApplicationId").asString(), null, response);
+        return new Job("createApplication", JsonNodes.asText(response.path("ApplicationId")), null, response);
     }
 
     private Job startJobRun(JsonNode request, String region) {
@@ -200,7 +201,7 @@ public class EmrServerlessTaskInvoker {
         }
         ObjectNode response = toStates(call(region, () -> emrServerless.startJobRun(applicationId, start)),
                 "StartJobRunResponse");
-        return new Job("startJobRun", applicationId, response.path("JobRunId").asString(), response);
+        return new Job("startJobRun", applicationId, JsonNodes.asText(response.path("JobRunId")), response);
     }
 
     /** The guide's {@code {"ApplicationId": "string"}}, where the API answers nothing. */
@@ -309,8 +310,8 @@ public class EmrServerlessTaskInvoker {
 
     private static void putId(ObjectNode sent, JsonNode request, String name) {
         JsonNode id = field(request, name);
-        if (id.isString() && !id.asString().isBlank()) {
-            sent.put(name, id.asString());
+        if (id.isString() && !JsonNodes.asText(id).isBlank()) {
+            sent.put(name, JsonNodes.asText(id));
         }
     }
 

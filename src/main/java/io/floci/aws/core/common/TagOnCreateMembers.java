@@ -104,8 +104,8 @@ final class TagOnCreateMembers {
                 for (JsonNode member : entry.path("tags")) {
                     members.add(member(operation.getKey(), member));
                 }
-                entries.put(operation.getKey(), new Entry(entry.path("tagging").get(0).asString(),
-                        entry.path("createAction").asBoolean(false), entry.path("requestTags").asBoolean(false),
+                entries.put(operation.getKey(), new Entry(JsonNodes.asText(entry.path("tagging").get(0)),
+                        JsonNodes.asBoolean(entry.path("createAction"), false), JsonNodes.asBoolean(entry.path("requestTags"), false),
                         List.copyOf(members)));
             } else {
                 throw new IllegalStateException(RESOURCE_NAME + " says nothing usable for " + operation.getKey());
@@ -115,11 +115,11 @@ final class TagOnCreateMembers {
         document.path("resourceArns").properties().forEach(namespace -> {
             Map<String, String> types = new LinkedHashMap<>();
             namespace.getValue().properties().forEach(type -> {
-                if (!type.getValue().asString("").startsWith("arn:${Partition}:")) {
+                if (!JsonNodes.asText(type.getValue(), "").startsWith("arn:${Partition}:")) {
                     throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + "'s "
                             + type.getKey() + " no ARN");
                 }
-                types.put(type.getKey(), type.getValue().asString());
+                types.put(type.getKey(), JsonNodes.asText(type.getValue()));
             });
             resourceArns.put(namespace.getKey(), Map.copyOf(types));
         });
@@ -138,10 +138,10 @@ final class TagOnCreateMembers {
     }
 
     private static Member member(String operation, JsonNode member) {
-        String path = member.path("member").asString("");
+        String path = JsonNodes.asText(member.path("member"), "");
         List<PassedRoleMembers.Step> steps = PassedRoleMembers.steps(path);
-        String key = member.hasNonNull("key") ? member.get("key").asString() : null;
-        String value = member.hasNonNull("value") ? member.get("value").asString() : null;
+        String key = member.hasNonNull("key") ? JsonNodes.asText(member.get("key")) : null;
+        String value = member.hasNonNull("value") ? JsonNodes.asText(member.get("value")) : null;
         PassedRoleMembers.Into last = steps == null ? null : steps.getLast().into();
         if (last != PassedRoleMembers.Into.LIST && last != PassedRoleMembers.Into.MAP
                 || (last == PassedRoleMembers.Into.LIST) != (key != null && value != null)) {
@@ -149,12 +149,12 @@ final class TagOnCreateMembers {
                     + ", which is no path to a tag list or map");
         }
         List<PassedRoleMembers.Step> querySteps = member.hasNonNull("query")
-                ? PassedRoleMembers.steps(member.get("query").asString()) : steps;
+                ? PassedRoleMembers.steps(JsonNodes.asText(member.get("query"))) : steps;
         if (querySteps == null || querySteps.getLast().into() != last) {
             throw new IllegalStateException(RESOURCE_NAME + " reads " + operation + "'s tags at " + path
                     + " from a form by no path to a tag list or map");
         }
-        String resourceType = member.hasNonNull("resourceType") ? member.get("resourceType").asString() : null;
+        String resourceType = member.hasNonNull("resourceType") ? JsonNodes.asText(member.get("resourceType")) : null;
         if (resourceType != null && (steps.size() < 2 || steps.getFirst().into() != PassedRoleMembers.Into.LIST)) {
             throw new IllegalStateException(RESOURCE_NAME + " reads " + operation + "'s tags at " + path
                     + " by resource type, though they are no list of tag specifications");

@@ -2,6 +2,7 @@ package io.floci.aws.services.ram;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -93,8 +94,8 @@ public class RamController {
     @Consumes(MediaType.WILDCARD)
     public Response createResourceShare(@Context HttpHeaders headers, String body) {
         JsonNode request = readTree(body);
-        String name = request.path("name").asString();
-        boolean allowExternalPrincipals = request.path("allowExternalPrincipals").asBoolean(false);
+        String name = JsonNodes.asText(request.path("name"));
+        boolean allowExternalPrincipals = JsonNodes.asBoolean(request.path("allowExternalPrincipals"), false);
         ResourceShare share = service.createResourceShare(
                 name,
                 stringList(request.path("principals")),
@@ -114,14 +115,14 @@ public class RamController {
     public Response getResourceShares(String body) {
         JsonNode request = readTree(body);
         String resourceOwner = request.hasNonNull("resourceOwner")
-                ? request.path("resourceOwner").asString() : null;
+                ? JsonNodes.asText(request.path("resourceOwner")) : null;
         PaginatedResult<ResourceShare> page = service.getResourceSharesPage(
                 regionResolver.getAccountId(),
                 resourceOwner,
-                request.hasNonNull("name") ? request.path("name").asString() : null,
+                request.hasNonNull("name") ? JsonNodes.asText(request.path("name")) : null,
                 stringList(request.path("resourceShareArns")),
                 request.hasNonNull("resourceShareStatus")
-                        ? request.path("resourceShareStatus").asString() : null,
+                        ? JsonNodes.asText(request.path("resourceShareStatus")) : null,
                 regionResolver.getRegion(),
                 Pagination.parseMaxResults(request, "maxResults", "InvalidParameterException"),
                 Pagination.parseNextToken(request, "nextToken", "InvalidNextTokenException"));
@@ -159,10 +160,10 @@ public class RamController {
     public Response updateResourceShare(String body) {
         JsonNode request = readTree(body);
         ResourceShare updated = service.updateResourceShare(
-                request.path("resourceShareArn").asString(),
-                request.hasNonNull("name") ? request.path("name").asString() : null,
+                JsonNodes.asText(request.path("resourceShareArn")),
+                request.hasNonNull("name") ? JsonNodes.asText(request.path("name")) : null,
                 request.hasNonNull("allowExternalPrincipals")
-                        ? request.path("allowExternalPrincipals").asBoolean() : null,
+                        ? JsonNodes.asBoolean(request.path("allowExternalPrincipals"), false) : null,
                 regionResolver.getAccountId(), regionResolver.getRegion());
 
         ObjectNode response = objectMapper.createObjectNode();
@@ -175,7 +176,7 @@ public class RamController {
     @Consumes(MediaType.WILDCARD)
     public Response associateResourceShare(String body) {
         JsonNode request = readTree(body);
-        String resourceShareArn = request.path("resourceShareArn").asString();
+        String resourceShareArn = JsonNodes.asText(request.path("resourceShareArn"));
         List<String> resourceArns = stringList(request.path("resourceArns"));
         List<String> principals = stringList(request.path("principals"));
         ResourceShare updated = service.associateResourceShare(
@@ -193,7 +194,7 @@ public class RamController {
     @Consumes(MediaType.WILDCARD)
     public Response disassociateResourceShare(String body) {
         JsonNode request = readTree(body);
-        String resourceShareArn = request.path("resourceShareArn").asString();
+        String resourceShareArn = JsonNodes.asText(request.path("resourceShareArn"));
         List<String> resourceArns = stringList(request.path("resourceArns"));
         List<String> principals = stringList(request.path("principals"));
         ResourceShare updated = service.disassociateResourceShare(
@@ -214,19 +215,19 @@ public class RamController {
         JsonNode maxResultsNode = request.get("maxResults");
         Integer maxResults = null;
         if (maxResultsNode != null && !maxResultsNode.isNull()) {
-            if (!maxResultsNode.isIntegralNumber() || !maxResultsNode.canConvertToInt()) {
+            if (!maxResultsNode.isIntegralNumber() || !JsonNodes.canConvertToInt(maxResultsNode)) {
                 throw new AwsException("InvalidParameterException", "maxResults must be an integer.", 400);
             }
-            maxResults = maxResultsNode.intValue();
+            maxResults = JsonNodes.intValue(maxResultsNode);
         }
         PaginatedResult<ResourceShareAssociation> page = service.getResourceShareAssociations(
                 regionResolver.getAccountId(), regionResolver.getRegion(),
-                request.path("associationType").asString(),
-                request.hasNonNull("associationStatus") ? request.path("associationStatus").asString() : null,
+                JsonNodes.asText(request.path("associationType")),
+                request.hasNonNull("associationStatus") ? JsonNodes.asText(request.path("associationStatus")) : null,
                 stringList(request.path("resourceShareArns")),
-                request.hasNonNull("resourceArn") ? request.path("resourceArn").asString() : null,
-                request.hasNonNull("principal") ? request.path("principal").asString() : null,
-                maxResults, request.hasNonNull("nextToken") ? request.path("nextToken").asString() : null);
+                request.hasNonNull("resourceArn") ? JsonNodes.asText(request.path("resourceArn")) : null,
+                request.hasNonNull("principal") ? JsonNodes.asText(request.path("principal")) : null,
+                maxResults, request.hasNonNull("nextToken") ? JsonNodes.asText(request.path("nextToken")) : null);
 
         ArrayNode associations = objectMapper.createArrayNode();
         for (ResourceShareAssociation association : page.items()) {
@@ -255,7 +256,7 @@ public class RamController {
     public Response listPrincipals(String body) {
         JsonNode request = readTree(body);
         String resourceOwner = request.hasNonNull("resourceOwner")
-                ? request.path("resourceOwner").asString() : null;
+                ? JsonNodes.asText(request.path("resourceOwner")) : null;
         List<PrincipalAssociation> principals = service.listPrincipals(
                 regionResolver.getAccountId(), resourceOwner, stringList(request.path("resourceShareArns")),
                 regionResolver.getRegion());
@@ -281,7 +282,7 @@ public class RamController {
     public Response listResourceSharePermissions(String body) {
         JsonNode request = readTree(body);
         List<SharePermission> permissions = service.listResourceSharePermissions(
-                request.hasNonNull("resourceShareArn") ? request.path("resourceShareArn").asString() : null,
+                request.hasNonNull("resourceShareArn") ? JsonNodes.asText(request.path("resourceShareArn")) : null,
                 regionResolver.getAccountId(), regionResolver.getRegion());
 
         ObjectNode response = objectMapper.createObjectNode();
@@ -312,8 +313,8 @@ public class RamController {
     public Response tagResource(String body) {
         JsonNode request = readTree(body);
         Map<String, String> tags = new LinkedHashMap<>();
-        request.path("tags").forEach(tag -> tags.put(tag.path("key").asString(), tag.path("value").asString()));
-        service.tagResource(request.path("resourceShareArn").asString(), tags,
+        request.path("tags").forEach(tag -> tags.put(JsonNodes.asText(tag.path("key")), JsonNodes.asText(tag.path("value"))));
+        service.tagResource(JsonNodes.asText(request.path("resourceShareArn")), tags,
                 regionResolver.getAccountId(), regionResolver.getRegion());
         return Response.ok(objectMapper.createObjectNode()).build();
     }
@@ -323,7 +324,7 @@ public class RamController {
     @Consumes(MediaType.WILDCARD)
     public Response untagResource(String body) {
         JsonNode request = readTree(body);
-        service.untagResource(request.path("resourceShareArn").asString(),
+        service.untagResource(JsonNodes.asText(request.path("resourceShareArn")),
                 stringList(request.path("tagKeys")), regionResolver.getAccountId(), regionResolver.getRegion());
         return Response.ok(objectMapper.createObjectNode()).build();
     }
@@ -351,9 +352,9 @@ public class RamController {
     @Consumes(MediaType.WILDCARD)
     public Response acceptResourceShareInvitation(String body) {
         JsonNode request = readTree(body);
-        String clientToken = request.hasNonNull("clientToken") ? request.path("clientToken").asString() : null;
+        String clientToken = request.hasNonNull("clientToken") ? JsonNodes.asText(request.path("clientToken")) : null;
         ResourceShareInvitation invitation = service.acceptResourceShareInvitation(
-                request.path("resourceShareInvitationArn").asString(), regionResolver.getAccountId(),
+                JsonNodes.asText(request.path("resourceShareInvitationArn")), regionResolver.getAccountId(),
                 regionResolver.getRegion());
         return invitationResponse(invitation, clientToken);
     }
@@ -363,9 +364,9 @@ public class RamController {
     @Consumes(MediaType.WILDCARD)
     public Response rejectResourceShareInvitation(String body) {
         JsonNode request = readTree(body);
-        String clientToken = request.hasNonNull("clientToken") ? request.path("clientToken").asString() : null;
+        String clientToken = request.hasNonNull("clientToken") ? JsonNodes.asText(request.path("clientToken")) : null;
         ResourceShareInvitation invitation = service.rejectResourceShareInvitation(
-                request.path("resourceShareInvitationArn").asString(), regionResolver.getAccountId(),
+                JsonNodes.asText(request.path("resourceShareInvitationArn")), regionResolver.getAccountId(),
                 regionResolver.getRegion());
         return invitationResponse(invitation, clientToken);
     }
@@ -399,7 +400,7 @@ public class RamController {
     public Response listResources(String body) {
         JsonNode request = readTree(body);
         String resourceOwner = request.hasNonNull("resourceOwner")
-                ? request.path("resourceOwner").asString() : null;
+                ? JsonNodes.asText(request.path("resourceOwner")) : null;
         List<SharedResource> resources = service.listResources(
                 regionResolver.getAccountId(), resourceOwner, stringList(request.path("resourceShareArns")),
                 regionResolver.getRegion());
@@ -489,7 +490,7 @@ public class RamController {
 
     private static List<String> stringList(JsonNode node) {
         List<String> values = new ArrayList<>();
-        node.forEach(n -> values.add(n.asString()));
+        node.forEach(n -> values.add(JsonNodes.asText(n)));
         return values;
     }
 }

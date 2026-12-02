@@ -2,6 +2,7 @@ package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestPathLabels;
 import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.core.common.ResteasyRequests;
@@ -199,7 +200,7 @@ public class ResourceArnBuilder {
         }
         if ("/tags".equals(path) && "POST".equalsIgnoreCase(ctx.getMethod())) {
             JsonNode body = readJsonBody(ctx);
-            return body == null ? null : body.path("resourceArn").asString(null);
+            return body == null ? null : JsonNodes.asText(body.path("resourceArn"), null);
         }
         if ("/tags".equals(path) || "/v1/tags".equals(path)) {
             return ctx.getUriInfo().getQueryParameters().getFirst("resourceArn");
