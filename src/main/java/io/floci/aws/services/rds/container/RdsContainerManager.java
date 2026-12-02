@@ -1083,8 +1083,9 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
      * {@code SECURITY DEFINER} function owned by the superuser that runs this, which lets a {@code session_user}
      * that is no superuser, is a member of {@code rds_replication} and may execute the function under its own name
      * use a logical slot, and otherwise raises the error the built-in would. Creating, copying, dropping or
-     * advancing a physical slot is refused there. A renamed built-in called directly still runs PostgreSQL's own
-     * check against its caller.
+     * advancing a physical slot is refused there. The function under the original name gets the built-in's
+     * {@code EXECUTE} grants, and a renamed built-in called directly still runs PostgreSQL's own check against its
+     * caller.
      *
      * <p>Run as a superuser in one database; it does nothing where the built-ins are already wrapped, and two runs
      * in one database at once are serialized by a transaction-level advisory lock, waited for at most five seconds.
@@ -1099,6 +1100,8 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                     builtin record;
                     arguments text;
                     physical text;
+                    grantee oid;
+                    grantable boolean;
                 BEGIN
                     PERFORM pg_advisory_xact_lock(7380442993616419);
                     IF NOT EXISTS (SELECT FROM pg_proc WHERE proname = 'pg_create_logical_replication_slot'
@@ -1131,7 +1134,8 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                                pg_get_function_arguments(p.oid) AS signature,
                                pg_get_function_identity_arguments(p.oid) AS identity,
                                pg_get_function_result(p.oid) AS result,
-                               format('pg_catalog.%I(%s)', p.proname, oidvectortypes(p.proargtypes)) AS wrapper
+                               format('pg_catalog.%I(%s)', p.proname, oidvectortypes(p.proargtypes)) AS wrapper,
+                               p.proacl AS acl
                         FROM pg_proc p
                         WHERE p.pronamespace = 'pg_catalog'::regnamespace AND p.prolang = 12
                           AND p.proname = ANY (ARRAY['pg_create_physical_replication_slot',
@@ -1168,6 +1172,17 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                                     || ' UNION ALL SELECT * FROM %I(%s) WHERE NOT floci_slot_native()',
                                 'floci_' || builtin.proname, arguments,
                                 'floci_member_' || builtin.proname, arguments));
+                        IF builtin.acl IS NOT NULL THEN
+                            EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC', builtin.wrapper);
+                            FOR grantee, grantable IN
+                                SELECT a.grantee, a.is_grantable FROM aclexplode(builtin.acl) a
+                                WHERE a.privilege_type = 'EXECUTE'
+                            LOOP
+                                EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO %s%s', builtin.wrapper,
+                                    CASE WHEN grantee = 0 THEN 'PUBLIC' ELSE grantee::regrole::text END,
+                                    CASE WHEN grantable THEN ' WITH GRANT OPTION' ELSE '' END);
+                            END LOOP;
+                        END IF;
                     END LOOP;
                 END
                 $floci$;

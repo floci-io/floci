@@ -49,14 +49,11 @@ class RdsContainerManagerPostgresTest {
     private static final String WRAPPED = "SELECT prolang <> 12 FROM pg_proc "
             + "WHERE proname = 'pg_create_logical_replication_slot' AND pronamespace = 'pg_catalog'::regnamespace";
     private static final String SLOT_REFUSAL = "ERROR:  permission denied to use replication slots";
-    private static final String EXECUTE_REFUSAL =
-            "ERROR:  permission denied for function pg_create_logical_replication_slot";
 
     private DockerClient dockerClient;
     private String sourceContainerId;
     private String targetContainerId;
-    private String slotSourceContainerId;
-    private String slotTargetContainerId;
+    private String slotContainerId;
 
     @BeforeAll
     void setUp() {
@@ -78,8 +75,7 @@ class RdsContainerManagerPostgresTest {
     void tearDown() {
         removeContainer(sourceContainerId);
         removeContainer(targetContainerId);
-        removeContainer(slotSourceContainerId);
-        removeContainer(slotTargetContainerId);
+        removeContainer(slotContainerId);
         if (dockerClient != null) {
             try {
                 dockerClient.close();
@@ -127,61 +123,45 @@ class RdsContainerManagerPostgresTest {
     }
 
     @Test
-    void slotFunctionsInEveryDatabaseLetAMemberUseLogicalSlotsWhileItMayExecuteThemAndOutliveASnapshot()
-            throws Exception {
-        slotSourceContainerId = startPostgresContainer("floci-test-pg-slots-source");
-        waitForPostgresReady(slotSourceContainerId, MASTER_USER, DB_NAME, 60);
-        execPsql(slotSourceContainerId, MASTER_USER, DB_NAME, RdsContainerManager.postgresIamRoleInitSql());
+    void slotFunctionsInEveryDatabaseLetAMemberUseLogicalSlotsWhileItMayExecuteThem() throws Exception {
+        slotContainerId = startPostgresContainer("floci-test-pg-slots");
+        waitForPostgresReady(slotContainerId, MASTER_USER, DB_NAME, 60);
+        execPsql(slotContainerId, MASTER_USER, DB_NAME, RdsContainerManager.postgresIamRoleInitSql());
         String oddName = "odd\nname ";
-        execPsql(slotSourceContainerId, MASTER_USER, "postgres", "CREATE DATABASE \"" + oddName + "\"");
+        execPsql(slotContainerId, MASTER_USER, "postgres", "CREATE DATABASE \"" + oddName + "\"");
+        execPsql(slotContainerId, MASTER_USER, DB_NAME,
+                "REVOKE EXECUTE ON FUNCTION pg_drop_replication_slot(name) FROM PUBLIC");
 
         String[] install = {"sh", "-c", RdsContainerManager.postgresSlotFunctionsScript(), "sh", MASTER_USER};
         for (int run = 0; run < 2; run++) {
-            ContainerExec.Result result = exec(slotSourceContainerId, install, 60);
+            ContainerExec.Result result = exec(slotContainerId, install, 60);
             assertEquals(0, result.exitCode(), result.stderr());
         }
         for (String database : List.of("postgres", "template1", DB_NAME, oddName)) {
-            assertEquals("t", queryPsql(slotSourceContainerId, MASTER_USER, database, WRAPPED).trim(), database);
+            assertEquals("t", queryPsql(slotContainerId, MASTER_USER, database, WRAPPED).trim(), database);
         }
 
-        execPsql(slotSourceContainerId, MASTER_USER, DB_NAME, "CREATE ROLE member LOGIN;"
+        execPsql(slotContainerId, MASTER_USER, DB_NAME, "CREATE ROLE member LOGIN;"
                 + "GRANT rds_replication TO member; CREATE ROLE outsider LOGIN;");
-        assertEquals("member_slot", queryPsql(slotSourceContainerId, "member", DB_NAME,
-                "SELECT slot_name FROM pg_create_logical_replication_slot('member_slot', 'test_decoding')").trim());
-        execPsql(slotSourceContainerId, "member", DB_NAME, "SELECT pg_drop_replication_slot('member_slot')");
-        assertRefused(slotSourceContainerId, "member",
-                "SELECT pg_create_physical_replication_slot('member_physical')", SLOT_REFUSAL);
-        assertRefused(slotSourceContainerId, "outsider",
-                "SELECT pg_create_logical_replication_slot('outsider_slot', 'test_decoding')", SLOT_REFUSAL);
+        assertEquals("member_slot", queryPsql(slotContainerId, "member", DB_NAME,
+                "SELECT slot_name FROM pg_create_logical_replication_slot('member_slot', 'test_decoding', true)")
+                .trim());
+        assertRefused("member", "SELECT pg_drop_replication_slot('member_slot')",
+                "ERROR:  permission denied for function pg_drop_replication_slot");
+        assertRefused("member", "SELECT pg_create_physical_replication_slot('member_physical')", SLOT_REFUSAL);
+        assertRefused("outsider", "SELECT pg_create_logical_replication_slot('outsider_slot', 'test_decoding')",
+                SLOT_REFUSAL);
 
-        execPsql(slotSourceContainerId, MASTER_USER, DB_NAME, "REVOKE EXECUTE ON FUNCTION "
+        execPsql(slotContainerId, MASTER_USER, DB_NAME, "REVOKE EXECUTE ON FUNCTION "
                 + "pg_create_logical_replication_slot(name, name, boolean, boolean) FROM PUBLIC");
-        assertRefused(slotSourceContainerId, "member",
-                "SELECT pg_create_logical_replication_slot('revoked', 'test_decoding')", EXECUTE_REFUSAL);
-        assertRefused(slotSourceContainerId, "member",
+        assertRefused("member", "SELECT pg_create_logical_replication_slot('revoked', 'test_decoding')",
+                "ERROR:  permission denied for function pg_create_logical_replication_slot");
+        assertRefused("member",
                 "SELECT floci_member_pg_create_logical_replication_slot('revoked', 'test_decoding')", SLOT_REFUSAL);
-
-        execPsql(slotSourceContainerId, MASTER_USER, DB_NAME,
-                "CREATE VIEW changes AS SELECT * FROM pg_logical_slot_peek_changes('none', NULL, NULL)");
-        execPsql(slotSourceContainerId, MASTER_USER, "postgres", "DROP DATABASE \"" + oddName + "\"");
-        RdsContainerManager manager = createManager();
-        String dump = manager.createPostgresSnapshot(slotSourceContainerId, MASTER_USER);
-
-        slotTargetContainerId = startPostgresContainer("floci-test-pg-slots-target");
-        waitForPostgresReady(slotTargetContainerId, MASTER_USER, DB_NAME, 60);
-        manager.restorePostgresSnapshot(slotTargetContainerId, MASTER_USER, dump);
-
-        for (String database : List.of("postgres", "template1", DB_NAME)) {
-            assertEquals("t", queryPsql(slotTargetContainerId, MASTER_USER, database, WRAPPED).trim(), database);
-        }
-        assertEquals("1", queryPsql(slotTargetContainerId, MASTER_USER, DB_NAME,
-                "SELECT count(*) FROM pg_views WHERE viewname = 'changes'").trim());
-        assertRefused(slotTargetContainerId, "member",
-                "SELECT pg_create_logical_replication_slot('revoked', 'test_decoding')", EXECUTE_REFUSAL);
     }
 
-    private void assertRefused(String containerId, String user, String sql, String error) {
-        ContainerExec.Result result = exec(containerId,
+    private void assertRefused(String user, String sql, String error) {
+        ContainerExec.Result result = exec(slotContainerId,
                 new String[]{"psql", "-v", "ON_ERROR_STOP=1", "-U", user, "-d", DB_NAME, "-c", sql}, 30);
         assertEquals(1, result.exitCode(), result.stdout());
         assertTrue(result.stderr().startsWith(error), result.stderr());

@@ -164,7 +164,7 @@ class RdsPostgresReplicationSlotsDockerNightlyIntegrationTest {
     }
 
     @Test
-    void aDatabaseWithoutTheFunctionsGetsThemFromItsFirstSessionsAndKeepsThemThroughASnapshot() throws Exception {
+    void aDatabaseGetsTheFunctionsFromItsFirstSessionsAndKeepsThemAndTheirGrantsThroughASnapshot() throws Exception {
         String id = uniqueId();
         String snapshot = id + "-snap";
         String restored = id + "-restored";
@@ -203,6 +203,7 @@ class RdsPostgresReplicationSlotsDockerNightlyIntegrationTest {
                         + "'again', 'test_decoding', true)"));
             }
 
+            asSuperuser(id, "appdb", "REVOKE EXECUTE ON FUNCTION pg_drop_replication_slot(name) FROM PUBLIC");
             rds("CreateDBSnapshot").formParam("DBInstanceIdentifier", id)
                     .formParam("DBSnapshotIdentifier", snapshot).when().post("/").then().statusCode(200);
             rds("RestoreDBInstanceFromDBSnapshot").formParam("DBInstanceIdentifier", restored)
@@ -210,6 +211,9 @@ class RdsPostgresReplicationSlotsDockerNightlyIntegrationTest {
             waitForAvailableInstance(restored);
             assertEquals("f", asSuperuser(restored, "fresh", UNWRAPPED));
             assertEquals("1", asSuperuser(restored, "fresh", "SELECT count(*) FROM pg_views WHERE viewname = 'changes'"));
+            assertEquals("f", asSuperuser(restored, "appdb", UNWRAPPED));
+            assertEquals("f", asSuperuser(restored, "appdb",
+                    "SELECT has_function_privilege('app_user', 'pg_drop_replication_slot(name)', 'EXECUTE')"));
         } finally {
             sessions.shutdownNow();
             deleteInstance(restored);

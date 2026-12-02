@@ -283,7 +283,11 @@ class PostgresProtocolHandlerTest {
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void installsTheSlotFunctionsAsTheSuperuserWhereTheBuiltInIsStillInPlace(boolean handover) throws Exception {
-        MemorySocket client = new MemorySocket(startupAndPassword());
+        ByteArrayOutputStream input = new ByteArrayOutputStream();
+        DataOutputStream clientOut = new DataOutputStream(input);
+        writeStartup(clientOut, "dbadmin", "appdb");
+        writePassword(clientOut, "adminpass");
+        MemorySocket client = new MemorySocket(input.toByteArray());
         MemorySocket session = loggedInBackend(out -> {
             writeDataRow(out, "1");
             writeCommandComplete(out, "SELECT 1");
@@ -298,11 +302,12 @@ class PostgresProtocolHandlerTest {
                 handover ? new PostgresProtocolHandler.BackendLogin("rdsadmin", "start-secret") : null, 5000));
 
         assertLoggedIn(client);
+        assertEquals("appdb", frontendStartup(session).get("database"));
         assertEquals(List.of("p:adminpass", PostgresProtocolHandler.UNWRAPPED_SLOT_FUNCTIONS_QUERY),
                 frontendMessages(session));
         Map<String, String> installerStartup = frontendStartup(installer);
         assertEquals(handover ? "rdsadmin" : "dbadmin", installerStartup.get("user"));
-        assertEquals("postgres", installerStartup.get("database"));
+        assertEquals("appdb", installerStartup.get("database"));
         assertEquals(List.of(handover ? "p:start-secret" : "p:adminpass", SLOT_FUNCTIONS_SQL, "X"),
                 frontendMessages(installer));
     }
