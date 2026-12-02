@@ -25,15 +25,14 @@ class BedrockClaudeSonnet46CatalogIntegrationTest {
     private static final String GLOBAL_PROFILE = "global." + MODEL;
 
     @Test
-    void globalProfileIsSystemDefinedWithTheSourceRegionAndRegionlessModels() {
+    void globalProfileIsSystemDefinedWithTheSourceRegionModel() {
         try (BedrockClient client = AwsTestClients.create(BedrockClient.builder(), ACCOUNT, Region.US_EAST_1)) {
             GetInferenceProfileResponse profile = client.getInferenceProfile(request -> request
                     .inferenceProfileIdentifier(GLOBAL_PROFILE));
             assertEquals(InferenceProfileType.SYSTEM_DEFINED, profile.type());
             assertEquals("arn:aws:bedrock:us-east-1:" + ACCOUNT + ":inference-profile/" + GLOBAL_PROFILE,
                     profile.inferenceProfileArn());
-            assertEquals(List.of("arn:aws:bedrock:us-east-1::foundation-model/" + MODEL,
-                    "arn:aws:bedrock:::foundation-model/" + MODEL),
+            assertEquals(List.of("arn:aws:bedrock:us-east-1::foundation-model/" + MODEL),
                     profile.models().stream().map(InferenceProfileModel::modelArn).toList());
         }
     }

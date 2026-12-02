@@ -11,8 +11,8 @@
 # when that Region is one of its source Regions, and its models are the foundation models in the
 # destination Regions the card gives for that source Region. Inference profiles are seeded in
 # commercial Regions; foundation models follow each model card. A global profile lists its
-# source Regions under globalRegions; each routes to itself, and the profile's models add the
-# Regionless foundation model ARN (AWS's IAM guidance for global cross-Region inference).
+# source Regions under globalRegions; each routes to itself, because the model card does not
+# give a destination list per source Region.
 
 foundationModels:
   - modelId: amazon.nova-micro-v1:0

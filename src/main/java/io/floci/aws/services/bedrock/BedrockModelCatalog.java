@@ -41,11 +41,9 @@ final class BedrockModelCatalog {
     /**
      * @param routes the destination Regions each source Region routes to, in the order the model
      *               card lists them
-     * @param global whether this is a {@code global.} profile, whose models also include the
-     *               Regionless foundation model ARN
      */
     record InferenceProfile(String inferenceProfileId, String inferenceProfileName, String modelId,
-                            Instant createdAt, Map<String, List<String>> routes, boolean global) {
+                            Instant createdAt, Map<String, List<String>> routes) {
     }
 
     static final List<FoundationModel> MODELS;
@@ -60,7 +58,7 @@ final class BedrockModelCatalog {
                 .toList();
         PROFILES = catalog.inferenceProfiles.stream()
                 .map(entry -> new InferenceProfile(entry.inferenceProfileId, entry.inferenceProfileName,
-                        entry.modelId, Instant.parse(entry.createdAt), routesOf(entry), entry.globalRegions != null))
+                        entry.modelId, Instant.parse(entry.createdAt), routesOf(entry)))
                 .toList();
     }
 

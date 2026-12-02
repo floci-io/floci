@@ -498,12 +498,8 @@ public class BedrockService implements ResourceProvider {
     }
 
     private List<String> systemProfileModelArns(BedrockModelCatalog.InferenceProfile profile, String region) {
-        List<String> arns = new ArrayList<>(profile.routes().get(region).stream()
-                .map(destination -> foundationModelArn(profile.modelId(), destination)).toList());
-        if (profile.global()) {
-            arns.add(foundationModelArn(profile.modelId(), ""));
-        }
-        return arns;
+        return profile.routes().get(region).stream()
+                .map(destination -> foundationModelArn(profile.modelId(), destination)).toList();
     }
 
     public String foundationModelArn(String modelId, String region) {
