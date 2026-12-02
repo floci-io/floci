@@ -89,7 +89,8 @@ class CloudWatchLogsInputConstraintTest {
     void putLogEvents_outOfOrderTimestamps_isRejected() {
         long now = System.currentTimeMillis();
         AwsException e = expect400(() -> handler.handle("PutLogEvents", putLogEvents(now + 1_000, now), REGION));
-        assertEquals("logEvents must be in chronological order by timestamp.", e.getMessage());
+        assertEquals("Log events in a single PutLogEvents request must be in chronological order.",
+                e.getMessage());
     }
 
     /** A PutLogEvents request for the test stream, one event per timestamp given. */

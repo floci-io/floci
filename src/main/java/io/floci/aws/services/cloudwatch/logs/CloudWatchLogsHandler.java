@@ -397,7 +397,7 @@ public class CloudWatchLogsHandler {
             long timestamp = evt.path("timestamp").asLong();
             if (timestamp < previousTimestamp) {
                 throw new AwsException("InvalidParameterException",
-                        "logEvents must be in chronological order by timestamp.", 400);
+                        "Log events in a single PutLogEvents request must be in chronological order.", 400);
             }
             previousTimestamp = timestamp;
             Map<String, Object> event = new HashMap<>();

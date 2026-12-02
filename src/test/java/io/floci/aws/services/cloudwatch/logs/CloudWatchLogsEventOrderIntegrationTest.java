@@ -41,7 +41,7 @@ class CloudWatchLogsEventOrderIntegrationTest {
                 InvalidParameterException error = assertThrows(InvalidParameterException.class,
                         () -> put(logs, group, List.of(now + 1_000, now)));
                 assertEquals(400, error.statusCode());
-                assertEquals("logEvents must be in chronological order by timestamp.",
+                assertEquals("Log events in a single PutLogEvents request must be in chronological order.",
                         error.awsErrorDetails().errorMessage());
                 assertEquals(0, events(logs, group).size());
 
