@@ -1619,9 +1619,7 @@ class Ec2ServiceTest {
     @Test
     void catalogImagesTakeTagsButAnAbsentImageIsNotFound() {
         Ec2ImageCatalog imageCatalog = new Ec2ImageCatalog();
-        Ec2Service service = new Ec2Service(mockConfig(true), mock(Ec2ContainerManager.class),
-                mock(Ec2PortForwardManager.class), new AmiImageResolver(imageCatalog), imageCatalog,
-                new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory());
+        Ec2Service service = realCatalogService(imageCatalog);
         Ec2ImageCatalog.CatalogImage catalogImage = imageCatalog.images().stream()
                 .filter(image -> !image.aliases().isEmpty()).findFirst().orElseThrow();
         List<String> ids = List.of(catalogImage.imageId, catalogImage.aliases().getFirst());
@@ -4453,11 +4451,7 @@ class Ec2ServiceTest {
 
     @Test
     void describeImagesUsesOnlyAwsSupportedOwnerSelectorsForCatalogImages() {
-        Ec2ImageCatalog imageCatalog = new Ec2ImageCatalog();
-        Ec2Service service = new Ec2Service(mockConfig(true), mock(Ec2ContainerManager.class),
-                mock(Ec2PortForwardManager.class),
-                new AmiImageResolver(imageCatalog), imageCatalog, new Ec2InstanceTypeCatalog(),
-                new InMemoryStorageFactory());
+        Ec2Service service = realCatalogService();
 
         List<Image> amazon = service.describeImages(
                 "us-east-1", List.of(), List.of("amazon"), Map.of());
@@ -4471,11 +4465,7 @@ class Ec2ServiceTest {
 
     @Test
     void describeImagesFiltersCatalogImagesByBlockDeviceMappingVolumeType() {
-        Ec2ImageCatalog imageCatalog = new Ec2ImageCatalog();
-        Ec2Service service = new Ec2Service(mockConfig(true), mock(Ec2ContainerManager.class),
-                mock(Ec2PortForwardManager.class),
-                new AmiImageResolver(imageCatalog), imageCatalog, new Ec2InstanceTypeCatalog(),
-                new InMemoryStorageFactory());
+        Ec2Service service = realCatalogService();
 
         assertTrue(service.describeImages("us-east-1", List.of(), List.of(),
                 Map.of("block-device-mapping.volume-type", List.of("bogus"))).isEmpty());
@@ -4489,11 +4479,7 @@ class Ec2ServiceTest {
 
     @Test
     void catalogImageSelectedByVolumeTypeReturnsAndCopiesThatMapping() {
-        Ec2ImageCatalog imageCatalog = new Ec2ImageCatalog();
-        Ec2Service service = new Ec2Service(mockConfig(true), mock(Ec2ContainerManager.class),
-                mock(Ec2PortForwardManager.class),
-                new AmiImageResolver(imageCatalog), imageCatalog, new Ec2InstanceTypeCatalog(),
-                new InMemoryStorageFactory());
+        Ec2Service service = realCatalogService();
 
         Image found = service.describeImages("us-east-1", List.of(), List.of(),
                 Map.of("block-device-mapping.volume-type", List.of("gp2"))).get(0);
@@ -4505,11 +4491,7 @@ class Ec2ServiceTest {
 
     @Test
     void catalogImageSnapshotIdsResolveThroughDescribeSnapshots() {
-        Ec2ImageCatalog imageCatalog = new Ec2ImageCatalog();
-        Ec2Service service = new Ec2Service(mockConfig(true), mock(Ec2ContainerManager.class),
-                mock(Ec2PortForwardManager.class),
-                new AmiImageResolver(imageCatalog), imageCatalog, new Ec2InstanceTypeCatalog(),
-                new InMemoryStorageFactory());
+        Ec2Service service = realCatalogService();
 
         Image catalog = service.describeImages("us-east-1", List.of("ami-0abcdef1234567890"), List.of(), Map.of())
                 .getFirst();
@@ -4529,11 +4511,7 @@ class Ec2ServiceTest {
 
     @Test
     void runInstancesRootVolumeTakesTheAmiRootVolumeType() {
-        Ec2ImageCatalog imageCatalog = new Ec2ImageCatalog();
-        Ec2Service service = new Ec2Service(mockConfig(true), mock(Ec2ContainerManager.class),
-                mock(Ec2PortForwardManager.class),
-                new AmiImageResolver(imageCatalog), imageCatalog, new Ec2InstanceTypeCatalog(),
-                new InMemoryStorageFactory());
+        Ec2Service service = realCatalogService();
 
         Instance gp2 = service.runInstances("us-east-1", "ami-0abcdef1234567890", "t3.micro",
                 1, 1, null, List.of(), null, null, List.of(), null, null).getInstances().getFirst();
@@ -4548,11 +4526,7 @@ class Ec2ServiceTest {
 
     @Test
     void createImageRecordsTheInstanceRootVolumeTypeNotTheSourceAmis() {
-        Ec2ImageCatalog imageCatalog = new Ec2ImageCatalog();
-        Ec2Service service = new Ec2Service(mockConfig(true), mock(Ec2ContainerManager.class),
-                mock(Ec2PortForwardManager.class),
-                new AmiImageResolver(imageCatalog), imageCatalog, new Ec2InstanceTypeCatalog(),
-                new InMemoryStorageFactory());
+        Ec2Service service = realCatalogService();
         LaunchTemplateData.Ebs ebs = new LaunchTemplateData.Ebs();
         ebs.setVolumeType("gp3");
         LaunchTemplateData.BlockDeviceMapping root = new LaunchTemplateData.BlockDeviceMapping();
@@ -4595,11 +4569,7 @@ class Ec2ServiceTest {
 
     @Test
     void describeImagesMatchesCatalogAliasInImageIdFilter() {
-        Ec2ImageCatalog imageCatalog = new Ec2ImageCatalog();
-        Ec2Service service = new Ec2Service(mockConfig(true), mock(Ec2ContainerManager.class),
-                mock(Ec2PortForwardManager.class),
-                new AmiImageResolver(imageCatalog), imageCatalog, new Ec2InstanceTypeCatalog(),
-                new InMemoryStorageFactory());
+        Ec2Service service = realCatalogService();
 
         List<Image> images = service.describeImages(
                 "us-east-1", List.of(), List.of(), Map.of("image-id", List.of("ami-amazonlinux2")));
@@ -4610,11 +4580,7 @@ class Ec2ServiceTest {
 
     @Test
     void describeImagesReturnsCatalogImageUnderRequestedAlias() {
-        Ec2ImageCatalog imageCatalog = new Ec2ImageCatalog();
-        Ec2Service service = new Ec2Service(mockConfig(true), mock(Ec2ContainerManager.class),
-                mock(Ec2PortForwardManager.class),
-                new AmiImageResolver(imageCatalog), imageCatalog, new Ec2InstanceTypeCatalog(),
-                new InMemoryStorageFactory());
+        Ec2Service service = realCatalogService();
 
         List<Image> byAlias = service.describeImages("us-east-1", List.of("ami-ubuntu2004"), List.of());
         assertEquals(1, byAlias.size());
@@ -4637,11 +4603,7 @@ class Ec2ServiceTest {
 
     @Test
     void describeImagesResolvesUnknownLaunchableAmiId() {
-        Ec2ImageCatalog imageCatalog = new Ec2ImageCatalog();
-        Ec2Service service = new Ec2Service(mockConfig(true), mock(Ec2ContainerManager.class),
-                mock(Ec2PortForwardManager.class),
-                new AmiImageResolver(imageCatalog), imageCatalog, new Ec2InstanceTypeCatalog(),
-                new InMemoryStorageFactory());
+        Ec2Service service = realCatalogService();
 
         // RunInstances launches an unknown id via the catalog-default fallback, so DescribeImages has to
         // resolve it too: the aws provider reads the AMI root device before RunInstances and aborts the
@@ -4661,11 +4623,7 @@ class Ec2ServiceTest {
 
     @Test
     void describeImagesResolvesArm64AmazonLinux2023ByNamePattern() {
-        Ec2ImageCatalog imageCatalog = new Ec2ImageCatalog();
-        Ec2Service service = new Ec2Service(mockConfig(true), mock(Ec2ContainerManager.class),
-                mock(Ec2PortForwardManager.class),
-                new AmiImageResolver(imageCatalog), imageCatalog, new Ec2InstanceTypeCatalog(),
-                new InMemoryStorageFactory());
+        Ec2Service service = realCatalogService();
 
         List<Image> images = service.describeImages(
                 "us-east-1", List.of(), List.of("amazon"),
@@ -10820,6 +10778,17 @@ class Ec2ServiceTest {
         return new Ec2Service(config, mock(Ec2ContainerManager.class),
                 mock(Ec2PortForwardManager.class),
                 mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class), new Ec2InstanceTypeCatalog(),
+                new InMemoryStorageFactory());
+    }
+
+    private static Ec2Service realCatalogService() {
+        return realCatalogService(new Ec2ImageCatalog());
+    }
+
+    private static Ec2Service realCatalogService(Ec2ImageCatalog imageCatalog) {
+        return new Ec2Service(mockConfig(true), mock(Ec2ContainerManager.class),
+                mock(Ec2PortForwardManager.class),
+                new AmiImageResolver(imageCatalog), imageCatalog, new Ec2InstanceTypeCatalog(),
                 new InMemoryStorageFactory());
     }
 
