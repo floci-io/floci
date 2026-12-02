@@ -9,6 +9,7 @@ import org.mockito.ArgumentCaptor;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -16,6 +17,32 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class ElbV2DataPlaneConfigTest {
+
+    @ParameterizedTest
+    @ValueSource(longs = {-1, Long.MIN_VALUE})
+    void negativeHealthCheckIntervalCeilingNamesTheInvalidSetting(long millis) {
+        ElbV2DataPlane plane = plane(60);
+        plane.vertx = mock(Vertx.class);
+        when(plane.config.services().elbv2().maxHealthCheckIntervalMillis()).thenReturn(millis);
+
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class, plane::init);
+
+        assertEquals("floci.services.elbv2.max-health-check-interval-millis must not be negative",
+                error.getMessage());
+        verifyNoInteractions(plane.vertx);
+    }
+
+    @ParameterizedTest
+    @ValueSource(longs = {0, 1, 5000})
+    void nonNegativeHealthCheckIntervalCeilingAllowsInitialization(long millis) {
+        ElbV2DataPlane plane = plane(60);
+        plane.vertx = mock(Vertx.class);
+        when(plane.config.services().elbv2().maxHealthCheckIntervalMillis()).thenReturn(millis);
+
+        plane.init();
+
+        verify(plane.vertx).createHttpClient(any(HttpClientOptions.class));
+    }
 
     @ParameterizedTest
     @ValueSource(ints = {-1, Integer.MIN_VALUE})

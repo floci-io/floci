@@ -8,7 +8,6 @@ import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.elbv2.model.TargetDescription;
 import io.floci.aws.services.elbv2.model.TargetGroup;
 import io.netty.handler.ssl.util.InsecureTrustManagerFactory;
-import io.quarkus.runtime.Startup;
 import io.vertx.core.Vertx;
 import io.vertx.core.WorkerExecutor;
 import jakarta.annotation.PreDestroy;
@@ -34,7 +33,6 @@ import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Semaphore;
 
-@Startup
 @ApplicationScoped
 public class ElbV2HealthChecker implements Resettable {
 
@@ -67,10 +65,6 @@ public class ElbV2HealthChecker implements Resettable {
         this.ec2Service = ec2Service;
         this.instancePorts = instancePorts;
         maxHealthCheckIntervalMillis = config.services().elbv2().maxHealthCheckIntervalMillis();
-        if (maxHealthCheckIntervalMillis < 0) {
-            throw new IllegalArgumentException(
-                    "floci.services.elbv2.max-health-check-interval-millis must not be negative");
-        }
         this.probeWorkers = vertx.createSharedWorkerExecutor("floci-elbv2-health-probes", MAX_CONCURRENT_PROBES);
     }
 

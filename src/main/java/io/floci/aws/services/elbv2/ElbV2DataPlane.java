@@ -295,6 +295,10 @@ public class ElbV2DataPlane implements Resettable {
 
     @PostConstruct
     void init() {
+        if (config.services().elbv2().maxHealthCheckIntervalMillis() < 0) {
+            throw new IllegalArgumentException(
+                    "floci.services.elbv2.max-health-check-interval-millis must not be negative");
+        }
         int keepAliveTimeoutSeconds = config.services().elbv2().backendKeepAliveTimeoutSeconds();
         if (keepAliveTimeoutSeconds < 0) {
             throw new IllegalArgumentException(
