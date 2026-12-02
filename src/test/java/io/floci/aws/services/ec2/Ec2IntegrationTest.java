@@ -846,11 +846,10 @@ class Ec2IntegrationTest {
     @ParameterizedTest
     @Order(9)
     @CsvSource({
-        "arm64, ami-ubuntu2604-arm64",
-        "x86_64, ami-ubuntu2604-amd64"
+        "arm64, arm64, ami-ubuntu2604-arm64",
+        "x86_64, amd64, ami-ubuntu2604-amd64"
     })
-    void describeImagesFindsUbuntu2604ByCanonicalNamePattern(String arch, String imageId) {
-        String pa = arch.equals("arm64") ? "arm64" : "amd64";
+    void describeImagesFindsUbuntu2604ByCanonicalNamePattern(String arch, String pa, String imageId) {
         given()
             .formParam("Action", "DescribeImages")
             .formParam("Owner.1", "099720109477")
