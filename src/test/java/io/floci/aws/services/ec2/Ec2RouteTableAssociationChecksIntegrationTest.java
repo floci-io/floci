@@ -63,4 +63,14 @@ class Ec2RouteTableAssociationChecksIntegrationTest {
                 "Filter.2.Name", "association.main", "Filter.2.Value.1", "true")
                 .getString("DescribeRouteTablesResponse.routeTableSet.item.associationSet.item.routeTableAssociationId"));
     }
+
+    @Test
+    void mainAssociationRefusalPrecedesDryRun() {
+        String vpc = call(200, "CreateVpc", "CidrBlock", "10.204.0.0/16").getString("CreateVpcResponse.vpc.vpcId");
+        String mainAssoc = call(200, "DescribeRouteTables", "Filter.1.Name", "vpc-id", "Filter.1.Value.1", vpc,
+                "Filter.2.Name", "association.main", "Filter.2.Value.1", "true")
+                .getString("DescribeRouteTablesResponse.routeTableSet.item.associationSet.item.routeTableAssociationId");
+        XmlPath err = call(400, "DisassociateRouteTable", "AssociationId", mainAssoc, "DryRun", "true");
+        assertEquals("InvalidParameterValue", err.getString("Response.Errors.Error.Code"));
+    }
 }
