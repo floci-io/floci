@@ -94,13 +94,33 @@ class PromQlDiscoveryTest {
         assertEquals(List.of(), discovery(metrics, 100, 100).labels(nothing, null, null, null).data());
         AtomicLong reads = new AtomicLong();
         LongSupplier pastTheTimeout = () -> reads.getAndIncrement() == 0 ? 0L
-                : PromQlDiscovery.EXECUTION_TIMEOUT.plusSeconds(1).toNanos();
+                : PromQlScan.Limits.GUIDE.executionTimeout().plusSeconds(1).toNanos();
 
         PromQlException refused = assertThrows(PromQlException.class,
                 () -> discovery(metrics, 100, 100, pastTheTimeout).labels(nothing, null, null, null));
 
         assertEquals(422, refused.status());
         assertEquals("the query exceeded the execution timeout of 20 seconds", refused.getMessage());
+    }
+
+    @Test
+    void theScansBookkeepingCountsAgainstTheMemoryBudgetAndIsGivenBack() {
+        OtlpMetricsService metrics = metrics();
+        NumberDataPoint[] points = new NumberDataPoint[200];
+        for (int i = 0; i < points.length; i++) {
+            points[i] = point(MILLIS + i * DAY, "h" + i);
+        }
+        metrics.ingest(REGION, request(points).toByteArray());
+        AtomicLong pool = new AtomicLong();
+        // 200 days, a series in each: about 200 windows and 600 entries of bookkeeping, some 110 kB.
+        PromQlException refused = assertThrows(PromQlException.class,
+                () -> discovery(metrics, 50_000, pool).labels(List.of(selector()), null, null, null));
+        assertEquals(422, refused.status());
+        assertEquals(0, pool.get());
+
+        assertEquals(List.of("@aws.account", "@aws.region", "__name__", "host"),
+                discovery(metrics, 500_000, pool).labels(List.of(selector()), null, null, null).data());
+        assertEquals(0, pool.get());
     }
 
     @Test
@@ -144,8 +164,18 @@ class PromQlDiscoveryTest {
         RequestContext context = new RequestContext();
         context.setAccountId(ACCOUNT);
         context.setRegion(REGION);
-        return new PromQlDiscovery(metrics, context, maxSeries, maxSamples, PromQlDiscovery.EXECUTION_TIMEOUT,
-                nanoTime);
+        return new PromQlDiscovery(metrics, context, new PromQlScan.Limits(maxSeries, maxSamples,
+                PromQlScan.Limits.GUIDE.executionTimeout(), nanoTime));
+    }
+
+    private static PromQlDiscovery discovery(OtlpMetricsService metrics, long maxBytes, AtomicLong pool) {
+        RequestContext context = new RequestContext();
+        context.setAccountId(ACCOUNT);
+        context.setRegion(REGION);
+        PromQlScan.Limits guide = PromQlScan.Limits.GUIDE;
+        return new PromQlDiscovery(metrics, context, new PromQlScan.Limits(guide.maxSeriesPerWindow(),
+                guide.maxSamplesPerWindow(), guide.executionTimeout(), guide.nanoTime(), guide.maxSamplesInMemory(),
+                maxBytes, pool));
     }
 
     private static PromQlSelector selector() {

@@ -30,11 +30,13 @@ final class PromQlParameters {
     static final String START = "start";
     static final String END = "end";
     static final String LIMIT = "limit";
+    static final String QUERY = "query";
+    static final String TIME = "time";
     /**
      * The parameters the API reads. A request's others are dropped as they are read, so a body of many fields the API
      * does not read holds nothing.
      */
-    static final Set<String> NAMES = Set.of(MATCH, START, END, LIMIT);
+    static final Set<String> NAMES = Set.of(MATCH, START, END, LIMIT, QUERY, TIME);
     /** The longest form body Go's form parser reads: "10 MB is a lot of text". */
     static final int MAX_FORM_BYTES = 10 << 20;
 
@@ -112,14 +114,27 @@ final class PromQlParameters {
      * The request's {@code match[]} selectors. With {@code required}, a request giving none is refused as Prometheus
      * refuses it, and with {@code namingMetric} one not selecting a metric by an exact match on its name is too.
      */
+    /** How many characters the request's parameters hold, names and values. */
+    long characters() {
+        long characters = 0;
+        for (Map.Entry<String, List<String>> parameter : values.entrySet()) {
+            for (String value : parameter.getValue()) {
+                characters += parameter.getKey().length() + value.length();
+            }
+        }
+        return characters;
+    }
+
     List<PromQlSelector> selectors(boolean required, boolean namingMetric) {
         List<String> given = values.getOrDefault(MATCH, List.of());
         if (given.isEmpty() && required) {
             throw PromQlException.badData("no match[] parameter provided");
         }
         List<PromQlSelector> selectors = new ArrayList<>(given.size());
+        // The request's selectors share one budget for compiling their regular expressions.
+        PromQlRegex.Budget regexes = new PromQlRegex.Budget();
         for (String text : given) {
-            PromQlSelector selector = PromQlSelector.parse(text);
+            PromQlSelector selector = PromQlParser.selector(text, regexes);
             if (namingMetric && !selector.namesMetric()) {
                 throw PromQlException.badData("selectors without a metric-name equal matcher are not supported: "
                         + quote(text));

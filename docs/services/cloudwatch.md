@@ -589,11 +589,12 @@ Datapoints in any other namespace are never dropped for the ceiling, so what a c
 ### PromQL {#promql}
 
 CloudWatch serves PromQL through Prometheus-compatible HTTP endpoints on the monitoring host, over the
-metrics the OTLP endpoint ingested. Floci serves the two discovery operations so far; `QueryMetrics`
-(`/api/v1/query` and `/api/v1/query_range`) is not served yet.
+metrics the OTLP endpoint ingested. Floci serves instant queries and the two discovery operations so
+far; `QueryMetrics` over a range (`/api/v1/query_range`) is not served yet.
 
 | Operation | Path | Methods | IAM action |
 |---|---|---|---|
+| `QueryMetrics` | `/api/v1/query` | GET, POST | `cloudwatch:GetMetricData` and `cloudwatch:ListMetrics` |
 | `GetSeries` | `/api/v1/series` | GET, POST | `cloudwatch:ListMetrics` |
 | `GetLabels` | `/api/v1/labels` | GET, POST | `cloudwatch:ListMetrics` |
 | `GetLabels` | `/api/v1/label/<label_name>/values` | GET | `cloudwatch:ListMetrics` |
@@ -601,8 +602,8 @@ metrics the OTLP endpoint ingested. Floci serves the two discovery operations so
 Requests are signed with Signature Version 4 under the `monitoring` service name and read the metrics
 of the account and Region in their credential scope. With IAM enforcement on, an unsigned request
 returns HTTP 403 `MissingAuthenticationTokenException`, as on the OTLP endpoint. The parameters
-`match[]`, `start`, `end` and `limit` go in the URL query string of a GET or as form fields in the
-body of a POST; where a POST gives one in both, its body's comes first, as Prometheus reads them. As
+(`query`, `time`, `match[]`, `start`, `end` and `limit`) go in the URL query string of a GET or as
+form fields in the body of a POST; where a POST gives one in both, its body's comes first, as Prometheus reads them. As
 Go's form parser, which Prometheus reads them with, a POST body is read only with the
 `application/x-www-form-urlencoded` content type, and one longer than 10 MiB returns HTTP 400
 `bad_data` (`error parsing form values: http: POST too large`). A
@@ -610,6 +611,22 @@ time is a Unix timestamp in seconds, which may have a fraction, or an RFC 3339 t
 `GetSeries` needs `match[]`, `start` and `end`, and each of its selectors an exact match (`=`) on the
 metric name. `GetLabels` takes all four as optional, and without `start` and `end` reads every
 stored batch. Every answer uses the Prometheus JSON envelope, `{"status":"success","data":...}`.
+
+`QueryMetrics` evaluates its `query` at `time`, the current time when the request gives none, and
+answers its `resultType` (`vector`, `scalar`, `string`, or `matrix` for a range selector or subquery)
+and `result`, each sample's time in seconds with three decimals as the guide's sample response writes
+it (`[1780000000.000, "42"]`), and its value as Prometheus writes one. Each series selector of the
+query has to match the metric name exactly ("Selecting series only by labels, without a metric name,
+is not supported"). Evaluation follows Prometheus 3.0 over float samples: a selector takes each
+series' latest sample in the 5 minutes up to the time it reads, a range selector or subquery the
+samples in its range, left-open, and a subquery without a step steps every minute. The operators
+(arithmetic, comparison with or without `bool`, `and`, `or`, `unless`, with `on`, `ignoring`,
+`group_left` and `group_right`), the aggregations (`sum`, `avg`, `min`, `max`, `count`, `group`,
+`stddev`, `stdvar`, `topk`, `bottomk`, `quantile`, `count_values`), the `offset` and `@` modifiers, and
+every function Prometheus 3.0 has that is neither experimental nor of native histograms are served,
+each dropping the metric name where Prometheus does. Histogram functions, and the experimental
+functions and aggregations Prometheus serves only behind
+`--enable-feature=promql-experimental-functions`, are refused as unknown.
 
 A series carries the labels the user guide's "PromQL querying" page gives an OTLP data point:
 `__name__` for the metric name; `@resource.<attribute>` and `@resource.@schema_url`;
@@ -633,6 +650,9 @@ label names and label values come back sorted, as Prometheus sorts them.
 
 These limits from the user guide's "PromQL limits and restrictions" apply:
 
+- A query's result holds at most 500 series, or `limit` (1 to 500) of them; a longer one is truncated
+  with the guide's warning, `result truncated to the maximum of 500 series; refine the query or use
+  the limit parameter`, the number being the cap applied.
 - A discovery answer holds at most 10,000 series, label names or values, or `limit` (1 to 10,000)
   of them. A longer result is truncated and the envelope carries the warning
   `results truncated due to limit`, which Prometheus gives a result its limit truncated; the guide
@@ -646,11 +666,50 @@ These limits from the user guide's "PromQL limits and restrictions" apply:
 - A request still running after 20 seconds, the guide's execution timeout, returns HTTP 422
   `execution`, whatever its selectors select.
 
+Beyond the guide's limits, a query holding more than 50,000,000 samples in memory, those it loads and
+those it computes for a range, returns HTTP 422 `execution` with Prometheus's message for its
+`--query.max-samples` default, as does one that would take what the requests running at once hold
+between them past a quarter of the JVM's heap. A query reads the store once for all its selectors,
+keeping a sample only when a selector selecting its series reads at its time, so `m + m offset 1d`
+keeps two five-minute windows, not the day between them. What a request holds is counted as:
+
+- the text of its parameters, about 24 bytes a character for what parsing it builds, while it runs;
+- a sample it loads as its 16 bytes, twice that again while it is gathered, and a series as its labels
+  and about 256 bytes more; the read's own record of the series and 24-hour windows it has seen,
+  about 96 bytes for each series and 256 for each window, for discovery too;
+- a vector it computes as about 40 bytes a sample, and each label set it holds once, however many
+  series and vectors carry it on, as a selector, `sort` or a filter does, with the labels
+  `label_replace` and `label_join` write; these count until the query is evaluated, or until the end
+  of the subquery step they are computed in, the subquery then counting the samples and label sets it
+  keeps;
+- the signatures a vector matching or set operator keeps while it runs, and the copy of the values
+  `quantile_over_time` sorts while it sorts it.
+
+A range's samples are given back once the function reading them has reduced them. Once a query is
+evaluated it gives back all it holds but its result, which counts until its response has been
+written, or the client has gone; a response not written within 20 seconds, the guide's execution
+timeout, is reset, so a client that stops reading cannot keep it counted.
+`label_replace` writes only to a name of letters, digits and underscores, not starting with
+a digit, and `label_join` reads and writes only names that are not empty, as Prometheus 3.0 checks
+them, refusing others with HTTP 422 `execution`. An expression nested more
+than 256 levels deep, counting operators chained left to right, returns HTTP 400 `bad_data`, as does a
+string literal longer than 5,000 bytes, the limit the guide gives a matcher's value. A regular
+expression Go's `regexp` would refuse as too large (over 128 MiB of compiled program) or nested more
+than 1,000 levels deep is refused before it is compiled, in a selector as `bad_data` and in
+`label_replace` as `execution`, a pattern being sized as Go's parser sizes it, an empty group or
+alternative included. As the regular expression library Floci uses builds about 110 bytes for each
+instruction Go would compile, and copies a Unicode class's ranges into each class naming it (a `\p`
+class counts as 128 instructions, a bracket class more as it grows), the regular expressions of one
+request, its selectors' and `label_replace`'s, may compile to 100,000 such instructions between them,
+and a query compiles each of its patterns once.
+
 The per-account TPS and concurrency limits are not enforced. Errors use the Prometheus
 error envelope, `{"status":"error","errorType":"bad_data","error":"..."}`. Where Prometheus has a
 message for a failure (`no match[] parameter provided`, `end timestamp must not be before start
-time`, a timestamp it `cannot parse`, a selector's parse errors), Floci answers with it; the guide
-gives no messages, so the others are Floci's own.
+time`, a timestamp it `cannot parse`, a query's parse and type errors, a vector matching that finds
+duplicate series), Floci answers with it; the guide gives no messages, so the others are Floci's own.
+A query Prometheus cannot parse returns HTTP 400 `bad_data`, and one it cannot evaluate HTTP 422
+`execution`.
 
 ### Metric alarm updates
 

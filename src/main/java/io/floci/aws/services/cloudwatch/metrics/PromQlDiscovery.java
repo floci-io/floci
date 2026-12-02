@@ -4,22 +4,13 @@ import io.floci.aws.core.common.RequestContext;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
-import java.nio.ByteBuffer;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
-import java.util.Set;
 import java.util.SortedMap;
 import java.util.TreeSet;
 import java.util.function.Consumer;
-import java.util.function.LongSupplier;
 
 /**
  * CloudWatch's PromQL discovery operations over the OTLP metrics of the caller's account in the request's Region,
@@ -30,57 +21,34 @@ import java.util.function.LongSupplier;
  * labels exceed the cap, the response is truncated and a message is included in the standard Prometheus warnings
  * field. The HTTP status code remains 200." The warning is the one Prometheus gives a discovery response its limit
  * truncated. A request whose {@code start} and {@code end} are more than 30 days apart is refused with a 422 ("Max
- * range per request"), as is one that would scan more than 100,000 series or 300,000,000 samples in a 24-hour window
- * ("Max series scanned per 24h window", "Max samples scanned per 24h window"), the windows being UTC days, and one
- * still running after 20 seconds ("Execution timeout"), whatever it selects.
- *
- * <p>The stored requests are read one at a time, and what a request keeps stays bounded however much is stored: the
- * results it may answer with, its smallest {@code limit} in Prometheus's order, and fingerprints of the label sets it
- * counts toward the scan limits and of those its selectors were matched against: 128 bits of a SHA-256 digest, which
- * no two label sets can be made to share.
+ * range per request"), and its read of the stored metrics is bounded as {@link PromQlScan} bounds it. Of the results,
+ * it keeps only its smallest {@code limit} in Prometheus's order, so what it holds stays bounded however much is
+ * stored.
  */
 @ApplicationScoped
 public class PromQlDiscovery {
 
     static final int MAX_RESULTS = 10_000;
     static final String TRUNCATED = "results truncated due to limit";
-    static final int MAX_SERIES_PER_WINDOW = 100_000;
-    static final long MAX_SAMPLES_PER_WINDOW = 300_000_000L;
-    static final Duration EXECUTION_TIMEOUT = Duration.ofSeconds(20);
     private static final long MAX_RANGE_MILLIS = Duration.ofDays(30).toMillis();
-    private static final long WINDOW_MILLIS = Duration.ofDays(1).toMillis();
-    /** How many units of work, a data point read or a matcher evaluated, pass between two looks at the clock. */
-    private static final int CLOCK_INTERVAL = 16;
 
     private final OtlpMetricsService metrics;
     private final RequestContext requestContext;
-    private final int maxSeriesPerWindow;
-    private final long maxSamplesPerWindow;
-    private final Duration executionTimeout;
-    private final LongSupplier nanoTime;
+    private final PromQlScan.Limits limits;
 
     /** A discovery result and the warnings its envelope carries. */
     record Discovered<T>(List<T> data, List<String> warnings) {
     }
 
-    /** The first 128 bits of the SHA-256 digest of a label set ({@link Scan#fingerprint}). */
-    record Fingerprint(long high, long low) {
-    }
-
     @Inject
     public PromQlDiscovery(OtlpMetricsService metrics, RequestContext requestContext) {
-        this(metrics, requestContext, MAX_SERIES_PER_WINDOW, MAX_SAMPLES_PER_WINDOW, EXECUTION_TIMEOUT,
-                System::nanoTime);
+        this(metrics, requestContext, PromQlScan.Limits.GUIDE);
     }
 
-    PromQlDiscovery(OtlpMetricsService metrics, RequestContext requestContext, int maxSeriesPerWindow,
-                    long maxSamplesPerWindow, Duration executionTimeout, LongSupplier nanoTime) {
+    PromQlDiscovery(OtlpMetricsService metrics, RequestContext requestContext, PromQlScan.Limits limits) {
         this.metrics = metrics;
         this.requestContext = requestContext;
-        this.maxSeriesPerWindow = maxSeriesPerWindow;
-        this.maxSamplesPerWindow = maxSamplesPerWindow;
-        this.executionTimeout = executionTimeout;
-        this.nanoTime = nanoTime;
+        this.limits = limits;
     }
 
     /**
@@ -113,7 +81,7 @@ public class PromQlDiscovery {
         return found.discovered();
     }
 
-    /** Hands {@code selected} each series the request selects, once, counting what it scans against the limits. */
+    /** Hands {@code selected} each series the request selects, once. */
     private void scan(List<PromQlSelector> selectors, Long start, Long end,
                       Consumer<SortedMap<String, String>> selected) {
         long from = start == null ? Long.MIN_VALUE : start;
@@ -126,103 +94,14 @@ public class PromQlDiscovery {
                     "the time range between start and end exceeds the maximum of 30 days");
         }
         String region = requestContext.getRegion();
-        Scan scan = new Scan();
-        PromQlSeries.forEachPoint(metrics.eachRequest(region), requestContext.getAccountId(), region,
-                (labels, millis, value) -> {
-                    scan.work();
-                    if (millis < from || millis > to) {
-                        return;
-                    }
-                    Fingerprint fingerprint = scan.fingerprint(labels);
-                    if (scan.selects(selectors, labels, fingerprint) && scan.count(fingerprint, millis)) {
-                        selected.accept(labels);
-                    }
-                });
-    }
-
-    /** The series and samples a request has scanned, in all and in each 24-hour window, and the time it may run. */
-    private final class Scan {
-
-        private final Set<Fingerprint> selected = new HashSet<>();
-        private final Map<Fingerprint, Boolean> decided = new HashMap<>();
-        private final Map<Long, Set<Fingerprint>> seriesByWindow = new HashMap<>();
-        private final Map<Long, long[]> samplesByWindow = new HashMap<>();
-        private final long started = nanoTime.getAsLong();
-        private final MessageDigest digest = sha256();
-        private final byte[] length = new byte[Integer.BYTES];
-        private int sinceClock;
-
-        /** The fingerprint of a label set: its names and values, each its UTF-8 bytes after their length. */
-        Fingerprint fingerprint(SortedMap<String, String> labels) {
-            for (Map.Entry<String, String> label : labels.entrySet()) {
-                update(label.getKey());
-                update(label.getValue());
-            }
-            ByteBuffer hash = ByteBuffer.wrap(digest.digest());
-            return new Fingerprint(hash.getLong(), hash.getLong());
-        }
-
-        private void update(String text) {
-            byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
-            ByteBuffer.wrap(length).putInt(bytes.length);
-            digest.update(length);
-            digest.update(bytes);
-        }
-
-        /** Counts a unit of work, and refuses the request once it has run past the execution timeout. */
-        void work() {
-            if (++sinceClock < CLOCK_INTERVAL) {
-                return;
-            }
-            sinceClock = 0;
-            if (nanoTime.getAsLong() - started > executionTimeout.toNanos()) {
-                throw new PromQlException(422, PromQlException.EXECUTION, "the query exceeded the execution "
-                        + "timeout of " + executionTimeout.toSeconds() + " seconds");
-            }
-        }
-
-        /**
-         * Whether any of {@code selectors}, or none given, selects a series, each matcher a unit of work. A series is
-         * matched once, however many data points it has, while the decisions kept stay within the series a window
-         * may scan; past that, each data point is matched again.
-         */
-        boolean selects(List<PromQlSelector> selectors, SortedMap<String, String> labels, Fingerprint fingerprint) {
-            if (selectors.isEmpty()) {
-                return true;
-            }
-            Boolean known = decided.get(fingerprint);
-            if (known != null) {
-                return known;
-            }
-            boolean matched = false;
-            for (PromQlSelector selector : selectors) {
-                if (selector.matches(labels, this::work)) {
-                    matched = true;
-                    break;
-                }
-            }
-            if (decided.size() < maxSeriesPerWindow) {
-                decided.put(fingerprint, matched);
-            }
-            return matched;
-        }
-
-        /**
-         * Counts a sample of a selected series in its window, refusing the request past the window's limits, and
-         * whether the series is selected for the first time.
-         */
-        boolean count(Fingerprint fingerprint, long millis) {
-            long window = Math.floorDiv(millis, WINDOW_MILLIS);
-            if (++samplesByWindow.computeIfAbsent(window, ignored -> new long[1])[0] > maxSamplesPerWindow) {
-                throw new PromQlException(422, PromQlException.EXECUTION, "the query would scan more than "
-                        + maxSamplesPerWindow + " samples in a 24-hour window");
-            }
-            Set<Fingerprint> series = seriesByWindow.computeIfAbsent(window, ignored -> new HashSet<>());
-            if (series.add(fingerprint) && series.size() > maxSeriesPerWindow) {
-                throw new PromQlException(422, PromQlException.EXECUTION, "the query would scan more than "
-                        + maxSeriesPerWindow + " series in a 24-hour window");
-            }
-            return selected.add(fingerprint);
+        // Closed, so the scan gives back what its bookkeeping held.
+        try (PromQlScan scan = new PromQlScan(limits)) {
+            scan.run(metrics.eachRequest(region), requestContext.getAccountId(), region, selectors, from, to,
+                    (labels, fingerprint, first, millis, value) -> {
+                        if (first) {
+                            selected.accept(labels);
+                        }
+                    });
         }
     }
 
@@ -247,14 +126,6 @@ public class PromQlDiscovery {
 
         Discovered<T> discovered() {
             return new Discovered<>(new ArrayList<>(kept), truncated ? List.of(TRUNCATED) : List.of());
-        }
-    }
-
-    private static MessageDigest sha256() {
-        try {
-            return MessageDigest.getInstance("SHA-256");
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException("SHA-256 is not available", e);
         }
     }
 

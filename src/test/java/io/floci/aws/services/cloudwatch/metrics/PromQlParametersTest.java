@@ -99,6 +99,23 @@ class PromQlParametersTest {
     }
 
     @Test
+    void aRequestCountsTheCharactersOfItsParameters() {
+        assertEquals(10, query("match[]", "abc").characters());
+        assertEquals(21, query("query", "up", "time", "1780000000").characters());
+    }
+
+    @Test
+    void aRequestsSelectorsShareOneRegularExpressionBudget() {
+        String large = "{\"m\", x=~\"(a{1000}){60}\"}";
+        assertEquals(1, query("match[]", large).selectors(true, true).size());
+        MultivaluedMap<String, String> two = new MultivaluedHashMap<>();
+        two.add("match[]", large);
+        two.add("match[]", large);
+        assertBadData(parameters -> parameters.selectors(true, true), "may compile to at most 100000 instructions",
+                PromQlParameters.of(two));
+    }
+
+    @Test
     void aLimitIsFromOneToTheOperationsMaximum() {
         assertNull(query().limit(10_000));
         assertEquals(10_000, query("limit", "10000").limit(10_000));
