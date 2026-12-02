@@ -8,6 +8,7 @@ import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.services.configservice.model.ConfigRule;
 import io.floci.aws.services.configservice.model.ConfigRuleSource;
 import io.floci.aws.services.configservice.model.ConfigurationRecorder;
+import io.floci.aws.services.configservice.model.ConformancePack;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.ParkingStore;
 import org.junit.jupiter.api.Test;
@@ -337,6 +338,26 @@ class AwsConfigServiceTaggingTest {
         service.putConfigurationRecorder(REGION, recorder("default"), ENV_PROD);
 
         assertEquals(ENV_PROD, service.listTagsForResource(REGION, recorderArn(service)));
+    }
+
+    @Test
+    void aPackPutRetriedAfterAFailedCreationTagWriteEndsWithTheTags() {
+        AtomicBoolean failNextWrite = new AtomicBoolean(true);
+        AwsConfigService service = serviceWithTagStore(new InMemoryStorage<String, Map<String, String>>() {
+            @Override
+            public void put(String key, Map<String, String> value) {
+                if (failNextWrite.getAndSet(false)) {
+                    throw new IllegalStateException("tag store unavailable");
+                }
+                super.put(key, value);
+            }
+        });
+        ConformancePack pack = new ConformancePack("pack", null, null, "s3://bucket/t.yaml", null, null, null, null);
+
+        assertThrows(IllegalStateException.class, () -> service.putConformancePack(REGION, pack, ENV_PROD));
+        String arn = service.putConformancePack(REGION, pack, ENV_PROD).conformancePackArn();
+
+        assertEquals(ENV_PROD, service.listTagsForResource(REGION, arn));
     }
 
     private static AwsConfigService serviceWithTagStore(StorageBackend<String, Map<String, String>> tagStore) {
