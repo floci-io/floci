@@ -1983,7 +1983,7 @@ public class EcrService implements ResourceProvider, Resettable {
         List<String> catalog;
         try {
             catalog = registryManager.httpClient().catalogStrict();
-        } catch (IOException e) {
+        } catch (IOException | JacksonException e) {
             throw new IllegalStateException("ECR lifecycle sweep could not read the registry catalog", e);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();

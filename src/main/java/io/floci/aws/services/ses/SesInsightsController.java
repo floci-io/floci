@@ -1,6 +1,7 @@
 package io.floci.aws.services.ses;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.ses.SesMailboxValidation.Result;
 import io.floci.aws.services.ses.SesMailboxValidation.Verdict;
@@ -46,7 +47,7 @@ import static io.floci.aws.services.ses.SesV2Json.readOptionBody;
  * {@link SesMailboxValidation} derives the verdicts.
  */
 @Path("/v2/email")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class SesInsightsController {
 

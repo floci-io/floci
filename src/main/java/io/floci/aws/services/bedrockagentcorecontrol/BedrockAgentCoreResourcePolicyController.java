@@ -2,6 +2,7 @@ package io.floci.aws.services.bedrockagentcorecontrol;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.MediaTypes;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.DELETE;
@@ -18,7 +19,7 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 @Path("/resourcepolicy")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class BedrockAgentCoreResourcePolicyController {
 

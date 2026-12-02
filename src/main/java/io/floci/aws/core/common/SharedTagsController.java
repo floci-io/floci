@@ -36,7 +36,7 @@ import tools.jackson.databind.ObjectMapper;
  * {@code /v1/tags/{resourceArn}} instead.
  */
 @Path("/tags")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class SharedTagsController extends AbstractTagsController {
 
     @Inject

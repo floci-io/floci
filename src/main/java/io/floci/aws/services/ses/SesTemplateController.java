@@ -2,6 +2,7 @@ package io.floci.aws.services.ses;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.ses.model.EmailTemplate;
@@ -40,7 +41,7 @@ import static io.floci.aws.services.ses.SesV2Json.remapV1Exception;
  * the tenant-association guard.
  */
 @Path("/v2/email")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class SesTemplateController {
 

@@ -1,6 +1,7 @@
 package io.floci.aws.services.signer;
 
 import io.floci.aws.core.common.JsonErrorResponseUtils;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.signer.model.SigningJob;
 import io.floci.aws.services.signer.model.SigningProfile;
@@ -36,7 +37,7 @@ import java.util.List;
  * {@code SharedTagsController} through {@link SignerService} as a {@code TagHandler}.
  */
 @Path(SignerRouteFilter.INTERNAL_PREFIX)
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class SignerController {
 

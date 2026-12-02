@@ -7,6 +7,7 @@ import com.jayway.jsonpath.spi.json.Jackson3JsonNodeJsonProvider;
 import com.jayway.jsonpath.spi.mapper.Jackson3MappingProvider;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -126,7 +127,7 @@ public class ContextValueResolver {
         try {
             Object read = JsonPath.using(jsonPathConfiguration).parse(body).read("$." + path);
             value = read instanceof JsonNode node ? node : objectMapper.valueToTree(read);
-        } catch (JsonPathException | IllegalArgumentException | ClassCastException e) {
+        } catch (JsonPathException | IllegalArgumentException | ClassCastException | JacksonException e) {
             return null;
         }
         if (value == null || value.isNull() || value.isMissingNode()) {

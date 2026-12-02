@@ -1,6 +1,7 @@
 package io.floci.aws.services.dlm;
 
 import io.floci.aws.core.common.JsonErrorResponseUtils;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.dlm.model.LifecyclePolicy;
 import jakarta.inject.Inject;
@@ -27,7 +28,7 @@ import java.util.List;
 import java.util.Map;
 
 @Path(DlmRouteFilter.INTERNAL_PREFIX)
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class DlmController {
 

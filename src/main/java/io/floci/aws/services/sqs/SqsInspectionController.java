@@ -1,5 +1,6 @@
 package io.floci.aws.services.sqs;
 
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.sqs.model.Message;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
@@ -25,7 +26,7 @@ import java.util.Map;
  * Provides non-destructive peek of all messages (visible and in-flight) for test helpers.
  */
 @Path("/_aws/sqs/messages")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class SqsInspectionController {
 
     private final SqsService sqsService;

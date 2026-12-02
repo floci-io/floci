@@ -1,5 +1,6 @@
 package io.floci.aws.services.kinesis;
 
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.kinesis.model.KinesisRecord;
 import io.floci.aws.services.kinesis.model.KinesisShard;
@@ -30,7 +31,7 @@ import java.util.Set;
  * state and do not follow AWS error-response conventions.
  */
 @Path("/_aws/kinesis")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class KinesisInspectionController {
 
     private final KinesisService kinesisService;

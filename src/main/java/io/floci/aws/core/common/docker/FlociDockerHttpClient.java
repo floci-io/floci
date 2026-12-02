@@ -46,6 +46,7 @@ import org.apache.hc.core5.pool.PoolStats;
 import org.apache.hc.core5.util.TimeValue;
 import org.apache.hc.core5.util.Timeout;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -245,7 +246,7 @@ public final class FlociDockerHttpClient implements DockerHttpClient {
             }
             return new FlociResponse(httpRequest, response, ttyExec && response.getCode() == 200,
                     openOfKind, openOfService);
-        } catch (IOException e) {
+        } catch (IOException | JacksonException e) {
             throw new RuntimeException(e);
         } catch (LinkageError e) {
             // docker-java's named-pipe socket loads JNA when the pipe will not open. A JNA that

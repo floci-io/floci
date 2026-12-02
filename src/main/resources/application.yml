@@ -23,6 +23,9 @@ quarkus:
 
   http:
     port: ${floci.port}
+    # Quarkus 3 (Vert.x 4) split query strings on ';' as well as '&'; Quarkus 4 splits on '&' only.
+    # Keep the Quarkus 3 split so a query a client sends with a raw ';' reads as it did before.
+    use-semicolon-as-query-param-delimiter: true
     # Loopback by default. Any other address (0.0.0.0, a LAN IP) also needs
     # floci.security.allow-unsafe-network-exposure, or Floci refuses to start.
     # Env var: QUARKUS_HTTP_HOST=0.0.0.0

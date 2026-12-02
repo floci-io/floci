@@ -1,6 +1,7 @@
 package io.floci.aws.services.lambda;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.lambda.model.FunctionEventInvokeConfig;
 import jakarta.inject.Inject;
@@ -34,7 +35,7 @@ import java.util.Map;
  * ListFunctionEventInvokeConfigs:  GET    /2019-09-25/functions/{FunctionName}/event-invoke-config/list
  */
 @Path("/")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class LambdaEventInvokeController {
 

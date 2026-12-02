@@ -472,7 +472,7 @@ public class GlueIcebergCatalog {
         } catch (AwsException e) {
             throw IcebergRestException.badRequest("Cannot read table metadata " + metadataLocation + ": "
                     + e.getMessage());
-        } catch (IOException | ClassCastException e) {
+        } catch (IOException | ClassCastException | JacksonException e) {
             throw IcebergRestException.badRequest("Cannot read table metadata " + metadataLocation + ": "
                     + e.getMessage());
         }

@@ -2,6 +2,7 @@ package io.floci.aws.services.iot;
 
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.iot.model.IotAuthorizer;
 import jakarta.inject.Inject;
@@ -29,7 +30,7 @@ import tools.jackson.databind.node.ObjectNode;
  * shapes the AWS SDKs use.
  */
 @Path("/")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class IotAuthorizerController {
 

@@ -1,5 +1,6 @@
 package io.floci.aws.services.ses;
 
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.services.ses.model.SentAttachment;
 import io.floci.aws.services.ses.model.SentEmail;
 import jakarta.inject.Inject;
@@ -23,7 +24,7 @@ import java.util.List;
  * removes the message named by {@code id}, or every message without it.
  */
 @Path("/_aws/ses")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class SesInspectionController {
 
     private final SesSentEmailService sentEmailService;

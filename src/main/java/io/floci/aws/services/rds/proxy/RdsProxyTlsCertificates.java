@@ -9,6 +9,7 @@ import io.floci.aws.services.acm.CertificateGenerator;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
 
 import javax.net.ssl.SSLContext;
@@ -110,7 +111,7 @@ public class RdsProxyTlsCertificates {
             if (Files.exists(metadataFile)) {
                 try {
                     sans.addAll(readMetadata(metadataFile));
-                } catch (IOException e) {
+                } catch (IOException | JacksonException e) {
                     LOG.warnv(e, "RDS proxy TLS: invalid SAN metadata at {0}; keeping the CA and using default hosts",
                             metadataFile);
                 }

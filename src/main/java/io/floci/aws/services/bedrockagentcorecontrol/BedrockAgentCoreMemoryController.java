@@ -2,6 +2,7 @@ package io.floci.aws.services.bedrockagentcorecontrol;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -40,7 +41,7 @@ import java.util.Map;
  * ({@code /memories/create}, {@code /memories/{id}/details}, …).
  */
 @Path("/memories")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class BedrockAgentCoreMemoryController {
 
@@ -201,7 +202,7 @@ public class BedrockAgentCoreMemoryController {
     @POST
     @Path("/{memoryId}/events")
     @Consumes(MediaType.APPLICATION_JSON)
-    @Produces(MediaType.APPLICATION_JSON)
+    @Produces(MediaTypes.APPLICATION_JSON_UTF8)
     public Response createEvent(@Context HttpHeaders headers,
                                 @PathParam("memoryId") String memoryId,
                                 CreateEventRequest request) {
@@ -223,7 +224,7 @@ public class BedrockAgentCoreMemoryController {
     @POST
     @Path("/{memoryId}/actor/{actorId}/sessions/{sessionId}")
     @Consumes(MediaType.APPLICATION_JSON)
-    @Produces(MediaType.APPLICATION_JSON)
+    @Produces(MediaTypes.APPLICATION_JSON_UTF8)
     public Response listEvents(@Context HttpHeaders headers,
                                @PathParam("memoryId") String memoryId,
                                @PathParam("actorId") String actorId,
@@ -248,7 +249,7 @@ public class BedrockAgentCoreMemoryController {
 
     @GET
     @Path("/{memoryId}/actor/{actorId}/sessions/{sessionId}/events/{eventId}")
-    @Produces(MediaType.APPLICATION_JSON)
+    @Produces(MediaTypes.APPLICATION_JSON_UTF8)
     public Response getEvent(@Context HttpHeaders headers,
                              @PathParam("memoryId") String memoryId,
                              @PathParam("actorId") String actorId,
@@ -265,7 +266,7 @@ public class BedrockAgentCoreMemoryController {
 
     @DELETE
     @Path("/{memoryId}/actor/{actorId}/sessions/{sessionId}/events/{eventId}")
-    @Produces(MediaType.APPLICATION_JSON)
+    @Produces(MediaTypes.APPLICATION_JSON_UTF8)
     public Response deleteEvent(@Context HttpHeaders headers,
                                 @PathParam("memoryId") String memoryId,
                                 @PathParam("actorId") String actorId,

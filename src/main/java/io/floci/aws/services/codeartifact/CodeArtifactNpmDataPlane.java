@@ -22,7 +22,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
-import tools.jackson.core.exc.StreamConstraintsException;
+import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -817,7 +817,7 @@ public class CodeArtifactNpmDataPlane {
         NpmPublishEnvelopeScanner.Envelope envelope;
         try (InputStream in = new BufferedInputStream(Files.newInputStream(Path.of(spoolPath)))) {
             envelope = NpmPublishEnvelopeScanner.scan(in);
-        } catch (StreamConstraintsException e) {
+        } catch (NpmPublishEnvelopeScanner.LimitExceeded e) {
             LOG.debugv(e, "Publish for {0}/{1} is not a confirmable republish: {2}",
                     npmRequest.domain(), npmRequest.repository(), e.getMessage());
             // Raised by Greptile's review: forwarding unconditionally on any scan failure, as
@@ -840,7 +840,7 @@ public class CodeArtifactNpmDataPlane {
             NpmPublishEnvelopeScanner.Envelope lenientEnvelope;
             try (InputStream in = new BufferedInputStream(Files.newInputStream(Path.of(spoolPath)))) {
                 lenientEnvelope = NpmPublishEnvelopeScanner.scanLeniently(in);
-            } catch (IOException lenientFailure) {
+            } catch (IOException | JacksonException lenientFailure) {
                 return new RepublishCheck(false, 0L, identity, Map.of(),
                         "Could not determine which version(s) this publish names.", Map.of());
             }
@@ -863,7 +863,7 @@ public class CodeArtifactNpmDataPlane {
             }
             return new RepublishCheck(false, lenientTotalAttachmentBytes, identity, lenientReadmeByVersion, null,
                     lenientBeforeRevisionByVersion);
-        } catch (IOException e) {
+        } catch (IOException | JacksonException e) {
             LOG.debugv(e, "Publish for {0}/{1} is not a confirmable republish: {2}",
                     npmRequest.domain(), npmRequest.repository(), e.getMessage());
             return new RepublishCheck(false, 0L, identity, Map.of(), null, Map.of());

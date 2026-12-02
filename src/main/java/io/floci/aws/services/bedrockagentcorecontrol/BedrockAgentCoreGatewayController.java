@@ -1,5 +1,6 @@
 package io.floci.aws.services.bedrockagentcorecontrol;
 
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -31,7 +32,7 @@ import java.util.Map;
 
 /** Standard-REST endpoints for AgentCore gateways and gateway targets. */
 @Path("/gateways")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class BedrockAgentCoreGatewayController {
 

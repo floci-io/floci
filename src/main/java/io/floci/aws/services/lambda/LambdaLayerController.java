@@ -1,6 +1,7 @@
 package io.floci.aws.services.lambda;
 
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.lambda.model.LambdaLayerVersion;
@@ -39,7 +40,7 @@ import java.util.Map;
  * RemoveLayerVersionPermission: DELETE /2018-10-31/layers/{LayerName}/versions/{VersionNumber}/policy/{StatementId}
  */
 @Path("/2018-10-31")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class LambdaLayerController {
 

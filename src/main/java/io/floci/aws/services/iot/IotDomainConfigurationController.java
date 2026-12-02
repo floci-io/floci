@@ -1,6 +1,7 @@
 package io.floci.aws.services.iot;
 
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.iot.model.IotDomainConfiguration;
 import io.floci.aws.services.iot.model.IotDomainConfiguration.AuthorizerConfig;
@@ -30,7 +31,7 @@ import tools.jackson.databind.node.ObjectNode;
  * ListDomainConfigurations, on the paths and shapes the AWS SDKs use.
  */
 @Path("/domainConfigurations")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class IotDomainConfigurationController {
 

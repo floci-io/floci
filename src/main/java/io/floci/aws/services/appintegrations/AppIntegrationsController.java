@@ -2,6 +2,7 @@ package io.floci.aws.services.appintegrations;
 
 import io.floci.aws.core.common.JsonErrorResponseUtils;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.appintegrations.model.DataIntegration;
 import io.floci.aws.services.appintegrations.model.EventIntegration;
@@ -37,7 +38,7 @@ import java.util.Optional;
  * emulator's not-found handling rather than a stub success.
  */
 @Path("/")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class AppIntegrationsController {
 

@@ -3,6 +3,7 @@ package io.floci.aws.services.kinesisvideo;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonErrorResponseUtils;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.kinesisvideo.model.KinesisVideoStream;
 import jakarta.inject.Inject;
@@ -26,7 +27,7 @@ import java.util.Map;
 
 /** Kinesis Video Streams control plane (rest-json, API version 2017-09-30): the stream lifecycle. */
 @Path("/")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class KinesisVideoController {
     private final KinesisVideoService kinesisVideoService;

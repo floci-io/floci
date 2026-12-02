@@ -1,5 +1,6 @@
 package io.floci.aws.services.sns;
 
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.services.sns.model.PushNotification;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
 import jakarta.inject.Inject;
@@ -23,7 +24,7 @@ import java.util.Map;
  * a way to assert what would have been sent. This controller exposes that capture.
  */
 @Path("/_aws/sns/push-notifications")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class SnsPushInspectionController {
 
     private final SnsService snsService;

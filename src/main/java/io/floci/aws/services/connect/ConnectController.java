@@ -2,6 +2,7 @@ package io.floci.aws.services.connect;
 
 import io.floci.aws.core.common.JsonErrorResponseUtils;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.connect.model.ConnectInstance;
 import io.floci.aws.services.connect.model.ConnectStorageConfig;
@@ -37,7 +38,7 @@ import java.util.Map;
  * not-found handling rather than a stub success.
  */
 @Path("/instance")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class ConnectController {
 

@@ -1,6 +1,7 @@
 package io.floci.aws.services.lambda;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.lambda.model.LambdaUrlConfig;
@@ -29,7 +30,7 @@ import java.util.Map;
  * AWS Lambda Function URL configuration API.
  */
 @Path("/2021-10-31/functions/{FunctionName}")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class LambdaUrlController {
 

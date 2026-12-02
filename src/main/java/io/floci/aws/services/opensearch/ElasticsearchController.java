@@ -2,6 +2,7 @@ package io.floci.aws.services.opensearch;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
@@ -34,7 +35,7 @@ import java.util.List;
  * legacy instance types end in {@code .elasticsearch} where the store holds {@code .search}.
  */
 @Path("/2015-01-01")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class ElasticsearchController {
 

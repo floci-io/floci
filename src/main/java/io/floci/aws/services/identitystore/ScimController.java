@@ -3,6 +3,7 @@ package io.floci.aws.services.identitystore;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.UuidShapes;
 import io.floci.aws.services.identitystore.model.Group;
 import io.floci.aws.services.identitystore.model.Membership;
@@ -45,7 +46,7 @@ import java.util.stream.Collectors;
 @ApplicationScoped
 @Path("/{tenantId}/scim/v2")
 @Consumes(MediaType.APPLICATION_JSON)
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class ScimController {
     private static final String GROUP_SCHEMA = "urn:ietf:params:scim:schemas:core:2.0:Group";
     private static final String USER_SCHEMA = "urn:ietf:params:scim:schemas:core:2.0:User";

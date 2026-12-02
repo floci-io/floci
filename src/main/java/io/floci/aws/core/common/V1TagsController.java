@@ -26,7 +26,7 @@ import tools.jackson.databind.ObjectMapper;
  * matching {@link TagHandler}. Handlers opt in to this path with {@link V1Tags}.
  */
 @Path("/v1/tags")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class V1TagsController extends AbstractTagsController {
 
     @Inject

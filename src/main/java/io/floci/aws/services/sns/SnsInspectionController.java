@@ -1,5 +1,6 @@
 package io.floci.aws.services.sns;
 
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.services.sns.model.SentSms;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.DELETE;
@@ -29,7 +30,7 @@ import java.util.List;
  *     are signed with, the {@code SigningCertURL} of every signed message
  */
 @Path("/_aws/sns")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class SnsInspectionController {
 
     private static final String PEM_MEDIA_TYPE = "application/x-pem-file";

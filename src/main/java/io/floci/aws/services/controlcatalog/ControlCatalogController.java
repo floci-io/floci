@@ -2,6 +2,7 @@ package io.floci.aws.services.controlcatalog;
 
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.JsonErrorResponseUtils;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
@@ -16,7 +17,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 @Path("/")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class ControlCatalogController {
     private final ControlCatalogService controlCatalogService;

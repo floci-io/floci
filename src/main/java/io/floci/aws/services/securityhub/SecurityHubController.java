@@ -3,6 +3,7 @@ package io.floci.aws.services.securityhub;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonErrorResponseUtils;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -33,7 +34,7 @@ import java.util.List;
 import java.util.Map;
 
 @Path("/")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class SecurityHubController {
     private final SecurityHubService securityHubService;

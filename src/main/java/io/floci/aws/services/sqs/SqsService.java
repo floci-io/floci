@@ -527,7 +527,7 @@ public class SqsService implements Resettable, ResourceProvider {
         }
         try {
             return MIGRATION_MAPPER.valueToTree(a).equals(MIGRATION_MAPPER.valueToTree(b));
-        } catch (IllegalArgumentException e) {
+        } catch (IllegalArgumentException | JacksonException e) {
             LOG.debugv("SQS migration could not compare stored values: {0}", e.getMessage());
             return false;
         }

@@ -252,8 +252,8 @@ public class PostgresSnapshotExporter implements SnapshotExporter {
                         layout.dataFileKey(table.database(), table.schema(), table.name()), parquet, PARQUET, Map.of());
             }
             return size;
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
+        } catch (IOException | JacksonException e) {
+            throw new UncheckedIOException(JacksonExceptions.asIOException(e));
         } finally {
             for (String key : staged) {
                 deleteQuietly(stagingBucket, key);

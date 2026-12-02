@@ -1,9 +1,12 @@
 package io.floci.aws.services.codeartifact;
 
+import io.floci.aws.core.common.JacksonExceptions;
+import tools.jackson.core.JacksonException;
 import tools.jackson.core.JsonParser;
 import tools.jackson.core.JsonToken;
 import tools.jackson.core.StreamReadConstraints;
 import tools.jackson.core.StreamReadFeature;
+import tools.jackson.core.exc.StreamConstraintsException;
 import tools.jackson.core.json.JsonFactory;
 
 import java.io.IOException;
@@ -125,6 +128,24 @@ final class NpmPublishEnvelopeScanner {
             NpmPublishEnvelopeScanner scanner = new NpmPublishEnvelopeScanner(parser);
             scanner.parseEnvelope();
             return scanner.envelope();
+        } catch (StreamConstraintsException e) {
+            throw new LimitExceeded(e);
+        } catch (JacksonException e) {
+            // Callers tell an envelope that is not one from one that is by this IOException.
+            throw JacksonExceptions.asIOException(e);
+        }
+    }
+
+    /**
+     * An envelope past one of the parser's limits (a string or nesting the strict scan refuses), as opposed to
+     * one that is not JSON; Jackson 2 reported both as IOExceptions of their own types.
+     */
+    static final class LimitExceeded extends IOException {
+
+        private static final long serialVersionUID = 1L;
+
+        LimitExceeded(StreamConstraintsException cause) {
+            super(cause.getMessage(), cause);
         }
     }
 

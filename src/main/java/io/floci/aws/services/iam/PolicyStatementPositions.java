@@ -1,5 +1,6 @@
 package io.floci.aws.services.iam;
 
+import tools.jackson.core.JacksonException;
 import tools.jackson.core.JsonParser;
 import tools.jackson.core.JsonToken;
 import tools.jackson.core.TokenStreamLocation;
@@ -62,7 +63,7 @@ final class PolicyStatementPositions {
                 return statementSpans(parser, value);
             }
             return List.of();
-        } catch (IOException e) {
+        } catch (IOException | JacksonException e) {
             return List.of();
         }
     }

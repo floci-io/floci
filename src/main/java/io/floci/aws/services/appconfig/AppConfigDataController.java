@@ -1,5 +1,6 @@
 package io.floci.aws.services.appconfig;
 
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.services.appconfig.AppConfigDataService.ConfigurationData;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.*;
@@ -12,7 +13,7 @@ import java.io.IOException;
 import java.util.Map;
 
 @Path("/")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class AppConfigDataController {
     private static final Logger LOG = Logger.getLogger(AppConfigDataController.class);

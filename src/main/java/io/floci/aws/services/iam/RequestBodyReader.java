@@ -8,6 +8,7 @@ import io.floci.aws.core.common.ResteasyRequests;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.MediaType;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -90,7 +91,7 @@ public final class RequestBodyReader {
         try {
             JsonNode value = readTree(body, mt, objectMapper).path(key);
             return value.isString() ? JsonNodes.asText(value) : null;
-        } catch (IOException e) {
+        } catch (IOException | JacksonException e) {
             LOG.debugv(e, "Failed to parse request document for IAM enforcement");
             return null;
         }

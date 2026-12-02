@@ -1,5 +1,6 @@
 package io.floci.aws.services.lambdaweb;
 
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.lambdaweb.LambdaWebResponses.View;
@@ -34,7 +35,7 @@ import java.util.Map;
  * member is camelCase.
  */
 @Path("/2025-03-07")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.WILDCARD)
 public class LambdaWebController {
 

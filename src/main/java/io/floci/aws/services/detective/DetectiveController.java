@@ -3,6 +3,7 @@ package io.floci.aws.services.detective;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonErrorResponseUtils;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.detective.model.DetectiveMember;
 import io.floci.aws.services.detective.model.DetectiveState;
@@ -25,7 +26,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 @Path("/")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class DetectiveController {
     private final DetectiveService service;

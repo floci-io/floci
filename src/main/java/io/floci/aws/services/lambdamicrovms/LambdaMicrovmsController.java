@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.lambdamicrovms.LambdaMicrovmsService.BuildSpec;
 import io.floci.aws.services.lambdamicrovms.LambdaMicrovmsService.Microvm;
@@ -47,7 +48,7 @@ import java.util.Map;
  * descriptor because requests sign as {@code lambda}.</p>
  */
 @Path("/2025-09-09")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class LambdaMicrovmsController {
 

@@ -1,6 +1,7 @@
 package io.floci.aws.services.account;
 
 import io.floci.aws.core.common.JsonErrorResponseUtils;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.services.account.model.AccountInformation;
 import io.floci.aws.services.account.model.AlternateContact;
@@ -21,7 +22,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.time.temporal.ChronoUnit;
 
 @Path("/")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class AccountController {
     // Floci has no phone verification flow, so every account reports this status.

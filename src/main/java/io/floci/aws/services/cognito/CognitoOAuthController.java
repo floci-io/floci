@@ -3,6 +3,7 @@ package io.floci.aws.services.cognito;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.services.cognito.model.CognitoAuthorizationCode;
 import io.floci.aws.services.cognito.model.CognitoAuthorizationTransaction;
 import io.floci.aws.services.cognito.model.CognitoUser;
@@ -44,7 +45,7 @@ import java.util.regex.Pattern;
 
 @ApplicationScoped
 @Path("/")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class CognitoOAuthController {
 
     /** What the hosted sign-in form shows for a wrong password; not the IDP API's wording, which ends in a period. */
@@ -147,7 +148,7 @@ public class CognitoOAuthController {
 
     @GET
     @Path("/cognito-idp/login")
-    @Produces({MediaType.TEXT_HTML, MediaType.APPLICATION_JSON})
+    @Produces({MediaType.TEXT_HTML, MediaTypes.APPLICATION_JSON_UTF8})
     public Response loginPage(@Context ContainerRequestContext requestContext,
                               @QueryParam("client_id") String clientId,
                               @QueryParam("redirect_uri") String redirectUri,
@@ -176,7 +177,7 @@ public class CognitoOAuthController {
     @POST
     @Path("/cognito-idp/login")
     @Consumes(MediaType.APPLICATION_FORM_URLENCODED)
-    @Produces({MediaType.TEXT_HTML, MediaType.APPLICATION_JSON})
+    @Produces({MediaType.TEXT_HTML, MediaTypes.APPLICATION_JSON_UTF8})
     public Response login(@Context ContainerRequestContext requestContext,
                           @CookieParam(CSRF_COOKIE) String csrfCookie,
                           MultivaluedMap<String, String> formParams) {

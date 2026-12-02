@@ -1,5 +1,6 @@
 package io.floci.aws.core.common;
 
+import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -209,7 +210,7 @@ public final class AwsPartitions {
                 throw new IllegalStateException("Partition catalog resource not found: " + RESOURCE_NAME);
             }
             return parse(in);
-        } catch (IOException e) {
+        } catch (IOException | JacksonException e) {
             throw new IllegalStateException("Failed to read the partition catalog " + RESOURCE_NAME, e);
         }
     }

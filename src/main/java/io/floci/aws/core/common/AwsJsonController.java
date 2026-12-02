@@ -119,7 +119,7 @@ public class AwsJsonController {
      */
     @POST
     @Consumes("application/json")
-    @Produces("application/json")
+    @Produces(MediaTypes.APPLICATION_JSON_UTF8)
     @RunOnVirtualThread
     public Response handlePlainJsonRequest(
             @HeaderParam("X-Amz-Target") String target,

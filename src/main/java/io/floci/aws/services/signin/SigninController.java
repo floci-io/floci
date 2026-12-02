@@ -1,6 +1,7 @@
 package io.floci.aws.services.signin;
 
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.services.iam.model.SessionCreds;
 import io.floci.aws.services.signin.model.AuthorizationRequest;
 import io.floci.aws.services.signin.model.TokenResult;
@@ -31,7 +32,7 @@ import java.util.Map;
 
 /** AWS Sign-In data-plane endpoints used by the CLI login credentials provider. */
 @Path("/")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class SigninController {
 
     private final SigninService signinService;

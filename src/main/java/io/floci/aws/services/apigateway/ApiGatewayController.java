@@ -2,6 +2,7 @@ package io.floci.aws.services.apigateway;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -73,7 +74,7 @@ import java.util.function.Function;
  * Unified AWS API Gateway management endpoints (v1 REST and v2 HTTP).
  */
 @Path("/")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes({MediaType.APPLICATION_JSON, "application/json-patch+json"})
 public class ApiGatewayController {
 
@@ -309,7 +310,7 @@ public class ApiGatewayController {
 
     @GET
     @Path("/restapis/{apiId}/stages/{stageName}/exports/{exportType}")
-    @Produces({MediaType.APPLICATION_JSON, "application/yaml"})
+    @Produces({MediaTypes.APPLICATION_JSON_UTF8, "application/yaml"})
     public Response getExport(@Context HttpHeaders headers, @PathParam("apiId") String apiId,
                               @PathParam("stageName") String stageName, @PathParam("exportType") String exportType,
                               @QueryParam("extensions") String extensions) {
@@ -391,7 +392,7 @@ public class ApiGatewayController {
                         throw new AwsException("BadRequestException", "Each patch operation must be an object", 400);
                     }
                     patchOperations.add(operation);
-                } catch (IllegalArgumentException e) {
+                } catch (IllegalArgumentException | JacksonException e) {
                     throw new AwsException("BadRequestException", "Invalid patch operation", 400);
                 }
             }

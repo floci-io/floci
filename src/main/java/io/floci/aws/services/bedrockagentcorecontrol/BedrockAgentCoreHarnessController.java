@@ -1,6 +1,7 @@
 package io.floci.aws.services.bedrockagentcorecontrol;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -38,7 +39,7 @@ import java.time.temporal.ChronoUnit;
  * {@code /harnesses/invoke}, {@code BedrockAgentCoreHarnessInvokeController}.
  */
 @Path("/harnesses")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class BedrockAgentCoreHarnessController {
 
     private static final Logger LOG = Logger.getLogger(BedrockAgentCoreHarnessController.class);

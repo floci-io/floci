@@ -1,6 +1,7 @@
 package io.floci.aws.services.resourcegroups;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.services.resourcegroups.model.ResourceGroup;
@@ -22,7 +23,7 @@ import java.util.Map;
 
 @Path(ResourceGroupsRouteFilter.INTERNAL_PREFIX)
 @Consumes(MediaType.APPLICATION_JSON)
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class ResourceGroupsController {
     private final ResourceGroupsService service;
     private final RegionResolver regions;

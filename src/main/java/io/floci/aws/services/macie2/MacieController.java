@@ -3,6 +3,7 @@ package io.floci.aws.services.macie2;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonErrorResponseUtils;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.iam.ServiceLinkedRoles;
@@ -29,7 +30,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 @Path("/")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class MacieController {
     private final MacieService macieService;

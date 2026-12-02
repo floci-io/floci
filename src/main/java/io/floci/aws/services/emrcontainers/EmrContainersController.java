@@ -1,6 +1,7 @@
 package io.floci.aws.services.emrcontainers;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.services.emrcontainers.EmrContainersService.ListQuery;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -24,7 +25,7 @@ import java.util.List;
 /** EMR on EKS's routes, under the prefix {@link EmrContainersRouteFilter} moves them to. */
 @Path(EmrContainersRouteFilter.INTERNAL_PREFIX)
 @ApplicationScoped
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class EmrContainersController {
 

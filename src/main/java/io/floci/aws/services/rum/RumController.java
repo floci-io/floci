@@ -1,6 +1,7 @@
 package io.floci.aws.services.rum;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.rum.model.AppMonitor;
 import jakarta.inject.Inject;
@@ -34,7 +35,7 @@ import tools.jackson.databind.node.ObjectNode;
  * {@code /{bucket}/{key}} template routes, so these routes win with no extra routing wiring.
  */
 @Path("/")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class RumController {
 

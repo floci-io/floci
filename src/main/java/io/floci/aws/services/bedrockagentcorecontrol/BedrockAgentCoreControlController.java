@@ -1,5 +1,6 @@
 package io.floci.aws.services.bedrockagentcorecontrol;
 
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -38,7 +39,7 @@ import java.util.Map;
  * Mutations return HTTP 202; reads/lists return 200. No real agent execution.
  */
 @Path("/")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class BedrockAgentCoreControlController {
 

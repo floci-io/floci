@@ -206,7 +206,7 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
     private Reply send(Scope scope, Api api, String action, JsonNode body) {
         try {
             return client.send(scope, api, action, body);
-        } catch (IOException e) {
+        } catch (IOException | JacksonException e) {
             throw notAnswered(e);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();

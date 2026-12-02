@@ -1,5 +1,6 @@
 package io.floci.aws.services.ssoportal;
 
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.services.ssoportal.model.PortalAccountInfo;
 import io.floci.aws.services.ssoportal.model.PortalRoleCredentials;
@@ -20,7 +21,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 @ApplicationScoped
 @Path("/")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class SsoPortalController {
     private final SsoPortalService service;
     private final ObjectMapper objectMapper;

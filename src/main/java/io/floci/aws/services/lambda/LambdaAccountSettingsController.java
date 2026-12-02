@@ -1,5 +1,6 @@
 package io.floci.aws.services.lambda;
 
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.GET;
@@ -20,7 +21,7 @@ import tools.jackson.databind.node.ObjectNode;
  * derived from the caller's stored functions.
  */
 @Path("/2016-08-19")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class LambdaAccountSettingsController {
 
     private static final long ACCOUNT_TOTAL_CODE_SIZE_BYTES = 80_530_636_800L;

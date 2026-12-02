@@ -2,6 +2,7 @@ package io.floci.aws.services.lambdamicrovms;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.lambda.LambdaArnUtils;
 import io.floci.aws.services.lambdamicrovms.LambdaMicrovmsService.ConnectorVersion;
@@ -38,7 +39,7 @@ import java.util.List;
  * unlike the camelCase Lambda Microvms model.
  */
 @Path("/2026-04-04")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class LambdaNetworkConnectorsController {
 

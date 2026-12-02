@@ -2,6 +2,7 @@ package io.floci.aws.services.lambda.durable;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
@@ -50,7 +51,7 @@ import java.util.Set;
  * and the CLI and curl send it raw, so the ARN templates match greedily.
  */
 @Path("/2025-12-01")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.WILDCARD)
 public class DurableExecutionController {
 

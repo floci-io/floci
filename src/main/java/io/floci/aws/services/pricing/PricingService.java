@@ -9,6 +9,7 @@ import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
@@ -96,7 +97,7 @@ public class PricingService {
                 servicesOrdered.add(se);
             }
             LOG.infov("Pricing snapshot loaded: {0} services.", servicesOrdered.size());
-        } catch (IOException e) {
+        } catch (IOException | JacksonException e) {
             LOG.errorv(e, "Failed to load pricing snapshot from {0}", loader.describe());
         }
     }
@@ -150,7 +151,7 @@ public class PricingService {
         JsonNode node;
         try {
             node = loader.readJson(resource, objectMapper);
-        } catch (IOException e) {
+        } catch (IOException | JacksonException e) {
             throw new AwsException("InternalFailure", "Failed to read snapshot: " + resource, 500);
         }
 
@@ -239,7 +240,7 @@ public class PricingService {
         JsonNode node;
         try {
             node = loader.readJson(resource, objectMapper);
-        } catch (IOException e) {
+        } catch (IOException | JacksonException e) {
             throw new AwsException("InternalFailure", "Failed to read snapshot: " + resource, 500);
         }
 
@@ -316,7 +317,7 @@ public class PricingService {
         JsonNode node;
         try {
             node = loader.readJson(resource, objectMapper);
-        } catch (IOException e) {
+        } catch (IOException | JacksonException e) {
             throw new AwsException("InternalFailure", "Failed to read snapshot: " + resource, 500);
         }
         List<JsonNode> products = new ArrayList<>();

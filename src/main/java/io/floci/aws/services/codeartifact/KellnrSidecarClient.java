@@ -1,5 +1,6 @@
 package io.floci.aws.services.codeartifact;
 
+import io.floci.aws.core.common.JacksonExceptions;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.StreamingResponses;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -331,8 +332,8 @@ public class KellnrSidecarClient implements RepositorySidecarManager {
                 throw new IllegalStateException("Could not publish " + packageName + " " + version + " to the "
                         + "Kellnr sidecar: upstream returned " + result.statusCode());
             }
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
+        } catch (IOException | JacksonException e) {
+            throw new UncheckedIOException(JacksonExceptions.asIOException(e));
         } finally {
             try {
                 Files.deleteIfExists(staged);

@@ -1,5 +1,6 @@
 package io.floci.aws.core.common;
 
+import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -68,7 +69,7 @@ public final class AwsServiceNamespaces {
                         + RESOURCE_NAME);
             }
             return parse(in);
-        } catch (IOException e) {
+        } catch (IOException | JacksonException e) {
             throw new IllegalStateException("Failed to read the IAM service namespace catalog "
                     + RESOURCE_NAME, e);
         }

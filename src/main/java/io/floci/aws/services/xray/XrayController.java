@@ -2,6 +2,7 @@ package io.floci.aws.services.xray;
 
 import io.floci.aws.core.common.JsonErrorResponseUtils;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.xray.model.SamplingRule;
 import io.floci.aws.services.xray.model.Trace;
@@ -31,7 +32,7 @@ import java.util.List;
  * {@code PutTraceSegments} and {@code POST /Traces} for {@code BatchGetTraces}.
  */
 @Path(XrayRouteFilter.INTERNAL_PREFIX)
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class XrayController {
 

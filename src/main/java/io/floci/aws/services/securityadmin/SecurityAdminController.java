@@ -1,6 +1,7 @@
 package io.floci.aws.services.securityadmin;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SigV4CredentialScope;
 import io.floci.aws.services.guardduty.GuardDutyService;
@@ -24,7 +25,7 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 @Path("/")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class SecurityAdminController {
     private final GuardDutyService guardDutyService;
     private final MacieController macieController;

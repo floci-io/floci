@@ -2,6 +2,7 @@ package io.floci.aws.services.appsync.graphql.resolver;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.appsync.model.Resolver;
 import jakarta.inject.Inject;
@@ -13,6 +14,7 @@ import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -58,7 +60,7 @@ public class ResolverCallbackResource {
 
     @POST
     @Consumes(MediaType.APPLICATION_JSON)
-    @Produces(MediaType.APPLICATION_JSON)
+    @Produces(MediaTypes.APPLICATION_JSON_UTF8)
     public Response resolve(@HeaderParam("Authorization") String authorization, String body) {
         Optional<ResolverCallbackSessions.Session> session = sessions.find(bearerToken(authorization));
         if (session.isEmpty()) {
@@ -185,7 +187,7 @@ public class ResolverCallbackResource {
         }
         try {
             return objectMapper.convertValue(node, Object.class);
-        } catch (IllegalArgumentException e) {
+        } catch (IllegalArgumentException | JacksonException e) {
             LOG.debugv(e, "Unreadable value in a resolver callback invocation");
             return null;
         }

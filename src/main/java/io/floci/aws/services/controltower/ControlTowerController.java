@@ -1,6 +1,7 @@
 package io.floci.aws.services.controltower;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.services.controltower.model.EnabledBaseline;
@@ -40,7 +41,7 @@ import java.util.List;
  * included — that is how the AWS Control Tower model defines them.
  */
 @Path("/")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class ControlTowerController {
 

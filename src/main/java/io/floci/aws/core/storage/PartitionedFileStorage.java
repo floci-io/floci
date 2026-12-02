@@ -461,7 +461,7 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
             beforeJournalTruncate.run();
             journal.truncate();
             return 0;
-        } catch (IOException e) {
+        } catch (IOException | JacksonException e) {
             LOG.errorv(e, "Failed to truncate the journal of {0}", directory);
             return 1;
         } finally {
@@ -676,7 +676,7 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
                 beforeShardWrite.run();
                 StorageFiles.writeAtomically(file, tempFile -> writeShardContent(tempFile, id.key(), part));
                 return true;
-            } catch (IOException e) {
+            } catch (IOException | JacksonException e) {
                 dirty.add(id);
                 LOG.errorv(e, "Failed to persist shard {0} of {1} to {2}", id.shard(), id.key(), file);
                 return false;
@@ -822,12 +822,12 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
                 Files.delete(directory);
             }
             Files.move(staging, directory, StandardCopyOption.ATOMIC_MOVE);
-        } catch (IOException e) {
+        } catch (IOException | JacksonException e) {
             deleteRecursively(staging);
             // Starting empty would let new writes fill the directory, after which the legacy
             // files are ignored for good: refuse to start instead.
             throw new UncheckedIOException("Failed to migrate " + sources + " into " + directory
-                    + "; the legacy files are untouched", e);
+                    + "; the legacy files are untouched", JacksonExceptions.asIOException(e));
         }
         for (Path source : sources) {
             Path migrated = source.resolveSibling(source.getFileName() + ".migrated");

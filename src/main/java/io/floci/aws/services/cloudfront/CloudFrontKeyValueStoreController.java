@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudfront;
 
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.services.cloudfront.model.KeyValueStore;
 import jakarta.inject.Inject;
@@ -37,7 +38,7 @@ import java.util.Map;
  * that was created through the CloudFront control plane. Requests name the store by its ARN in the path.
  */
 @Path("/key-value-stores")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.WILDCARD)
 public class CloudFrontKeyValueStoreController {
 

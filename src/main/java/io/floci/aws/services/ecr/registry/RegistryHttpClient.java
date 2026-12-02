@@ -3,6 +3,7 @@ package io.floci.aws.services.ecr.registry;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -46,7 +47,7 @@ public class RegistryHttpClient {
     public List<String> catalog() throws IOException, InterruptedException {
         try {
             return catalogStrict();
-        } catch (IOException e) {
+        } catch (IOException | JacksonException e) {
             LOG.warnv("Registry catalog returned error: {0}", e.getMessage());
             return List.of();
         }
@@ -97,7 +98,7 @@ public class RegistryHttpClient {
     public List<String> listTags(String name) throws IOException, InterruptedException {
         try {
             return listTagsStrict(name);
-        } catch (IOException e) {
+        } catch (IOException | JacksonException e) {
             LOG.warnv("Registry tags/list returned error: {0}", e.getMessage());
             return Collections.emptyList();
         }

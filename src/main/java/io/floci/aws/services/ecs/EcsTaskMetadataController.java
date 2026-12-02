@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.ec2.model.Vpc;
@@ -85,7 +86,7 @@ public class EcsTaskMetadataController {
 
     @GET
     @Path("/{id}")
-    @Produces(MediaType.APPLICATION_JSON)
+    @Produces(MediaTypes.APPLICATION_JSON_UTF8)
     public Response container(@PathParam("id") String id) {
         Optional<EcsService.MetadataTarget> target = service.findByMetadataId(id);
         if (target.isEmpty()) {
@@ -97,7 +98,7 @@ public class EcsTaskMetadataController {
 
     @GET
     @Path("/{id}/task")
-    @Produces(MediaType.APPLICATION_JSON)
+    @Produces(MediaTypes.APPLICATION_JSON_UTF8)
     public Response task(@PathParam("id") String id) {
         Optional<EcsService.MetadataTarget> target = service.findByMetadataId(id);
         if (target.isEmpty()) {
@@ -114,7 +115,7 @@ public class EcsTaskMetadataController {
      */
     @GET
     @Path("/{id}/taskWithTags")
-    @Produces(MediaType.APPLICATION_JSON)
+    @Produces(MediaTypes.APPLICATION_JSON_UTF8)
     public Response taskWithTags(@PathParam("id") String id) {
         Optional<EcsService.MetadataTarget> target = service.findByMetadataId(id);
         if (target.isEmpty() || target.get().task().getLaunchType() != LaunchType.EC2) {
@@ -157,7 +158,7 @@ public class EcsTaskMetadataController {
 
     @GET
     @Path("/{id}/stats")
-    @Produces(MediaType.APPLICATION_JSON)
+    @Produces(MediaTypes.APPLICATION_JSON_UTF8)
     public Response containerStats(@PathParam("id") String id) {
         Optional<EcsService.MetadataTarget> target = service.findByMetadataId(id);
         if (target.isEmpty()) {
@@ -170,7 +171,7 @@ public class EcsTaskMetadataController {
 
     @GET
     @Path("/{id}/task/stats")
-    @Produces(MediaType.APPLICATION_JSON)
+    @Produces(MediaTypes.APPLICATION_JSON_UTF8)
     public Response taskStats(@PathParam("id") String id) {
         Optional<EcsService.MetadataTarget> target = service.findByMetadataId(id);
         if (target.isEmpty()) {

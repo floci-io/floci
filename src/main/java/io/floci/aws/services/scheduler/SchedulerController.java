@@ -2,6 +2,7 @@ package io.floci.aws.services.scheduler;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -48,7 +49,7 @@ import java.util.Map;
  * Paths mirror the AWS SDK v2 SchedulerClient (e.g. {@code POST /schedule-groups/{Name}}).
  */
 @Path("/")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class SchedulerController {
 
@@ -565,7 +566,7 @@ public class SchedulerController {
             return objectMapper.convertValue(node,
                     objectMapper.getTypeFactory().constructCollectionType(List.class,
                             objectMapper.getTypeFactory().constructMapType(Map.class, String.class, Object.class)));
-        } catch (IllegalArgumentException e) {
+        } catch (IllegalArgumentException | JacksonException e) {
             throw malformedList(field, "objects");
         }
     }
@@ -587,7 +588,7 @@ public class SchedulerController {
         try {
             return objectMapper.convertValue(node,
                     objectMapper.getTypeFactory().constructCollectionType(List.class, String.class));
-        } catch (IllegalArgumentException e) {
+        } catch (IllegalArgumentException | JacksonException e) {
             throw malformedList(field, "strings");
         }
     }

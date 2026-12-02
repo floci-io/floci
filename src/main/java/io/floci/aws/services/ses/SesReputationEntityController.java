@@ -1,5 +1,6 @@
 package io.floci.aws.services.ses;
 
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.ses.SesReputationEntityService.ReputationEntity;
@@ -39,7 +40,7 @@ import static io.floci.aws.services.ses.SesV2Json.stringMemberOrAbsent;
  * as an unknown action.
  */
 @Path("/v2/email/reputation/entities")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class SesReputationEntityController {
 

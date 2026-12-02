@@ -2,6 +2,7 @@ package io.floci.aws.services.appsync.graphql;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestScopes;
@@ -56,7 +57,7 @@ import java.util.function.Predicate;
  * Accepts {@code application/graphql} and {@code application/json}.
  */
 @Path("/")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class AppSyncExecutionController {
 
     private static final Logger LOG = Logger.getLogger(AppSyncExecutionController.class);
