@@ -213,12 +213,6 @@ public class EmulatorInfoController {
         return Response.ok(Map.of("status", "OK")).build();
     }
 
-    @POST
-    @Path("/state/nuke")
-    public Response nuke() {
-        return reset();
-    }
-
     private static void checkReset(List<Resettable> services) {
         List<Resettable> checked = new ArrayList<>();
         try {
