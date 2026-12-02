@@ -73,10 +73,14 @@ class EventBridgeV2LambdaRetryTest {
     private final AtomicInteger sleeping = new AtomicInteger();
     private final AtomicInteger subscribers = new AtomicInteger();
     private final AtomicInteger sendAttempts = new AtomicInteger();
+    private final AtomicInteger cancelledWaits = new AtomicInteger();
     private volatile CountDownLatch gate = new CountDownLatch(0);
     private volatile IntFunction<InvokeResult> outcome = attempt -> OK;
     private volatile boolean failFirstSend;
+    private volatile boolean waitOnScope;
+    private volatile Duration oversleep = Duration.ZERO;
     private String deadLetterName = "dead";
+    private SubscriberV2 waitingSubscriber;
 
     private ManualClock clock;
     private LambdaService lambdaService;
@@ -92,11 +96,19 @@ class EventBridgeV2LambdaRetryTest {
         when(config.baseUrl()).thenReturn("http://floci.test:4566");
         clock = new ManualClock(Instant.parse(INGESTED));
         EventBridgeV2Delivery delivery = new EventBridgeV2Delivery(sqsService, lambdaService, config, clock,
-                duration -> {
+                (duration, scope) -> {
                     sleeping.incrementAndGet();
+                    if (waitOnScope) {
+                        boolean cancelled = scope.awaitClosed(Duration.ofHours(1));
+                        if (cancelled) {
+                            cancelledWaits.incrementAndGet();
+                        }
+                        return cancelled;
+                    }
                     gate.await(30, TimeUnit.SECONDS);
                     waits.add(duration);
-                    clock.advance(duration);
+                    clock.advance(duration.plus(oversleep));
+                    return false;
                 });
         RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
         EventBridgeV2EventSources eventSources = new EventBridgeV2EventSources(
@@ -119,6 +131,7 @@ class EventBridgeV2LambdaRetryTest {
     @AfterEach
     void releaseThreads() {
         gate.countDown();
+        service.clear();
     }
 
     @Test
@@ -348,22 +361,43 @@ class EventBridgeV2LambdaRetryTest {
         assertEquals(1, service.waitingInvocations(subscriber.getArn()).size());
         assertEquals(List.of("one"), invoked);
         gate.countDown();
-        awaitSent(2);
-        assertEquals(List.of("invoke one", "invoke one", "dead-letter", "invoke two", "invoke two", "dead-letter"),
-                timeline);
+        List<String> expected = List.of("invoke one", "invoke one", "dead-letter", "invoke two", "invoke two",
+                "dead-letter");
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(expected, timeline));
     }
 
     @Test
-    void deleteSubscriber_whileARetryWaits_dropsTheBatchQuietly() {
-        outcome = attempt -> FUNCTION_ERROR;
-        gate = new CountDownLatch(1);
-        SubscriberV2 subscriber = subscribe("FIFO", null, true, null);
+    void deleteSubscriber_whileAFifoRetryWaits_wakesItWithoutInvokingOrDeadLettering() {
+        assertWaitingRetryEnds("FIFO", () -> service.deleteSubscriber(waitingSubscriber.getArn(), REGION));
+    }
+
+    @Test
+    void deleteSubscriber_whileAnUnorderedRetryWaits_wakesItWithoutInvokingOrDeadLettering() {
+        assertWaitingRetryEnds("UNORDERED", () -> service.deleteSubscriber(waitingSubscriber.getArn(), REGION));
+    }
+
+    @Test
+    void clear_whileAFifoRetryWaits_wakesItWithoutInvokingOrDeadLettering() {
+        assertWaitingRetryEnds("FIFO", service::clear);
+    }
+
+    @Test
+    void clear_whileAnUnorderedRetryWaits_wakesItWithoutInvokingOrDeadLettering() {
+        assertWaitingRetryEnds("UNORDERED", service::clear);
+    }
+
+    @Test
+    void deleteSubscriber_whileTheFirstAttemptIsInFlight_sendsNoDeadLetter() {
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        outcome = attempt -> blockThenFail(entered, release);
+        SubscriberV2 subscriber = subscribe("FIFO", "{\"MaxRetryAttempts\":0}", true, null);
         put(entry("one", null));
-        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(1, sleeping.get()));
+        await().atMost(10, TimeUnit.SECONDS).until(() -> entered.getCount() == 0);
         OrderedQueue<EventBridgeV2Delivery.LambdaBatch> queue = service.waitingInvocations(subscriber.getArn());
 
         service.deleteSubscriber(subscriber.getArn(), REGION);
-        gate.countDown();
+        release.countDown();
         queue.drain(batch -> { });
 
         assertEquals(List.of("one"), invoked);
@@ -371,19 +405,60 @@ class EventBridgeV2LambdaRetryTest {
     }
 
     @Test
-    void clear_whileARetryWaits_dropsTheBatchQuietly() {
-        outcome = attempt -> FUNCTION_ERROR;
-        gate = new CountDownLatch(1);
-        SubscriberV2 subscriber = subscribe("FIFO", null, true, null);
+    void deleteSubscriber_whileARetryAttemptIsInFlight_sendsNoDeadLetter() {
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        outcome = attempt -> attempt == 1 ? FUNCTION_ERROR : blockThenFail(entered, release);
+        SubscriberV2 subscriber = subscribe("FIFO", "{\"MaxRetryAttempts\":1}", true, null);
         put(entry("one", null));
-        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(1, sleeping.get()));
+        await().atMost(10, TimeUnit.SECONDS).until(() -> entered.getCount() == 0);
         OrderedQueue<EventBridgeV2Delivery.LambdaBatch> queue = service.waitingInvocations(subscriber.getArn());
 
-        service.clear();
-        gate.countDown();
+        service.deleteSubscriber(subscriber.getArn(), REGION);
+        release.countDown();
         queue.drain(batch -> { });
 
-        assertEquals(List.of("one"), invoked);
+        assertEquals(List.of("one", "one"), invoked);
+        verifyNoInteractions(sqsService);
+    }
+
+    @Test
+    void sleepingPastTheDeadline_deadLettersWithoutAnotherInvoke() {
+        outcome = attempt -> FUNCTION_ERROR;
+        oversleep = Duration.ofSeconds(400);
+        SubscriberV2 subscriber = subscribe(null, "{\"MaxRetryAttempts\":5}", true, null);
+
+        List<EventBridgeV2Service.PutEventsResult> events = put(entry("one", null));
+
+        awaitSent(1);
+        assertEquals(1, invoked.size());
+        assertRecord(subscriber, FUNCTION, "COMPUTE_EXECUTION_ERROR", COMPUTE_EXECUTION_ERROR_MESSAGE,
+                "MaximumEventAgeInSeconds", 0, messages(message(events.get(0), null, null, INGESTED, null)));
+    }
+
+    @Test
+    void deadLetterQueueInAnotherAccount_isNeverSentTo() {
+        outcome = attempt -> FUNCTION_ERROR;
+        SubscriberV2 subscriber = subscribe("FIFO", "{\"MaxRetryAttempts\":0}", true, null);
+        ((ObjectNode) subscriber.getOnFailureConfiguration()).put("Arn", "arn:aws:sqs:us-east-1:111111111111:dead");
+        put(entry("one", null));
+        await().atMost(10, TimeUnit.SECONDS).until(() -> invoked.size() == 1);
+
+        service.waitingInvocations(subscriber.getArn()).drain(batch -> { });
+
+        verifyNoInteractions(sqsService);
+    }
+
+    @Test
+    void deadLetterQueueInAnotherRegion_isNeverSentTo() {
+        outcome = attempt -> FUNCTION_ERROR;
+        SubscriberV2 subscriber = subscribe("FIFO", "{\"MaxRetryAttempts\":0}", true, null);
+        ((ObjectNode) subscriber.getOnFailureConfiguration()).put("Arn", "arn:aws:sqs:eu-west-1:000000000000:dead");
+        put(entry("one", null));
+        await().atMost(10, TimeUnit.SECONDS).until(() -> invoked.size() == 1);
+
+        service.waitingInvocations(subscriber.getArn()).drain(batch -> { });
+
         verifyNoInteractions(sqsService);
     }
 
@@ -437,9 +512,33 @@ class EventBridgeV2LambdaRetryTest {
         put(entry("one", "{\"EventGroupId\":\"group-1\"}"));
         put(entry("two", "{\"EventGroupId\":\"group-1\"}"));
 
-        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(2, sendAttempts.get()));
+        awaitSent(1);
+        assertEquals(2, sendAttempts.get());
         assertEquals(List.of("one", "two"), invoked);
-        assertEquals(1, sent.size());
+    }
+
+    private void assertWaitingRetryEnds(String type, Runnable cancel) {
+        outcome = attempt -> FUNCTION_ERROR;
+        waitOnScope = true;
+        waitingSubscriber = subscribe(type, null, true, null);
+        put(entry("one", null));
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(1, sleeping.get()));
+
+        cancel.run();
+
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(1, cancelledWaits.get()));
+        assertEquals(List.of("one"), invoked);
+        verifyNoInteractions(sqsService);
+    }
+
+    private static InvokeResult blockThenFail(CountDownLatch entered, CountDownLatch release) {
+        entered.countDown();
+        try {
+            release.await(30, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        return FUNCTION_ERROR;
     }
 
     private Object recordSend(InvocationOnMock call) {

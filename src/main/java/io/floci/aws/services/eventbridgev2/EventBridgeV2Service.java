@@ -429,7 +429,7 @@ public class EventBridgeV2Service implements Resettable {
         subscribers.delete(keyOf(subscriber, region));
         OrderedQueue<EventBridgeV2Delivery.LambdaBatch> invocations = invocationsBySubscriber.remove(subscriberArn);
         if (invocations != null) {
-            invocations.clear();
+            invocations.close();
         }
     }
 
@@ -877,9 +877,7 @@ public class EventBridgeV2Service implements Resettable {
         OrderedQueue<EventBridgeV2Delivery.LambdaBatch> invocations = invocationsBySubscriber.computeIfAbsent(
                 subscriber.getArn(), arn -> new OrderedQueue<>());
         invocations.addAll(batches);
-        invocations.drainInBackground(
-                batch -> delivery.invoke(batch, () -> invocationsBySubscriber.get(subscriber.getArn()) == invocations),
-                "eventbridgev2-lambda-delivery");
+        invocations.drainInBackground(batch -> delivery.invoke(batch, invocations), "eventbridgev2-lambda-delivery");
     }
 
     OrderedQueue<EventBridgeV2Delivery.LambdaBatch> waitingInvocations(String subscriberArn) {
@@ -943,7 +941,7 @@ public class EventBridgeV2Service implements Resettable {
         subscribers.clear();
         deliveriesByBus.values().forEach(OrderedQueue::clear);
         deliveriesByBus.clear();
-        invocationsBySubscriber.values().forEach(OrderedQueue::clear);
+        invocationsBySubscriber.values().forEach(OrderedQueue::close);
         invocationsBySubscriber.clear();
         serviceEventDeduplication.clear();
     }

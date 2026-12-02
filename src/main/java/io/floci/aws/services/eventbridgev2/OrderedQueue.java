@@ -1,8 +1,11 @@
 package io.floci.aws.services.eventbridgev2;
 
+import java.time.Duration;
 import java.util.Collection;
 import java.util.Queue;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
@@ -13,6 +16,7 @@ final class OrderedQueue<T> {
     private final Queue<T> pending = new ConcurrentLinkedQueue<>();
     private final ReentrantLock working = new ReentrantLock();
     private final AtomicBoolean scheduled = new AtomicBoolean();
+    private final CountDownLatch closed = new CountDownLatch(1);
 
     void addAll(Collection<? extends T> items) {
         pending.addAll(items);
@@ -52,6 +56,21 @@ final class OrderedQueue<T> {
     /** Drops the waiting items. An item a worker already took still finishes. */
     void clear() {
         pending.clear();
+    }
+
+    /** Drops the waiting items, marks the queue closed and wakes every {@link #awaitClosed} at once. */
+    void close() {
+        pending.clear();
+        closed.countDown();
+    }
+
+    boolean isClosed() {
+        return closed.getCount() == 0;
+    }
+
+    /** Waits up to the timeout and returns whether the queue is closed, which ends the wait early. */
+    boolean awaitClosed(Duration timeout) throws InterruptedException {
+        return closed.await(timeout.toNanos(), TimeUnit.NANOSECONDS);
     }
 
     int size() {

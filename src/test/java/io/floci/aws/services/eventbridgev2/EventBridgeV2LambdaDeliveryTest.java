@@ -69,7 +69,7 @@ class EventBridgeV2LambdaDeliveryTest {
         EmulatorConfig config = mock(EmulatorConfig.class);
         when(config.baseUrl()).thenReturn("http://floci.test:4566");
         Clock clock = Clock.fixed(Instant.parse("2026-11-29T12:00:00Z"), ZoneOffset.UTC);
-        delivery = new EventBridgeV2Delivery(sqsService, lambdaService, config, clock, duration -> { });
+        delivery = new EventBridgeV2Delivery(sqsService, lambdaService, config, clock, (duration, scope) -> false);
         RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
         EventBridgeV2EventSources eventSources = new EventBridgeV2EventSources(
                 AccountAwareStorageBackend.inMemory(ACCOUNT), mock(SecretsManagerService.class), regionResolver, clock,
@@ -595,7 +595,7 @@ class EventBridgeV2LambdaDeliveryTest {
     }
 
     private void invokeAll(List<EventBridgeV2Delivery.LambdaBatch> batches) {
-        batches.forEach(batch -> delivery.invoke(batch, () -> true));
+        batches.forEach(batch -> delivery.invoke(batch, new OrderedQueue<>()));
     }
 
     private static List<String> eventsOf(List<EventBridgeV2Delivery.LambdaBatch> batches) {

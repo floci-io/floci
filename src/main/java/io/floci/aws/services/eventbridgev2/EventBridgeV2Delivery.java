@@ -30,7 +30,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.function.BooleanSupplier;
 
 /**
  * Delivers the events a subscriber's filters matched to its target. An Amazon SQS queue gets one message per event,
@@ -64,7 +63,7 @@ public class EventBridgeV2Delivery {
 
     @FunctionalInterface
     interface Sleeper {
-        void sleep(Duration duration) throws InterruptedException;
+        boolean sleep(Duration duration, OrderedQueue<?> scope) throws InterruptedException;
     }
 
     private record Failure(String errorCode, String errorMessage, String targetRequestId) {
@@ -79,7 +78,7 @@ public class EventBridgeV2Delivery {
     @Inject
     public EventBridgeV2Delivery(SqsService sqsService, LambdaService lambdaService, EmulatorConfig config,
                                  Clock clock) {
-        this(sqsService, lambdaService, config, clock, Thread::sleep);
+        this(sqsService, lambdaService, config, clock, (duration, scope) -> scope.awaitClosed(duration));
     }
 
     EventBridgeV2Delivery(SqsService sqsService, LambdaService lambdaService, EmulatorConfig config, Clock clock,
@@ -140,17 +139,17 @@ public class EventBridgeV2Delivery {
     /**
      * Invokes the function with the batch. A failure is retried and then dead-lettered. A FIFO subscriber's retries
      * wait on the calling thread, so its later batches wait too. An UNORDERED subscriber's retries run on their own
-     * thread. {@code current} says whether the subscriber's queue is still the one the batch came from.
+     * thread. A retry ends without invoking or dead-lettering once {@code scope}, the subscriber's queue, is closed.
      */
-    void invoke(LambdaBatch batch, BooleanSupplier current) {
+    void invoke(LambdaBatch batch, OrderedQueue<?> scope) {
         Failure failure = attempt(batch);
         if (failure == null) {
             return;
         }
         if ("FIFO".equals(batch.subscriber().getType())) {
-            retry(batch, current, failure);
+            retry(batch, scope, failure);
         } else {
-            Thread.ofVirtual().name("eventbridgev2-lambda-retry").start(() -> retry(batch, current, failure));
+            Thread.ofVirtual().name("eventbridgev2-lambda-retry").start(() -> retry(batch, scope, failure));
         }
     }
 
@@ -194,7 +193,7 @@ public class EventBridgeV2Delivery {
         return functionArn + ":" + (batch.qualifier() == null ? "$LATEST" : batch.qualifier());
     }
 
-    private void retry(LambdaBatch batch, BooleanSupplier current, Failure lastFailure) {
+    private void retry(LambdaBatch batch, OrderedQueue<?> scope, Failure lastFailure) {
         SubscriberV2 subscriber = batch.subscriber();
         Failure failure = lastFailure;
         int retries = 0;
@@ -202,20 +201,26 @@ public class EventBridgeV2Delivery {
             Duration delay = retryDelay(retries + 1);
             String condition = exhaustedCondition(batch, retries, delay);
             if (condition != null) {
-                deadLetter(batch, failure, condition, retries);
+                deadLetter(batch, scope, failure, condition, retries);
                 return;
             }
+            boolean cancelled;
             try {
-                sleeper.sleep(delay);
+                cancelled = sleeper.sleep(delay, scope);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 LOG.warnv("EventBridge V2 subscriber {0} stopped retrying after {1} retries: interrupted",
                         subscriber.getArn(), retries);
                 return;
             }
-            if (!current.getAsBoolean()) {
+            if (cancelled || scope.isClosed()) {
                 LOG.debugv("EventBridge V2 subscriber {0} dropped a pending retry: the subscriber is gone",
                         subscriber.getArn());
+                return;
+            }
+            String lateCondition = exhaustedCondition(batch, retries, Duration.ZERO);
+            if (lateCondition != null) {
+                deadLetter(batch, scope, failure, lateCondition, retries);
                 return;
             }
             retries++;
@@ -261,13 +266,26 @@ public class EventBridgeV2Delivery {
         return ingested == null ? null : Instant.parse(ingested);
     }
 
-    private void deadLetter(LambdaBatch batch, Failure failure, String condition, int retries) {
+    private void deadLetter(LambdaBatch batch, OrderedQueue<?> scope, Failure failure, String condition,
+                            int retries) {
         SubscriberV2 subscriber = batch.subscriber();
+        if (scope.isClosed()) {
+            LOG.debugv("EventBridge V2 subscriber {0} dropped a failed batch: the subscriber is gone",
+                    subscriber.getArn());
+            return;
+        }
         LOG.warnv("EventBridge V2 subscriber {0} gave up on a batch: error {1}, condition {2}", subscriber.getArn(),
                 failure.errorCode(), condition);
         String queueArn = subscriber.getOnFailureConfiguration() == null ? null
                 : subscriber.getOnFailureConfiguration().path("Arn").asText(null);
         if (queueArn == null) {
+            return;
+        }
+        AwsArnUtils.Arn owner = AwsArnUtils.parse(subscriber.getArn());
+        AwsArnUtils.Arn queue = AwsArnUtils.parse(queueArn);
+        if (!owner.region().equals(queue.region()) || !owner.accountId().equals(queue.accountId())) {
+            LOG.warnv("EventBridge V2 subscriber {0} has a dead-letter queue {1} in another Region or account, "
+                    + "so nothing was sent", subscriber.getArn(), queueArn);
             return;
         }
         String targetArn = subscriber.getInvokeConfiguration().path("TargetArn").asText();
@@ -280,7 +298,6 @@ public class EventBridgeV2Delivery {
         attributes.put("EXHAUSTED_RETRY_CONDITION", new MessageAttributeValue(condition, "String"));
         attributes.put("RETRY_ATTEMPTS", new MessageAttributeValue(String.valueOf(retries), "String"));
         try {
-            AwsArnUtils.Arn queue = AwsArnUtils.parse(queueArn);
             String body = deadLetterBody(batch, failure, condition, retries, targetArn);
             boolean fifo = queue.resource().endsWith(".fifo");
             JsonNode first = batch.published().get(0).systemMetadata();
