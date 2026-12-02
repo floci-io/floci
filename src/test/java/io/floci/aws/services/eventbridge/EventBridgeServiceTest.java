@@ -1764,6 +1764,16 @@ class EventBridgeServiceTest {
         }
     }
 
+    private static Map<String, Object> executionStatusChange(String executionArn) {
+        try {
+            String detail = OBJECT_MAPPER.writeValueAsString(Map.of("executionArn", executionArn, "status", "SUCCEEDED"));
+            return Map.of("Source", "aws.states", "DetailType", "Step Functions Execution Status Change",
+                    "Detail", detail);
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     private static String wildcardOnKey(String wildcardJson) {
         return "{\"detail\":{\"object\":{\"key\":[{\"wildcard\":\"" + wildcardJson + "\"}]}}}";
     }
@@ -1802,6 +1812,88 @@ class EventBridgeServiceTest {
     void matchesPatternByAnythingButPrefix_noMatch() {
         Map<String, Object> event = Map.of("Source", "aws.events", "DetailType", "Order");
         assertFalse(service.matchesPattern(event, "{\"source\":[{\"anything-but\":{\"prefix\":\"aws.\"}}]}"));
+    }
+
+    @Test
+    void matchesPatternByAnythingButPrefixList_excludesEveryListedPrefix() {
+        String pattern = "{\"source\":[{\"anything-but\":{\"prefix\":[\"aws.\",\"fds.\"]}}]}";
+        assertTrue(service.matchesPattern(Map.of("Source", "com.example.app", "DetailType", "Order"), pattern));
+        assertFalse(service.matchesPattern(Map.of("Source", "aws.events", "DetailType", "Order"), pattern));
+        assertFalse(service.matchesPattern(Map.of("Source", "fds.wm", "DetailType", "Order"), pattern));
+    }
+
+    @Test
+    void matchesPatternByAnythingButSuffix_excludesTheSuffix() {
+        String pattern = "{\"detail-type\":[{\"anything-but\":{\"suffix\":\".txt\"}}]}";
+        assertTrue(service.matchesPattern(Map.of("Source", "my.app", "DetailType", "order.json"), pattern));
+        assertFalse(service.matchesPattern(Map.of("Source", "my.app", "DetailType", "order.txt"), pattern));
+    }
+
+    @Test
+    void matchesPatternByAnythingButSuffixList_excludesEveryListedSuffix() {
+        String pattern = "{\"detail-type\":[{\"anything-but\":{\"suffix\":[\".txt\",\".rtf\"]}}]}";
+        assertTrue(service.matchesPattern(Map.of("Source", "my.app", "DetailType", "order.json"), pattern));
+        assertFalse(service.matchesPattern(Map.of("Source", "my.app", "DetailType", "order.txt"), pattern));
+        assertFalse(service.matchesPattern(Map.of("Source", "my.app", "DetailType", "order.rtf"), pattern));
+    }
+
+    @Test
+    void matchesPatternByAnythingButEqualsIgnoreCase_excludesAnyCasing() {
+        String pattern = "{\"detail-type\":[{\"anything-but\":{\"equals-ignore-case\":\"initializing\"}}]}";
+        assertTrue(service.matchesPattern(Map.of("Source", "my.app", "DetailType", "running"), pattern));
+        assertFalse(service.matchesPattern(Map.of("Source", "my.app", "DetailType", "INITIALIZING"), pattern));
+        assertFalse(service.matchesPattern(Map.of("Source", "my.app", "DetailType", "initializing"), pattern));
+    }
+
+    @Test
+    void matchesPatternByAnythingButEqualsIgnoreCaseList_excludesEveryListedValue() {
+        String pattern = "{\"detail-type\":[{\"anything-but\":{\"equals-ignore-case\":[\"initializing\",\"stopped\"]}}]}";
+        assertTrue(service.matchesPattern(Map.of("Source", "my.app", "DetailType", "running"), pattern));
+        assertFalse(service.matchesPattern(Map.of("Source", "my.app", "DetailType", "Initializing"), pattern));
+        assertFalse(service.matchesPattern(Map.of("Source", "my.app", "DetailType", "STOPPED"), pattern));
+    }
+
+    @Test
+    void matchesPatternByAnythingButWildcard_excludesTheKeysItsStarsCover() {
+        String pattern = "{\"detail\":{\"object\":{\"key\":[{\"anything-but\":{\"wildcard\":\"*/lib/*\"}}]}}}";
+        assertTrue(service.matchesPattern(objectCreated("app/src/main.js"), pattern));
+        assertFalse(service.matchesPattern(objectCreated("app/lib/util.js"), pattern));
+    }
+
+    @Test
+    void matchesPatternByAnythingButWildcard_matchesAnExecutionArnWithoutASlash() {
+        // Step Functions publishes Distributed Map child executions as ...:execution:<machine>/<runLabel>:<id>.
+        // Rules exclude them with this pattern, so a top-level execution must still match.
+        String pattern = "{\"detail\":{\"executionArn\":[{\"anything-but\":{\"wildcard\":\"*:execution:*/*\"}}]}}";
+        assertTrue(service.matchesPattern(executionStatusChange(
+                "arn:aws:states:us-east-1:000000000000:execution:main-probe:abc"), pattern));
+        assertFalse(service.matchesPattern(executionStatusChange(
+                "arn:aws:states:us-east-1:000000000000:execution:main-probe/mapRun1:abc"), pattern));
+    }
+
+    @Test
+    void matchesPatternByAnythingButWildcardList_excludesEveryListedWildcard() {
+        String pattern = "{\"detail\":{\"object\":{\"key\":[{\"anything-but\":{\"wildcard\":[\"*/lib/*\",\"*/bin/*\"]}}]}}}";
+        assertTrue(service.matchesPattern(objectCreated("app/src/main.js"), pattern));
+        assertFalse(service.matchesPattern(objectCreated("app/lib/util.js"), pattern));
+        assertFalse(service.matchesPattern(objectCreated("app/bin/run.sh"), pattern));
+    }
+
+    @Test
+    void matchesPatternByAnythingButWildcard_honoursEscapedStars() {
+        String pattern = "{\"detail\":{\"object\":{\"key\":[{\"anything-but\":{\"wildcard\":\"dir/\\\\*.png\"}}]}}}";
+        assertFalse(service.matchesPattern(objectCreated("dir/*.png"), pattern));
+        assertTrue(service.matchesPattern(objectCreated("dir/a.png"), pattern));
+    }
+
+    @Test
+    void matchesPatternByAnythingButObjectForms_requireAStringField() {
+        Map<String, Object> noKey = Map.of("Source", "aws.s3", "DetailType", "Object Created", "Detail", "{}");
+        for (String form : List.of(
+                "{\"prefix\":\"a\"}", "{\"suffix\":\"a\"}", "{\"equals-ignore-case\":\"a\"}", "{\"wildcard\":\"*a*\"}")) {
+            String pattern = "{\"detail\":{\"object\":{\"key\":[{\"anything-but\":" + form + "}]}}}";
+            assertFalse(service.matchesPattern(noKey, pattern), form + " must not match a missing field");
+        }
     }
 
     @Test
