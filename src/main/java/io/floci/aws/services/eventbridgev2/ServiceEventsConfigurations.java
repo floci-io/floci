@@ -7,14 +7,15 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.services.eventbridgev2.model.EventSourceV2;
 
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
-import java.util.regex.Pattern;
 
 import static io.floci.aws.services.eventbridgev2.EventBridgeV2Service.invalidInput;
 
@@ -30,8 +31,6 @@ final class ServiceEventsConfigurations {
 
     private static final List<String> RESERVED_PATTERN_KEYS = List.of("source", "account", "region");
     static final String QUEUE_ARN_PATTERN = "arn:aws(-[a-z0-9]+)*:sqs:[a-z][a-z0-9]*(-[a-z0-9]+)*:[0-9]{12}:([A-Za-z0-9_-]{1,80}|[A-Za-z0-9_-]{1,75}\\.fifo)(?![\\s\\S]).*"; // partition-literal: the model pattern AWS prints in its refusal
-    private static final Pattern QUEUE_ARN = Pattern.compile("arn:" + AwsArnUtils.PARTITION_REGEX
-            + ":sqs:[a-z][a-z0-9]*(?:-[a-z0-9]+)*:[0-9]{12}:(?:[A-Za-z0-9_-]{1,80}|[A-Za-z0-9_-]{1,75}\\.fifo)");
     private static final ObjectMapper STRICT = JsonMapper.builder()
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
             .build();
@@ -41,7 +40,12 @@ final class ServiceEventsConfigurations {
 
     /** True when {@code arn} names an SQS queue by a plain queue name, the form AWS's model pattern allows. */
     static boolean isQueueArn(String arn) {
-        return QUEUE_ARN.matcher(arn).matches();
+        if (!AwsArnUtils.isArnFor(arn, "sqs")) {
+            return false;
+        }
+        AwsArnUtils.Arn queue = AwsArnUtils.parse(arn);
+        return AwsPartitions.find(queue.partition()).isPresent() && !queue.region().isBlank()
+                && queue.accountId().matches("[0-9]{12}") && AwsArnShapes.isSqsQueueName(queue.resource());
     }
 
     /** The {@code Type} of the source in a listing, from the one configuration member it holds. */
