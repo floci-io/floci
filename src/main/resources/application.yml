@@ -482,8 +482,8 @@ floci:
     log-driver-port: 12201
     resource-namespace: ""          # FLOCI_DOCKER_RESOURCE_NAMESPACE; scopes child container/volume names
     # FLOCI_DOCKER_HOST_OVERRIDE: the address containers Floci starts use to reach it, instead of the
-    # detected one (this container's IP in Docker, host.docker.internal on the host); also a name the
-    # TLS certificate covers. Unset by default. The former floci.services.lambda.docker-host-override
+    # detected one (this container's IP in Docker, host.docker.internal on the host). The self-signed
+    # TLS certificate does not name it. Unset by default. The former floci.services.lambda.docker-host-override
     # (FLOCI_SERVICES_LAMBDA_DOCKER_HOST_OVERRIDE) still works when this is unset, with a deprecation
     # warning; this key wins when both are set.
     # host-override: floci

@@ -4753,8 +4753,8 @@ public interface EmulatorConfig {
 
         /**
          * The address containers Floci starts use to reach it, instead of the detected one (this
-         * container's IP when Floci runs in Docker, {@code host.docker.internal} on the host). It is
-         * also a name Floci's TLS certificate covers. Env var: {@code FLOCI_DOCKER_HOST_OVERRIDE}.
+         * container's IP when Floci runs in Docker, {@code host.docker.internal} on the host). The
+         * self-signed TLS certificate does not name it. Env var: {@code FLOCI_DOCKER_HOST_OVERRIDE}.
          *
          * <p>Read through {@link io.floci.aws.core.common.docker.DockerHostOverride}. The former key
          * {@code floci.services.lambda.docker-host-override} (env
