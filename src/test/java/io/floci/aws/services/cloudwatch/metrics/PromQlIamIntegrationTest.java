@@ -67,6 +67,10 @@ class PromQlIamIntegrationTest {
         query(both).then().statusCode(200).body("status", equalTo("success"));
         query(lister).then().statusCode(403).body(containsString("cloudwatch:GetMetricData"));
         query(querier).then().statusCode(403).body(containsString("cloudwatch:ListMetrics"));
+        // A range query is QueryMetrics too.
+        range(both).then().statusCode(200).body("data.resultType", equalTo("matrix"));
+        range(lister).then().statusCode(403).body(containsString("cloudwatch:GetMetricData"));
+        range(querier).then().statusCode(403).body(containsString("cloudwatch:ListMetrics"));
     }
 
     @Test
@@ -87,6 +91,11 @@ class PromQlIamIntegrationTest {
 
     private static Response query(UserCredentials caller) {
         return signed(caller).queryParam("query", "sum({\"m\"})").queryParam("time", 60).get("/api/v1/query");
+    }
+
+    private static Response range(UserCredentials caller) {
+        return signed(caller).queryParam("query", "sum({\"m\"})").queryParam("start", 0).queryParam("end", 60)
+                .queryParam("step", 15).get("/api/v1/query_range");
     }
 
     private static Response labelValues(UserCredentials caller) {

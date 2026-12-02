@@ -22,6 +22,7 @@ import io.floci.aws.services.cloudwatch.metrics.PromQlValue.Vector;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -46,6 +47,8 @@ final class PromQlEngine {
     static final long LOOKBACK_MILLIS = Duration.ofMinutes(5).toMillis();
     /** The step of a subquery that gives none: Prometheus's default evaluation interval. */
     static final long DEFAULT_STEP_MILLIS = Duration.ofMinutes(1).toMillis();
+    /** The labels of a scalar's values over a range: none. */
+    private static final SortedMap<String, String> NO_LABELS = Collections.unmodifiableSortedMap(new TreeMap<>());
 
     private final PromQlData data;
     private final PromQlScan scan;
@@ -175,21 +178,40 @@ final class PromQlEngine {
         if (first <= start) {
             first += step;
         }
+        List<Series> result = steps(subquery.expr(), first, end, step);
+        long samples = 0;
+        for (Series series : result) {
+            samples += series.size();
+        }
+        held.put(result, samples);
+        return result;
+    }
+
+    /**
+     * {@code expr} evaluated at each step from {@code first} to {@code end}, both included, as a range query and a
+     * subquery evaluate it: each series' values at the steps it has one, a scalar's as a series with no labels. What
+     * a step builds is given back once its values are taken, and the samples and label sets kept are counted.
+     */
+    List<Series> steps(PromQlExpr expr, long first, long end, long step) {
         Map<SortedMap<String, String>, PromQlPoints> points = new LinkedHashMap<>();
         for (long time = first; time <= end; time += step) {
             PromQlScan.Mark mark = scan.mark();
             List<Sample> samples;
             try {
-                samples = vector(subquery.expr(), time).samples();
+                samples = switch (eval(expr, time)) {
+                    case Scalar scalar -> List.of(new Sample(NO_LABELS, time, scalar.value()));
+                    case Vector vector -> vector.samples();
+                    default -> throw new IllegalStateException("not a scalar or an instant vector: " + expr);
+                };
             } finally {
-                // What this step built is kept only as far as the subquery keeps it, counted below.
+                // What this step built is kept only as far as the steps keep it, counted below.
                 scan.forgetSince(mark);
             }
             for (Sample sample : samples) {
                 scan.gather();
                 PromQlPoints series = points.get(sample.labels());
                 if (series == null) {
-                    // A label set the subquery keeps is counted until the query ends.
+                    // A label set the steps keep is counted until the query ends.
                     scan.labels(sample.labels());
                     series = new PromQlPoints();
                     points.put(sample.labels(), series);
@@ -201,13 +223,10 @@ final class PromQlEngine {
             }
         }
         List<Series> result = new ArrayList<>(points.size());
-        long samples = 0;
         for (Map.Entry<SortedMap<String, String>, PromQlPoints> entry : points.entrySet()) {
             result.add(entry.getValue().series(entry.getKey()));
             scan.gathered(entry.getValue().size());
-            samples += entry.getValue().size();
         }
-        held.put(result, samples);
         return result;
     }
 

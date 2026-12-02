@@ -153,6 +153,23 @@ final class PromQlScan implements AutoCloseable {
         this.maxBytes = maxBytes(limits);
     }
 
+    /** The guide's "Max range per request": 30 days between a request's {@code start} and {@code end}. */
+    static final long MAX_RANGE_MILLIS = Duration.ofDays(30).toMillis();
+
+    /** Refuses a request whose {@code start} and {@code end} are further apart than the guide allows, with a 422. */
+    static void checkRange(long start, long end) {
+        boolean exceeds;
+        try {
+            exceeds = Math.subtractExact(end, start) > MAX_RANGE_MILLIS;
+        } catch (ArithmeticException e) {
+            exceeds = true;
+        }
+        if (exceeds) {
+            throw new PromQlException(422, PromQlException.EXECUTION,
+                    "the time range between start and end exceeds the maximum of 30 days");
+        }
+    }
+
     private static long maxBytes(Limits limits) {
         return limits.maxBytesInMemory() > 0 ? limits.maxBytesInMemory() : Runtime.getRuntime().maxMemory() / 4;
     }

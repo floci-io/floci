@@ -28,6 +28,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -512,6 +513,40 @@ class PromQlEngineTest {
     }
 
     @Test
+    void aRangeQueryEvaluatesEachStepAndSortsItsSeries() {
+        List<PromQlValue.Series> series = range("{\"requests\"}", T0, T0 + 60_000);
+        assertEquals(List.of("requests{job=a}", "requests{job=b}"),
+                series.stream().map(each -> text(each.labels())).toList());
+        assertArrayEquals(new long[] {T0, T0 + 15_000, T0 + 30_000, T0 + 45_000, T0 + 60_000}, series.get(0).millis());
+        assertArrayEquals(new double[] {0, 10, 20, 30, 40}, series.get(0).values());
+        assertArrayEquals(new double[] {5, 5, 5, 5, 5}, series.get(1).values());
+        // A scalar's values are a series with no labels.
+        List<PromQlValue.Series> time = range("time()", T0, T0 + 30_000);
+        assertEquals(Map.of(), time.getFirst().labels());
+        assertArrayEquals(new double[] {T0 / 1000.0, T0 / 1000.0 + 15, T0 / 1000.0 + 30}, time.getFirst().values());
+        // @ end() reads at the range's end at every step.
+        assertArrayEquals(new double[] {40, 40, 40}, range("{\"requests\", job=\"a\"} @ end()", T0 + 30_000,
+                T0 + 60_000).getFirst().values(), 0);
+        // A series has values only at the steps it has one: the last sample, at T0 + 60 s, is stale from T0 + 360 s.
+        assertArrayEquals(new long[] {T0 + 345_000, T0 + 359_999}, queriesRange("{\"requests\", job=\"a\"}",
+                T0 + 345_000, T0 + 374_999, 14_999).getFirst().millis());
+    }
+
+    @Test
+    void aRangeQueryIsOfAScalarOrAnInstantVectorAndItsErrorsNameTheQueryParameter() {
+        PromQlException matrix = assertThrows(PromQlException.class,
+                () -> queries.range("{\"requests\"}[1m]", T0, T0, STEP, null));
+        assertEquals("invalid parameter \"query\": invalid expression type \"range vector\" for range query, must be "
+                + "Scalar or instant Vector", matrix.getMessage());
+        PromQlException string = assertThrows(PromQlException.class,
+                () -> queries.range("\"text\"", T0, T0, STEP, null));
+        assertTrue(string.getMessage().contains("invalid expression type \"string\""), string.getMessage());
+        PromQlException parse = assertThrows(PromQlException.class, () -> queries.instant("sum(", T0, null));
+        assertEquals(400, parse.status());
+        assertTrue(parse.getMessage().startsWith("invalid parameter \"query\": 1:5: parse error"), parse.getMessage());
+    }
+
+    @Test
     void labelFunctionsCheckTheirLabelNamesAsPrometheusDoes() {
         long t = T0 + 60_000;
         PromQlException replace = assertThrows(PromQlException.class, () -> queries.instant(
@@ -541,6 +576,14 @@ class PromQlEngineTest {
                 + "parameter"), result.warnings());
         assertInstanceOf(PromQlValue.Scalar.class, queries.instant("1 + 1", T0, null).value());
         assertInstanceOf(PromQlValue.Text.class, queries.instant("\"text\"", T0, null).value());
+    }
+
+    private List<PromQlValue.Series> range(String query, long start, long end) {
+        return queriesRange(query, start, end, STEP);
+    }
+
+    private List<PromQlValue.Series> queriesRange(String query, long start, long end, long step) {
+        return ((PromQlValue.Matrix) queries.range(query, start, end, step, null).value()).series();
     }
 
     private Map<String, Double> vector(String query, long t) {

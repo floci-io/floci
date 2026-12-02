@@ -10,7 +10,6 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
-import java.io.IOException;
 import java.util.Base64;
 import java.util.HexFormat;
 import java.util.List;
@@ -34,7 +33,7 @@ final class OtlpMetricsDecoder {
             return request.build();
         } catch (InvalidProtocolBufferException e) {
             throw e;
-        } catch ( JacksonException |IOException | IllegalArgumentException e) {
+        } catch (JacksonException | IllegalArgumentException e) {
             throw new InvalidProtocolBufferException(e);
         }
     }

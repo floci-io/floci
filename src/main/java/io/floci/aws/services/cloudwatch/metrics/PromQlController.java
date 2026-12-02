@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudwatch.metrics;
 
 import io.floci.aws.core.common.IamOperation;
+import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.ResteasyRequests;
 import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
 import io.vertx.ext.web.RoutingContext;
@@ -23,30 +24,37 @@ import java.util.function.Supplier;
 
 /**
  * CloudWatch's Prometheus-compatible APIs, which "the CloudWatch monitoring host for the AWS Region" serves under
- * {@code /api/v1}, signed with Signature Version 4 "using monitoring as the service name": QueryMetrics ({@code GET}
- * and {@code POST /api/v1/query}), GetSeries ({@code GET} and {@code POST /api/v1/series}) and GetLabels ({@code GET}
- * and {@code POST /api/v1/labels}, and {@code GET /api/v1/label/<label_name>/values}). Neither botocore nor the Service
- * Reference models them, so each route names the operation the user guide's PromQL permissions authorize it as.
+ * {@code /api/v1}, signed with Signature Version 4 "using monitoring as the service name": QueryMetrics
+ * ({@code GET} and {@code POST /api/v1/query} and {@code /api/v1/query_range}), GetSeries ({@code GET} and
+ * {@code POST /api/v1/series}) and GetLabels ({@code GET} and {@code POST /api/v1/labels}, and
+ * {@code GET /api/v1/label/<label_name>/values}). Neither botocore nor the Service Reference models them, so each
+ * route names the operation the user guide's PromQL permissions authorize it as.
  */
 @Path("/api/v1")
 public class PromQlController {
 
+    /** The points a range query's series may have, as Prometheus's API allows. */
+    private static final long MAX_POINTS = 11_000;
+
     private final PromQlDiscovery discovery;
     private final PromQlQueries queries;
     private final CurrentVertxRequest currentRequest;
+    private final RequestContext requestContext;
 
     @Inject
-    public PromQlController(PromQlDiscovery discovery, PromQlQueries queries, CurrentVertxRequest currentRequest) {
+    public PromQlController(PromQlDiscovery discovery, PromQlQueries queries, CurrentVertxRequest currentRequest,
+                            RequestContext requestContext) {
         this.discovery = discovery;
         this.queries = queries;
         this.currentRequest = currentRequest;
+        this.requestContext = requestContext;
     }
 
     @GET
     @Path("/query")
     @IamOperation(namespace = "cloudwatch", operation = "QueryMetrics")
     public Response query(@Context UriInfo uriInfo) {
-        return answer(() -> PromQlParameters.of(uriInfo.getQueryParameters()), this::query);
+        return answer(PromQlConcurrency.QUERIES, () -> PromQlParameters.of(uriInfo.getQueryParameters()), this::query);
     }
 
     @POST
@@ -54,14 +62,30 @@ public class PromQlController {
     @Consumes(MediaType.WILDCARD)
     @IamOperation(namespace = "cloudwatch", operation = "QueryMetrics")
     public Response queryForm(@Context UriInfo uriInfo, @Context HttpHeaders headers, InputStream body) {
-        return answer(() -> form(uriInfo, headers, body), this::query);
+        return answer(PromQlConcurrency.QUERIES, () -> form(uriInfo, headers, body), this::query);
+    }
+
+    @GET
+    @Path("/query_range")
+    @IamOperation(namespace = "cloudwatch", operation = "QueryMetrics")
+    public Response queryRange(@Context UriInfo uriInfo) {
+        return answer(PromQlConcurrency.QUERIES, () -> PromQlParameters.of(uriInfo.getQueryParameters()), this::range);
+    }
+
+    @POST
+    @Path("/query_range")
+    @Consumes(MediaType.WILDCARD)
+    @IamOperation(namespace = "cloudwatch", operation = "QueryMetrics")
+    public Response queryRangeForm(@Context UriInfo uriInfo, @Context HttpHeaders headers, InputStream body) {
+        return answer(PromQlConcurrency.QUERIES, () -> form(uriInfo, headers, body), this::range);
     }
 
     @GET
     @Path("/series")
     @IamOperation(namespace = "cloudwatch", operation = "GetSeries")
     public Response series(@Context UriInfo uriInfo) {
-        return answer(() -> PromQlParameters.of(uriInfo.getQueryParameters()), this::series);
+        return answer(PromQlConcurrency.DISCOVERY, () -> PromQlParameters.of(uriInfo.getQueryParameters()),
+                this::series);
     }
 
     @POST
@@ -69,14 +93,15 @@ public class PromQlController {
     @Consumes(MediaType.WILDCARD)
     @IamOperation(namespace = "cloudwatch", operation = "GetSeries")
     public Response seriesForm(@Context UriInfo uriInfo, @Context HttpHeaders headers, InputStream body) {
-        return answer(() -> form(uriInfo, headers, body), this::series);
+        return answer(PromQlConcurrency.DISCOVERY, () -> form(uriInfo, headers, body), this::series);
     }
 
     @GET
     @Path("/labels")
     @IamOperation(namespace = "cloudwatch", operation = "GetLabels")
     public Response labels(@Context UriInfo uriInfo) {
-        return answer(() -> PromQlParameters.of(uriInfo.getQueryParameters()), this::labels);
+        return answer(PromQlConcurrency.DISCOVERY, () -> PromQlParameters.of(uriInfo.getQueryParameters()),
+                this::labels);
     }
 
     @POST
@@ -84,26 +109,54 @@ public class PromQlController {
     @Consumes(MediaType.WILDCARD)
     @IamOperation(namespace = "cloudwatch", operation = "GetLabels")
     public Response labelsForm(@Context UriInfo uriInfo, @Context HttpHeaders headers, InputStream body) {
-        return answer(() -> form(uriInfo, headers, body), this::labels);
+        return answer(PromQlConcurrency.DISCOVERY, () -> form(uriInfo, headers, body), this::labels);
     }
 
     @GET
     @Path("/label/{name}/values")
     @IamOperation(namespace = "cloudwatch", operation = "GetLabels")
     public Response labelValues(@PathParam("name") String name, @Context UriInfo uriInfo) {
-        return answer(() -> PromQlParameters.of(uriInfo.getQueryParameters()), parameters -> {
-            PromQlDiscovery.Discovered<String> found = discovery.labelValues(name, parameters.selectors(false, false),
-                    parameters.time(PromQlParameters.START, false), parameters.time(PromQlParameters.END, false),
-                    parameters.limit(PromQlDiscovery.MAX_RESULTS));
-            return PromQlResponses.success(found.data(), found.warnings());
-        });
+        return answer(PromQlConcurrency.DISCOVERY, () -> PromQlParameters.of(uriInfo.getQueryParameters()),
+                parameters -> labelValues(name, parameters));
+    }
+
+    private Response labelValues(String name, PromQlParameters parameters) {
+        PromQlDiscovery.Discovered<String> found = discovery.labelValues(name, parameters.selectors(false, false),
+                parameters.time(PromQlParameters.START, false), parameters.time(PromQlParameters.END, false),
+                parameters.limit(PromQlDiscovery.MAX_RESULTS));
+        return PromQlResponses.success(found.data(), found.warnings());
     }
 
     private Response query(PromQlParameters parameters) {
         Long time = parameters.time(PromQlParameters.TIME, false);
         Integer limit = parameters.limit(PromQlQueries.MAX_SERIES);
-        PromQlQueries.Result result = queries.instant(parameters.first(PromQlParameters.QUERY),
-                time != null ? time : Instant.now().toEpochMilli(), limit);
+        return written(queries.instant(parameters.first(PromQlParameters.QUERY),
+                time != null ? time : Instant.now().toEpochMilli(), limit));
+    }
+
+    /**
+     * A range query, its parameters checked in the order and with the messages of Prometheus's API, then against the
+     * guide's 30-day range.
+     */
+    private Response range(PromQlParameters parameters) {
+        long start = parameters.requiredTime(PromQlParameters.START);
+        long end = parameters.requiredTime(PromQlParameters.END);
+        if (end < start) {
+            throw PromQlException.badData("invalid parameter \"end\": end timestamp must not be before start time");
+        }
+        long step = parameters.step();
+        // "For safety, limit the number of returned points per timeseries", as Prometheus limits them.
+        if (PromQlEngine.minus(end, start) / step > MAX_POINTS) {
+            throw PromQlException.badData("exceeded maximum resolution of 11,000 points per timeseries. Try "
+                    + "decreasing the query resolution (?step=XX)");
+        }
+        PromQlScan.checkRange(start, end);
+        Integer limit = parameters.limit(PromQlQueries.MAX_SERIES);
+        return written(queries.range(parameters.first(PromQlParameters.QUERY), start, end, step, limit));
+    }
+
+    /** A query's result, as a response that gives back the result's memory charge once written. */
+    private Response written(PromQlQueries.Result result) {
         // The writer gives the result's memory charge back once written; the request's end does, should the client go
         // before it is. Through the routing context, never the response's own end handler, which another may replace.
         RoutingContext context = currentRequest.getCurrent();
@@ -145,9 +198,13 @@ public class PromQlController {
         return PromQlParameters.of(uriInfo.getQueryParameters(), ResteasyRequests.mediaType(headers), body);
     }
 
-    private static Response answer(Supplier<PromQlParameters> parameters,
-                                   Function<PromQlParameters, Response> operation) {
-        try {
+    /**
+     * An operation's answer, run in a place of the caller's account under the guide's {@code concurrency} limit for
+     * its kind, held while the request is read, parsed and evaluated.
+     */
+    private Response answer(PromQlConcurrency concurrency, Supplier<PromQlParameters> parameters,
+                            Function<PromQlParameters, Response> operation) {
+        try (PromQlConcurrency.Slot running = concurrency.enter(requestContext.getAccountId())) {
             PromQlParameters given = parameters.get();
             // What parsing the request's expressions builds counts while the operation runs, before it is built.
             try (PromQlScan.Charge parsing = PromQlScan.reserve(PromQlScan.Limits.GUIDE,
