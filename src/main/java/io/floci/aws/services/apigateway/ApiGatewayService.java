@@ -3829,6 +3829,26 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
     }
 
     /**
+     * The custom domains, in any account or region, whose regionalDomainName is this name. DNS
+     * resolves outside any request, so this reads every account rather than the caller's.
+     */
+    public List<CustomDomain> findDomainsByRegionalDomainName(String regionalDomainName) {
+        String normalized = regionalDomainName.toLowerCase(Locale.ROOT);
+        if (!normalized.endsWith(".regional.local")) {
+            return List.of();
+        }
+        String keySuffix = "::" + normalized.substring(0, normalized.length() - ".regional.local".length());
+        Predicate<String> matchesKey = key -> key.toLowerCase(Locale.ROOT).endsWith(keySuffix);
+        if (domainStore.scanRaw(matchesKey).isEmpty()) {
+            return List.of();
+        }
+        return domainStore.scanAllAccountEntries(matchesKey).stream()
+                .map(AccountAwareStorageBackend.AccountEntry::value)
+                .filter(domain -> normalized.equalsIgnoreCase(domain.getRegionalDomainName()))
+                .toList();
+    }
+
+    /**
      * Resolves the base path mapping for a given domain and request path.
      * Uses longest-prefix matching on the base path.
      *
