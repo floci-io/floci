@@ -1,17 +1,13 @@
 package io.floci.aws.services.cloudwatch.logs;
 
+import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
-import io.restassured.RestAssured;
 import org.junit.jupiter.api.Test;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
-import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudwatchlogs.CloudWatchLogsClient;
 import software.amazon.awssdk.services.cloudwatchlogs.model.InputLogEvent;
 import software.amazon.awssdk.services.cloudwatchlogs.model.InvalidParameterException;
 
-import java.net.URI;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
@@ -33,7 +29,8 @@ class CloudWatchLogsEventOrderIntegrationTest {
     void putLogEventsRefusesABatchWhoseTimestampsRunBackwards() {
         String group = "/event-order/" + UUID.randomUUID();
         long now = Instant.now().toEpochMilli();
-        try (CloudWatchLogsClient logs = client()) {
+        try (CloudWatchLogsClient logs = AwsTestClients.create(
+                CloudWatchLogsClient.builder(), "test", "test", Region.US_EAST_1)) {
             logs.createLogGroup(request -> request.logGroupName(group));
             try {
                 logs.createLogStream(request -> request.logGroupName(group).logStreamName(STREAM));
@@ -64,14 +61,5 @@ class CloudWatchLogsEventOrderIntegrationTest {
     private static List<String> events(CloudWatchLogsClient logs, String group) {
         return logs.getLogEvents(request -> request.logGroupName(group).logStreamName(STREAM))
                 .events().stream().map(event -> event.message()).toList();
-    }
-
-    private static CloudWatchLogsClient client() {
-        return CloudWatchLogsClient.builder()
-                .endpointOverride(URI.create("http://localhost:" + RestAssured.port))
-                .httpClientBuilder(UrlConnectionHttpClient.builder())
-                .region(Region.US_EAST_1)
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")))
-                .build();
     }
 }
