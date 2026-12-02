@@ -66,20 +66,20 @@ class CloudFormationS3NoncurrentDaysIntegrationTest {
     @Test
     void parameterUpdatesAndModernFormKeepTheBucketAndReplaceTheRetentionAction() {
         CfnStackWaits.createStack(cfn, name, template(7, true, false), "CREATE_COMPLETE");
-        String original = physicalId();
+        String original = CfnStackTestSupport.physicalId(cfn, name, "Bucket");
         assertEquals(7, expiration().noncurrentDays());
 
         update(template(14, true, false), 14);
-        assertEquals(original, physicalId());
+        assertEquals(original, CfnStackTestSupport.physicalId(cfn, name, "Bucket"));
         assertEquals(14, expiration().noncurrentDays());
 
         update(template(21, true, true), 21);
-        assertEquals(original, physicalId());
+        assertEquals(original, CfnStackTestSupport.physicalId(cfn, name, "Bucket"));
         assertEquals(21, expiration().noncurrentDays());
         assertEquals(3, expiration().newerNoncurrentVersions());
 
         update(template(30, true, false), 30);
-        assertEquals(original, physicalId());
+        assertEquals(original, CfnStackTestSupport.physicalId(cfn, name, "Bucket"));
         assertEquals(30, expiration().noncurrentDays());
         assertNull(expiration().newerNoncurrentVersions());
     }
@@ -89,11 +89,6 @@ class CloudFormationS3NoncurrentDaysIntegrationTest {
                 .bucket(name)).rules().getFirst().noncurrentVersionExpiration();
         assertNotNull(expiration, "CloudFormation must preserve NoncurrentVersionExpirationInDays in S3");
         return expiration;
-    }
-
-    private String physicalId() {
-        return cfn.describeStackResource(request -> request.stackName(name).logicalResourceId("Bucket"))
-                .stackResourceDetail().physicalResourceId();
     }
 
     private void update(String body, int days) {
