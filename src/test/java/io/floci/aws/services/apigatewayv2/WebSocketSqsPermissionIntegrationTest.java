@@ -155,6 +155,22 @@ class WebSocketSqsPermissionIntegrationTest {
     }
 
     @Test
+    void redriveToTheOriginalQueuesIsRefused() throws Exception {
+        String source = "redrive-source-" + queue;
+        sqs(Map.of("Action", "CreateQueue", "QueueName", source,
+                "Attribute.1.Name", "RedrivePolicy", "Attribute.1.Value",
+                "{\"deadLetterTargetArn\":\"" + queueArn(queue) + "\",\"maxReceiveCount\":\"1\"}"));
+        try {
+            route("$default", "Action=StartMessageMoveTask&SourceArn=" + queueArn(queue), null, "$input.body");
+            allow("sqs:*", sourceArn(apiId, "*"));
+
+            assertInternalServerError();
+        } finally {
+            sqs(Map.of("Action", "DeleteQueue", "QueueUrl", queueUrl(source)));
+        }
+    }
+
+    @Test
     void refusedSendOnConnectRefusesTheUpgrade() {
         route("$connect", SEND, null);
 
@@ -224,6 +240,10 @@ class WebSocketSqsPermissionIntegrationTest {
 
     private static String sourceArn(String apiId, String path) {
         return "arn:aws:execute-api:" + REGION + ":" + ACCOUNT + ":" + apiId + "/" + path;
+    }
+
+    private static String queueArn(String name) {
+        return "arn:aws:sqs:" + REGION + ":" + ACCOUNT + ":" + name;
     }
 
     private static String queueUrl(String name) {
