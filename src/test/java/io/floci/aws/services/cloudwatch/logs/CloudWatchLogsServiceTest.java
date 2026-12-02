@@ -2293,6 +2293,7 @@ class CloudWatchLogsServiceTest {
 
     @Test
     void supersededRevisionIsAConflictUntilTheStoreIsCleared() {
+        service.createLogGroup("rp", null, null, REGION);
         String first = service.putResourcePolicy(null, DOC, POLICY_ARN, null, REGION).getRevisionId();
         service.putResourcePolicy(null, DOC, POLICY_ARN, first, REGION);
         assertEquals("OperationAbortedException", assertThrows(AwsException.class,
@@ -2304,6 +2305,7 @@ class CloudWatchLogsServiceTest {
 
     @Test
     void anAccountPolicyNamedLikeAScopedStorageKeyDoesNotCollideWithTheScopedPolicy() {
+        service.createLogGroup("rp", null, null, REGION);
         ResourcePolicy scoped = service.putResourcePolicy(null, DOC, POLICY_ARN, null, REGION);
         service.putResourcePolicy("arn:" + POLICY_ARN, DOC, null, null, REGION);
         assertEquals(scoped.getRevisionId(), service.describeResourcePolicies(true, POLICY_ARN, REGION)
@@ -2313,6 +2315,8 @@ class CloudWatchLogsServiceTest {
 
     @Test
     void revisionIssuedInOneRegionIsNeverIssuedInAnother() {
+        service.createLogGroup("rp", null, null, REGION);
+        service.createLogGroup("rp", null, null, "eu-west-1");
         String issued = service.putResourcePolicy(null, DOC, POLICY_ARN, null, REGION).getRevisionId();
         service.putResourcePolicy(null, DOC, POLICY_ARN, null, "eu-west-1");
         assertEquals("InvalidParameterException", assertThrows(AwsException.class,
@@ -2326,6 +2330,7 @@ class CloudWatchLogsServiceTest {
         try {
             for (int round = 0; round < 300; round++) {
                 String arn = POLICY_ARN + round;
+                service.createLogGroup("rp" + round, null, null, REGION);
                 String current = service.putResourcePolicy(null, DOC, arn, null, REGION).getRevisionId();
                 CyclicBarrier start = new CyclicBarrier(2);
                 Callable<Boolean> put = () -> {

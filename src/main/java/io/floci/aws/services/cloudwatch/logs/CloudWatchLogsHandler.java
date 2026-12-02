@@ -286,6 +286,7 @@ public class CloudWatchLogsHandler {
         node.put("policyName", policy.getPolicyName());
         node.put("policyDocument", policy.getPolicyDocument());
         node.put("lastUpdatedTime", policy.getLastUpdatedTime());
+        node.put("policyScope", policy.getResourceArn() != null ? "RESOURCE" : "ACCOUNT");
         if (policy.getResourceArn() != null) {
             node.put("resourceArn", policy.getResourceArn());
             node.put("revisionId", policy.getRevisionId());

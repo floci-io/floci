@@ -66,7 +66,7 @@ class CloudWatchLogsResourcePolicyIntegrationTest {
 
     @Test
     void resourceScopedDeleteRejectsAStaleRevisionAndAcceptsTheCurrentOne() {
-        String arn = "arn:aws:logs:us-east-1:000000000000:log-group:rp-" + UUID.randomUUID();
+        String arn = newGroupArn();
         try (CloudWatchLogsClient logs = client()) {
             logs.putResourcePolicy(request -> request.resourceArn(arn).policyDocument(DOCUMENT));
             String oldRevision = resourcePolicyFor(logs, arn).revisionId();
@@ -89,7 +89,7 @@ class CloudWatchLogsResourcePolicyIntegrationTest {
 
     @Test
     void resourceScopedPoliciesStayOutOfTheAccountScopedListing() {
-        String arn = "arn:aws:logs:us-east-1:000000000000:log-group:rp-" + UUID.randomUUID();
+        String arn = newGroupArn();
         try (CloudWatchLogsClient logs = client()) {
             logs.putResourcePolicy(request -> request.resourceArn(arn).policyDocument(DOCUMENT));
             assertTrue(logs.describeResourcePolicies(request -> { }).resourcePolicies().stream()
@@ -101,7 +101,7 @@ class CloudWatchLogsResourcePolicyIntegrationTest {
 
     @Test
     void deleteResourcePolicyRejectsMismatchedArguments() {
-        String arn = "arn:aws:logs:us-east-1:000000000000:log-group:rp-" + UUID.randomUUID();
+        String arn = newGroupArn();
         try (CloudWatchLogsClient logs = client()) {
             assertThrows(InvalidParameterException.class, () -> logs.deleteResourcePolicy(
                     request -> request.policyName("p").expectedRevisionId("r")));
@@ -115,7 +115,7 @@ class CloudWatchLogsResourcePolicyIntegrationTest {
 
     @Test
     void aScopedPutReturnsTheRevisionAtTheTopLevelToo() {
-        String arn = "arn:aws:logs:us-east-1:000000000000:log-group:rp-" + UUID.randomUUID();
+        String arn = newGroupArn();
         try (CloudWatchLogsClient logs = client()) {
             String top = logs.putResourcePolicy(request -> request.resourceArn(arn).policyDocument(DOCUMENT))
                     .revisionId();
@@ -126,7 +126,7 @@ class CloudWatchLogsResourcePolicyIntegrationTest {
 
     @Test
     void aNeverIssuedExpectedRevisionIsInvalidOnPutAndDeleteButASupersededOneIsAborted() {
-        String arn = "arn:aws:logs:us-east-1:000000000000:log-group:rp-" + UUID.randomUUID();
+        String arn = newGroupArn();
         try (CloudWatchLogsClient logs = client()) {
             logs.putResourcePolicy(request -> request.resourceArn(arn).policyDocument(DOCUMENT));
             String oldRevision = resourcePolicyFor(logs, arn).revisionId();
@@ -155,8 +155,8 @@ class CloudWatchLogsResourcePolicyIntegrationTest {
 
     @Test
     void describeResourcePoliciesFiltersByResourceArnAndValidatesThePolicyScope() {
-        String arn = "arn:aws:logs:us-east-1:000000000000:log-group:rp-" + UUID.randomUUID();
-        String other = "arn:aws:logs:us-east-1:000000000000:log-group:rp-" + UUID.randomUUID();
+        String arn = newGroupArn();
+        String other = newGroupArn();
         try (CloudWatchLogsClient logs = client()) {
             logs.putResourcePolicy(request -> request.resourceArn(arn).policyDocument(DOCUMENT));
             logs.putResourcePolicy(request -> request.resourceArn(other).policyDocument(DOCUMENT));
@@ -184,7 +184,7 @@ class CloudWatchLogsResourcePolicyIntegrationTest {
 
     @Test
     void aScopedPutNeedsTheCurrentRevisionToUpdateAndRefusesOneOnFirstCreate() {
-        String arn = "arn:aws:logs:us-east-1:000000000000:log-group:rp-" + UUID.randomUUID();
+        String arn = newGroupArn();
         try (CloudWatchLogsClient logs = client()) {
             InvalidParameterException first = assertThrows(InvalidParameterException.class,
                     () -> logs.putResourcePolicy(request -> request.resourceArn(arn).policyDocument(DOCUMENT)
@@ -221,6 +221,50 @@ class CloudWatchLogsResourcePolicyIntegrationTest {
             assertThrows(ResourceNotFoundException.class, () -> logs.deleteResourcePolicy(
                     request -> request.resourceArn("arn:aws:logs:us-east-1:000000000000:log-group:none-"
                             + UUID.randomUUID()).expectedRevisionId("r")));
+        }
+    }
+
+    private static String newGroupArn() {
+        String name = "rp-" + UUID.randomUUID();
+        try (CloudWatchLogsClient logs = client()) {
+            logs.createLogGroup(request -> request.logGroupName(name));
+        }
+        return "arn:aws:logs:us-east-1:000000000000:log-group:" + name;
+    }
+
+    @Test
+    void aScopedPutForAMissingLogGroupIsResourceNotFound() {
+        try (CloudWatchLogsClient logs = client()) {
+            ResourceNotFoundException e = assertThrows(ResourceNotFoundException.class,
+                    () -> logs.putResourcePolicy(request -> request.policyDocument(DOCUMENT).resourceArn(
+                            "arn:aws:logs:us-east-1:000000000000:log-group:none-" + UUID.randomUUID())));
+            assertEquals("The specified log group does not exist.", e.awsErrorDetails().errorMessage());
+        }
+    }
+
+    @Test
+    void deletingALogGroupDropsItsScopedPolicySoARecreatedGroupStartsClean() {
+        String arn = newGroupArn();
+        String name = arn.substring(arn.indexOf("log-group:") + "log-group:".length());
+        try (CloudWatchLogsClient logs = client()) {
+            logs.putResourcePolicy(request -> request.resourceArn(arn).policyDocument(DOCUMENT));
+            logs.deleteLogGroup(request -> request.logGroupName(name));
+            assertNull(resourcePolicyFor(logs, arn));
+            logs.createLogGroup(request -> request.logGroupName(name));
+            assertNotNull(logs.putResourcePolicy(request -> request.resourceArn(arn).policyDocument(DOCUMENT))
+                    .revisionId());
+            assertEquals(PolicyScope.RESOURCE, resourcePolicyFor(logs, arn).policyScope());
+        }
+    }
+
+    @Test
+    void anAccountPolicyReportsAccountScope() {
+        String name = "acct-" + UUID.randomUUID();
+        try (CloudWatchLogsClient logs = client()) {
+            logs.putResourcePolicy(request -> request.policyName(name).policyDocument(DOCUMENT));
+            assertEquals(PolicyScope.ACCOUNT, logs.describeResourcePolicies(request -> { }).resourcePolicies()
+                    .stream().filter(p -> name.equals(p.policyName())).findFirst().orElseThrow().policyScope());
+            logs.deleteResourcePolicy(request -> request.policyName(name));
         }
     }
 

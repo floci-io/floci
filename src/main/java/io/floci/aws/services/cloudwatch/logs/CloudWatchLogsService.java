@@ -357,6 +357,14 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
                                     .orElse(false))
                     .toList().forEach(subscriptionFilterStore::delete);
             groupStore.delete(key);
+            // After the group is gone, so a concurrent scoped put either lands first and is removed
+            // here, or sees no group and is refused.
+            synchronized (resourcePolicyStore) {
+                resourcePolicyStore.scan(k -> k.startsWith(resourcePolicyKeyPrefix(region) + ":")).stream()
+                        .filter(p -> name.equals(logGroupNameOf(p.getResourceArn())))
+                        .forEach(p -> resourcePolicyStore.delete(
+                                resourcePolicyKey(region, scopedKey(p.getResourceArn()))));
+            }
             LOG.infov("Deleted log group: {0}", name);
             if (logGroupDeleted != null) {
                 logGroupDeleted.fire(new LogGroupDeleted(region, name));
@@ -1399,6 +1407,9 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
         synchronized (resourcePolicyStore) {
             ResourcePolicy existing = resourcePolicyStore.get(key).orElse(null);
             if (scoped) {
+                if (!logGroupExists(logGroupNameOf(resourceArn), region)) {
+                    throw new AwsException("ResourceNotFoundException", "The specified log group does not exist.", 400);
+                }
                 if (existing == null && expectedRevisionId != null) {
                     throw new AwsException("InvalidParameterException",
                             "expectedRevisionId must be omitted when creating the resource policy for a "
@@ -1457,6 +1468,12 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
             }
             resourcePolicyStore.delete(key);
         }
+    }
+
+    private static String logGroupNameOf(String resourceArn) {
+        String name = resourceArn.replaceAll(":\\*$", "");
+        int at = name.indexOf(":log-group:");
+        return at < 0 ? name : name.substring(at + ":log-group:".length());
     }
 
     private static String scopedKey(String resourceArn) {

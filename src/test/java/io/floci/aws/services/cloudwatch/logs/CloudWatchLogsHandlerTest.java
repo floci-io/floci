@@ -215,6 +215,7 @@ class CloudWatchLogsHandlerTest {
         JsonNode created = (JsonNode) handler.handle("PutResourcePolicy", put, REGION).getEntity();
 
         assertEquals("delivery-policy", created.path("resourcePolicy").path("policyName").asText());
+        assertEquals("ACCOUNT", created.path("resourcePolicy").path("policyScope").asText());
         assertEquals(document, created.path("resourcePolicy").path("policyDocument").asText());
         assertTrue(created.path("resourcePolicy").path("lastUpdatedTime").asLong() > 0);
 
