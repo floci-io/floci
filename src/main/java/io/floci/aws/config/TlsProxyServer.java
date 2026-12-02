@@ -2,6 +2,7 @@ package io.floci.aws.config;
 
 import io.floci.aws.core.common.DomainNames;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
+import io.floci.aws.core.common.docker.DockerHostOverride;
 import io.quarkus.runtime.Startup;
 import io.vertx.core.Future;
 import io.vertx.core.Handler;
@@ -259,7 +260,7 @@ public class TlsProxyServer {
         } catch (IllegalArgumentException e) {
             LOG.debugv(e, "TLS proxy: cannot read the hostname from floci.base-url");
         }
-        config.services().lambda().dockerHostOverride().map(TlsProxyServer::normalizeHost).ifPresent(endpointHosts::add);
+        DockerHostOverride.of(config).map(TlsProxyServer::normalizeHost).ifPresent(endpointHosts::add);
         config.services().iot().endpointAddress().filter(address -> !address.isBlank()).ifPresent(address -> {
             try {
                 String iotHost = TlsConfigSource.iotEndpointHost(address);

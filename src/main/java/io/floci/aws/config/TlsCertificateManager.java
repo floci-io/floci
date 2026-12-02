@@ -123,7 +123,7 @@ public class TlsCertificateManager implements Resettable {
      * Whether the certificate Floci serves names {@code host}, exactly or under a one-label
      * wildcard, so a client that verifies the name accepts it: the managed leaf with every name it
      * learned, or a user-provided certificate as it is on disk. False with TLS off, for a host it
-     * does not name, such as an IP from {@code docker-host-override} or the container-IP fallback,
+     * does not name, such as an IP from {@code docker.host-override} or the container-IP fallback,
      * and when the certificate cannot be read.
      */
     public boolean serves(String host) {

@@ -3735,6 +3735,11 @@ public interface EmulatorConfig {
         @WithDefault("1")
         long durableSweepIntervalSeconds();
 
+        /**
+         * Deprecated: use {@code floci.docker.host-override}, which wins when both are set. Still
+         * honoured when that key is unset, with a warning. Read it only through
+         * {@link io.floci.aws.core.common.docker.DockerHostOverride}.
+         */
         Optional<String> dockerHostOverride();
 
         /**
@@ -4745,6 +4750,18 @@ public interface EmulatorConfig {
          */
         @WithDefault("false")
         boolean allowSshHost();
+
+        /**
+         * The address containers Floci starts use to reach it, instead of the detected one (this
+         * container's IP when Floci runs in Docker, {@code host.docker.internal} on the host). It is
+         * also a name Floci's TLS certificate covers. Env var: {@code FLOCI_DOCKER_HOST_OVERRIDE}.
+         *
+         * <p>Read through {@link io.floci.aws.core.common.docker.DockerHostOverride}. The former key
+         * {@code floci.services.lambda.docker-host-override} (env
+         * {@code FLOCI_SERVICES_LAMBDA_DOCKER_HOST_OVERRIDE}) still works when this one is unset, but
+         * is deprecated.
+         */
+        Optional<String> hostOverride();
 
         /**
          * Size of the connection pool behind the shared Docker client. Every short Docker call
