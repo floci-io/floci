@@ -27,6 +27,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
@@ -34,12 +35,13 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * HTTP and HTTPS notifications are retried by the subscription's effective delivery policy, as AWS SNS does.
  * The retry scheduler is replaced by one that records each delay and runs the retry at once, so the default
- * policy's 20-second delays cost nothing here. One test dials a port nothing listens on, hence the
+ * policy's 20-second delays cost nothing here; a test can instead hold the retries to run, or not, later. One test dials a port nothing listens on, hence the
  * read-write ports lock.
  */
 @ResourceLock(ParallelLocks.PORTS)
@@ -58,6 +60,10 @@ class SnsHttpDeliveryRetryTest {
     private final AtomicInteger attempts = new AtomicInteger();
     private final BlockingQueue<String> delivered = new LinkedBlockingQueue<>();
     private final List<Duration> scheduledDelays = Collections.synchronizedList(new ArrayList<>());
+    private final List<Runnable> heldRetries = Collections.synchronizedList(new ArrayList<>());
+    private volatile boolean holdRetries;
+    private volatile String subscriptionArn;
+    private RegionResolver regionResolver;
     private SqsService sqsService;
     private SnsService snsService;
 
@@ -80,16 +86,25 @@ class SnsHttpDeliveryRetryTest {
         });
         server.start();
 
-        RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
+        regionResolver = new RegionResolver(REGION, ACCOUNT);
         sqsService = SqsServiceFactory.createInMemory(BASE_URL, regionResolver);
         sqsService.createQueue(DLQ_NAME, Map.of(), REGION);
-        snsService = new SnsService(new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
+        snsService = newService(SnsService.MAX_PENDING_HTTP_RETRIES);
+    }
+
+    private SnsService newService(int maxPendingRetries) {
+        return new SnsService(new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), regionResolver,
-                sqsService, null, null, BASE_URL, new ObjectMapper(), SnsMessageSigner.inMemory(BASE_URL));
-        snsService.retryScheduler((delay, task) -> {
-            scheduledDelays.add(delay);
-            task.run();
-        });
+                sqsService, null, null, BASE_URL, new ObjectMapper(), SnsMessageSigner.inMemory(BASE_URL),
+                (delay, task) -> {
+                    scheduledDelays.add(delay);
+                    if (holdRetries) {
+                        heldRetries.add(task);
+                    } else {
+                        task.run();
+                    }
+                    return CompletableFuture.completedFuture(null);
+                }, maxPendingRetries);
     }
 
     @AfterEach
@@ -188,6 +203,81 @@ class SnsHttpDeliveryRetryTest {
         assertEquals(List.of(Duration.ofSeconds(5)), scheduledDelays);
     }
 
+    @Test
+    void retriesPastThePendingCapAreDeadLetteredInsteadOfScheduled() throws Exception {
+        snsService = newService(1);
+        holdRetries = true;
+        finalStatus = 500;
+        String topicArn = topicWithConfirmedSubscription(hookUrl(), withRedrivePolicy(Map.of()), null);
+
+        snsService.publish(topicArn, null, "first", null, REGION);
+        awaitPendingRetries(1);
+        snsService.publish(topicArn, null, "second", null, REGION);
+
+        assertTrue(awaitDeadLetter().getBody().contains("second"),
+                "with the cap reached the second notification is given up on after one attempt");
+        assertEquals(1, snsService.pendingRetryCount());
+        assertEquals(2, attempts.get());
+    }
+
+    @Test
+    void resetCancelsPendingRetries() throws Exception {
+        holdRetries = true;
+        finalStatus = 500;
+        String topicArn = topicWithConfirmedSubscription(hookUrl(), withRedrivePolicy(Map.of()), null);
+
+        snsService.publish(topicArn, null, "before reset", null, REGION);
+        awaitPendingRetries(1);
+        snsService.clear();
+        assertEquals(0, snsService.pendingRetryCount());
+        runHeldRetries();
+
+        Thread.sleep(200);
+        assertEquals(1, attempts.get(), "a retry scheduled before the reset must not post");
+        assertNull(receiveDeadLetter(), "nor reach the dead-letter queue");
+    }
+
+    @Test
+    void deletedSubscriptionIsNotRetried() throws Exception {
+        holdRetries = true;
+        finalStatus = 500;
+        String topicArn = topicWithConfirmedSubscription(hookUrl(), withRedrivePolicy(Map.of()), null);
+
+        snsService.publish(topicArn, null, "unsubscribed", null, REGION);
+        awaitPendingRetries(1);
+        snsService.unsubscribe(subscriptionArn, REGION);
+        runHeldRetries();
+
+        Thread.sleep(200);
+        assertEquals(1, attempts.get());
+        assertNull(receiveDeadLetter());
+    }
+
+    private void awaitPendingRetries(int expected) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (snsService.pendingRetryCount() != expected) {
+            if (System.nanoTime() > deadline) {
+                throw new AssertionError("expected " + expected + " pending retries, found "
+                        + snsService.pendingRetryCount());
+            }
+            Thread.sleep(10);
+        }
+    }
+
+    private void runHeldRetries() {
+        List<Runnable> held;
+        synchronized (heldRetries) {
+            held = new ArrayList<>(heldRetries);
+            heldRetries.clear();
+        }
+        held.forEach(Runnable::run);
+    }
+
+    private Message receiveDeadLetter() {
+        List<Message> messages = sqsService.receiveMessage(DLQ_URL, 1, 30, 0, REGION);
+        return messages.isEmpty() ? null : messages.get(0);
+    }
+
     private String topicWithConfirmedSubscription(String endpoint, Map<String, String> subscriptionAttributes,
                                                   String topicDeliveryPolicy) {
         String topicArn = snsService.createTopic("http-retry-" + System.nanoTime(), Map.of(), Map.of(), REGION)
@@ -196,7 +286,8 @@ class SnsHttpDeliveryRetryTest {
             snsService.setTopicAttributes(topicArn, "DeliveryPolicy", topicDeliveryPolicy, REGION);
         }
         Subscription subscription = snsService.subscribe(topicArn, "http", endpoint, REGION, subscriptionAttributes);
-        snsService.confirmSubscription(topicArn, subscription.getAttributes().get("ConfirmationToken"), REGION);
+        subscriptionArn = snsService.confirmSubscription(topicArn,
+                subscription.getAttributes().get("ConfirmationToken"), REGION);
         return topicArn;
     }
 

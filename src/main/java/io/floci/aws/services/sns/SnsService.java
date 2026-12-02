@@ -42,6 +42,7 @@ import io.floci.aws.services.sns.model.Subscription;
 import io.floci.aws.services.sns.model.Topic;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
+import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -76,10 +77,13 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedDeque;
+import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -193,7 +197,12 @@ public class SnsService implements Resettable, ResourceProvider {
     private final HttpClient httpClient;
     private final SnsMessageSigner messageSigner;
     private final Map<String, Instant> fifoDeduplicationCache = new ConcurrentHashMap<>();
-    private volatile RetryScheduler retryScheduler = SnsService::scheduleAfter;
+    private final RetryScheduler retryScheduler;
+    private final int maxPendingRetries;
+    // HTTP and HTTPS retries waiting on the scheduler, bounded so a failing endpoint cannot pile them up.
+    private final Set<PendingRetry> pendingRetries = ConcurrentHashMap.newKeySet();
+    // Bumped by reset: a delivery started before it is dropped instead of posted, retried or dead-lettered.
+    private final AtomicLong deliveryEpoch = new AtomicLong();
     private static final HexFormat HEX = HexFormat.of();
     
     @Inject
@@ -230,7 +239,9 @@ public class SnsService implements Resettable, ResourceProvider {
                 config.effectiveBaseUrl(),
                 objectMapper,
                 messageSigner,
-                ContainerCaBundle.sslContext(config).orElse(null)
+                ContainerCaBundle.sslContext(config).orElse(null),
+                RetryScheduler.daemon(),
+                MAX_PENDING_HTTP_RETRIES
         );
     }
 
@@ -287,6 +298,8 @@ public class SnsService implements Resettable, ResourceProvider {
         this.objectMapper = new ObjectMapper();
         this.httpClient = null;
         this.messageSigner = SnsMessageSigner.inMemory(baseUrl);
+        this.retryScheduler = RetryScheduler.daemon();
+        this.maxPendingRetries = MAX_PENDING_HTTP_RETRIES;
     }
 
     SnsService(StorageBackend<String, Topic> topicStore,
@@ -353,7 +366,24 @@ public class SnsService implements Resettable, ResourceProvider {
                String baseUrl, ObjectMapper objectMapper, SnsMessageSigner messageSigner) {
         this(topicStore, subscriptionStore, platformAppStore, platformEndpointStore, smsStore,
                 smsAttributesStore, smsSandboxStore, regionResolver, sqsService, lambdaService,
-                firehoseService, baseUrl, objectMapper, messageSigner, null);
+                firehoseService, baseUrl, objectMapper, messageSigner, null, RetryScheduler.daemon(),
+                MAX_PENDING_HTTP_RETRIES);
+    }
+
+    /** Package-private constructor for testing with a scheduler that need not wait out real retry delays. */
+    SnsService(StorageBackend<String, Topic> topicStore,
+               StorageBackend<String, Subscription> subscriptionStore,
+               StorageBackend<String, PlatformApplication> platformAppStore,
+               StorageBackend<String, PlatformEndpoint> platformEndpointStore,
+               StorageBackend<String, SentSms> smsStore,
+               StorageBackend<String, Map<String, String>> smsAttributesStore,
+               RegionResolver regionResolver, SqsService sqsService,
+               LambdaService lambdaService, FirehoseService firehoseService,
+               String baseUrl, ObjectMapper objectMapper, SnsMessageSigner messageSigner,
+               RetryScheduler retryScheduler, int maxPendingRetries) {
+        this(topicStore, subscriptionStore, platformAppStore, platformEndpointStore, smsStore,
+                smsAttributesStore, new InMemoryStorage<>(), regionResolver, sqsService, lambdaService,
+                firehoseService, baseUrl, objectMapper, messageSigner, null, retryScheduler, maxPendingRetries);
     }
 
     private SnsService(StorageBackend<String, Topic> topicStore,
@@ -366,7 +396,7 @@ public class SnsService implements Resettable, ResourceProvider {
                        RegionResolver regionResolver, SqsService sqsService,
                        LambdaService lambdaService, FirehoseService firehoseService,
                        String baseUrl, ObjectMapper objectMapper, SnsMessageSigner messageSigner,
-                       SSLContext sslContext) {
+                       SSLContext sslContext, RetryScheduler retryScheduler, int maxPendingRetries) {
         this.topicStore = topicStore;
         this.subscriptionStore = subscriptionStore;
         this.platformAppStore = platformAppStore;
@@ -382,6 +412,8 @@ public class SnsService implements Resettable, ResourceProvider {
         this.objectMapper = objectMapper;
         this.httpClient = deliveryClient(sslContext);
         this.messageSigner = messageSigner;
+        this.retryScheduler = retryScheduler;
+        this.maxPendingRetries = maxPendingRetries;
     }
 
     // The client HTTP and HTTPS subscriptions are posted to. Pin to HTTP/1.1 like AWS SNS: the default
@@ -396,6 +428,21 @@ public class SnsService implements Resettable, ResourceProvider {
     public void clear() {
         pushCapture.clear();
         fifoDeduplicationCache.clear();
+        cancelPendingRetries();
+    }
+
+    @PreDestroy
+    void shutdown() {
+        cancelPendingRetries();
+        retryScheduler.shutdown();
+    }
+
+    /** Drops every scheduled HTTP or HTTPS retry and marks deliveries still in flight as stale. */
+    private void cancelPendingRetries() {
+        deliveryEpoch.incrementAndGet();
+        for (PendingRetry retry : pendingRetries) {
+            retry.cancel();
+        }
     }
 
     public synchronized void setSmsAttributes(Map<String, String> attributes, String region) {
@@ -2700,7 +2747,7 @@ public class SnsService implements Resettable, ResourceProvider {
                             : Collections.emptyMap();
                     HttpDelivery delivery = new HttpDelivery(sub, request, httpDeliveryPolicy(sub, topicArn, region),
                             body, messageId, messageGroupId, messageDeduplicationId, sqsAttributes,
-                            AwsArnUtils.parse(topicArn).accountId(), region);
+                            AwsArnUtils.parse(topicArn).accountId(), region, deliveryEpoch.get());
                     // Posted off this thread: Publish fans out to every subscriber here, and a
                     // slow DNS answer for one endpoint must not hold up the others or the caller.
                     if (deliverable(sub.getEndpoint())) {
@@ -3086,26 +3133,111 @@ public class SnsService implements Resettable, ResourceProvider {
         }
     }
 
+    /**
+     * The most HTTP and HTTPS retries that may wait at once across all subscriptions. AWS bounds retries
+     * only per message, by the delivery policy; past this the emulator gives up on the notification as if
+     * its retries were spent, so a failing endpoint cannot hold an unbounded number of bodies in memory.
+     */
+    static final int MAX_PENDING_HTTP_RETRIES = 10_000;
+
     /** Schedules a task after a delay without holding a thread while it waits. */
-    @FunctionalInterface
     interface RetryScheduler {
-        void schedule(Duration delay, Runnable task);
-    }
+        /** Runs the task after the delay. Cancelling the returned future drops it. */
+        Future<?> schedule(Duration delay, Runnable task);
 
-    private static void scheduleAfter(Duration delay, Runnable task) {
-        CompletableFuture.delayedExecutor(delay.toMillis(), TimeUnit.MILLISECONDS).execute(task);
-    }
+        /** Stops the scheduler for good. */
+        default void shutdown() {
+        }
 
-    /** Replaces the scheduler HTTP and HTTPS retries wait on, so a test need not wait out real delays. */
-    void retryScheduler(RetryScheduler scheduler) {
-        this.retryScheduler = scheduler;
+        /** A single daemon thread, started on the first retry, that frees a cancelled retry at once. */
+        static RetryScheduler daemon() {
+            ScheduledThreadPoolExecutor executor = new ScheduledThreadPoolExecutor(1, task -> {
+                Thread thread = new Thread(task, "sns-http-retry");
+                thread.setDaemon(true);
+                return thread;
+            });
+            executor.setRemoveOnCancelPolicy(true);
+            return new RetryScheduler() {
+                @Override
+                public Future<?> schedule(Duration delay, Runnable task) {
+                    return executor.schedule(task, delay.toMillis(), TimeUnit.MILLISECONDS);
+                }
+
+                @Override
+                public void shutdown() {
+                    executor.shutdownNow();
+                }
+            };
+        }
     }
 
     /** One notification on its way to an HTTP or HTTPS subscription, with what a retry or the DLQ needs. */
     private record HttpDelivery(Subscription subscription, HttpRequest request, SnsHttpDeliveryPolicy policy,
                                 String body, String messageId, String messageGroupId,
                                 String messageDeduplicationId, Map<String, MessageAttributeValue> sqsAttributes,
-                                String accountId, String region) { }
+                                String accountId, String region, long epoch) { }
+
+    /** A retry waiting on the scheduler. Whichever of running and cancelling claims it first wins. */
+    private final class PendingRetry implements Runnable {
+        private final HttpDelivery delivery;
+        private final int retriesDone;
+        private volatile Future<?> future;
+
+        PendingRetry(HttpDelivery delivery, int retriesDone) {
+            this.delivery = delivery;
+            this.retriesDone = retriesDone;
+        }
+
+        @Override
+        public void run() {
+            if (pendingRetries.remove(this) && current(delivery) && stillSubscribed(delivery)) {
+                postNotification(delivery, retriesDone);
+            }
+        }
+
+        void cancel() {
+            if (pendingRetries.remove(this)) {
+                Future<?> scheduled = future;
+                if (scheduled != null) {
+                    scheduled.cancel(false);
+                }
+            }
+        }
+    }
+
+    /**
+     * Schedules a retry, or answers false when the most retries allowed are already waiting.
+     * A scheduler already shut down drops the retry, as the emulator is stopping.
+     */
+    private boolean scheduleRetry(HttpDelivery delivery, int retriesDone, Duration delay) {
+        if (pendingRetries.size() >= maxPendingRetries) {
+            return false;
+        }
+        PendingRetry retry = new PendingRetry(delivery, retriesDone);
+        pendingRetries.add(retry);
+        try {
+            retry.future = retryScheduler.schedule(delay, retry);
+        } catch (RejectedExecutionException e) {
+            pendingRetries.remove(retry);
+        }
+        return true;
+    }
+
+    private boolean current(HttpDelivery delivery) {
+        return delivery.epoch() == deliveryEpoch.get();
+    }
+
+    // A retry stops once its subscription is deleted, with the subscription or with its topic.
+    private boolean stillSubscribed(HttpDelivery delivery) {
+        String key = subKey(delivery.region(), delivery.subscription().getSubscriptionArn());
+        return RequestScopes.callAs(delivery.accountId(), delivery.region(),
+                () -> subscriptionStore.get(key).isPresent());
+    }
+
+    /** How many HTTP and HTTPS retries are waiting on the scheduler. */
+    int pendingRetryCount() {
+        return pendingRetries.size();
+    }
 
     private SnsHttpDeliveryPolicy httpDeliveryPolicy(Subscription sub, String topicArn, String region) {
         String topicPolicy = region == null ? null : topicStore.get(topicKey(region, topicArn))
@@ -3123,6 +3255,9 @@ public class SnsService implements Resettable, ResourceProvider {
         String endpoint = delivery.subscription().getEndpoint();
         httpClient.sendAsync(delivery.request(), HttpResponse.BodyHandlers.discarding())
                 .whenComplete((response, failure) -> {
+                    if (!current(delivery)) {
+                        return;
+                    }
                     try {
                         int status = failure == null ? response.statusCode() : 0;
                         if (failure == null && status >= 200 && status < 300) {
@@ -3133,10 +3268,12 @@ public class SnsService implements Resettable, ResourceProvider {
                         boolean retryable = failure != null || status >= 500 || status == 429;
                         if (retryable && retriesDone < delivery.policy().numRetries()) {
                             Duration delay = delivery.policy().delayBeforeRetry(retriesDone + 1);
-                            LOG.debugv("SNS delivery to {0} failed ({1}); retry {2} of {3} in {4}",
-                                    endpoint, reason, retriesDone + 1, delivery.policy().numRetries(), delay);
-                            retryScheduler.schedule(delay, () -> postNotification(delivery, retriesDone + 1));
-                            return;
+                            if (scheduleRetry(delivery, retriesDone + 1, delay)) {
+                                LOG.debugv("SNS delivery to {0} failed ({1}); retry {2} of {3} in {4}",
+                                        endpoint, reason, retriesDone + 1, delivery.policy().numRetries(), delay);
+                                return;
+                            }
+                            reason += "; not retried, " + maxPendingRetries + " retries already pending";
                         }
                         String what = (retriesDone + 1) + (retriesDone == 0 ? " attempt" : " attempts")
                                 + " (" + reason + ")";
