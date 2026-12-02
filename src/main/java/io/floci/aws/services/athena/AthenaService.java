@@ -178,6 +178,9 @@ public class AthenaService {
                                       QueryExecutionContext context,
                                       ResultConfiguration resultConfiguration,
                                       List<String> executionParameters) {
+        // Athena looks the work group up before it reads the statement: a query with two statements in a work
+        // group that does not exist is refused for the work group.
+        WorkGroup queryWorkGroup = enabledWorkGroup(workGroup);
         // Athena takes one statement per query and rejects any other before an execution exists, with the
         // AthenaErrorCode its InvalidRequestException carries for malformed SQL. The engine would otherwise run
         // every statement of one that returns no rows, so a query that failed could still have written a table.
@@ -218,7 +221,7 @@ public class AthenaService {
         // directory prefix — the same key is written and returned to the client.
         // Statements that do not return rows must not be wrapped in a result COPY.
         String outputLocation = producesResultRows(query)
-                ? resolveOutputLocation(resultConfiguration, id)
+                ? resolveOutputLocation(queryWorkGroup, resultConfiguration, id)
                 : null;
         ResultConfiguration resolvedResult = outputLocation != null
                 ? new ResultConfiguration(outputLocation)
@@ -952,11 +955,50 @@ public class AthenaService {
                                      String location, Map<String, String> properties) {
     }
 
-    private String resolveOutputLocation(ResultConfiguration rc, String queryId) {
-        String base = (rc != null && rc.getOutputLocation() != null && !rc.getOutputLocation().isBlank())
-                ? rc.getOutputLocation()
+    /**
+     * The work group a query runs in, {@code primary} when the request names none. Athena refuses a query in a
+     * work group that does not exist or is disabled, and does not name the one it could not find.
+     */
+    private WorkGroup enabledWorkGroup(String name) {
+        String region = regionResolver.getRegion();
+        WorkGroup workGroup = name == null || name.isBlank() || DEFAULT_WORKGROUP.equals(name)
+                ? primaryWorkGroup(region)
+                : workGroupStore.get(workGroupKey(region, name))
+                        .orElseThrow(() -> new AwsException("InvalidRequestException", "WorkGroup is not found.",
+                                400, Map.of("AthenaErrorCode", "INVALID_INPUT")));
+        if ("DISABLED".equals(workGroup.getState())) {
+            throw new AwsException("InvalidRequestException", "WorkGroup " + workGroup.getName() + " is disabled.",
+                    400, Map.of("AthenaErrorCode", "INVALID_INPUT"));
+        }
+        return workGroup;
+    }
+
+    /**
+     * Where a query's result is written: the query's own location, else its work group's, and the work group's
+     * first when it enforces its configuration.
+     *
+     * <p>Athena refuses a query that has a location in neither; Floci writes it to a bucket of its own, so a
+     * query needs no setup.
+     *
+     * <p>Synchronized with {@link #updateWorkGroup}, which changes the location and the enforce flag in place:
+     * a read between the two would pair one configuration's location with the other's flag.
+     */
+    private synchronized String resolveOutputLocation(WorkGroup workGroup, ResultConfiguration rc, String queryId) {
+        String queryLocation = outputLocation(rc);
+        WorkGroupConfiguration configuration = workGroup.getConfiguration();
+        String workGroupLocation = configuration == null ? null : outputLocation(configuration.getResultConfiguration());
+        boolean enforced = configuration != null
+                && Boolean.TRUE.equals(configuration.getEnforceWorkGroupConfiguration());
+        String base = enforced && workGroupLocation != null ? workGroupLocation
+                : queryLocation != null ? queryLocation
+                : workGroupLocation != null ? workGroupLocation
                 : "s3://" + DEFAULT_OUTPUT_BUCKET + "/results/";
         return base.endsWith("/") ? base + queryId + ".csv" : base + "/" + queryId + ".csv";
+    }
+
+    private static String outputLocation(ResultConfiguration rc) {
+        return rc == null || rc.getOutputLocation() == null || rc.getOutputLocation().isBlank()
+                ? null : rc.getOutputLocation();
     }
 
     private WorkGroupConfiguration normalizeWorkGroupConfiguration(CreateWorkGroupConfigurationRequest configuration) {
