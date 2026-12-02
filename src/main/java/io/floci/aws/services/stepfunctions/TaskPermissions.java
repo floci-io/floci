@@ -425,10 +425,26 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
                 owner.accountId(), null);
         List<Map<String, List<String>>> contexts = input.isObject()
                 ? dynamoDbConditionKeys(namedAs, input, owner.region(), lookups) : List.of(Map.of());
-        return accessDenied(DYNAMODB_SDK_PREFIX, (named.isEmpty() ? List.of(ANY_RESOURCE) : named).stream()
+        // What the same request made directly also needs (RequestChecks): the tags a CreateTable sends, as condition
+        // keys of its own action, merged with DynamoDB's, and dynamodb:TagResource on the table it creates.
+        List<Permission> direct = input.isObject() ? requestChecks(namedAs, input, machine, null, lookups) : List.of();
+        String action = IamAuthorizedActions.actionFor("dynamodb", operation);
+        List<Map<String, List<String>>> tagContexts = direct.stream().filter(check -> check.action().equals(action))
+                .map(Permission::conditionKeys).distinct().toList();
+        List<Map<String, List<String>>> merged = tagContexts.isEmpty() ? contexts : contexts.stream()
+                .flatMap(context -> tagContexts.stream().map(tags -> {
+                    Map<String, List<String>> both = new LinkedHashMap<>(context);
+                    both.putAll(tags);
+                    return Map.copyOf(both);
+                }))
+                .distinct()
+                .toList();
+        List<Permission> permissions = new ArrayList<>((named.isEmpty() ? List.of(ANY_RESOURCE) : named).stream()
                 .filter(resource -> ANY_RESOURCE.equals(resource) || AwsArnUtils.isArn(resource))
-                .flatMap(resource -> contexts.stream().map(context -> new Permission(namedAs, resource, context)))
+                .flatMap(resource -> merged.stream().map(context -> new Permission(namedAs, resource, context)))
                 .toList());
+        direct.stream().filter(check -> !check.action().equals(action)).forEach(permissions::add);
+        return accessDenied(DYNAMODB_SDK_PREFIX, permissions);
     }
 
     /**

@@ -930,6 +930,29 @@ class TaskPermissionsTest {
                 .noneMatch(permission -> permission.action().equals("cloudformation:TagResource")));
     }
 
+    /**
+     * The tags a CreateTable sends need {@code dynamodb:TagResource} on the table, as a direct CreateTable's do, and
+     * CreateTable itself is checked with them beside its DynamoDB condition keys; without tags it needs nothing more.
+     */
+    @Test
+    void tagsACreateTableSendsNeedTagResource() throws Exception {
+        String table = "arn:aws:dynamodb:eu-west-1:" + ACCOUNT + ":table/orders";
+        List<Permission> permissions = TaskPermissions.of(integration("aws-sdk:dynamodb:createTable"),
+                json("{\"TableName\":\"orders\",\"Tags\":[{\"Key\":\"team\",\"Value\":\"data\"}]}"),
+                machine("aws")).orElseThrow().permissions();
+
+        assertEquals(2, permissions.size(), permissions.toString());
+        assertEquals("dynamodb:CreateTable", permissions.getFirst().action());
+        assertEquals(table, permissions.getFirst().resourceArn());
+        assertTrue(permissions.getFirst().conditionKeys().entrySet().containsAll(TAGGED.entrySet()),
+                permissions.toString());
+        assertEquals(new Permission("dynamodb:TagResource", table, TAGGED), permissions.getLast());
+
+        assertEquals(List.of("dynamodb:CreateTable"), TaskPermissions.of(integration("aws-sdk:dynamodb:createTable"),
+                        json("{\"TableName\":\"orders\"}"), machine("aws")).orElseThrow().permissions().stream()
+                .map(Permission::action).toList());
+    }
+
     /** IAM's role {@code service}, under a path, and the profile holding {@code cluster}; ECS's roles of {@code orders}. */
     private static TaskPermissions.RequestLookups roles() {
         IamService iam = mock(IamService.class);

@@ -671,6 +671,38 @@ class StepFunctionsDataTaskIamIntegrationTest {
         verify(redshiftDataService, timeout(5000)).executeStatement(any(JsonNode.class), anyString());
     }
 
+    /**
+     * Tags a table is created with need {@code dynamodb:TagResource} on it, as a direct {@code CreateTable}'s do, and
+     * {@code CreateTable} itself is checked with them: a role allowed {@code CreateTable} alone is refused and creates
+     * nothing, and with both the table carries the tags.
+     */
+    @Test
+    void tagsATableIsCreatedWithNeedTagResource() throws Exception {
+        String name = "sfn-iam-" + UUID.randomUUID();
+        cleanup.register(() -> sfn().json(ACCOUNT, "dynamodb", "DynamoDB_20120810.DeleteTable",
+                "application/x-amz-json-1.0", Map.of("TableName", name)));
+        Map<String, Object> task = Map.of("Type", "Task", "Resource", "arn:aws:states:::aws-sdk:dynamodb:createTable",
+                "Parameters", Map.of("TableName", name, "BillingMode", "PAY_PER_REQUEST",
+                        "AttributeDefinitions", List.of(Map.of("AttributeName", "pk", "AttributeType", "S")),
+                        "KeySchema", List.of(Map.of("AttributeName", "pk", "KeyType", "HASH")),
+                        "Tags", List.of(Map.of("Key", "team", "Value", "data"))),
+                "End", true);
+        Map<String, Object> createTable = Map.of("Effect", "Allow", "Action", "dynamodb:CreateTable",
+                "Resource", tableArn(name), "Condition", Map.of("StringEquals", Map.of("aws:RequestTag/team", "data")));
+
+        Response refused = terminal(start(machine(task, role(STATES_TRUST, policy(List.of(createTable)))), "{}"));
+        assertFailed(refused, "DynamoDb.AccessDeniedException");
+        assertTrue(refused.jsonPath().getString("cause").contains("dynamodb:TagResource"), refused.asString());
+        assertEquals(400, sfn().json(ACCOUNT, "dynamodb", "DynamoDB_20120810.DescribeTable",
+                "application/x-amz-json-1.0", Map.of("TableName", name)).statusCode());
+
+        Response allowed = terminal(start(machine(task, role(STATES_TRUST, policy(List.of(createTable,
+                Map.of("Effect", "Allow", "Action", "dynamodb:TagResource", "Resource", tableArn(name)))))), "{}"));
+        assertEquals("SUCCEEDED", allowed.jsonPath().getString("status"), allowed.asString());
+        Response tags = dynamoDb("ListTagsOfResource", Map.of("ResourceArn", tableArn(name)));
+        assertEquals(List.of(Map.of("Key", "team", "Value", "data")), tags.jsonPath().getList("Tags"), tags.asString());
+    }
+
     private static String allow(String resource, String... actions) {
         return allowEach(List.of(resource), actions);
     }

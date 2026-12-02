@@ -701,6 +701,9 @@ The `aws-sdk:dynamodb` form is checked as a direct DynamoDB request under enforc
   `dynamodb:EnclosingOperation` available to the policy. A table named by ARN counts for its name, as
   execution reads it in the state machine's account.
 - **`listTables`:** its action on the Region's `table/*` collection.
+- **`createTable` with `Tags`:** `dynamodb:TagResource` on the table as well, and `dynamodb:CreateTable` with
+  each tag as `aws:RequestTag/<key>` and the keys as `aws:TagKeys`, beside its DynamoDB condition keys, as the
+  generated tag-on-create table gives a direct `CreateTable`.
 - **`executeStatement`:** `dynamodb:PartiQLSelect`, `PartiQLInsert`, `PartiQLUpdate` or `PartiQLDelete`,
   by what the statement does. `batchExecuteStatement` and `executeTransaction` are checked under their
   own names on each table a statement names, as a direct request is.
