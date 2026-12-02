@@ -116,6 +116,7 @@ MODELS: dict[str, str] = {
     "resource-explorer-2": "resource-explorer-2",
     "resource-groups": "resource-groups",
     "route53": "route53",
+    "rum": "rum",
     "s3": "s3",
     "s3control": "s3",
     "s3tables": "s3tables",

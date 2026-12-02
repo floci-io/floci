@@ -104,7 +104,7 @@ NAMESPACES = (
     "emr-containers", "emr-serverless", "events", "firehose", "fis", "glue", "guardduty", "iam", "kafka", "kinesis",
     "kinesisanalytics", "lambda", "macie2",
     "logs", "pipes",
-    "rds", "redshift", "redshift-serverless", "rekognition", "resource-groups", "s3", "s3tables", "sagemaker",
+    "rds", "redshift", "redshift-serverless", "rekognition", "resource-groups", "rum", "s3", "s3tables", "sagemaker",
     "scheduler", "secretsmanager", "servicecatalog", "ses", "sns", "ssm", "states", "swf", "textract",
     "transcribe", "transfer", "translate", "wafv2",
 )
@@ -123,7 +123,6 @@ NOT_COVERED = {
     "iot": "REST routes no rule maps yet",
     "mq": "REST routes no rule maps yet",
     "quicksight": "metadata-only REST subset; role passing and iam:PassRole checks are not implemented",
-    "rum": "REST routes no rule maps yet",
 }
 
 # A member that names a role: Role, RoleArn, RoleName, their plurals, and an Update or Override of one.

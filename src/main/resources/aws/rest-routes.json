@@ -3043,6 +3043,33 @@
         "UpdateTrafficPolicyInstance": {"method": "POST", "requestUri": "/2013-04-01/trafficpolicyinstance/{Id}"}
       }
     },
+    "rum": {
+      "credentialScope": "rum",
+      "apiVersion": "2018-05-10",
+      "accessDeniedStatus": 403,
+      "operations": {
+        "BatchCreateRumMetricDefinitions": {"method": "POST", "requestUri": "/rummetrics/{AppMonitorName}/metrics"},
+        "BatchDeleteRumMetricDefinitions": {"method": "DELETE", "requestUri": "/rummetrics/{AppMonitorName}/metrics"},
+        "BatchGetRumMetricDefinitions": {"method": "GET", "requestUri": "/rummetrics/{AppMonitorName}/metrics"},
+        "CreateAppMonitor": {"method": "POST", "requestUri": "/appmonitor"},
+        "DeleteAppMonitor": {"method": "DELETE", "requestUri": "/appmonitor/{Name}"},
+        "DeleteResourcePolicy": {"method": "DELETE", "requestUri": "/appmonitor/{Name}/policy"},
+        "DeleteRumMetricsDestination": {"method": "DELETE", "requestUri": "/rummetrics/{AppMonitorName}/metricsdestination"},
+        "GetAppMonitor": {"method": "GET", "requestUri": "/appmonitor/{Name}"},
+        "GetAppMonitorData": {"method": "POST", "requestUri": "/appmonitor/{Name}/data"},
+        "GetResourcePolicy": {"method": "GET", "requestUri": "/appmonitor/{Name}/policy"},
+        "ListAppMonitors": {"method": "POST", "requestUri": "/appmonitors"},
+        "ListRumMetricsDestinations": {"method": "GET", "requestUri": "/rummetrics/{AppMonitorName}/metricsdestination"},
+        "ListTagsForResource": {"method": "GET", "requestUri": "/tags/{ResourceArn}"},
+        "PutResourcePolicy": {"method": "PUT", "requestUri": "/appmonitor/{Name}/policy"},
+        "PutRumEvents": {"method": "POST", "requestUri": "/appmonitors/{Id}/"},
+        "PutRumMetricsDestination": {"method": "POST", "requestUri": "/rummetrics/{AppMonitorName}/metricsdestination"},
+        "TagResource": {"method": "POST", "requestUri": "/tags/{ResourceArn}"},
+        "UntagResource": {"method": "DELETE", "requestUri": "/tags/{ResourceArn}"},
+        "UpdateAppMonitor": {"method": "PATCH", "requestUri": "/appmonitor/{Name}"},
+        "UpdateRumMetricDefinition": {"method": "PATCH", "requestUri": "/rummetrics/{AppMonitorName}/metrics"}
+      }
+    },
     "s3": {
       "credentialScope": "s3",
       "apiVersion": "2006-03-01",

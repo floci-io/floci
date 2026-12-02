@@ -2540,6 +2540,52 @@ class IamRestRouteEnforcementIntegrationTest {
     }
 
     /**
+     * A CloudWatch RUM route is checked on the app monitor its path names, read by the generated table: with no grant
+     * the read is refused, a grant on one monitor reads it and refuses another, and an {@code aws:ResourceTag}
+     * condition reads the tags RUM holds on it. A create is checked on the monitor its {@code Name} makes, and the
+     * guest role its configuration names, an IAM role's ARN, is not taken for a monitor; the tags a create carries
+     * need {@code rum:TagResource} on the monitor it makes.
+     */
+    @Test
+    void aRumRouteIsCheckedOnTheAppMonitorItsPathNames() {
+        String user = user("route-rum");
+        String data = rumAppMonitor("route-rum-data-" + suffix(), "data");
+        String web = rumAppMonitor("route-rum-web-" + suffix(), "web");
+        String arn = "arn:aws:rum:us-east-1:" + ACCOUNT + ":appmonitor/";
+
+        refused(as(user, "rum").get("/appmonitor/" + data).then(), "rum:GetAppMonitor");
+        policy(user, allow("rum:GetAppMonitor", arn + data));
+        as(user, "rum").get("/appmonitor/" + data).then().statusCode(200);
+        refused(as(user, "rum").get("/appmonitor/" + web).then(), "rum:GetAppMonitor");
+
+        policy(user, "{\"Effect\":\"Allow\",\"Action\":\"rum:GetAppMonitor\",\"Resource\":\"*\","
+                + "\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/team\":\"data\"}}}");
+        as(user, "rum").get("/appmonitor/" + data).then().statusCode(200);
+        refused(as(user, "rum").get("/appmonitor/" + web).then(), "rum:GetAppMonitor");
+
+        String plain = "route-rum-made-" + suffix();
+        String tagged = "route-rum-tagged-" + suffix();
+        policy(user, allow("rum:CreateAppMonitor", arn + plain) + "," + allow("rum:CreateAppMonitor", arn + tagged));
+        as(user, "rum").body("{\"Name\":\"" + plain + "\",\"Domain\":\"localhost\",\"AppMonitorConfiguration\":{"
+                + "\"GuestRoleArn\":\"arn:aws:iam::" + ACCOUNT + ":role/rum-guest\"}}").post("/appmonitor").then()
+                .statusCode(200);
+        cleanup.register(() -> adminOf("rum").delete("/appmonitor/" + plain));
+        String taggedBody = "{\"Name\":\"" + tagged + "\",\"Domain\":\"localhost\",\"Tags\":{\"team\":\"data\"}}";
+        refused(as(user, "rum").body(taggedBody).post("/appmonitor").then(), "rum:TagResource");
+        policy(user, allow("rum:CreateAppMonitor", arn + tagged) + "," + allow("rum:TagResource", arn + tagged));
+        as(user, "rum").body(taggedBody).post("/appmonitor").then().statusCode(200);
+        cleanup.register(() -> adminOf("rum").delete("/appmonitor/" + tagged));
+    }
+
+    /** Creates a RUM app monitor tagged with the team as the admin, removed afterwards, and returns its name. */
+    private String rumAppMonitor(String name, String team) {
+        adminOf("rum").body("{\"Name\":\"" + name + "\",\"Domain\":\"localhost\",\"Tags\":{\"team\":\"" + team
+                + "\"}}").post("/appmonitor").then().statusCode(200);
+        cleanup.register(() -> adminOf("rum").delete("/appmonitor/" + name));
+        return name;
+    }
+
+    /**
      * A Detective route is checked on the behavior graph its body names by its ARN, read by the generated table: with
      * no grant listing its members is refused, as it is under a grant on another graph, and a grant on the graph lets
      * the request through to Detective, which has no graph enabled here to answer for. An operation the Service
