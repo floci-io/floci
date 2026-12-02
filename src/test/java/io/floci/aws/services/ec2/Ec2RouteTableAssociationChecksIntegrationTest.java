@@ -1,11 +1,12 @@
 package io.floci.aws.services.ec2;
 
+import io.floci.aws.testing.QueryRequests;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.xml.XmlPath;
-import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 
-import static io.restassured.RestAssured.given;
+import java.util.Arrays;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
@@ -15,15 +16,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 @QuarkusTest
 class Ec2RouteTableAssociationChecksIntegrationTest {
 
-    private static final String AUTH_HEADER =
-            "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/ec2/aws4_request";
-
     private static XmlPath call(int status, String... params) {
-        RequestSpecification req = given().header("Authorization", AUTH_HEADER).formParam("Action", params[0]);
-        for (int i = 1; i < params.length; i += 2) {
-            req = req.formParam(params[i], params[i + 1]);
-        }
-        return req.post("/").then().statusCode(status).extract().xmlPath();
+        return QueryRequests.request("test", "ec2", params[0], Arrays.copyOfRange(params, 1, params.length))
+                .post("/").then().statusCode(status).extract().xmlPath();
     }
 
     @Test
