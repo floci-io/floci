@@ -1,11 +1,12 @@
 package io.floci.aws.services.redshiftserverless;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.iam.ResourcePolicyProvider.ResourcePolicy;
 import io.floci.aws.services.redshiftserverless.model.RedshiftServerlessSnapshot;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Optional;
@@ -29,7 +30,7 @@ class RedshiftServerlessResourcePolicyProviderTest {
     private static final String WITHOUT_RESOURCE = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
             + "\"Principal\":{\"AWS\":\"444455556666\"},\"Action\":\"redshift-serverless:RestoreFromSnapshot\"}]}";
 
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private RedshiftServerlessService serverless;
     private RedshiftServerlessResourcePolicyService policies;
     private RedshiftServerlessResourcePolicyProvider provider;
@@ -77,8 +78,8 @@ class RedshiftServerlessResourcePolicyProviderTest {
         String policy = provider.getResourcePolicies("redshift-serverless", SNAPSHOT_ARN).getFirst().policyDocument();
 
         JsonNode statement = objectMapper.readTree(policy).path("Statement").get(0);
-        assertEquals(SNAPSHOT_ARN, statement.path("Resource").asText());
-        assertEquals("redshift-serverless:RestoreFromSnapshot", statement.path("Action").asText());
+        assertEquals(SNAPSHOT_ARN, statement.path("Resource").asString());
+        assertEquals("redshift-serverless:RestoreFromSnapshot", statement.path("Action").asString());
     }
 
     @Test
@@ -95,7 +96,7 @@ class RedshiftServerlessResourcePolicyProviderTest {
 
         JsonNode statement = objectMapper.readTree(provider.withResource(single, SNAPSHOT_ARN)).path("Statement");
 
-        assertEquals(SNAPSHOT_ARN, statement.path("Resource").asText());
+        assertEquals(SNAPSHOT_ARN, statement.path("Resource").asString());
     }
 
     @Test

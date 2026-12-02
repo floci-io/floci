@@ -1,13 +1,14 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.provisioners.Ec2NetworkCfnProvisioner;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -26,7 +27,7 @@ import static org.junit.jupiter.api.Assertions.fail;
 
 class CloudFormationTemplateEngineTest {
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private CloudFormationTemplateEngine engine() {
         return new CloudFormationTemplateEngine("000000000000", "us-east-1", "my-stack",
@@ -192,7 +193,7 @@ class CloudFormationTemplateEngineTest {
         JsonNode value = new CloudFormationYamlParser(mapper).parse(yaml).get("Value");
 
         assertEquals("10.0.0.0/16", e.resolve(value));
-        assertEquals("10.0.0.0/16", e.resolveNode(value).asText());
+        assertEquals("10.0.0.0/16", e.resolveNode(value).asString());
     }
 
     @Test
@@ -387,7 +388,7 @@ class CloudFormationTemplateEngineTest {
     @Test
     void optionalNodeResolutionPreservesTheLegacyNoValueContract() {
         JsonNode noValue = json("{\"Ref\":\"AWS::NoValue\"}");
-        assertEquals("", engine().resolveNode(noValue).asText());
+        assertEquals("", engine().resolveNode(noValue).asString());
         assertTrue(engine().resolveNodeOmittingNoValue(noValue).isMissingNode());
         assertEquals(json("\"\""), engine().resolveNodeOmittingNoValue(json("\"\"")));
         assertEquals(json("\"AWS::NoValue\""), engine().resolveNodeOmittingNoValue(json("\"AWS::NoValue\"")));
@@ -398,7 +399,7 @@ class CloudFormationTemplateEngineTest {
         JsonNode joined = json("""
                 {"Fn::Join": ["-", ["read", {"Ref": "AWS::NoValue"}, "all"]]}
                 """);
-        assertEquals("read--all", engine().resolveNodeOmittingNoValue(joined).asText());
+        assertEquals("read--all", engine().resolveNodeOmittingNoValue(joined).asString());
         JsonNode malformedConditional = json("{\"Fn::If\":[\"IncludeScopes\"]}");
         assertEquals(engine().resolveNode(malformedConditional),
                 engine().resolveNodeOmittingNoValue(malformedConditional));
@@ -437,7 +438,7 @@ class CloudFormationTemplateEngineTest {
                 });
         assertEquals("{{resolve:ssm:/literal-result}}", e.resolveNodeOmittingNoValue(json("""
                 {"Fn::If":["Include","{{resolve:ssm:/selected}}","{{resolve:ssm:/unselected}}"]}
-                """)).asText());
+                """)).asString());
         assertEquals(List.of("{{resolve:ssm:/selected}}"), calls);
     }
 
@@ -634,11 +635,11 @@ class CloudFormationTemplateEngineTest {
 
         JsonNode trueResolved = engineWithCondition("UseProdTags", true).resolveNode(ifNode);
         assertTrue(trueResolved.isArray(), "true branch must resolve to a real array: " + trueResolved);
-        assertEquals("prod", trueResolved.get(0).get("Value").asText());
+        assertEquals("prod", trueResolved.get(0).get("Value").asString());
 
         JsonNode falseResolved = engineWithCondition("UseProdTags", false).resolveNode(ifNode);
         assertTrue(falseResolved.isArray(), "false branch must resolve to a real array: " + falseResolved);
-        assertEquals("dev", falseResolved.get(0).get("Value").asText());
+        assertEquals("dev", falseResolved.get(0).get("Value").asString());
     }
 
     @Test
@@ -651,7 +652,7 @@ class CloudFormationTemplateEngineTest {
 
         JsonNode resolved = engineWithCondition("UseProdTags", true).resolveNode(ifNode);
 
-        assertEquals("us-east-1", resolved.get(0).get("Value").asText());
+        assertEquals("us-east-1", resolved.get(0).get("Value").asString());
     }
 
     private CloudFormationTemplateEngine engineWithParameter(String name, String value) {
@@ -839,7 +840,7 @@ class CloudFormationTemplateEngineTest {
                 Map.of(), mapper, (Function<String, String>) name -> null, resolver);
 
         assertEquals("https://real.example.com",
-                e.resolveNode(json("\"{{resolve:ssm:/demo/url}}\"")).asText());
+                e.resolveNode(json("\"{{resolve:ssm:/demo/url}}\"")).asString());
     }
 
     @ParameterizedTest
@@ -859,7 +860,7 @@ class CloudFormationTemplateEngineTest {
                     return "{{resolve:ssm:/literal-result}}";
                 });
 
-        assertEquals("{{resolve:ssm:/literal-result}}", e.resolveNode(json(intrinsic)).textValue());
+        assertEquals("{{resolve:ssm:/literal-result}}", e.resolveNode(json(intrinsic)).stringValue());
         assertEquals(List.of("{{resolve:ssm:/demo/url}}"), calls);
     }
 
@@ -893,7 +894,7 @@ class CloudFormationTemplateEngineTest {
                 Map.of(), Map.of(), Map.of(), mapper, (Function<String, String>) name -> null, resolver);
 
         String resolved = e.resolveNode(json("{\"Fn::Join\":[\"\",[\"{{resolve:secretsmanager:\","
-                + "{\"Ref\":\"Secret\"},\":SecretString:password::}}\"]]}")).asText();
+                + "{\"Ref\":\"Secret\"},\":SecretString:password::}}\"]]}")).asString();
 
         assertEquals("resolved-password", resolved);
         assertEquals(List.of("{{resolve:secretsmanager:arn:aws:secretsmanager:us-east-1:000000000000:"
@@ -957,7 +958,7 @@ class CloudFormationTemplateEngineTest {
                 Map.of(), mapper, (Function<String, String>) name -> null, resolver);
 
         assertEquals("prefix-https://real.example.com", e.resolveNode(
-                json("{\"Fn::Sub\": \"prefix-{{resolve:ssm:/demo/url}}\"}")).asText());
+                json("{\"Fn::Sub\": \"prefix-{{resolve:ssm:/demo/url}}\"}")).asString());
     }
 
     /**
@@ -972,7 +973,7 @@ class CloudFormationTemplateEngineTest {
                 "us-east-1", "my-stack", "stack/id", Map.of(), Map.of(), Map.of(), Map.of(),
                 Map.of(), mapper, (Function<String, String>) name -> null, resolver);
 
-        assertEquals("just-a-normal-value", e.resolveNode(json("\"just-a-normal-value\"")).asText());
+        assertEquals("just-a-normal-value", e.resolveNode(json("\"just-a-normal-value\"")).asString());
     }
 
     /**
@@ -983,6 +984,6 @@ class CloudFormationTemplateEngineTest {
     @Test
     void resolveNodeWithNoResolverLeavesDynamicReferenceSyntaxVerbatim() {
         assertEquals("{{resolve:ssm:/demo/url}}",
-                engine().resolveNode(json("\"{{resolve:ssm:/demo/url}}\"")).asText());
+                engine().resolveNode(json("\"{{resolve:ssm:/demo/url}}\"")).asString());
     }
 }

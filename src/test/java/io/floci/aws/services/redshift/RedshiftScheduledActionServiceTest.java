@@ -1,6 +1,5 @@
 package io.floci.aws.services.redshift;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
@@ -11,6 +10,7 @@ import io.floci.aws.services.redshift.model.ScheduledAction;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.core.type.TypeReference;
 
 import java.time.Clock;
 import java.time.Instant;

@@ -1,8 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.applicationautoscaling.ApplicationAutoScalingService;
 import io.floci.aws.services.applicationautoscaling.ScalingConfigurationParser;
 import io.floci.aws.services.applicationautoscaling.model.ScalingPolicy;
@@ -10,6 +9,8 @@ import io.floci.aws.services.applicationautoscaling.model.SuspendedState;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import jakarta.enterprise.context.ApplicationScoped;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -108,13 +109,13 @@ public class ApplicationAutoScalingCfnProvisioner implements CfnResourceProvisio
         }
         SuspendedState state = new SuspendedState();
         if (node.hasNonNull("DynamicScalingInSuspended")) {
-            state.setDynamicScalingInSuspended(node.get("DynamicScalingInSuspended").asBoolean());
+            state.setDynamicScalingInSuspended(JsonNodes.asBoolean(node.get("DynamicScalingInSuspended"), false));
         }
         if (node.hasNonNull("DynamicScalingOutSuspended")) {
-            state.setDynamicScalingOutSuspended(node.get("DynamicScalingOutSuspended").asBoolean());
+            state.setDynamicScalingOutSuspended(JsonNodes.asBoolean(node.get("DynamicScalingOutSuspended"), false));
         }
         if (node.hasNonNull("ScheduledScalingSuspended")) {
-            state.setScheduledScalingSuspended(node.get("ScheduledScalingSuspended").asBoolean());
+            state.setScheduledScalingSuspended(JsonNodes.asBoolean(node.get("ScheduledScalingSuspended"), false));
         }
         return state;
     }

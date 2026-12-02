@@ -4,19 +4,20 @@ import com.dashjoin.jsonata.Functions;
 import com.dashjoin.jsonata.JException;
 import com.dashjoin.jsonata.Jsonata;
 import com.dashjoin.jsonata.Utils;
-import com.fasterxml.jackson.core.JsonParser;
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.ObjectReader;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.MissingNode;
-import com.fasterxml.jackson.databind.node.NullNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.databind.node.TextNode;
+import io.floci.aws.core.common.JsonNodes;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.StreamReadFeature;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectReader;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.MissingNode;
+import tools.jackson.databind.node.NullNode;
+import tools.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.StringNode;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
@@ -166,7 +167,7 @@ public class JsonataEvaluator {
         // reader rather than the shared mapper, whose settings belong to the wire protocol.
         this.strictJsonReader = objectMapper.reader()
                 .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
-                .with(JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
+                .with(StreamReadFeature.STRICT_DUPLICATE_DETECTION);
         this.stepFunctionsExtensions = buildStepFunctionsExtensions();
     }
 
@@ -229,7 +230,7 @@ public class JsonataEvaluator {
             // bound last so that reservation holds even if a definition assigns a variable named
             // "states", which AWS rejects but Floci does not yet validate.
             if (variables != null && variables.isObject()) {
-                Iterator<Map.Entry<String, JsonNode>> fields = variables.fields();
+                Iterator<Map.Entry<String, JsonNode>> fields = variables.properties().iterator();
                 while (fields.hasNext()) {
                     Map.Entry<String, JsonNode> entry = fields.next();
                     frame.bind(entry.getKey(), toObject(entry.getValue()));
@@ -454,7 +455,7 @@ public class JsonataEvaluator {
     private String json(Object value) {
         try {
             return objectMapper.writeValueAsString(value);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             return String.valueOf(value);
         }
     }
@@ -507,8 +508,8 @@ public class JsonataEvaluator {
         if (template == null || template.isMissingNode()) {
             return template;
         }
-        if (template.isTextual()) {
-            String text = template.asText();
+        if (template.isString()) {
+            String text = JsonNodes.asText(template);
             if (isExpression(text)) {
                 return evaluateField(text, field, statesVar, variables);
             }
@@ -516,7 +517,7 @@ public class JsonataEvaluator {
         }
         if (template.isObject()) {
             ObjectNode resolved = objectMapper.createObjectNode();
-            Iterator<Map.Entry<String, JsonNode>> fields = template.fields();
+            Iterator<Map.Entry<String, JsonNode>> fields = template.properties().iterator();
             while (fields.hasNext()) {
                 Map.Entry<String, JsonNode> entry = fields.next();
                 resolved.set(entry.getKey(),
@@ -575,7 +576,7 @@ public class JsonataEvaluator {
         // JavaScript names it by: 1/0 comes back as "Infinity" and $parseInteger("abc","0") as
         // "NaN".
         if (value instanceof Double number && !Double.isFinite(number)) {
-            return TextNode.valueOf(nonFiniteName(number));
+            return StringNode.valueOf(nonFiniteName(number));
         }
         return objectMapper.valueToTree(value);
     }
@@ -705,7 +706,7 @@ public class JsonataEvaluator {
         JsonNode parsed;
         try {
             parsed = strictJsonReader.readTree(jsonString);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new JException("D3137: Invalid JSON", -1);
         }
         // An empty or blank string parses to a missing node rather than raising. AWS calls it
@@ -727,7 +728,7 @@ public class JsonataEvaluator {
         }
         if (node.isObject()) {
             Map<String, Object> map = new LinkedHashMap<>();
-            node.fields().forEachRemaining(entry -> map.put(entry.getKey(), toJsonataValue(entry.getValue())));
+            node.properties().iterator().forEachRemaining(entry -> map.put(entry.getKey(), toJsonataValue(entry.getValue())));
             return map;
         }
         if (node.isArray()) {
@@ -741,7 +742,7 @@ public class JsonataEvaluator {
         if (node.isNumber()) {
             return toJsonataNumber(node);
         }
-        return node.asText();
+        return JsonNodes.asText(node);
     }
 
     /**
@@ -753,10 +754,10 @@ public class JsonataEvaluator {
      * long come back negative.
      */
     private static Object toJsonataNumber(JsonNode node) {
-        if (node.isIntegralNumber() && node.canConvertToLong()) {
-            return node.longValue();
+        if (node.isIntegralNumber() && JsonNodes.canConvertToLong(node)) {
+            return JsonNodes.longValue(node);
         }
-        double value = node.doubleValue();
+        double value = JsonNodes.doubleValue(node);
         if (!Double.isFinite(value)) {
             throw new JException("D3137: Invalid JSON", -1);
         }

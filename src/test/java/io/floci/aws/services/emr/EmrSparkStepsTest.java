@@ -1,6 +1,6 @@
 package io.floci.aws.services.emr;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.emr.model.EmrCluster;
 import io.floci.aws.services.emr.model.EmrStep;
 import io.floci.aws.services.lambda.launcher.BootstrapProcess;
@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -36,7 +37,7 @@ class EmrSparkStepsTest {
     // The pig.properties lines Floci gives every Pig after its exectype, ahead of the cluster's.
     private static final String FLOCIS_PIG_LINES = "mapreduce.job.working.dir = /user/${user.name}";
 
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
 
     @Test
     void aCommandRunnerSparkSubmitStepRunsLocallyWithoutItsMasterOrDeployMode() {

@@ -1,10 +1,9 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Set;
 
@@ -49,8 +48,8 @@ class AwsJsonCborSerializerTest {
     private static final int CBOR_MAJOR_UNSIGNED_INT = 0; // major type 0
     private static final int CBOR_MAJOR_FLOAT = 7;         // major type 7 (0xF9/0xFA/0xFB)
 
-    private final ObjectMapper jsonMapper = new ObjectMapper();
-    private final ObjectMapper cborMapper = new ObjectMapper(new CBORFactory());
+    private final ObjectMapper jsonMapper = JacksonConfig.jsonMapper();
+    private final ObjectMapper cborMapper = JacksonConfig.cborMapper();
 
     /** Counts occurrences of the tag(1) marker byte in the encoded output. */
     private static int countTag1(byte[] bytes) {

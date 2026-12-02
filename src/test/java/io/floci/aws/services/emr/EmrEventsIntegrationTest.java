@@ -1,12 +1,12 @@
 package io.floci.aws.services.emr;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.testing.EventRuleQueue;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.json.config.JsonPathConfig;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
 
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -63,24 +63,24 @@ class EmrEventsIntegrationTest {
             // Once after the first step, and again after the one added later.
             List<JsonNode> waiting = withState(events, "WAITING");
             for (JsonNode event : waiting) {
-                assertEquals("{\"code\":\"\"}", event.path("detail").path("stateChangeReason").asText());
+                assertEquals("{\"code\":\"\"}", event.path("detail").path("stateChangeReason").asString());
             }
             String finished = "Amazon EMR cluster " + clusterId + " (kept) finished running all pending steps at ";
-            assertThat(waiting.stream().map(event -> event.path("detail").path("message").asText()).toList(),
+            assertThat(waiting.stream().map(event -> event.path("detail").path("message").asString()).toList(),
                     containsInAnyOrder(finished + minute(timeline(region, clusterId, "ReadyDateTime")) + ".",
                             finished + minute(reportEnded) + "."));
             JsonNode completed = withState(events, "COMPLETED report").get(0).path("detail");
-            assertEquals("INFO", completed.path("severity").asText());
-            assertEquals("CONTINUE", completed.path("actionOnFailure").asText());
-            assertTrue(completed.path("message").asText().endsWith(" and took 0 minutes to complete."),
-                    completed.path("message").asText());
+            assertEquals("INFO", completed.path("severity").asString());
+            assertEquals("CONTINUE", completed.path("actionOnFailure").asString());
+            assertTrue(completed.path("message").asString().endsWith(" and took 0 minutes to complete."),
+                    completed.path("message").asString());
             JsonNode terminated = withState(events, "TERMINATED").get(0).path("detail");
-            assertEquals("INFO", terminated.path("severity").asText());
+            assertEquals("INFO", terminated.path("severity").asString());
             assertEquals("{\"code\":\"USER_REQUEST\",\"message\":\"Terminated by user request\"}",
-                    terminated.path("stateChangeReason").asText());
+                    terminated.path("stateChangeReason").asString());
             assertEquals("Amazon EMR Cluster " + clusterId + " (kept) has terminated at "
                     + minute(timeline(region, clusterId, "EndDateTime")) + " with a reason of USER_REQUEST.",
-                    terminated.path("message").asText());
+                    terminated.path("message").asString());
         }
     }
 
@@ -96,11 +96,11 @@ class EmrEventsIntegrationTest {
             assertThat(events.stream().map(EmrEventsIntegrationTest::state).toList(), containsInAnyOrder(
                     "STARTING", "PENDING only", "RUNNING only", "COMPLETED only", "TERMINATED"));
             JsonNode terminated = withState(events, "TERMINATED").get(0).path("detail");
-            assertEquals("INFO", terminated.path("severity").asText());
+            assertEquals("INFO", terminated.path("severity").asString());
             assertEquals("{\"code\":\"ALL_STEPS_COMPLETED\",\"message\":\"All steps completed.\"}",
-                    terminated.path("stateChangeReason").asText());
+                    terminated.path("stateChangeReason").asString());
             assertEquals("TERMINATE_CLUSTER",
-                    withState(events, "PENDING only").get(0).path("detail").path("actionOnFailure").asText());
+                    withState(events, "PENDING only").get(0).path("detail").path("actionOnFailure").asString());
         }
     }
 
@@ -110,13 +110,13 @@ class EmrEventsIntegrationTest {
      */
     private static List<JsonNode> checked(List<JsonNode> events, String region, String clusterId) {
         for (JsonNode event : events) {
-            assertEquals("aws.emr", event.path("source").asText());
-            assertEquals(ACCOUNT, event.path("account").asText());
-            assertEquals(region, event.path("region").asText());
+            assertEquals("aws.emr", event.path("source").asString());
+            assertEquals(ACCOUNT, event.path("account").asString());
+            assertEquals(region, event.path("region").asString());
             assertEquals(0, event.path("resources").size());
-            assertEquals(clusterId, event.path("detail").path("clusterId").asText());
+            assertEquals(clusterId, event.path("detail").path("clusterId").asString());
             assertEquals(event.path("detail").has("stepId") ? "EMR Step Status Change" : "EMR Cluster State Change",
-                    event.path("detail-type").asText());
+                    event.path("detail-type").asString());
         }
         return events;
     }
@@ -125,8 +125,8 @@ class EmrEventsIntegrationTest {
     private static String state(JsonNode event) {
         JsonNode detail = event.path("detail");
         return detail.has("stepId")
-                ? detail.path("state").asText() + " " + detail.path("name").asText()
-                : detail.path("state").asText();
+                ? detail.path("state").asString() + " " + detail.path("name").asString()
+                : detail.path("state").asString();
     }
 
     private static List<JsonNode> withState(List<JsonNode> events, String state) {

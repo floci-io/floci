@@ -1,11 +1,8 @@
 package io.floci.aws.services.transcribe;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.transcribe.model.TranscriptionJob;
 import io.floci.aws.services.transcribe.model.VocabularyInfo;
@@ -13,6 +10,10 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -137,7 +138,7 @@ public class TranscribeJsonHandler {
 
     private String getStringField(JsonNode node, String field) {
         JsonNode value = node == null ? null : node.get(field);
-        return (value != null && !value.isNull()) ? value.asText() : null;
+        return (value != null && !value.isNull()) ? JsonNodes.asText(value) : null;
     }
 
     private Map<String, String> getTags(JsonNode request) {
@@ -152,13 +153,13 @@ public class TranscribeJsonHandler {
         for (int index = 0; index < tagList.size(); index++) {
             JsonNode tag = tagList.get(index);
             String path = "Tags." + (index + 1) + ".member.";
-            if (!tag.path("Key").isTextual() || tag.path("Key").asText().isEmpty()) {
+            if (!tag.path("Key").isString() || JsonNodes.asText(tag.path("Key")).isEmpty()) {
                 throw SmithyValidationErrors.badRequest(SmithyValidationErrors.notNull(path + "Key"));
             }
-            if (!tag.path("Value").isTextual()) {
+            if (!tag.path("Value").isString()) {
                 throw SmithyValidationErrors.badRequest(SmithyValidationErrors.notNull(path + "Value"));
             }
-            tags.put(tag.get("Key").asText(), tag.get("Value").asText());
+            tags.put(JsonNodes.asText(tag.get("Key")), JsonNodes.asText(tag.get("Value")));
         }
         return tags;
     }
@@ -174,11 +175,11 @@ public class TranscribeJsonHandler {
         }
         for (int index = 0; index < keyList.size(); index++) {
             JsonNode key = keyList.get(index);
-            if (!key.isTextual() || key.asText().isEmpty()) {
+            if (!key.isString() || JsonNodes.asText(key).isEmpty()) {
                 throw SmithyValidationErrors.badRequest(
                         SmithyValidationErrors.notNull("TagKeys." + (index + 1) + ".member"));
             }
-            tagKeys.add(key.asText());
+            tagKeys.add(JsonNodes.asText(key));
         }
         return tagKeys;
     }
@@ -188,11 +189,11 @@ public class TranscribeJsonHandler {
         JsonNode media = request.path("Media");
         if (media.isMissingNode()) return null;
         JsonNode uri = media.get("MediaFileUri");
-        return (uri != null && !uri.isNull()) ? uri.asText() : null;
+        return (uri != null && !uri.isNull()) ? JsonNodes.asText(uri) : null;
     }
 
     private Integer getIntField(JsonNode node, String field) {
         JsonNode value = node == null ? null : node.get(field);
-        return (value != null && !value.isNull()) ? value.asInt() : null;
+        return (value != null && !value.isNull()) ? JsonNodes.asInt(value, 0) : null;
     }
 }

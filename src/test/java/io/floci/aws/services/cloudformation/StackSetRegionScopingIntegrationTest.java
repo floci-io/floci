@@ -1,6 +1,5 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cloudformation.model.StackSet;
 import io.floci.aws.services.cloudformation.model.StackSetAutoDeploymentTarget;
@@ -18,6 +17,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import tools.jackson.core.type.TypeReference;
 
 import java.time.Duration;
 import java.util.List;

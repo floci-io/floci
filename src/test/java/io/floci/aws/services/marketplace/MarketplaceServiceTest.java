@@ -1,11 +1,12 @@
 package io.floci.aws.services.marketplace;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -13,7 +14,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class MarketplaceServiceTest {
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private MarketplaceService service;
 
     @BeforeEach
@@ -51,8 +52,8 @@ class MarketplaceServiceTest {
                 "ChangeSet":[{"ChangeType":"CreateProduct","Entity":{"Type":"SaaSProduct@1.0","Identifier":"@1"},
                 "DetailsDocument":{"ProductTitle":"different"}}]}
                 """);
-        String firstId = service.startChangeSet(first, "us-east-1").path("ChangeSetId").asText();
-        assertEquals(firstId, service.startChangeSet(first, "us-east-1").path("ChangeSetId").asText());
+        String firstId = service.startChangeSet(first, "us-east-1").path("ChangeSetId").asString();
+        assertEquals(firstId, service.startChangeSet(first, "us-east-1").path("ChangeSetId").asString());
         assertThrows(AwsException.class, () -> service.startChangeSet(different, "us-east-1"));
     }
 
@@ -66,7 +67,7 @@ class MarketplaceServiceTest {
                 """.formatted(first));
         JsonNode response = service.listEntities(filtered, "us-east-1");
         assertEquals(1, response.path("EntitySummaryList").size());
-        assertEquals(first, response.path("EntitySummaryList").get(0).path("EntityId").asText());
+        assertEquals(first, response.path("EntitySummaryList").get(0).path("EntityId").asString());
         assertNotEquals(first, second);
     }
 
@@ -78,7 +79,7 @@ class MarketplaceServiceTest {
                 """);
         JsonNode response = service.listChangeSets(request, "us-east-1");
         assertTrue(response.path("ChangeSetSummaryList").size() >= 1);
-        assertEquals("SUCCEEDED", response.path("ChangeSetSummaryList").get(0).path("Status").asText());
+        assertEquals("SUCCEEDED", response.path("ChangeSetSummaryList").get(0).path("Status").asString());
     }
 
     @Test
@@ -95,8 +96,8 @@ class MarketplaceServiceTest {
                 "Entity":{"Type":"SaaSProduct@1.0","Identifier":"@1"},
                 "DetailsDocument":{"ProductTitle":"%s"}}]}
                 """.formatted(title));
-        String changeSetId = service.startChangeSet(request, "us-east-1").path("ChangeSetId").asText();
+        String changeSetId = service.startChangeSet(request, "us-east-1").path("ChangeSetId").asString();
         return service.describeChangeSet("AWSMarketplace", changeSetId, "us-east-1")
-                .path("ChangeSet").get(0).path("Entity").path("Identifier").asText();
+                .path("ChangeSet").get(0).path("Entity").path("Identifier").asString();
     }
 }

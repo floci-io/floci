@@ -2,6 +2,7 @@ package io.floci.aws.services.dsql;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.dsql.model.DsqlCluster;
 import jakarta.inject.Inject;
@@ -29,7 +30,7 @@ import java.util.Map;
  * (2018-05-10) defines them. Tags go through the shared {@code /tags/{resourceArn}} dispatcher.
  */
 @Path("/")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class DsqlController {
 

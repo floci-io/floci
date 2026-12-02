@@ -1,16 +1,17 @@
 package io.floci.aws.services.cur;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cur.model.ReportDefinition;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -124,13 +125,13 @@ public class CurJsonHandler {
     /** The tags of a request checked by {@link CurRequestShapes}; none when it has no {@code Tags}. */
     private static Map<String, String> parseTags(JsonNode node) {
         Map<String, String> tags = new LinkedHashMap<>();
-        node.forEach(tag -> tags.put(tag.get("Key").textValue(), tag.get("Value").textValue()));
+        node.forEach(tag -> tags.put(tag.get("Key").stringValue(null), tag.get("Value").stringValue(null)));
         return tags;
     }
 
     private static List<String> parseTagKeys(JsonNode node) {
         List<String> keys = new ArrayList<>();
-        node.forEach(key -> keys.add(key.textValue()));
+        node.forEach(key -> keys.add(key.stringValue(null)));
         return keys;
     }
 
@@ -145,7 +146,7 @@ public class CurJsonHandler {
         d.setS3Region(stringOrNull(node, "S3Region"));
         d.setReportVersioning(stringOrNull(node, "ReportVersioning"));
         d.setBillingViewArn(stringOrNull(node, "BillingViewArn"));
-        d.setRefreshClosedReports(node.path("RefreshClosedReports").asBoolean(false));
+        d.setRefreshClosedReports(JsonNodes.asBoolean(node.path("RefreshClosedReports"), false));
         d.setAdditionalSchemaElements(parseStringList(node.path("AdditionalSchemaElements")));
         d.setAdditionalArtifacts(parseStringList(node.path("AdditionalArtifacts")));
         return d;
@@ -190,8 +191,8 @@ public class CurJsonHandler {
         List<String> out = new ArrayList<>();
         if (node.isArray()) {
             for (JsonNode v : node) {
-                if (!v.isNull() && !v.asText().isEmpty()) {
-                    out.add(v.asText());
+                if (!v.isNull() && !JsonNodes.asText(v).isEmpty()) {
+                    out.add(JsonNodes.asText(v));
                 }
             }
         }
@@ -200,6 +201,6 @@ public class CurJsonHandler {
 
     private static String stringOrNull(JsonNode node, String field) {
         JsonNode value = node == null ? null : node.get(field);
-        return (value != null && !value.isNull()) ? value.asText() : null;
+        return (value != null && !value.isNull()) ? JsonNodes.asText(value) : null;
     }
 }

@@ -1,15 +1,16 @@
 package io.floci.aws.services.codeartifact;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.codeartifact.model.CodeArtifactRepository;
 import io.floci.aws.services.codeartifact.model.ExternalConnection;
 import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -65,7 +66,7 @@ class CodeArtifactNpmExternalConnectionImporterTest {
         verdaccio = mock(VerdaccioSidecarClient.class);
         externalConnectionClient = mock(NpmExternalConnectionClient.class);
         importer = new CodeArtifactNpmExternalConnectionImporter(service, verdaccio, externalConnectionClient,
-                new ObjectMapper());
+                JacksonConfig.jsonMapper());
 
         CodeArtifactRepository repository = new CodeArtifactRepository();
         repository.setExternalConnections(List.of(new ExternalConnection("public:npmjs", "npm", "AVAILABLE")));
@@ -99,7 +100,7 @@ class CodeArtifactNpmExternalConnectionImporterTest {
         // The real registry is reachable and genuinely has no readme for this package (unlike
         // Optional.empty(), which models the full fetch itself failing, see
         // tryImportAssetReturnsFalseAndRetriesLaterWhenTheFullPackumentFetchFails below).
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         ObjectNode full = mapper.createObjectNode();
         full.putObject("versions").putObject(VERSION);
         when(externalConnectionClient.fetchFullPackument("public:npmjs", null, PACKAGE_NAME))
@@ -158,7 +159,7 @@ class CodeArtifactNpmExternalConnectionImporterTest {
     @Test
     void tryImportAssetPreservesTheRealVersionDocumentAndReadme() throws Exception {
         stubFetchTarball(TARBALL_CONTENT);
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         ObjectNode full = mapper.createObjectNode();
         full.put("readme", "# Widget\nA real readme.");
         ObjectNode versionDoc = full.putObject("versions").putObject(VERSION);
@@ -301,7 +302,7 @@ class CodeArtifactNpmExternalConnectionImporterTest {
     @Test
     void tryImportAssetReturnsFalseAndDoesNotRecordADefaultWhenTheFenceMovedDuringTheWrite() throws Exception {
         stubFetchTarball(TARBALL_CONTENT);
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         ObjectNode full = mapper.createObjectNode();
         full.putObject("versions").putObject(VERSION);
         when(externalConnectionClient.fetchFullPackument("public:npmjs", null, PACKAGE_NAME))
@@ -377,7 +378,7 @@ class CodeArtifactNpmExternalConnectionImporterTest {
      */
     @Test
     void mergedPackumentReturnsEmptyWhenTheRepositoryWasDeletedWhileTheExternalFetchWasInFlight() throws Exception {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         ObjectNode external = mapper.createObjectNode();
         external.putObject("versions").putObject("2.0.0");
         when(externalConnectionClient.fetchPackument("public:npmjs", null, PACKAGE_NAME))
@@ -405,7 +406,7 @@ class CodeArtifactNpmExternalConnectionImporterTest {
      */
     @Test
     void mergedPackumentAddsANewVersionRewritingItsTarballToThisRepositorysOwnUrl() throws Exception {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         ObjectNode external = mapper.createObjectNode();
         ObjectNode versions = external.putObject("versions");
         ObjectNode versionDoc = versions.putObject("2.0.0");
@@ -426,10 +427,10 @@ class CodeArtifactNpmExternalConnectionImporterTest {
 
         assertTrue(merged.isPresent());
         JsonNode mergedVersion = merged.get().path("versions").path("2.0.0");
-        assertEquals(BASE_URL + "widget/-/widget-2.0.0.tgz", mergedVersion.path("dist").path("tarball").asText());
-        assertEquals("real-shasum", mergedVersion.path("dist").path("shasum").asText());
-        assertEquals("sha512-real", mergedVersion.path("dist").path("integrity").asText());
-        assertEquals("2.0.0", merged.get().path("dist-tags").path("latest").asText());
+        assertEquals(BASE_URL + "widget/-/widget-2.0.0.tgz", mergedVersion.path("dist").path("tarball").asString());
+        assertEquals("real-shasum", mergedVersion.path("dist").path("shasum").asString());
+        assertEquals("sha512-real", mergedVersion.path("dist").path("integrity").asString());
+        assertEquals("2.0.0", merged.get().path("dist-tags").path("latest").asString());
     }
 
     @Test
@@ -452,7 +453,7 @@ class CodeArtifactNpmExternalConnectionImporterTest {
      */
     @Test
     void mergedPackumentWithFullMetadataCopiesThePackageLevelReadme() throws Exception {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         ObjectNode external = mapper.createObjectNode();
         external.put("readme", "# Widget\nA real readme.");
         ObjectNode versionDoc = external.putObject("versions").putObject("2.0.0");
@@ -467,14 +468,14 @@ class CodeArtifactNpmExternalConnectionImporterTest {
                 PACKAGE_NAME, true);
 
         assertTrue(merged.isPresent());
-        assertEquals("# Widget\nA real readme.", merged.get().path("readme").asText());
+        assertEquals("# Widget\nA real readme.", merged.get().path("readme").asString());
         verify(externalConnectionClient, never()).fetchPackument(anyString(), any(), anyString());
     }
 
     /** A readme already set locally (a real local publish's own) is never overwritten. */
     @Test
     void mergedPackumentWithFullMetadataNeverOverridesAnAlreadySetLocalReadme() throws Exception {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         ObjectNode local = mapper.createObjectNode();
         local.put("readme", "local readme");
         when(verdaccio.fetchPackageDocument(BASE_URL, null, PACKAGE_NAME)).thenReturn(Optional.of(local));
@@ -505,7 +506,7 @@ class CodeArtifactNpmExternalConnectionImporterTest {
         when(service.retainedVersionOriginConnection(REGION, DOMAIN, OWNER, REPOSITORY, "npm", null, PACKAGE_NAME,
                 "1.0.0")).thenReturn(Optional.of("public:npmjs"));
 
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         ObjectNode local = mapper.createObjectNode();
         ObjectNode localVersions = local.putObject("versions");
         localVersions.putObject("1.0.0").putObject("dist").put("tarball", BASE_URL + "widget/-/widget-1.0.0.tgz");
@@ -526,7 +527,7 @@ class CodeArtifactNpmExternalConnectionImporterTest {
                 PACKAGE_NAME, false);
 
         assertTrue(merged.isPresent());
-        assertEquals("2.0.0", merged.get().path("dist-tags").path("latest").asText());
+        assertEquals("2.0.0", merged.get().path("dist-tags").path("latest").asString());
     }
 
     /**
@@ -537,7 +538,7 @@ class CodeArtifactNpmExternalConnectionImporterTest {
      */
     @Test
     void mergedPackumentNeverOverridesALocalDistTagThatPointsAtAGenuinelyLocalVersion() throws Exception {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         ObjectNode local = mapper.createObjectNode();
         ObjectNode localVersions = local.putObject("versions");
         localVersions.putObject("1.0.0").putObject("dist").put("tarball", BASE_URL + "widget/-/widget-1.0.0.tgz");
@@ -558,7 +559,7 @@ class CodeArtifactNpmExternalConnectionImporterTest {
                 PACKAGE_NAME, false);
 
         assertTrue(merged.isPresent());
-        assertEquals("1.0.0", merged.get().path("dist-tags").path("latest").asText());
+        assertEquals("1.0.0", merged.get().path("dist-tags").path("latest").asString());
     }
 
     /**
@@ -574,7 +575,7 @@ class CodeArtifactNpmExternalConnectionImporterTest {
                 .when(service).requireContainerBackedVersionDownloadable(OWNER, REGION, DOMAIN, REPOSITORY, "npm",
                         null, PACKAGE_NAME, "1.0.0", REPO_ID);
 
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         ObjectNode external = mapper.createObjectNode();
         ObjectNode versions = external.putObject("versions");
         versions.putObject("1.0.0").putObject("dist")
@@ -599,7 +600,7 @@ class CodeArtifactNpmExternalConnectionImporterTest {
     /** A version already known locally is never overwritten by the external source's own entry. */
     @Test
     void mergedPackumentNeverOverridesAVersionAlreadyKnownLocally() throws Exception {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         ObjectNode local = mapper.createObjectNode();
         ObjectNode localVersions = local.putObject("versions");
         ObjectNode localVersionDoc = localVersions.putObject("1.0.0");
@@ -624,7 +625,7 @@ class CodeArtifactNpmExternalConnectionImporterTest {
     /** A dist-tag naming a version this merge does not actually know about is never added. */
     @Test
     void mergedPackumentNeverAddsADistTagForAVersionItDoesNotKnow() throws Exception {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         ObjectNode external = mapper.createObjectNode();
         external.putObject("versions");
         external.putObject("dist-tags").put("latest", "9.9.9");

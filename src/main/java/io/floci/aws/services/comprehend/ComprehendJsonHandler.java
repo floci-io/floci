@@ -1,11 +1,12 @@
 package io.floci.aws.services.comprehend;
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
 /**
  * JSON 1.1 handler for Amazon Comprehend API operations.
  * Dispatches X-Amz-Target: Comprehend_20171127.* actions to {@link ComprehendService}.
@@ -59,10 +60,10 @@ public class ComprehendJsonHandler {
         if (value == null || value.isNull()) {
             return null;
         }
-        if (!value.isTextual()) {
+        if (!value.isString()) {
             throw new AwsException("SerializationException",
                     "Unable to unmarshal request; the value for '" + field + "' is not a string.", 400);
         }
-        return value.asText();
+        return JsonNodes.asText(value);
     }
 }

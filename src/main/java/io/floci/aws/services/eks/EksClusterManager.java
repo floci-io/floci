@@ -1,10 +1,5 @@
 package io.floci.aws.services.eks;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.ExecCreateCmdResponse;
 import com.github.dockerjava.api.command.InspectContainerResponse;
@@ -18,6 +13,9 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JacksonExceptions;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StripedLocks;
 import io.floci.aws.core.common.dns.DnsAnswer;
@@ -80,6 +78,11 @@ import jakarta.inject.Inject;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
 
 import java.io.ByteArrayOutputStream;
 import java.io.Closeable;
@@ -144,7 +147,7 @@ public class EksClusterManager
         DnsRecordSource, DnsForwardingRuleSource {
 
     private static final Logger LOG = Logger.getLogger(EksClusterManager.class);
-    private static final ObjectMapper NODE_MAPPER = new ObjectMapper();
+    private static final ObjectMapper NODE_MAPPER = JacksonConfig.jsonMapper();
     /** A kubelet's node Lease duration, its {@code nodeLeaseDurationSeconds} default. */
     static final int NODE_LEASE_DURATION_SECONDS = 40;
     private static final int K3S_API_SERVER_PORT = 6443;
@@ -224,7 +227,7 @@ public class EksClusterManager
             "amd64", "AL2023_x86_64_STANDARD", "arm64", "AL2023_ARM_64_STANDARD");
     /** The NodePools Auto Mode builds in, each written from {@code /eks/auto-mode-nodepool-<name>.yaml}. */
     private static final Set<String> BUILT_IN_POOLS = Set.of("general-purpose", "system");
-    private static final ObjectMapper YAML_MAPPER = new ObjectMapper(new YAMLFactory());
+    private static final ObjectMapper YAML_MAPPER = JacksonConfig.yamlMapper();
     /** How often a node that keeps exiting is started again within {@link #NODE_RESTART_WINDOW}. */
     static final int MAX_NODE_RESTARTS = 3;
     static final Duration NODE_RESTART_WINDOW = Duration.ofMinutes(10);
@@ -4324,8 +4327,9 @@ public class EksClusterManager
             if (BUILT_IN_POOLS.contains(name)) {
                 try {
                     items.add(YAML_MAPPER.readTree(resource(EksClusterManager.class.getResourceAsStream(path), path)));
-                } catch (IOException e) {
-                    throw new UncheckedIOException("Could not read the built-in NodePool " + path, e);
+                } catch (JacksonException e) {
+                    throw new UncheckedIOException("Could not read the built-in NodePool " + path,
+                            JacksonExceptions.asIOException(e));
                 }
             }
         }
@@ -4392,7 +4396,8 @@ public class EksClusterManager
             }
             boolean tainted = false;
             for (JsonNode taint : node.path("spec").path("taints")) {
-                tainted |= CONTROL_PLANE_TAINT.equals(taint.path("key").asText() + ":" + taint.path("effect").asText());
+                tainted |= CONTROL_PLANE_TAINT.equals(
+                        JsonNodes.asText(taint.path("key")) + ":" + JsonNodes.asText(taint.path("effect")));
             }
             boolean refuses = controlPlaneRefusesPods(cluster, pools);
             if (refuses != tainted) {
@@ -4934,7 +4939,7 @@ public class EksClusterManager
             List<Map<String, Object>> leases = new ArrayList<>();
             List<String> notReady = new ArrayList<>();
             for (JsonNode node : NODE_MAPPER.readTree(nodes.stdout()).path("items")) {
-                String name = node.path("metadata").path("name").asText();
+                String name = JsonNodes.asText(node.path("metadata").path("name"));
                 if (!renewed.containsKey(name)) {
                     continue;
                 }
@@ -4942,7 +4947,7 @@ public class EksClusterManager
                 leases.add(Map.of("apiVersion", "coordination.k8s.io/v1", "kind", "Lease",
                         "metadata", Map.of("name", name, "namespace", "kube-node-lease",
                                 "ownerReferences", List.of(Map.of("apiVersion", "v1", "kind", "Node", "name", name,
-                                        "uid", node.path("metadata").path("uid").asText()))),
+                                        "uid", JsonNodes.asText(node.path("metadata").path("uid"))))),
                         "spec", Map.of("holderIdentity", name, "leaseDurationSeconds", NODE_LEASE_DURATION_SECONDS,
                                 "renewTime", renewTime)));
                 if (!"True".equals(EksAutoModeNodes.conditionStatus(node, "Ready"))) {

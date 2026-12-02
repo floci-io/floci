@@ -1,7 +1,7 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.organizations.OrganizationsService;
 import org.junit.jupiter.api.Test;
@@ -32,7 +32,7 @@ class OrganizationsAccessReportServiceTest {
                         "The request processing has failed because of an unknown error.", 500));
         OrganizationsAccessReportService service = new OrganizationsAccessReportService(
                 new InMemoryStorage<>(), organizations,
-                new IamPolicyEvaluator(new ObjectMapper()), Clock.systemUTC());
+                new IamPolicyEvaluator(JacksonConfig.jsonMapper()), Clock.systemUTC());
 
         AwsException thrown = assertThrows(AwsException.class,
                 () -> service.generate(CALLER, ENTITY_PATH, null));
@@ -50,7 +50,7 @@ class OrganizationsAccessReportServiceTest {
                         "Your account is not a member of an organization.", 400));
         OrganizationsAccessReportService service = new OrganizationsAccessReportService(
                 new InMemoryStorage<>(), organizations,
-                new IamPolicyEvaluator(new ObjectMapper()), Clock.systemUTC());
+                new IamPolicyEvaluator(JacksonConfig.jsonMapper()), Clock.systemUTC());
 
         AwsException thrown = assertThrows(AwsException.class,
                 () -> service.generate(CALLER, ENTITY_PATH, null));

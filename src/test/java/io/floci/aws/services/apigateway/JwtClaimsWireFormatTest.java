@@ -1,7 +1,7 @@
 package io.floci.aws.services.apigateway;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.apigatewayv2.proxy.HttpProxyInvoker;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -27,7 +27,7 @@ class JwtClaimsWireFormatTest {
     void setUp() {
         controller = new ApiGatewayExecuteController(
                 null, null, null, null,
-                null, new ObjectMapper(), null,
+                null, JacksonConfig.jsonMapper(), null,
                 null, null, null, null, new ApiGatewayExecuteRouteContext(), null,
                 null, null
         , null, null, null, new HttpProxyInvoker());

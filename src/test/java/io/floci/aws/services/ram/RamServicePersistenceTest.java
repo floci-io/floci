@@ -1,6 +1,5 @@
 package io.floci.aws.services.ram;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -9,6 +8,7 @@ import io.floci.aws.services.organizations.model.Organization;
 import io.floci.aws.services.ram.model.ResourceShare;
 import io.floci.aws.services.ram.model.SharedResource;
 import org.junit.jupiter.api.Test;
+import tools.jackson.core.type.TypeReference;
 
 import java.util.HashMap;
 import java.util.List;

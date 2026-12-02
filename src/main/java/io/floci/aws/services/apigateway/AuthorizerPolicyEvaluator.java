@@ -1,10 +1,11 @@
 package io.floci.aws.services.apigateway;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.model.CallerContext;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
 
 import java.time.Instant;
 import java.util.List;
@@ -44,7 +45,7 @@ public class AuthorizerPolicyEvaluator {
     }
 
     private static void validateStatement(JsonNode statement) {
-        String effect = statement.path("Effect").asText();
+        String effect = JsonNodes.asText(statement.path("Effect"));
         if (!statement.isObject() || (!"Allow".equals(effect) && !"Deny".equals(effect))
                 || (statement.has("Action") == statement.has("NotAction"))
                 || (statement.has("Resource") == statement.has("NotResource"))
@@ -95,18 +96,18 @@ public class AuthorizerPolicyEvaluator {
     }
 
     private static boolean validConditionValue(JsonNode value) {
-        return value.isTextual() || value.isNumber() || value.isBoolean();
+        return value.isString() || value.isNumber() || value.isBoolean();
     }
 
     private static boolean validStringOrList(JsonNode value) {
-        if (value.isTextual()) {
-            return !value.asText().isEmpty();
+        if (value.isString()) {
+            return !JsonNodes.asText(value).isEmpty();
         }
         if (!value.isArray() || value.isEmpty()) {
             return false;
         }
         for (JsonNode item : value) {
-            if (!item.isTextual() || item.asText().isEmpty()) {
+            if (!item.isString() || JsonNodes.asText(item).isEmpty()) {
                 return false;
             }
         }

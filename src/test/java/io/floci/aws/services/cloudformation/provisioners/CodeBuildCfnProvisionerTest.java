@@ -1,8 +1,6 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -10,6 +8,9 @@ import io.floci.aws.services.codebuild.CodeBuildJsonHandler;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -25,7 +26,7 @@ import static org.mockito.Mockito.when;
 class CodeBuildCfnProvisionerTest {
 
     private final CodeBuildJsonHandler handler = mock(CodeBuildJsonHandler.class);
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final CodeBuildCfnProvisioner provisioner =
             new CodeBuildCfnProvisioner(handler, mock(RegionResolver.class), mapper);
 
@@ -65,12 +66,12 @@ class CodeBuildCfnProvisionerTest {
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
         verify(handler).handle(eq("CreateProject"), request.capture(), eq("us-east-1"), eq("000000000000"));
         JsonNode sent = request.getValue();
-        assertEquals("installer", sent.path("name").asText());
-        assertEquals("CODEPIPELINE", sent.path("source").path("type").asText());
-        assertEquals("version: 0.2", sent.path("source").path("buildspec").asText());
-        assertEquals("BUILD_GENERAL1_MEDIUM", sent.path("environment").path("computeType").asText());
+        assertEquals("installer", sent.path("name").asString());
+        assertEquals("CODEPIPELINE", sent.path("source").path("type").asString());
+        assertEquals("version: 0.2", sent.path("source").path("buildspec").asString());
+        assertEquals("BUILD_GENERAL1_MEDIUM", sent.path("environment").path("computeType").asString());
         assertEquals("PREFIX", sent.path("environment").path("environmentVariables")
-                .get(0).path("name").asText());
+                .get(0).path("name").asString());
 
         assertEquals("installer", r.getPhysicalId());
         assertEquals("arn:aws:codebuild:us-east-1:000000000000:project/installer",

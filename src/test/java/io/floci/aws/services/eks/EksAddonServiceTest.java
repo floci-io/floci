@@ -1,8 +1,8 @@
 package io.floci.aws.services.eks;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JacksonExceptions;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
@@ -21,6 +21,9 @@ import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.IamRole;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.Test;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -76,7 +79,7 @@ class EksAddonServiceTest {
 
         // Serialization roundtrip
         EksAddonService.StoredAddon stored = fixture.storage.scan(k -> true).getFirst();
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         EksAddonService.StoredAddon restored = mapper.readValue(
                 mapper.writeValueAsBytes(stored), EksAddonService.StoredAddon.class);
         assertEquals(stored, restored);
@@ -800,13 +803,13 @@ class EksAddonServiceTest {
     // Expectations read the vendored catalog directly, so a regeneration does not rewrite these tests.
     private static JsonNode catalogAddon(String addon) {
         try (InputStream in = EksAddonServiceTest.class.getResourceAsStream("/eks/addon-versions.json")) {
-            for (JsonNode node : new ObjectMapper().readTree(in).path("addons")) {
-                if (addon.equals(node.path("addonName").asText())) {
+            for (JsonNode node : JacksonConfig.jsonMapper().readTree(in).path("addons")) {
+                if (addon.equals(node.path("addonName").asString())) {
                     return node;
                 }
             }
-        } catch (IOException exception) {
-            throw new UncheckedIOException(exception);
+        } catch (JacksonException | IOException exception) {
+            throw new UncheckedIOException(JacksonExceptions.asIOException(exception));
         }
         throw new AssertionError("no " + addon + " in the vendored catalog");
     }
@@ -815,8 +818,8 @@ class EksAddonServiceTest {
         List<String> versions = new ArrayList<>();
         for (JsonNode version : catalogAddon(addon).path("addonVersions")) {
             for (JsonNode compatibility : version.path("compatibilities")) {
-                if (clusterVersion.equals(compatibility.path("clusterVersion").asText())) {
-                    versions.add(version.path("addonVersion").asText());
+                if (clusterVersion.equals(compatibility.path("clusterVersion").asString())) {
+                    versions.add(version.path("addonVersion").asString());
                 }
             }
         }
@@ -827,9 +830,9 @@ class EksAddonServiceTest {
         List<String> defaults = new ArrayList<>();
         for (JsonNode version : catalogAddon(addon).path("addonVersions")) {
             for (JsonNode compatibility : version.path("compatibilities")) {
-                if (clusterVersion.equals(compatibility.path("clusterVersion").asText())
+                if (clusterVersion.equals(compatibility.path("clusterVersion").asString())
                         && compatibility.path("defaultVersion").asBoolean()) {
-                    defaults.add(version.path("addonVersion").asText());
+                    defaults.add(version.path("addonVersion").asString());
                 }
             }
         }

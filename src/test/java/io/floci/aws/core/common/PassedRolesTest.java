@@ -1,7 +1,5 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
 import io.floci.aws.core.common.PassedRoles.PassedRole;
 import io.floci.aws.testing.MockQueryRequests;
 import jakarta.ws.rs.container.ContainerRequestContext;
@@ -734,7 +732,7 @@ class PassedRolesTest {
                         LOOKUPS));
         // A call that is no request of its own, a state machine's task, passes the same roles.
         assertEquals(PassedRoles.of("elasticmapreduce:RunJobFlow", json(request), LOOKUPS),
-                PassedRoles.ofBody("elasticmapreduce:RunJobFlow", new ObjectMapper().readTree(request), LOOKUPS));
+                PassedRoles.ofBody("elasticmapreduce:RunJobFlow", JacksonConfig.jsonMapper().readTree(request), LOOKUPS));
     }
 
     @Test
@@ -786,7 +784,7 @@ class PassedRolesTest {
         String swagger = "{\"swagger\":\"2.0\",\"securityDefinitions\":{\"auth\":{\"x-amazon-apigateway-authorizer\":"
                 + "{\"authorizerCredentials\":\"" + ROLES + "swagger\"}}}}";
         assertEquals(List.of(passed("swagger", apiGateway)), PassedRoles.of("apigateway:ImportApi",
-                json(new ObjectMapper().createObjectNode().put("body", swagger).toString()), LOOKUPS));
+                json(JacksonConfig.jsonMapper().createObjectNode().put("body", swagger).toString()), LOOKUPS));
     }
 
     @Test
@@ -832,7 +830,7 @@ class PassedRolesTest {
         }
         when(request.getEntityStream()).thenReturn(new ByteArrayInputStream(bytes));
 
-        assertEquals(new ObjectMapper().readTree(body), PassedRoles.jsonBody(request));
+        assertEquals(JacksonConfig.jsonMapper().readTree(body), PassedRoles.jsonBody(request));
         ArgumentCaptor<InputStream> replay = ArgumentCaptor.forClass(InputStream.class);
         verify(request).setEntityStream(replay.capture());
         assertArrayEquals(bytes, replay.getValue().readAllBytes());
@@ -857,13 +855,13 @@ class PassedRolesTest {
 
     private static ContainerRequestContext cbor(String body) throws IOException {
         return request("application/cbor",
-                new ObjectMapper(new CBORFactory()).writeValueAsBytes(new ObjectMapper().readTree(body)));
+                JacksonConfig.cborMapper().writeValueAsBytes(JacksonConfig.jsonMapper().readTree(body)));
     }
 
     private static ContainerRequestContext gzippedCbor(String body) throws IOException {
         ByteArrayOutputStream compressed = new ByteArrayOutputStream();
         try (GZIPOutputStream out = new GZIPOutputStream(compressed)) {
-            out.write(new ObjectMapper(new CBORFactory()).writeValueAsBytes(new ObjectMapper().readTree(body)));
+            out.write(JacksonConfig.cborMapper().writeValueAsBytes(JacksonConfig.jsonMapper().readTree(body)));
         }
         ContainerRequestContext request = request("application/cbor", compressed.toByteArray());
         when(request.getHeaderString("Content-Encoding")).thenReturn("gzip");

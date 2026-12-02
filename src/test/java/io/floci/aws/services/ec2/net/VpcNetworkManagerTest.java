@@ -1,6 +1,5 @@
 package io.floci.aws.services.ec2.net;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.ConnectToNetworkCmd;
 import com.github.dockerjava.api.command.CreateNetworkCmd;
@@ -16,6 +15,7 @@ import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.Network;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -1445,7 +1445,7 @@ class VpcNetworkManagerTest {
 
     @Test
     void gatewayPriorityNetworkSerializesGwPriority() throws Exception {
-        String json = new ObjectMapper()
+        String json = JacksonConfig.jsonMapper()
                 .writeValueAsString(new VpcNetworkManager.GatewayPriorityNetwork(-1));
         assertTrue(json.contains("\"GwPriority\":-1"), json);
     }

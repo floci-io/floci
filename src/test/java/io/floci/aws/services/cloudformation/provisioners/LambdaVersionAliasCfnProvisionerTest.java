@@ -1,8 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -19,6 +18,8 @@ import io.floci.aws.services.lambda.zip.CodeStore;
 import io.floci.aws.services.lambda.zip.ZipExtractor;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.file.Path;
 import java.util.HashMap;
@@ -47,7 +48,7 @@ class LambdaVersionAliasCfnProvisionerTest {
 
     private final LambdaService lambda = mock(LambdaService.class);
     private final LambdaVersionAliasCfnProvisioner provisioner = new LambdaVersionAliasCfnProvisioner(lambda);
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private ProvisionContext ctx() {
         return new ProvisionContext(ProvisionContexts.passthroughEngine(), "us-east-1", "000000000000", "my-stack");
@@ -273,7 +274,7 @@ class LambdaVersionAliasCfnProvisionerTest {
                 mock(WarmPool.class), new CodeStore(Path.of("target/test-data/lambda-code")), new ZipExtractor(),
                 null, new RegionResolver("us-east-1", "000000000000"), null, aliasStore,
                 new LambdaTargetResolver(functionStore, aliasStore), null, null, null, null, null,
-                storageFactory, null, null, null, null, new ObjectMapper(), null);
+                storageFactory, null, null, null, null, JacksonConfig.jsonMapper(), null);
         real.createFunction("us-east-1", new HashMap<>(Map.of("FunctionName", "my-fn", "Runtime", "nodejs20.x",
                 "Role", "arn:aws:iam::000000000000:role/test-role", "Handler", "index.handler",
                 "Timeout", 10, "MemorySize", 256)));

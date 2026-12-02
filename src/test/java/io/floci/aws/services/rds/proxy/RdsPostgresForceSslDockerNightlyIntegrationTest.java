@@ -1,5 +1,6 @@
 package io.floci.aws.services.rds.proxy;
 
+import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
@@ -9,7 +10,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -172,7 +172,7 @@ class RdsPostgresForceSslDockerNightlyIntegrationTest {
         properties.setProperty("user", MASTER_USER);
         properties.setProperty("password", MASTER_PASSWORD);
         properties.setProperty("sslmode", sslMode);
-        try (Connection connection = DriverManager.getConnection(
+        try (Connection connection = JdbcConnections.open(
                      "jdbc:postgresql://127.0.0.1:" + port + "/postgres", properties);
              Statement statement = connection.createStatement();
              ResultSet result = statement.executeQuery("SELECT 1")) {

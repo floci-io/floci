@@ -1,7 +1,5 @@
 package io.floci.aws.services.guardduty;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
@@ -25,6 +23,8 @@ import io.floci.aws.services.guardduty.model.PublishingDestination;
 import io.floci.aws.services.iam.ServiceLinkedRoles;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -445,10 +445,10 @@ public class GuardDutyService implements StoredResourceArns {
         if (value == null || value.isNull()) {
             return null;
         }
-        if (!value.isTextual()) {
+        if (!value.isString()) {
             throw badRequest(field + " must be a string.");
         }
-        return value.textValue();
+        return value.stringValue(null);
     }
 
     /** Matched verbatim by the Terraform AWS provider to detect a deleted publishing destination. */
@@ -660,11 +660,11 @@ public class GuardDutyService implements StoredResourceArns {
         }
         List<String> prefixes = new ArrayList<>(node.size());
         for (JsonNode item : node) {
-            if (!item.isTextual() || item.textValue().length() > MAX_PLAN_OBJECT_PREFIX_LENGTH) {
+            if (!item.isString() || item.stringValue(null).length() > MAX_PLAN_OBJECT_PREFIX_LENGTH) {
                 throw badRequest("objectPrefixes must contain strings of at most "
                         + MAX_PLAN_OBJECT_PREFIX_LENGTH + " characters.");
             }
-            prefixes.add(item.textValue());
+            prefixes.add(item.stringValue(null));
         }
         // An empty list means "the whole bucket", the same as none, so it is stored as none and a
         // plan created without prefixes and one updated to have none read back identically.
@@ -698,13 +698,13 @@ public class GuardDutyService implements StoredResourceArns {
             throw badRequest("tags must be an object with at most " + MAX_PLAN_TAGS + " entries.");
         }
         Map<String, String> tags = new LinkedHashMap<>();
-        tagsNode.fields().forEachRemaining(entry -> {
+        tagsNode.properties().iterator().forEachRemaining(entry -> {
             JsonNode valueNode = entry.getValue();
-            if (!valueNode.isTextual()) {
+            if (!valueNode.isString()) {
                 throw badRequest("tags contains a non-string value.");
             }
-            requireValidPlanTag(entry.getKey(), valueNode.textValue());
-            tags.put(entry.getKey(), valueNode.textValue());
+            requireValidPlanTag(entry.getKey(), valueNode.stringValue(null));
+            tags.put(entry.getKey(), valueNode.stringValue(null));
         });
         return tags;
     }
@@ -1051,12 +1051,12 @@ public class GuardDutyService implements StoredResourceArns {
             throw badRequest("tags must be an object with at most 50 entries.");
         }
         Map<String, String> tags = new LinkedHashMap<>();
-        tagsNode.fields().forEachRemaining(entry -> {
+        tagsNode.properties().iterator().forEachRemaining(entry -> {
             JsonNode valueNode = entry.getValue();
-            if (!valueNode.isTextual()) {
+            if (!valueNode.isString()) {
                 throw badRequest("tags contains a non-string value.");
             }
-            tags.put(entry.getKey(), valueNode.textValue());
+            tags.put(entry.getKey(), valueNode.stringValue(null));
         });
         return tags;
     }
@@ -1097,10 +1097,10 @@ public class GuardDutyService implements StoredResourceArns {
 
     private static String requireText(JsonNode parent, String field) {
         JsonNode value = parent.get(field);
-        if (value == null || !value.isTextual()) {
+        if (value == null || !value.isString()) {
             throw badRequest(field + " must be a string.");
         }
-        return value.textValue();
+        return value.stringValue(null);
     }
 
     private static boolean requireBoolean(JsonNode parent, String field) {
@@ -1108,7 +1108,7 @@ public class GuardDutyService implements StoredResourceArns {
         if (value == null || !value.isBoolean()) {
             throw badRequest(field + " must be a boolean.");
         }
-        return value.booleanValue();
+        return value.booleanValue(false);
     }
 
     private static int parseMaxResults(String value) {

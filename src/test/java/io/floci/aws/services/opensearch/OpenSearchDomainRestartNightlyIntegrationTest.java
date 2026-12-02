@@ -1,6 +1,5 @@
 package io.floci.aws.services.opensearch;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.opensearch.model.Domain;
@@ -18,6 +17,7 @@ import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.opensearch.OpenSearchClient;
 import software.amazon.awssdk.services.opensearch.model.DomainStatus;
+import tools.jackson.core.type.TypeReference;
 
 import java.net.URI;
 import java.net.http.HttpClient;

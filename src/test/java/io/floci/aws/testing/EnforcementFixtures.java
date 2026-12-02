@@ -1,11 +1,11 @@
 package io.floci.aws.testing;
 
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import io.floci.aws.core.common.Totp;
 import io.restassured.filter.Filter;
 import io.restassured.path.xml.XmlPath;
 import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
+import tools.jackson.databind.node.JsonNodeFactory;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;

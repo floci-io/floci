@@ -1,5 +1,6 @@
 package io.floci.aws.services.amazonmq;
 
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.services.amazonmq.model.Broker;
 import io.floci.aws.services.amazonmq.model.MqUser;
 import jakarta.inject.Inject;
@@ -17,7 +18,7 @@ import java.util.Map;
  * {@code mq} API (camelCase bodies under {@code /v1/brokers}).
  */
 @Path("/")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class AmazonMqController {
 

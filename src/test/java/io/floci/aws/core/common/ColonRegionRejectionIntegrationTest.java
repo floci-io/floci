@@ -1,8 +1,5 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.services.s3.S3Service;
@@ -21,6 +18,8 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -180,7 +179,7 @@ class ColonRegionRejectionIntegrationTest {
             assertTrue(RequestScopes.callAs(ACCOUNT, region, () -> metrics.describeAlarms(List.of(name), null, region))
                     .isEmpty());
         }
-        ObjectMapper cbor = new ObjectMapper(new CBORFactory());
+        ObjectMapper cbor = JacksonConfig.cborMapper();
         String mediaType = rpcV2 ? "application/cbor" : "application/x-amz-cbor-1.1";
         RequestSpecification request = given().contentType(mediaType).accept(mediaType)
                 .header("Authorization", PartitionMatrix.sigV4Auth(REGION, "monitoring"))
@@ -197,7 +196,7 @@ class ColonRegionRejectionIntegrationTest {
                 .contentType(mediaType).header("x-amzn-query-error", equalTo("InvalidSignatureException;Sender"))
                 .extract().asByteArray();
         JsonNode error = cbor.readTree(response);
-        assertEquals("InvalidSignatureException", error.path("__type").asText());
+        assertEquals("InvalidSignatureException", error.path("__type").asString());
         for (String region : List.of(REGION, DEFAULT_REGION)) {
             assertTrue(RequestScopes.callAs(ACCOUNT, region, () -> metrics.describeAlarms(List.of(name), null, region))
                     .isEmpty());

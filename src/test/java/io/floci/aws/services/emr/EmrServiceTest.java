@@ -1,10 +1,7 @@
 package io.floci.aws.services.emr;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.emr.model.EmrCluster;
 import io.floci.aws.services.emr.model.EmrInstanceFleet;
@@ -13,6 +10,10 @@ import io.floci.aws.services.emr.model.EmrStep;
 import io.floci.aws.testing.MutableClock;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -53,7 +54,7 @@ class EmrServiceTest {
     private static final String AUTO_TERMINATION = "{\"IdleTimeout\":3600}";
     private static final String AUTO_SCALING = "{\"Constraints\":{\"MinCapacity\":1,\"MaxCapacity\":4},"
             + "\"Rules\":[{\"Name\":\"scale-out\",\"Action\":{},\"Trigger\":{}}]}";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     /**
      * A tag call's {@code ResourceId} is the cluster the tag handlers find by it: one in the request's Region, or one
@@ -140,7 +141,7 @@ class EmrServiceTest {
         assertEquals("WAITING", ready.getState());
         assertEquals(created.plusSeconds(10), ready.getReadyDateTime());
         assertEquals(List.of("STARTING", "WAITING"), fixture.states());
-        assertTrue(fixture.published.get(1).at("/detail/message").asText().endsWith(" was created at "
+        assertTrue(fixture.published.get(1).at("/detail/message").asString().endsWith(" was created at "
                 + "2026-01-01 00:00 UTC and is ready for use."));
     }
 
@@ -189,7 +190,7 @@ class EmrServiceTest {
         assertEquals("WAITING", service.describeCluster(id).getState());
         assertEquals(List.of("STARTING", "PENDING a", "PENDING b", "RUNNING a", "COMPLETED a", "RUNNING b",
                 "COMPLETED b", "WAITING"), fixture.states());
-        assertTrue(fixture.published.get(4).at("/detail/message").asText()
+        assertTrue(fixture.published.get(4).at("/detail/message").asString()
                 .endsWith(" and took 1 minutes to complete."));
     }
 
@@ -942,7 +943,7 @@ class EmrServiceTest {
     private static JsonNode json(String text) {
         try {
             return MAPPER.readTree(text);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalArgumentException(text, e);
         }
     }

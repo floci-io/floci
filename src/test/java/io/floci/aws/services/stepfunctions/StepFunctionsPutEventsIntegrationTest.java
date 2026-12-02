@@ -1,7 +1,6 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
@@ -10,6 +9,8 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -33,7 +34,7 @@ class StepFunctionsPutEventsIntegrationTest {
     private static final String ROLE_ARN = "arn:aws:iam::000000000000:role/test-role";
     private static final String RESOURCE = "arn:aws:states:::events:putEvents";
     private static final String SOURCE = "floci.putevents.task";
-    private static final ObjectMapper mapper = new ObjectMapper();
+    private static final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private static String sinkQueueUrl;
 
@@ -76,12 +77,12 @@ class StepFunctionsPutEventsIntegrationTest {
 
         JsonNode result = mapper.readTree(succeedingOutputOf(smArn));
         assertEquals(0, result.path("FailedEntryCount").asInt());
-        String eventId = result.path("Entries").get(0).path("EventId").asText();
+        String eventId = result.path("Entries").get(0).path("EventId").asString();
         assertFalse(eventId.isBlank());
 
-        JsonNode delivered = mapper.readTree(receiveSingleMessage(sinkQueueUrl).path("Body").asText());
-        assertEquals(eventId, delivered.path("id").asText());
-        assertEquals("payout requested", delivered.path("detail-type").asText());
+        JsonNode delivered = mapper.readTree(receiveSingleMessage(sinkQueueUrl).path("Body").asString());
+        assertEquals(eventId, delivered.path("id").asString());
+        assertEquals("payout requested", delivered.path("detail-type").asString());
         assertEquals(1200, delivered.path("detail").path("amount").asInt());
     }
 
@@ -115,10 +116,10 @@ class StepFunctionsPutEventsIntegrationTest {
         JsonNode result = mapper.readTree(succeedingOutputOf(smArn));
         assertEquals(0, result.path("FailedEntryCount").asInt());
 
-        JsonNode delivered = mapper.readTree(receiveSingleMessage(sinkQueueUrl).path("Body").asText());
+        JsonNode delivered = mapper.readTree(receiveSingleMessage(sinkQueueUrl).path("Body").asString());
         assertEquals(1200, delivered.path("detail").path("payment").path("amount").asInt());
-        assertEquals("USD", delivered.path("detail").path("payment").path("currency").asText());
-        assertEquals("line one\nline two", delivered.path("detail").path("message").asText());
+        assertEquals("USD", delivered.path("detail").path("payment").path("currency").asString());
+        assertEquals("line one\nline two", delivered.path("detail").path("message").asString());
     }
 
     @Test
@@ -147,8 +148,8 @@ class StepFunctionsPutEventsIntegrationTest {
         JsonNode result = mapper.readTree(succeedingOutputOf(smArn));
         assertEquals(0, result.path("FailedEntryCount").asInt());
 
-        JsonNode delivered = mapper.readTree(receiveSingleMessage(sinkQueueUrl).path("Body").asText());
-        assertEquals("order-42", delivered.path("detail").path("order").path("id").asText());
+        JsonNode delivered = mapper.readTree(receiveSingleMessage(sinkQueueUrl).path("Body").asString());
+        assertEquals("order-42", delivered.path("detail").path("order").path("id").asString());
         assertEquals(3, delivered.path("detail").path("order").path("items").asInt());
     }
 
@@ -219,8 +220,8 @@ class StepFunctionsPutEventsIntegrationTest {
         // The cause is the PutEvents response itself, so the caller can tell which entry failed.
         JsonNode cause = mapper.readTree(describe.jsonPath().getString("cause"));
         assertEquals(1, cause.path("FailedEntryCount").asInt());
-        assertFalse(cause.path("Entries").get(0).path("EventId").asText().isBlank());
-        assertEquals("InvalidArgument", cause.path("Entries").get(1).path("ErrorCode").asText());
+        assertFalse(cause.path("Entries").get(0).path("EventId").asString().isBlank());
+        assertEquals("InvalidArgument", cause.path("Entries").get(1).path("ErrorCode").asString());
     }
 
     @Test
@@ -275,12 +276,12 @@ class StepFunctionsPutEventsIntegrationTest {
 
         JsonNode result = mapper.readTree(succeedingOutputOf(smArn));
         assertEquals(0, result.path("FailedEntryCount").asInt());
-        assertFalse(result.path("Entries").get(0).path("EventId").asText().isBlank());
+        assertFalse(result.path("Entries").get(0).path("EventId").asString().isBlank());
     }
 
     private static List<String> fieldNames(JsonNode node) {
         ArrayList<String> names = new ArrayList<>();
-        node.fieldNames().forEachRemaining(names::add);
+        node.propertyNames().iterator().forEachRemaining(names::add);
         return names;
     }
 

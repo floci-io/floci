@@ -1,7 +1,5 @@
 package io.floci.aws.services.ses;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -40,6 +38,8 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.apache.james.mime4j.dom.Message;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
 import java.net.URLEncoder;
@@ -2010,7 +2010,7 @@ public class SesService {
             return replacement;
         }
         ObjectNode merged = ((ObjectNode) defaults).deepCopy();
-        replacement.fields().forEachRemaining(e -> merged.set(e.getKey(), e.getValue()));
+        replacement.properties().iterator().forEachRemaining(e -> merged.set(e.getKey(), e.getValue()));
         return merged;
     }
 }

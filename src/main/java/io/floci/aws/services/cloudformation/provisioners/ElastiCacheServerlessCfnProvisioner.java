@@ -1,11 +1,8 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.elasticache.ElastiCacheServerlessService;
 import io.floci.aws.services.elasticache.model.Endpoint;
@@ -15,6 +12,11 @@ import io.floci.aws.services.elasticache.model.ServerlessCache.DataStorage;
 import io.floci.aws.services.elasticache.model.ServerlessCache.EcpuPerSecond;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -27,7 +29,7 @@ import java.util.Set;
 @ApplicationScoped
 public class ElastiCacheServerlessCfnProvisioner implements CfnResourceProvisioner {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String SERVERLESS_CACHE = "AWS::ElastiCache::ServerlessCache";
     private static final String CREATE_ONLY_ATTR = "__FlociCreateOnly";
 
@@ -169,29 +171,29 @@ public class ElastiCacheServerlessCfnProvisioner implements CfnResourceProvision
         JsonNode snapshot;
         try {
             snapshot = MAPPER.readTree(raw);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Could not read the serverless cache update snapshot for "
                     + r.getLogicalId(), e);
         }
-        String name = snapshot.path("name").asText();
+        String name = JsonNodes.asText(snapshot.path("name"));
         List<String> securityGroupIds = new ArrayList<>();
-        snapshot.path("securityGroupIds").forEach(id -> securityGroupIds.add(id.asText()));
-        String userGroupId = snapshot.hasNonNull("userGroupId") ? snapshot.get("userGroupId").asText() : null;
+        snapshot.path("securityGroupIds").forEach(id -> securityGroupIds.add(JsonNodes.asText(id)));
+        String userGroupId = snapshot.hasNonNull("userGroupId") ? JsonNodes.asText(snapshot.get("userGroupId")) : null;
         CacheUsageLimits limits = snapshot.hasNonNull("cacheUsageLimits")
                 ? MAPPER.convertValue(snapshot.get("cacheUsageLimits"), CacheUsageLimits.class) : null;
         Map<String, String> tags = new HashMap<>();
-        snapshot.path("tags").fields().forEachRemaining(e -> tags.put(e.getKey(), e.getValue().asText()));
+        snapshot.path("tags").properties().iterator().forEachRemaining(e -> tags.put(e.getKey(), JsonNodes.asText(e.getValue())));
         serverlessService.modifyServerlessCache(new ElastiCacheServerlessService.ModifyServerlessCacheRequest(
                 name,
-                snapshot.path("description").asText(""),
+                JsonNodes.asText(snapshot.path("description"), ""),
                 null,
                 null,
                 securityGroupIds,
                 userGroupId,
                 userGroupId == null ? Boolean.TRUE : null,
                 limits,
-                snapshot.path("snapshotRetentionLimit").asInt(0),
-                snapshot.hasNonNull("dailySnapshotTime") ? snapshot.get("dailySnapshotTime").asText() : null,
+                JsonNodes.asInt(snapshot.path("snapshotRetentionLimit"), 0),
+                snapshot.hasNonNull("dailySnapshotTime") ? JsonNodes.asText(snapshot.get("dailySnapshotTime")) : null,
                 true));
         serverlessService.replaceTags(name, tags);
         r.getAttributes().remove(CfnRollback.SERVERLESS_CACHE_UPDATE_SNAPSHOT_ATTR);
@@ -206,7 +208,7 @@ public class ElastiCacheServerlessCfnProvisioner implements CfnResourceProvision
         JsonNode ecpu = limits.path("ECPUPerSecond");
         DataStorage dataStorage = storage.isObject()
                 ? new DataStorage(intOrNull(storage, "Minimum"), intOrNull(storage, "Maximum"),
-                        storage.hasNonNull("Unit") ? storage.get("Unit").asText() : null)
+                        storage.hasNonNull("Unit") ? JsonNodes.asText(storage.get("Unit")) : null)
                 : null;
         EcpuPerSecond ecpuPerSecond = ecpu.isObject()
                 ? new EcpuPerSecond(intOrNull(ecpu, "Minimum"), intOrNull(ecpu, "Maximum"))
@@ -215,7 +217,7 @@ public class ElastiCacheServerlessCfnProvisioner implements CfnResourceProvision
     }
 
     private static Integer intOrNull(JsonNode node, String field) {
-        return node.hasNonNull(field) ? Integer.valueOf(node.get(field).asInt()) : null;
+        return node.hasNonNull(field) ? Integer.valueOf(JsonNodes.asInt(node.get(field), 0)) : null;
     }
 
     private static Integer optionalInt(String raw) {

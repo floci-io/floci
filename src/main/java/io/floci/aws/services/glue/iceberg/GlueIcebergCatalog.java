@@ -1,10 +1,7 @@
 package io.floci.aws.services.glue.iceberg;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.glue.GlueCatalogService;
 import io.floci.aws.services.glue.GlueService;
@@ -14,6 +11,11 @@ import io.floci.aws.services.s3tables.S3TablesService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -133,7 +135,7 @@ public class GlueIcebergCatalog {
         if (!levels.isArray() || levels.size() != 1) {
             throw IcebergRestException.badRequest("AWS Glue supports single-level namespaces only");
         }
-        String namespace = levels.get(0).asText();
+        String namespace = JsonNodes.asText(levels.get(0));
         store.createNamespace(namespace, strings(request.path("properties")));
         ObjectNode result = mapper.createObjectNode();
         result.putArray("namespace").add(namespace);
@@ -154,7 +156,7 @@ public class GlueIcebergCatalog {
     ObjectNode updateNamespaceProperties(String catalog, String namespace, JsonNode request) {
         IcebergCatalogStore store = store(catalog);
         List<String> removals = new ArrayList<>();
-        request.path("removals").forEach(key -> removals.add(key.asText()));
+        request.path("removals").forEach(key -> removals.add(JsonNodes.asText(key)));
         IcebergCatalogStore.PropertyChanges changes = store.updateNamespaceProperties(namespace(namespace), removals,
                 strings(request.path("updates")));
         ObjectNode result = mapper.createObjectNode();
@@ -192,11 +194,11 @@ public class GlueIcebergCatalog {
         IcebergCatalogStore store = store(catalog);
         String ns = namespace(namespace);
         store.namespaceProperties(ns);
-        String name = request.path("name").asText();
+        String name = JsonNodes.asText(request.path("name"));
         if (name.isBlank()) {
             throw IcebergRestException.badRequest("Table name is required");
         }
-        String requested = request.hasNonNull("location") ? request.get("location").asText() : null;
+        String requested = request.hasNonNull("location") ? JsonNodes.asText(request.get("location")) : null;
         Optional<IcebergCatalogStore.StoredTable> existing = store.table(ns, name);
         boolean reserved = existing.isPresent() && store.managesLocations()
                 && existing.get().metadataLocation() == null;
@@ -213,7 +215,7 @@ public class GlueIcebergCatalog {
         String location = reserved ? existing.get().location() : store.locationForNewTable(ns, name, requested);
         metadata.put("location", location);
         ObjectNode result = mapper.createObjectNode();
-        if (request.path("stage-create").asBoolean(false)) {
+        if (JsonNodes.asBoolean(request.path("stage-create"), false)) {
             result.set("metadata", metadata);
             result.putObject("config");
             return result;
@@ -270,7 +272,7 @@ public class GlueIcebergCatalog {
         Optional<IcebergCatalogStore.StoredTable> existing = store.table(ns, name);
         boolean creating = false;
         for (JsonNode requirement : request.path("requirements")) {
-            creating |= "assert-create".equals(requirement.path("type").asText());
+            creating |= "assert-create".equals(JsonNodes.asText(requirement.path("type")));
         }
         if (existing.isPresent() && !existing.get().iceberg()) {
             throw IcebergRestException.badRequest("Table " + ns + "." + name + " is not an Iceberg table");
@@ -295,7 +297,7 @@ public class GlueIcebergCatalog {
         }
         if (base != null) {
             metadata.withArray("metadata-log").addObject()
-                    .put("timestamp-ms", base.path("last-updated-ms").asLong())
+                    .put("timestamp-ms", JsonNodes.asLong(base.path("last-updated-ms"), 0L))
                     .put("metadata-file", current.metadataLocation());
         }
         String metadataLocation = null;
@@ -420,7 +422,7 @@ public class GlueIcebergCatalog {
     /** Refuses metadata whose location is not the one S3 Tables gave the table. */
     private static void requireManagedLocation(ObjectNode metadata, String location, String ns, String name) {
         if (metadata.hasNonNull("location")
-                && !IcebergGlueTables.stripTrailingSlash(metadata.get("location").asText()).equals(location)) {
+                && !IcebergGlueTables.stripTrailingSlash(JsonNodes.asText(metadata.get("location"))).equals(location)) {
             throw IcebergRestException.badRequest("S3 Tables decides where a table lives: " + ns + "." + name
                     + " lives at " + location);
         }
@@ -458,7 +460,7 @@ public class GlueIcebergCatalog {
 
     private static Map<String, String> strings(JsonNode object) {
         Map<String, String> values = new LinkedHashMap<>();
-        object.fields().forEachRemaining(entry -> values.put(entry.getKey(), entry.getValue().asText()));
+        object.properties().iterator().forEachRemaining(entry -> values.put(entry.getKey(), JsonNodes.asText(entry.getValue())));
         return values;
     }
 
@@ -470,7 +472,7 @@ public class GlueIcebergCatalog {
         } catch (AwsException e) {
             throw IcebergRestException.badRequest("Cannot read table metadata " + metadataLocation + ": "
                     + e.getMessage());
-        } catch (IOException | ClassCastException e) {
+        } catch (IOException | ClassCastException | JacksonException e) {
             throw IcebergRestException.badRequest("Cannot read table metadata " + metadataLocation + ": "
                     + e.getMessage());
         }
@@ -479,7 +481,7 @@ public class GlueIcebergCatalog {
     /** Writes the metadata as the table's {@code version}-th metadata file and answers its location. */
     private String writeMetadata(ObjectNode metadata, int version) {
         String fileName = String.format("%05d-%s.metadata.json", version, UUID.randomUUID());
-        String metadataLocation = metadata.path("location").asText() + "/metadata/" + fileName;
+        String metadataLocation = JsonNodes.asText(metadata.path("location")) + "/metadata/" + fileName;
         IcebergGlueTables.S3Location location = s3Location(metadataLocation);
         try {
             s3.putObject(location.bucket(), location.key(),
@@ -487,7 +489,7 @@ public class GlueIcebergCatalog {
         } catch (AwsException e) {
             throw IcebergRestException.badRequest("Cannot write table metadata " + metadataLocation + ": "
                     + e.getMessage());
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             throw new IcebergRestException(500, "ServiceFailureException", "Cannot serialize table metadata: "
                     + e.getMessage());
         }
@@ -513,10 +515,10 @@ public class GlueIcebergCatalog {
 
     private ArrayNode referencedSnapshots(ObjectNode metadata) {
         List<Long> referenced = new ArrayList<>();
-        metadata.path("refs").forEach(ref -> referenced.add(ref.path("snapshot-id").asLong()));
+        metadata.path("refs").forEach(ref -> referenced.add(JsonNodes.asLong(ref.path("snapshot-id"), 0L)));
         ArrayNode kept = mapper.createArrayNode();
         for (JsonNode snapshot : metadata.path("snapshots")) {
-            if (referenced.contains(snapshot.path("snapshot-id").asLong())) {
+            if (referenced.contains(JsonNodes.asLong(snapshot.path("snapshot-id"), 0L))) {
                 kept.add(snapshot);
             }
         }

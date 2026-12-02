@@ -1,10 +1,7 @@
 package io.floci.aws.services.eventbridgev2;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
 import io.floci.aws.config.TlsCertificateManager;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.InjectMock;
@@ -29,6 +26,9 @@ import software.amazon.awssdk.services.kms.KmsClient;
 import software.amazon.awssdk.services.kms.model.CreateKeyRequest;
 import software.amazon.awssdk.services.secretsmanager.SecretsManagerClient;
 import software.amazon.awssdk.services.secretsmanager.model.DescribeSecretResponse;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 import java.util.Map;
@@ -48,7 +48,7 @@ import static org.mockito.Mockito.verify;
 class EventBridgeV2EventSourceIntegrationTest {
 
     private static final String ROLE = "arn:aws:iam::000000000000:role/WebhookRole";
-    private static final ObjectMapper CBOR_MAPPER = new ObjectMapper(new CBORFactory());
+    private static final ObjectMapper CBOR_MAPPER = JacksonConfig.cborMapper();
 
     @InjectMock
     TlsCertificateManager certificateManager;
@@ -331,7 +331,7 @@ class EventBridgeV2EventSourceIntegrationTest {
                 .extract().asByteArray();
 
         JsonNode error = CBOR_MAPPER.readTree(answer);
-        assertEquals("SerializationException", error.path("__type").asText());
+        assertEquals("SerializationException", error.path("__type").asString());
         assertFalse(error.has("message"));
     }
 

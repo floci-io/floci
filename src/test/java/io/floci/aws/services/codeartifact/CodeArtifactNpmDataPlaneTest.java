@@ -1,9 +1,8 @@
 package io.floci.aws.services.codeartifact;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
@@ -13,7 +12,6 @@ import io.vertx.core.Future;
 import io.vertx.core.Vertx;
 import io.vertx.core.http.HttpClient;
 import io.vertx.core.http.HttpClientRequest;
-import io.vertx.core.http.HttpClientResponse;
 import io.vertx.core.http.HttpMethod;
 import io.vertx.core.http.HttpServer;
 import io.vertx.core.http.RequestOptions;
@@ -22,6 +20,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -74,7 +74,7 @@ import static org.mockito.Mockito.when;
 @ResourceLock(ParallelLocks.PORTS)
 class CodeArtifactNpmDataPlaneTest {
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final String DOMAIN = "dom";
     private static final String REPOSITORY = "repo";
     private static final String NPM_REPOSITORY_ID = "npm-repo-id-1";
@@ -1077,7 +1077,7 @@ class CodeArtifactNpmDataPlaneTest {
             queued.putHeader("Authorization", "Bearer good-token");
             queued.send(envelope);
             verify(verdaccioClient, timeout(5_000).times(5)).beginUse(NPM_REPOSITORY_ID);
-            assertTrue(queued.reset());
+            queued.reset();
             verify(verdaccioClient, timeout(5_000)).endUse(NPM_REPOSITORY_ID);
 
             release.countDown();
@@ -1636,7 +1636,7 @@ class CodeArtifactNpmDataPlaneTest {
         CodeArtifactNpmUpstreamRepositoryImporter upstreamRepositoryImporter =
                 mock(CodeArtifactNpmUpstreamRepositoryImporter.class);
         new CodeArtifactNpmDataPlane(service, verdaccioClient, externalConnectionImporter, upstreamRepositoryImporter,
-                serviceConfigAccess, vertx, new ObjectMapper())
+                serviceConfigAccess, vertx, JacksonConfig.jsonMapper())
                 .register(router);
         dataPlane = vertx.createHttpServer().requestHandler(router)
                 .listen(0, "127.0.0.1")

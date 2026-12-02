@@ -1,10 +1,8 @@
 package io.floci.aws.services.lambda;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestScopes;
@@ -42,6 +40,9 @@ import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.stubbing.Answer;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
@@ -89,7 +90,7 @@ import static org.mockito.Mockito.when;
 @QuarkusTest
 class DynamoDbStreamsEventSourcePollerTest {
 
-    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+    private static final ObjectMapper OBJECT_MAPPER = JacksonConfig.jsonMapper();
     private static final String ACCOUNT_ID = "000000000000";
     private static final String AMBIENT_ACCOUNT_ID = "222233334444";
     private static final String BUCKET_OWNER_ACCOUNT_ID = "111122223333";
@@ -464,7 +465,7 @@ class DynamoDbStreamsEventSourcePollerTest {
         verify(executorService, timeout(2000)).invoke(any(), payload.capture(), eq(InvocationType.RequestResponse));
         JsonNode records = readRecords(payload.getValue());
         assertEquals(1, records.size());
-        assertEquals("s1", records.get(0).path("dynamodb").path("SequenceNumber").asText());
+        assertEquals("s1", records.get(0).path("dynamodb").path("SequenceNumber").asString());
         verify(store, timeout(2000)).saveForAccount(eq(ACCOUNT_ID), any());
         assertEquals("s2", esm.getShardSequenceNumbers().get(SHARD_ID));
     }
@@ -565,8 +566,8 @@ class DynamoDbStreamsEventSourcePollerTest {
         verify(executorService, timeout(2000)).invoke(any(), payload.capture(), eq(InvocationType.RequestResponse));
         JsonNode records = readRecords(payload.getValue());
         assertEquals(1, records.size());
-        assertEquals("s3", records.get(0).path("dynamodb").path("SequenceNumber").asText());
-        assertEquals("REMOVE", records.get(0).path("eventName").asText());
+        assertEquals("s3", records.get(0).path("dynamodb").path("SequenceNumber").asString());
+        assertEquals("REMOVE", records.get(0).path("eventName").asString());
         assertEquals(OBJECT_MAPPER.createObjectNode().put("type", "Service").put("principalId", "dynamodb.amazonaws.com"),
                 records.get(0).path("userIdentity"));
     }
@@ -702,9 +703,9 @@ class DynamoDbStreamsEventSourcePollerTest {
         verify(executorService, timeout(2000)).invoke(any(), payload.capture(), eq(InvocationType.RequestResponse));
         JsonNode records = readRecords(payload.getValue());
         assertEquals(3, records.size(), "only the post-filter records are delivered");
-        assertEquals("s1", records.get(0).path("dynamodb").path("SequenceNumber").asText());
-        assertEquals("s3", records.get(1).path("dynamodb").path("SequenceNumber").asText());
-        assertEquals("s4", records.get(2).path("dynamodb").path("SequenceNumber").asText());
+        assertEquals("s1", records.get(0).path("dynamodb").path("SequenceNumber").asString());
+        assertEquals("s3", records.get(1).path("dynamodb").path("SequenceNumber").asString());
+        assertEquals("s4", records.get(2).path("dynamodb").path("SequenceNumber").asString());
 
         verify(store, timeout(2000)).saveForAccount(eq(ACCOUNT_ID), any());
         // s2 was never sent to the function, yet it is the record immediately before the lowest
@@ -741,8 +742,8 @@ class DynamoDbStreamsEventSourcePollerTest {
         verify(executorService, timeout(2000)).invoke(any(), payload.capture(), eq(InvocationType.RequestResponse));
         JsonNode records = readRecords(payload.getValue());
         assertEquals(2, records.size());
-        assertEquals("s1", records.get(0).path("dynamodb").path("SequenceNumber").asText());
-        assertEquals("s3", records.get(1).path("dynamodb").path("SequenceNumber").asText());
+        assertEquals("s1", records.get(0).path("dynamodb").path("SequenceNumber").asString());
+        assertEquals("s3", records.get(1).path("dynamodb").path("SequenceNumber").asString());
         awaitPollCompletedViaSecondFetch(p, esm);
 
         // Had the identifier been accepted, the checkpoint would have landed on s1 (the record
@@ -849,16 +850,16 @@ class DynamoDbStreamsEventSourcePollerTest {
         verify(sqsService, timeout(2000)).sendMessage(eq(expectedQueueUrl), bodyCaptor.capture(), eq(0), eq("us-east-1"));
 
         JsonNode dlqPayload = OBJECT_MAPPER.readTree(bodyCaptor.getValue());
-        assertEquals("1.0", dlqPayload.path("version").asText());
-        assertEquals("RetryAttemptsExhausted", dlqPayload.path("requestContext").path("condition").asText());
+        assertEquals("1.0", dlqPayload.path("version").asString());
+        assertEquals("RetryAttemptsExhausted", dlqPayload.path("requestContext").path("condition").asString());
         assertEquals(2, dlqPayload.path("requestContext").path("approximateInvokeCount").asInt());
-        assertEquals("req-123", dlqPayload.path("requestContext").path("requestId").asText());
-        assertEquals("Unhandled", dlqPayload.path("responseContext").path("functionError").asText());
-        assertEquals(SHARD_ID, dlqPayload.path("DDBStreamBatchInfo").path("shardId").asText());
-        assertEquals("s1", dlqPayload.path("DDBStreamBatchInfo").path("startSequenceNumber").asText());
-        assertEquals("s1", dlqPayload.path("DDBStreamBatchInfo").path("endSequenceNumber").asText());
+        assertEquals("req-123", dlqPayload.path("requestContext").path("requestId").asString());
+        assertEquals("Unhandled", dlqPayload.path("responseContext").path("functionError").asString());
+        assertEquals(SHARD_ID, dlqPayload.path("DDBStreamBatchInfo").path("shardId").asString());
+        assertEquals("s1", dlqPayload.path("DDBStreamBatchInfo").path("startSequenceNumber").asString());
+        assertEquals("s1", dlqPayload.path("DDBStreamBatchInfo").path("endSequenceNumber").asString());
         assertEquals(1, dlqPayload.path("DDBStreamBatchInfo").path("batchSize").asInt());
-        assertEquals(STREAM_ARN, dlqPayload.path("DDBStreamBatchInfo").path("streamArn").asText());
+        assertEquals(STREAM_ARN, dlqPayload.path("DDBStreamBatchInfo").path("streamArn").asString());
         assertTrue(dlqPayload.path("DDBStreamBatchInfo").has("approximateArrivalOfFirstRecord"));
         assertTrue(dlqPayload.path("DDBStreamBatchInfo").has("approximateArrivalOfLastRecord"));
         assertFalse(dlqPayload.has("hasBeenTruncated"));
@@ -978,15 +979,15 @@ class DynamoDbStreamsEventSourcePollerTest {
 
         JsonNode failureRecord = OBJECT_MAPPER.readTree(new String(body, StandardCharsets.UTF_8));
         assertEquals("RetryAttemptsExhausted",
-                failureRecord.path("requestContext").path("condition").asText());
+                failureRecord.path("requestContext").path("condition").asString());
         assertEquals(1, failureRecord.path("requestContext").path("approximateInvokeCount").asInt());
-        assertEquals("req-s3", failureRecord.path("requestContext").path("requestId").asText());
-        assertTrue(failureRecord.path("payload").isTextual());
+        assertEquals("req-s3", failureRecord.path("requestContext").path("requestId").asString());
+        assertTrue(failureRecord.path("payload").isString());
 
-        JsonNode originalEvent = OBJECT_MAPPER.readTree(failureRecord.path("payload").asText());
+        JsonNode originalEvent = OBJECT_MAPPER.readTree(failureRecord.path("payload").asString());
         assertEquals(1, originalEvent.path("Records").size());
         assertEquals("s1", originalEvent.path("Records").get(0)
-                .path("dynamodb").path("SequenceNumber").asText());
+                .path("dynamodb").path("SequenceNumber").asString());
     }
 
     private record S3OnFailureDelivery(
@@ -1025,8 +1026,8 @@ class DynamoDbStreamsEventSourcePollerTest {
 
         // 1_700_000_000 epoch seconds, written in whole seconds as in the AWS DynamoDB Streams example.
         JsonNode batchInfo = OBJECT_MAPPER.readTree(bodyCaptor.getValue()).path("DDBStreamBatchInfo");
-        assertEquals("2023-11-14T22:13:20Z", batchInfo.path("approximateArrivalOfFirstRecord").asText());
-        assertEquals("2023-11-14T22:13:20Z", batchInfo.path("approximateArrivalOfLastRecord").asText());
+        assertEquals("2023-11-14T22:13:20Z", batchInfo.path("approximateArrivalOfFirstRecord").asString());
+        assertEquals("2023-11-14T22:13:20Z", batchInfo.path("approximateArrivalOfLastRecord").asString());
     }
 
     @Test
@@ -1103,10 +1104,10 @@ class DynamoDbStreamsEventSourcePollerTest {
         verify(sqsService, timeout(2000)).sendMessage(eq(expectedQueueUrl), bodyCaptor.capture(), eq(0), eq("us-east-1"));
 
         JsonNode dlqPayload = OBJECT_MAPPER.readTree(bodyCaptor.getValue());
-        assertEquals("1.0", dlqPayload.path("version").asText());
+        assertEquals("1.0", dlqPayload.path("version").asString());
         assertEquals(2, dlqPayload.path("requestContext").path("approximateInvokeCount").asInt());
-        assertEquals("s1", dlqPayload.path("DDBStreamBatchInfo").path("startSequenceNumber").asText());
-        assertEquals("s2", dlqPayload.path("DDBStreamBatchInfo").path("endSequenceNumber").asText());
+        assertEquals("s1", dlqPayload.path("DDBStreamBatchInfo").path("startSequenceNumber").asString());
+        assertEquals("s2", dlqPayload.path("DDBStreamBatchInfo").path("endSequenceNumber").asString());
         assertEquals(2, dlqPayload.path("DDBStreamBatchInfo").path("batchSize").asInt());
         assertFalse(dlqPayload.has("hasBeenTruncated"));
     }
@@ -1165,17 +1166,17 @@ class DynamoDbStreamsEventSourcePollerTest {
         verify(sqsService, timeout(2000)).sendMessage(eq(expectedQueueUrl), bodyCaptor.capture(), eq(0), eq("us-east-1"));
 
         JsonNode dlqPayload = OBJECT_MAPPER.readTree(bodyCaptor.getValue());
-        assertEquals("1.0", dlqPayload.path("version").asText());
-        assertEquals("RetryAttemptsExhausted", dlqPayload.path("requestContext").path("condition").asText());
+        assertEquals("1.0", dlqPayload.path("version").asString());
+        assertEquals("RetryAttemptsExhausted", dlqPayload.path("requestContext").path("condition").asString());
         assertEquals(2, dlqPayload.path("requestContext").path("approximateInvokeCount").asInt());
-        assertEquals("req-batch-fail", dlqPayload.path("requestContext").path("requestId").asText());
+        assertEquals("req-batch-fail", dlqPayload.path("requestContext").path("requestId").asString());
         assertEquals(200, dlqPayload.path("responseContext").path("statusCode").asInt());
         assertFalse(dlqPayload.path("responseContext").has("functionError"));
-        assertEquals(SHARD_ID, dlqPayload.path("DDBStreamBatchInfo").path("shardId").asText());
-        assertEquals("s1", dlqPayload.path("DDBStreamBatchInfo").path("startSequenceNumber").asText());
-        assertEquals("s1", dlqPayload.path("DDBStreamBatchInfo").path("endSequenceNumber").asText());
+        assertEquals(SHARD_ID, dlqPayload.path("DDBStreamBatchInfo").path("shardId").asString());
+        assertEquals("s1", dlqPayload.path("DDBStreamBatchInfo").path("startSequenceNumber").asString());
+        assertEquals("s1", dlqPayload.path("DDBStreamBatchInfo").path("endSequenceNumber").asString());
         assertEquals(1, dlqPayload.path("DDBStreamBatchInfo").path("batchSize").asInt());
-        assertEquals(STREAM_ARN, dlqPayload.path("DDBStreamBatchInfo").path("streamArn").asText());
+        assertEquals(STREAM_ARN, dlqPayload.path("DDBStreamBatchInfo").path("streamArn").asString());
         assertFalse(dlqPayload.has("hasBeenTruncated"));
     }
 
@@ -1216,11 +1217,11 @@ class DynamoDbStreamsEventSourcePollerTest {
         verify(sqsService, timeout(2000)).sendMessage(eq(expectedQueueUrl), bodyCaptor.capture(), eq(0), eq("us-east-1"));
 
         JsonNode dlqPayload = OBJECT_MAPPER.readTree(bodyCaptor.getValue());
-        assertEquals("1.0", dlqPayload.path("version").asText());
-        assertEquals("RetryAttemptsExhausted", dlqPayload.path("requestContext").path("condition").asText());
+        assertEquals("1.0", dlqPayload.path("version").asString());
+        assertEquals("RetryAttemptsExhausted", dlqPayload.path("requestContext").path("condition").asString());
         assertEquals(1, dlqPayload.path("requestContext").path("approximateInvokeCount").asInt());
-        assertEquals("s2", dlqPayload.path("DDBStreamBatchInfo").path("startSequenceNumber").asText());
-        assertEquals("s2", dlqPayload.path("DDBStreamBatchInfo").path("endSequenceNumber").asText());
+        assertEquals("s2", dlqPayload.path("DDBStreamBatchInfo").path("startSequenceNumber").asString());
+        assertEquals("s2", dlqPayload.path("DDBStreamBatchInfo").path("endSequenceNumber").asString());
         assertEquals(1, dlqPayload.path("DDBStreamBatchInfo").path("batchSize").asInt());
 
         // Prove there is NO second Lambda invocation for that failed item
@@ -1278,11 +1279,11 @@ class DynamoDbStreamsEventSourcePollerTest {
         verify(sqsService, timeout(2000)).sendMessage(eq(expectedQueueUrl), bodyCaptor.capture(), eq(0), eq("us-east-1"));
 
         JsonNode dlqPayload = OBJECT_MAPPER.readTree(bodyCaptor.getValue());
-        assertEquals("1.0", dlqPayload.path("version").asText());
-        assertEquals("RetryAttemptsExhausted", dlqPayload.path("requestContext").path("condition").asText());
+        assertEquals("1.0", dlqPayload.path("version").asString());
+        assertEquals("RetryAttemptsExhausted", dlqPayload.path("requestContext").path("condition").asString());
         assertEquals(2, dlqPayload.path("requestContext").path("approximateInvokeCount").asInt());
-        assertEquals("s2", dlqPayload.path("DDBStreamBatchInfo").path("startSequenceNumber").asText());
-        assertEquals("s2", dlqPayload.path("DDBStreamBatchInfo").path("endSequenceNumber").asText());
+        assertEquals("s2", dlqPayload.path("DDBStreamBatchInfo").path("startSequenceNumber").asString());
+        assertEquals("s2", dlqPayload.path("DDBStreamBatchInfo").path("endSequenceNumber").asString());
         assertEquals(1, dlqPayload.path("DDBStreamBatchInfo").path("batchSize").asInt());
 
         verify(executorService, times(2)).invoke(any(), any(byte[].class), eq(InvocationType.RequestResponse));
@@ -1386,7 +1387,7 @@ class DynamoDbStreamsEventSourcePollerTest {
         ArgumentCaptor<String> bodyCaptor = ArgumentCaptor.forClass(String.class);
         verify(sqsService, timeout(2000)).sendMessage(anyString(), bodyCaptor.capture(), anyInt(), anyString());
         JsonNode payload = OBJECT_MAPPER.readTree(bodyCaptor.getValue());
-        assertEquals("MaximumRecordAgeExceeded", payload.path("requestContext").path("condition").asText());
+        assertEquals("MaximumRecordAgeExceeded", payload.path("requestContext").path("condition").asString());
     }
 
     // ──────────────────── BisectBatchOnFunctionError and refused destinations ────────────────────
@@ -1405,7 +1406,7 @@ class DynamoDbStreamsEventSourcePollerTest {
         List<List<String>> invocations = new CopyOnWriteArrayList<>();
         when(executorService.invoke(any(), any(byte[].class), eq(InvocationType.RequestResponse))).thenAnswer(inv -> {
             List<String> seqs = new ArrayList<>();
-            readRecords(inv.getArgument(1)).forEach(r -> seqs.add(r.path("dynamodb").path("SequenceNumber").asText()));
+            readRecords(inv.getArgument(1)).forEach(r -> seqs.add(r.path("dynamodb").path("SequenceNumber").asString()));
             invocations.add(seqs);
             return respond.apply(seqs);
         });
@@ -1497,8 +1498,8 @@ class DynamoDbStreamsEventSourcePollerTest {
                 List.of("s3"), List.of("s4")), invocations);
         ArgumentCaptor<String> body = ArgumentCaptor.forClass(String.class);
         verify(sqsService).sendMessage(anyString(), body.capture(), anyInt(), anyString());
-        assertEquals("s3", batchInfo(body.getValue()).path("startSequenceNumber").asText());
-        assertEquals("s3", batchInfo(body.getValue()).path("endSequenceNumber").asText());
+        assertEquals("s3", batchInfo(body.getValue()).path("startSequenceNumber").asString());
+        assertEquals("s3", batchInfo(body.getValue()).path("endSequenceNumber").asString());
         assertEquals(1, batchInfo(body.getValue()).path("batchSize").asInt());
         assertEquals("s4", checkpoint(esm));
         assertEquals(List.of("s1", "s2", "s4"), successfullyProcessedSequences);
@@ -1541,7 +1542,7 @@ class DynamoDbStreamsEventSourcePollerTest {
         pollOnce(p, esm);
         pollOnce(p, esm);
         assertEquals("s4", checkpoint(esm), "the halved window [s1..s4] is fully filtered out");
-        stream.removeIf(r -> "MODIFY".equals(r.awsRecord().path("eventName").asText()));
+        stream.removeIf(r -> "MODIFY".equals(r.awsRecord().path("eventName").asString()));
         stream.add(ddbRecord("s9", "INSERT", "{}"));
         pollOnce(p, esm);
 
@@ -1758,7 +1759,7 @@ class DynamoDbStreamsEventSourcePollerTest {
     private List<String> deliveredKeys(byte[] payload) {
         List<String> keys = new ArrayList<>();
         for (JsonNode rec : readRecords(payload)) {
-            keys.add(rec.path("dynamodb").path("Keys").path("pk").path("S").asText());
+            keys.add(rec.path("dynamodb").path("Keys").path("pk").path("S").asString());
         }
         return keys;
     }
@@ -2212,7 +2213,7 @@ class DynamoDbStreamsEventSourcePollerTest {
 
         ArgumentCaptor<byte[]> payload = ArgumentCaptor.forClass(byte[].class);
         verify(executorService).invoke(any(), payload.capture(), eq(InvocationType.RequestResponse));
-        ObjectNode expected = original.deepCopy();
+        ObjectNode expected = (ObjectNode) original.deepCopy();
         expected.put("eventSourceARN", STREAM_ARN);
         ((ObjectNode) expected.get("dynamodb")).put("ApproximateCreationDateTime", 1_700_000_000d);
         JsonNode delivered = readRecords(payload.getValue()).get(0);

@@ -1,12 +1,8 @@
 package io.floci.aws.services.eventbridgev2;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
@@ -20,6 +16,9 @@ import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.testing.ManualClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -107,7 +106,7 @@ class EventBridgeV2RevokeResourceTest {
         ObjectNode answer = (ObjectNode) handler.handle("RevokeResource", json("{\"Arn\":\"" + source.getArn() + "\"}"),
                 REGION).getEntity();
         assertEquals(Set.of("Arn"), fieldNames(answer));
-        assertEquals(source.getArn(), answer.get("Arn").textValue());
+        assertEquals(source.getArn(), answer.get("Arn").stringValue());
     }
 
     @Test
@@ -241,16 +240,16 @@ class EventBridgeV2RevokeResourceTest {
         revoke(revoked.getArn());
 
         assertEquals(true, describe(revoked).get("Revoked").booleanValue());
-        assertEquals("ACTIVE", describe(revoked).get("State").textValue());
+        assertEquals("ACTIVE", describe(revoked).get("State").stringValue());
         assertTrue(describe(revoked).has("Configuration"));
         assertFalse(describe(live).has("Revoked"));
         JsonNode listed = list("{}").get("EventSources");
         for (JsonNode summary : listed) {
-            boolean isRevoked = summary.get("Name").textValue().equals("rv-src");
+            boolean isRevoked = summary.get("Name").stringValue().equals("rv-src");
             assertEquals(isRevoked, summary.has("Revoked"), summary.toString());
             if (isRevoked) {
                 assertEquals(true, summary.get("Revoked").booleanValue());
-                assertEquals("ACTIVE", summary.get("State").textValue());
+                assertEquals("ACTIVE", summary.get("State").stringValue());
             }
         }
         assertEquals(2, listed.size());
@@ -409,11 +408,11 @@ class EventBridgeV2RevokeResourceTest {
         revoke(revoked.getArn());
 
         assertEquals(true, describeSubscriber(revoked).get("Revoked").booleanValue());
-        assertEquals("RUNNING", describeSubscriber(revoked).get("State").textValue());
+        assertEquals("RUNNING", describeSubscriber(revoked).get("State").stringValue());
         assertFalse(describeSubscriber(keep).has("Revoked"));
         for (JsonNode summary : handlerList("ListSubscribers", "{}").get("Subscribers")) {
-            assertEquals(summary.get("Name").textValue().equals("rv-rev"), summary.has("Revoked"));
-            assertEquals(QUEUE, summary.get("TargetArn").textValue());
+            assertEquals(summary.get("Name").stringValue().equals("rv-rev"), summary.has("Revoked"));
+            assertEquals(QUEUE, summary.get("TargetArn").stringValue());
         }
     }
 
@@ -526,9 +525,9 @@ class EventBridgeV2RevokeResourceTest {
 
         assertEquals(Set.of("EventSourceArn", "Name", "EventBusArn", "State", "Revoked", "EventSourceDetails",
                 "CreationTime", "LastModifiedTime"), fieldNames(described));
-        assertEquals(bus, described.get("EventBusArn").textValue());
+        assertEquals(bus, described.get("EventBusArn").stringValue());
         assertEquals(true, described.get("Revoked").booleanValue());
-        assertEquals(source.getSecretArn(), described.at("/EventSourceDetails/WebhookDetails/SecretArn").textValue());
+        assertEquals(source.getSecretArn(), described.at("/EventSourceDetails/WebhookDetails/SecretArn").stringValue());
         assertEquals(1, list("{}").get("EventSources").size());
     }
 
@@ -544,7 +543,7 @@ class EventBridgeV2RevokeResourceTest {
                 "CreationTime", "LastModifiedTime"), fieldNames(described));
         JsonNode listed = handlerList("ListSubscribers", "{}").get("Subscribers");
         assertEquals(1, listed.size());
-        assertEquals(QUEUE, listed.get(0).get("TargetArn").textValue());
+        assertEquals(QUEUE, listed.get(0).get("TargetArn").stringValue());
         assertEquals(true, listed.get(0).get("Revoked").booleanValue());
     }
 
@@ -605,7 +604,7 @@ class EventBridgeV2RevokeResourceTest {
         service.deleteEventBus(bus, REGION);
 
         JsonNode with = describeSubscriber(described);
-        assertEquals("*** Not accessible: event bus deleted ***", with.get("Description").textValue());
+        assertEquals("*** Not accessible: event bus deleted ***", with.get("Description").stringValue());
         assertFalse(with.has("FilterConfiguration"));
         assertFalse(describeSubscriber(plain).has("Description"));
     }
@@ -680,7 +679,7 @@ class EventBridgeV2RevokeResourceTest {
 
     @Test
     void storedSourcesAndSubscribersWithoutTheFlagLoadAsNotRevoked() throws Exception {
-        ObjectMapper stored = new ObjectMapper().registerModule(new JavaTimeModule());
+        ObjectMapper stored = JacksonConfig.jsonMapper();
 
         assertFalse(stored.readValue("{\"name\":\"hook\"}", EventSourceV2.class).isRevoked());
         assertFalse(stored.readValue("{\"name\":\"keep\"}", SubscriberV2.class).isRevoked());
@@ -772,7 +771,7 @@ class EventBridgeV2RevokeResourceTest {
 
     private static Set<String> fieldNames(JsonNode node) {
         Set<String> names = new TreeSet<>();
-        node.fieldNames().forEachRemaining(names::add);
+        node.propertyNames().iterator().forEachRemaining(names::add);
         return names;
     }
 }

@@ -1,9 +1,8 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cognito.CognitoService;
@@ -13,6 +12,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
 import java.util.HashSet;
@@ -50,7 +52,7 @@ class CognitoUserPoolUserToGroupAttachmentCfnProvisionerTest {
     private final CognitoService cognito = mock(CognitoService.class);
     private final CognitoUserPoolUserToGroupAttachmentCfnProvisioner provisioner =
             new CognitoUserPoolUserToGroupAttachmentCfnProvisioner(cognito);
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @BeforeEach
     void everyUserExistsUnderItsOwnNameAndEveryGroupStartsEmpty() {
@@ -313,7 +315,7 @@ class CognitoUserPoolUserToGroupAttachmentCfnProvisionerTest {
 
     private Set<String> recordedIds(StackResource r) throws Exception {
         Set<String> ids = new HashSet<>();
-        mapper.readTree(r.getAttributes().get("__FlociCognitoMemberships")).fieldNames().forEachRemaining(ids::add);
+        mapper.readTree(r.getAttributes().get("__FlociCognitoMemberships")).propertyNames().iterator().forEachRemaining(ids::add);
         return ids;
     }
 
@@ -334,7 +336,7 @@ class CognitoUserPoolUserToGroupAttachmentCfnProvisionerTest {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(inv -> {
             JsonNode node = inv.getArgument(0);
-            return node == null ? null : node.asText();
+            return node == null ? null : JsonNodes.asText(node);
         });
         return new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack", priorPhysicalId);
     }

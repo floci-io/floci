@@ -1,5 +1,6 @@
 package io.floci.aws.services.dynamodb;
 
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.dynamodb.DynamoDbPartiQLParser.Cond;
 import io.floci.aws.services.dynamodb.DynamoDbPartiQLParser.PVal;
 import io.floci.aws.services.dynamodb.DynamoDbPartiQLParser.Path;
@@ -382,7 +383,7 @@ final class DynamoDbPartiQLKeyPlan {
             return switch (value) {
                 case PVal.Num number -> new Key(new BigDecimal(number.v()), "N".getBytes(StandardCharsets.UTF_8));
                 case PVal.Str text -> new Key(null, text.v().getBytes(StandardCharsets.UTF_8));
-                case PVal.Av av when av.node().has("B") -> new Key(null, Base64.getDecoder().decode(av.node().get("B").asText()));
+                case PVal.Av av when av.node().has("B") -> new Key(null, Base64.getDecoder().decode(JsonNodes.asText(av.node().get("B"))));
                 default -> new Key(null, DynamoDbPartiQLParser.typeCode(value).getBytes(StandardCharsets.UTF_8));
             };
         }

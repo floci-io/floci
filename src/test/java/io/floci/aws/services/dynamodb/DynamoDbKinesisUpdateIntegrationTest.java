@@ -1,8 +1,6 @@
 package io.floci.aws.services.dynamodb;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.specification.RequestSpecification;
@@ -19,6 +17,8 @@ import software.amazon.awssdk.services.dynamodb.model.UpdateKinesisStreamingDest
 import software.amazon.awssdk.services.kinesis.KinesisClient;
 import software.amazon.awssdk.services.kinesis.model.Record;
 import software.amazon.awssdk.services.kinesis.model.ShardIteratorType;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -38,7 +38,7 @@ class DynamoDbKinesisUpdateIntegrationTest {
 
     private static final String ACCOUNT = "111111111111";
     private static final String TARGET = "DynamoDB_20120810.UpdateKinesisStreamingDestination";
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @Inject
     KinesisStreamingForwarder forwarder;
@@ -88,13 +88,13 @@ class DynamoDbKinesisUpdateIntegrationTest {
 
         List<JsonNode> changes = changes();
         assertEquals(List.of("before", "after", "restored"),
-                changes.stream().map(n -> n.path("Keys").path("pk").path("S").asText()).toList());
+                changes.stream().map(n -> n.path("Keys").path("pk").path("S").asString()).toList());
         List<WriteWindow> writes = List.of(before, after, restored);
         for (int index = 0; index < changes.size(); index++) {
             boolean microsecond = index == 1;
             JsonNode change = changes.get(index);
             assertEquals(microsecond ? "MICROSECOND" : "MILLISECOND",
-                    change.path("ApproximateCreationDateTimePrecision").asText());
+                    change.path("ApproximateCreationDateTimePrecision").asString());
             ChronoUnit unit = microsecond ? ChronoUnit.MICROS : ChronoUnit.MILLIS;
             long timestamp = change.path("ApproximateCreationDateTime").asLong();
             WriteWindow write = writes.get(index);
@@ -172,10 +172,10 @@ class DynamoDbKinesisUpdateIntegrationTest {
                 "UpdateKinesisStreamingConfiguration", Map.of("ApproximateCreationDateTimePrecision", "MICROSECOND"));
         for (String protocol : List.of("json", "cbor", "rpc-v2-cbor")) {
             JsonNode response = invokeUpdate(request, protocol, 200);
-            assertEquals(table, response.path("TableName").asText());
-            assertEquals(streamArn, response.path("StreamArn").asText());
+            assertEquals(table, response.path("TableName").asString());
+            assertEquals(streamArn, response.path("StreamArn").asString());
             assertEquals("MICROSECOND", response.path("UpdateKinesisStreamingConfiguration")
-                    .path("ApproximateCreationDateTimePrecision").asText());
+                    .path("ApproximateCreationDateTimePrecision").asString());
             assertFalse(response.has("EnableKinesisStreamingConfiguration"), response.toString());
             assertFalse(response.has("DestinationStatusDescription"), response.toString());
         }
@@ -208,7 +208,7 @@ class DynamoDbKinesisUpdateIntegrationTest {
     private void assertInvalidRequest(Map<String, Object> request, String code) throws Exception {
         for (String protocol : List.of("json", "cbor", "rpc-v2-cbor")) {
             JsonNode error = invokeUpdate(request, protocol, 400);
-            assertEquals(code, error.path("__type").asText().replaceFirst(".*#", ""),
+            assertEquals(code, error.path("__type").asString().replaceFirst(".*#", ""),
                     protocol + ": " + error);
         }
     }
@@ -216,7 +216,7 @@ class DynamoDbKinesisUpdateIntegrationTest {
     private JsonNode invokeUpdate(Map<String, Object> request, String protocol, int statusCode) throws Exception {
         boolean cbor = !"json".equals(protocol);
         boolean rpcV2 = "rpc-v2-cbor".equals(protocol);
-        ObjectMapper codec = cbor ? new ObjectMapper(new CBORFactory()) : mapper;
+        ObjectMapper codec = cbor ? JacksonConfig.cborMapper() : mapper;
         RequestSpecification call = given().header("Authorization", auth(ACCOUNT, "dynamodb"));
         if (rpcV2) {
             call.header("smithy-protocol", "rpc-v2-cbor").contentType("application/cbor");

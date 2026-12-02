@@ -1,11 +1,11 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.InlineZipPackager;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -18,6 +18,7 @@ import io.floci.aws.services.s3.S3Service;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
 
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
@@ -288,7 +289,7 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
             createRequest.put("CodeSigningConfigArn", codeSigningConfigArn);
         }
         JsonNode recursiveLoopNode = types.readProperty(FUNCTION, props, "RecursiveLoop");
-        String recursiveLoop = recursiveLoopNode == null ? null : recursiveLoopNode.textValue();
+        String recursiveLoop = recursiveLoopNode == null ? null : recursiveLoopNode.stringValue(null);
         if (recursiveLoop != null) {
             LambdaService.validateRecursiveLoop(recursiveLoop);
         }
@@ -323,8 +324,8 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
         if (props != null && props.has("Code")) {
             JsonNode codeNode = engine.resolveNode(props.get("Code"));
 
-            String s3Bucket = codeNode.path("S3Bucket").asText(null);
-            String s3Key = codeNode.path("S3Key").asText(null);
+            String s3Bucket = JsonNodes.asText(codeNode.path("S3Bucket"), null);
+            String s3Key = JsonNodes.asText(codeNode.path("S3Key"), null);
             if (HOT_RELOAD_BUCKET.equals(s3Bucket) && s3Key != null) {
                 // Lambda's bind-mount hot-reload convention: the bucket is a marker and the key
                 // is a directory on the Docker host, so there is no S3 object to probe. Hand the
@@ -369,7 +370,7 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
                 }
             }
 
-            String zipFile = codeNode.path("ZipFile").asText(null);
+            String zipFile = JsonNodes.asText(codeNode.path("ZipFile"), null);
             if (zipFile != null) {
                 String effectiveHandler = handler != null ? handler : "index.handler";
                 String effectiveRuntime = runtime != null ? runtime : "nodejs18.x";
@@ -377,7 +378,7 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
                         "inline:" + effectiveRuntime + "\n" + effectiveHandler + "\n" + zipFile);
             }
 
-            String imageUri = codeNode.path("ImageUri").asText(null);
+            String imageUri = JsonNodes.asText(codeNode.path("ImageUri"), null);
             if (imageUri != null) {
                 return new LambdaCodeSpec(Map.of("ImageUri", imageUri), "image:" + imageUri);
             }
@@ -774,13 +775,13 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
         if (node == null || !node.isObject()) {
             // The engine yields AWS::NoValue as "". Anything else fails CloudFormation's schema check
             // before the function is touched.
-            if (!raw.isValueNode() && node != null && node.isTextual() && node.asText().isEmpty()) {
+            if (!raw.isValueNode() && node != null && node.isString() && JsonNodes.asText(node).isEmpty()) {
                 return null;
             }
             throw new AwsException("ValidationError", "AWS::Lambda::Function DurableConfig must be an object", 400);
         }
         // The schema requires ExecutionTimeout and allows no other members, and checks both on update too.
-        node.fieldNames().forEachRemaining(member -> {
+        node.propertyNames().iterator().forEachRemaining(member -> {
             if (!DURABLE_CONFIG_MEMBERS.contains(member)) {
                 throw new AwsException("ValidationError",
                         "AWS::Lambda::Function DurableConfig does not allow the member " + member, 400);
@@ -794,22 +795,22 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
         config.put("RetentionPeriodInDays", node.hasNonNull("RetentionPeriodInDays")
                 ? integerOrRaw(node.get("RetentionPeriodInDays")) : LAMBDA_DEFAULT_DURABLE_RETENTION_DAYS);
         // Lambda keeps a stored key when the update leaves the member out, and clears it on "".
-        config.put("KMSKeyArn", node.path("KMSKeyArn").asText(""));
+        config.put("KMSKeyArn", JsonNodes.asText(node.path("KMSKeyArn"), ""));
         return config;
     }
 
     /** A long stays a long so Lambda's range check rejects it. Anything else reaches Lambda as is. */
     private Object integerOrRaw(JsonNode value) {
         if (value.isIntegralNumber()) {
-            return value.canConvertToInt() ? (Object) value.intValue() : (Object) value.longValue();
+            return JsonNodes.canConvertToInt(value) ? (Object) JsonNodes.intValue(value) : (Object) JsonNodes.longValue(value);
         }
-        if (value.isTextual()) {
+        if (value.isString()) {
             try {
-                long number = Long.parseLong(value.asText());
+                long number = Long.parseLong(JsonNodes.asText(value));
                 return number == (int) number ? (Object) (int) number : (Object) number;
             } catch (NumberFormatException ignored) {
                 // Not a number. Lambda answers it with the error AWS gives.
-                return value.asText();
+                return JsonNodes.asText(value);
             }
         }
         return jsonNodeToValue(value);
@@ -822,7 +823,7 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
             return Map.of();
         }
         Map<String, String> vars = new HashMap<>();
-        variables.fields().forEachRemaining(e -> vars.put(e.getKey(), e.getValue().asText()));
+        variables.properties().iterator().forEachRemaining(e -> vars.put(e.getKey(), JsonNodes.asText(e.getValue())));
         return vars;
     }
 
@@ -834,7 +835,7 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
 
     private static List<String> texts(JsonNode values) {
         List<String> out = new ArrayList<>();
-        values.forEach(value -> out.add(value.asText()));
+        values.forEach(value -> out.add(JsonNodes.asText(value)));
         return out;
     }
 
@@ -879,7 +880,7 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
 
     private Map<String, Object> jsonObjectToMap(JsonNode node) {
         Map<String, Object> out = new LinkedHashMap<>();
-        node.fields().forEachRemaining(e -> out.put(e.getKey(), jsonNodeToValue(e.getValue())));
+        node.properties().iterator().forEachRemaining(e -> out.put(e.getKey(), jsonNodeToValue(e.getValue())));
         return out;
     }
 
@@ -896,15 +897,15 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
             return values;
         }
         if (node.isBoolean()) {
-            return node.asBoolean();
+            return JsonNodes.asBoolean(node, false);
         }
         if (node.isIntegralNumber()) {
-            return node.asLong();
+            return JsonNodes.asLong(node, 0L);
         }
         if (node.isFloatingPointNumber()) {
-            return node.asDouble();
+            return JsonNodes.asDouble(node, 0.0);
         }
-        return node.asText();
+        return JsonNodes.asText(node);
     }
 
     private void provisionLambdaLayerVersion(StackResource r, JsonNode props, ProvisionContext ctx) {

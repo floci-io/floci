@@ -1,7 +1,7 @@
 package io.floci.aws.services.cognito;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.Totp;
 import io.floci.aws.core.storage.InMemoryStorage;
@@ -17,6 +17,7 @@ import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -240,7 +241,7 @@ class CognitoTotpMfaTest {
             assertEquals("CodeMismatchException", mismatch.getErrorCode());
         }
         CognitoUser pending = service.adminGetUser(pool.getId(), USERNAME);
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         CognitoUser reloaded = mapper.readValue(mapper.writeValueAsBytes(pending), CognitoUser.class);
         assertEquals(0, reloaded.getPendingSoftwareTokenMfaAttemptsRemaining());
         assertEquals("CodeMismatchException", assertThrows(AwsException.class,
@@ -339,7 +340,7 @@ class CognitoTotpMfaTest {
         service.verifySoftwareToken(null, (String) associated.get("Session"), code);
 
         CognitoUser persisted = service.adminGetUser(pool.getId(), USERNAME);
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         CognitoUser restored = mapper.readValue(mapper.writeValueAsBytes(persisted), CognitoUser.class);
         assertEquals(secret, restored.getSoftwareTokenMfaSecret());
         assertNull(restored.getPendingSoftwareTokenMfaSecret());
@@ -458,7 +459,7 @@ class CognitoTotpMfaTest {
         String secret = registerSoftwareToken();
         answerSoftwareTokenChallenge((String) passwordLogin().get("Session"), CognitoTotp.code(secret, clock.instant()));
 
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         CognitoUser persisted = service.adminGetUser(pool.getId(), USERNAME);
         CognitoUser restored = mapper.readValue(mapper.writeValueAsBytes(persisted), CognitoUser.class);
         assertEquals(Totp.stepAt(clock.instant()), restored.getLastSoftwareTokenMfaStep());

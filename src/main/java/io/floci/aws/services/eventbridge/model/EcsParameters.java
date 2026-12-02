@@ -3,8 +3,8 @@ package io.floci.aws.services.eventbridge.model;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
-import com.fasterxml.jackson.databind.JsonNode;
 import io.quarkus.runtime.annotations.RegisterForReflection;
+import tools.jackson.databind.JsonNode;
 
 /**
  * The {@code EcsParameters} block of an EventBridge rule target whose {@code Arn} points at

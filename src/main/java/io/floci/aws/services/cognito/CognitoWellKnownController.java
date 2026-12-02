@@ -1,6 +1,7 @@
 package io.floci.aws.services.cognito;
 
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.services.cognito.model.UserPool;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.GET;
@@ -26,7 +27,7 @@ import java.security.interfaces.RSAPublicKey;
  * needing a wider request filter.
  */
 @Path("/")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class CognitoWellKnownController {
 
     private static final String POOL_ID_PATTERN = "[^/_]+_[^/]+";

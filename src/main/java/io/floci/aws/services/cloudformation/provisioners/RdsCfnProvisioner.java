@@ -1,12 +1,9 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.BackupWindows;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.rds.RdsService;
@@ -23,6 +20,11 @@ import io.floci.aws.services.rds.model.DbSubnetGroup;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -54,7 +56,7 @@ import java.util.function.Function;
 public class RdsCfnProvisioner implements CfnResourceProvisioner {
 
     private static final Logger LOG = Logger.getLogger(RdsCfnProvisioner.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     /**
      * The createOnlyProperties of {@code AWS::RDS::DBCluster} that nothing on the cluster on file
@@ -257,24 +259,24 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         JsonNode prior;
         try {
             prior = MAPPER.readTree(saved);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Could not read the saved in-place update of "
                     + resource.getLogicalId(), e);
         }
         JsonNode groups = prior.path("vpcSecurityGroups");
         if (groups.isArray()) {
             List<String> groupIds = new ArrayList<>();
-            groups.forEach(group -> groupIds.add(group.asText()));
-            if (prior.path("cluster").asBoolean(false)) {
-                rdsService.setDbClusterRequestSettings(resource.getPhysicalId(), prior.path("region").asText(),
+            groups.forEach(group -> groupIds.add(JsonNodes.asText(group)));
+            if (JsonNodes.asBoolean(prior.path("cluster"), false)) {
+                rdsService.setDbClusterRequestSettings(resource.getPhysicalId(), JsonNodes.asText(prior.path("region")),
                         groupIds, null, null);
             } else {
-                rdsService.setDbInstanceVpcSecurityGroups(prior.path("region").asText(),
+                rdsService.setDbInstanceVpcSecurityGroups(JsonNodes.asText(prior.path("region")),
                         resource.getPhysicalId(), groupIds);
             }
         }
         resource.getAttributes().remove(DB_INSTANCE_PRIOR_IN_PLACE_ATTR);
-        return !prior.path("otherChanges").asBoolean(true);
+        return !JsonNodes.asBoolean(prior.path("otherChanges"), true);
     }
 
     private void provisionDbSubnetGroup(StackResource r, JsonNode props, CloudFormationTemplateEngine engine,
@@ -791,7 +793,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private static String textOrNull(JsonNode node) {
-        return node == null || node.isNull() || node.isMissingNode() ? null : node.asText();
+        return node == null || node.isNull() || node.isMissingNode() ? null : JsonNodes.asText(node);
     }
 
     /**
@@ -978,10 +980,10 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         }
         try {
             for (JsonNode entry : MAPPER.readTree(raw)) {
-                roles.add(new DbRoleAssociation(entry.path("RoleArn").asText(null),
-                        entry.path("FeatureName").asText(null)));
+                roles.add(new DbRoleAssociation(JsonNodes.asText(entry.path("RoleArn"), null),
+                        JsonNodes.asText(entry.path("FeatureName"), null)));
             }
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             LOG.warnv("Ignoring unreadable AssociatedRoles record: {0}", raw);
         }
         return roles;
@@ -1077,7 +1079,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 return null;
             }
             Map<String, String> values = new LinkedHashMap<>();
-            node.fields().forEachRemaining(e -> values.put(e.getKey(), e.getValue().asText()));
+            node.properties().iterator().forEachRemaining(e -> values.put(e.getKey(), JsonNodes.asText(e.getValue())));
             return values;
         } catch (Exception e) {
             LOG.warnv("Ignoring unreadable DB cluster createOnly record: {0}", raw);
@@ -1346,7 +1348,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         if (value.isBoolean()) {
             return value.booleanValue();
         }
-        String text = value.asText();
+        String text = JsonNodes.asText(value);
         if ("true".equalsIgnoreCase(text) || "false".equalsIgnoreCase(text)) {
             return Boolean.parseBoolean(text);
         }
@@ -1399,8 +1401,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         }
         for (JsonNode entry : tagsNode) {
             JsonNode resolved = engine.resolveNode(entry);
-            String key = resolved.path("Key").asText(null);
-            String value = resolved.path("Value").asText("");
+            String key = JsonNodes.asText(resolved.path("Key"), null);
+            String value = JsonNodes.asText(resolved.path("Value"), "");
             if (key != null) {
                 out.put(key, value);
             }

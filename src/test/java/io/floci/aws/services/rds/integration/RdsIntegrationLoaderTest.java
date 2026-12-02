@@ -1,6 +1,6 @@
 package io.floci.aws.services.rds.integration;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.rds.container.RdsContainerManager;
 import io.floci.aws.services.rds.model.DbCluster;
@@ -98,7 +98,7 @@ class RdsIntegrationLoaderTest {
 
     private RdsIntegrationLoader loader(boolean mock) {
         return new RdsIntegrationLoader(integrations, new RdsIntegrationSource(rdsService, containers,
-                new ObjectMapper()), replicator, writer, mock, Runnable::run, 2, Duration.ZERO);
+                JacksonConfig.jsonMapper()), replicator, writer, mock, Runnable::run, 2, Duration.ZERO);
     }
 
     private void walLevel(String level) {

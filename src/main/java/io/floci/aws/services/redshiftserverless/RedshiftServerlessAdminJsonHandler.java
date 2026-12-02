@@ -1,9 +1,5 @@
 package io.floci.aws.services.redshiftserverless;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsJsonTimestamp;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.PaginatedResult;
@@ -16,6 +12,10 @@ import io.floci.aws.services.redshiftserverless.model.SnapshotCopyConfiguration;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.LinkedHashMap;
@@ -316,10 +316,10 @@ public class RedshiftServerlessAdminJsonHandler {
             if (!tag.isObject()) {
                 throw ServerlessSupport.validation("tags must contain only tag objects.");
             }
-            if (!tag.path("key").isTextual() || !tag.path("value").isTextual()) {
+            if (!tag.path("key").isString() || !tag.path("value").isString()) {
                 throw ServerlessSupport.validation("every tag needs a string key and a string value.");
             }
-            parsed.put(tag.path("key").textValue(), tag.path("value").textValue());
+            parsed.put(tag.path("key").stringValue(null), tag.path("value").stringValue(null));
         }
         return parsed;
     }

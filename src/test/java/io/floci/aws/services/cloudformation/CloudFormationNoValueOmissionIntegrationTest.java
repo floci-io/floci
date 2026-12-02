@@ -1,8 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.testing.CfnStackWaits;
@@ -12,6 +10,9 @@ import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 import java.util.Map;
@@ -36,7 +37,7 @@ class CloudFormationNoValueOmissionIntegrationTest {
             "arn:aws:lambda:us-east-1:000000000000:function:no-value-probe";
     private static final String NO_VALUE_IF = "{\"Fn::If\": [\"Off\", \"unused\", {\"Ref\": \"AWS::NoValue\"}]}";
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private CustomResourceProbe probe;
 
     @InjectMock
@@ -112,7 +113,7 @@ class CloudFormationNoValueOmissionIntegrationTest {
         assertEquals("UPDATE_COMPLETE", CfnStackWaits.awaitTerminal(stack).status());
 
         assertEquals(List.of("Create", "Update"),
-                probe.events().stream().map(e -> e.get("RequestType").asText()).toList());
+                probe.events().stream().map(e -> e.get("RequestType").asString()).toList());
         assertEquals(expected("one"), probe.events().get(0).get("ResourceProperties"));
         assertEquals(expected("two"), probe.events().get(1).get("ResourceProperties"));
         assertEquals(expected("one"), probe.events().get(1).get("OldResourceProperties"));
