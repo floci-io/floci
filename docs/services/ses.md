@@ -269,7 +269,10 @@ refused with `MessageRejected` and nothing is recorded, for a Simple send with
 attachments and a raw send alike. The name is read from `Content-Disposition`,
 or from the `name` parameter of `Content-Type`, in every MIME part, including
 a forwarded message. AWS does not document the error, so the message text is
-Floci's own.
+Floci's own. A Simple send whose assembled message is over the MIME parser's
+limits (more than about 510 attachments) cannot be screened, so it is refused
+with a 400 `BadRequestException` "Message could not be parsed." rather than
+sent.
 
 ## Examples
 
