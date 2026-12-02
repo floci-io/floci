@@ -203,6 +203,9 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
         // Read before the pass may stop, so a pool whose last node went shows none.
         JsonNode poolList = read(cluster, "nodepools");
         updatePoolStatus(cluster, region, poolList, launched, nodesByName);
+        // The cluster's node runs user pods only while Auto Mode's nodes can't, by the pools as they are now.
+        clusterManager.applyControlPlaneTaint(cluster, cluster.getContainerId(), EksAutoModeNodes.nodePools(poolList),
+                nodesByName);
         if (launched.isEmpty() && pods.isEmpty()) {
             return;
         }

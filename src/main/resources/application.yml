@@ -1013,6 +1013,7 @@ floci:
       api-server-max-port: 6599
       data-path: ./data/eks
       keep-running-on-shutdown: false
+      control-plane-runs-pods-without-nodes: true # false leaves a cluster's pods Pending while it has no node group and no Auto Mode, as EKS does
       endpoint-mode: host          # host = https://localhost:<hostPort> (host-reachable); network = container DNS name
       # endpoint-host: aws.example.test  # host mode advertises this instead of localhost; added to the k3s cert
       iam-auth-webhook: true       # validate `aws eks get-token` SigV4 tokens through a k3s webhook

@@ -487,6 +487,8 @@ class EksServiceTest {
         verify(clusterManager, times(2)).replaceNodeForServiceLb(running);
         // Each Auto Mode update gives the running node the pools it names, or none once compute is off.
         verify(clusterManager, times(3)).applyCompute(eq("k3s-auto-running"), eq(running));
+        // And sets its control plane taint again, as Auto Mode's nodes may now run its pods, or no longer.
+        verify(clusterManager, times(3)).applyControlPlaneTaint(running, "k3s-auto-running");
     }
 
     /** An authentication change whose node entry failed makes it on the retry the client token returns. */
@@ -1922,6 +1924,23 @@ class EksServiceTest {
         assertEquals(ClusterStatus.ACTIVE, cluster.getStatus());
         assertEquals(ClusterStatus.ACTIVE, service.describeCluster("capacity-cluster").getStatus());
         verify(clusterManager).restartForNodeCapacity(cluster, "m5.large");
+    }
+
+    /**
+     * Creating or deleting a node group on a running cluster sets the node's control plane taint again, as the node
+     * runs user pods only while it stands for a node group's nodes.
+     */
+    @Test
+    void aNodeGroupCreatedOrDeletedOnARunningClusterSetsTheControlPlaneTaint() {
+        EksClusterManager clusterManager = capacitySwapManager(true);
+        EksService service = newService(clusterManager, false);
+        Cluster cluster = activeClusterWithRunningNode(service, "tainted-cluster");
+
+        service.createNodeGroup("tainted-cluster", nodeGroupRequest("first"));
+        verify(clusterManager, times(1)).applyControlPlaneTaint(any(), eq(cluster.getContainerId()));
+
+        service.deleteNodeGroup("tainted-cluster", "first");
+        verify(clusterManager, times(2)).applyControlPlaneTaint(any(), eq(cluster.getContainerId()));
     }
 
     @Test

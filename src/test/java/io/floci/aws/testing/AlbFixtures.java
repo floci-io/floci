@@ -5,6 +5,7 @@ import io.vertx.core.Handler;
 import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.http.WebSocket;
 
+import java.net.ConnectException;
 import java.net.Socket;
 import java.time.Duration;
 import java.util.List;
@@ -52,7 +53,7 @@ public final class AlbFixtures {
 
     /** Waits until the listener's port accepts connections, without sending a request to its target. */
     public static void awaitListenerSocket(int port) {
-        await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> {
+        await().atMost(Duration.ofSeconds(5)).ignoreException(ConnectException.class).untilAsserted(() -> {
             try (Socket socket = new Socket("127.0.0.1", port)) {
                 assertTrue(socket.isConnected());
             }

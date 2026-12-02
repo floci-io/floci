@@ -1384,6 +1384,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      *       settles as stopped. The container is never discarded, because the record may be a
      *       stopped instance that was being started.</li>
      *   <li>{@code stopping}: the container is stopped and the record settles as stopped.</li>
+     *   <li>{@code running} with a container Docker reports stopped, which no running Floci saw stop: started
+     *       again, as EC2 recovers an instance whose host failed, with its volumes and published ports. Whatever its
+     *       exit code: a systemd guest stopped by a Docker daemon or host restart exits 0, as after a guest
+     *       {@code poweroff}, so the code doesn't tell the two apart, and stopping a rebooted instance would be
+     *       worse than starting a powered-off one.</li>
      * </ul>
      *
      * <p>A record settles as stopped only when Docker confirms its container stopped or gone. When
@@ -1442,6 +1447,26 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             putForOwner(instances, entry, instance);
             LOG.infov("EC2 instance {0} left pending by a previous run is now {1}", instance.getInstanceId(),
                     instance.getState().getName());
+        } else if ("running".equals(state) && hasContainer && !containerRegistered) {
+            if (!containerManager.containerStopped(instance)) {
+                return true;
+            }
+            LOG.infov("Starting again EC2 instance {0}, whose container stopped while Floci was down",
+                    instance.getInstanceId());
+            // Its forwards point at the address the guest had, and their sidecars stopped with it: they are
+            // unpublished as a stop unpublishes them, and published again once it runs, as the restore loop does.
+            // The restore loop has restored its firewall, starting its helper again if it was protected.
+            String region = instance.getRegion();
+            if (portForwardManager != null) {
+                portForwardManager.unpublishAll(instance);
+            }
+            containerManager.start(instance, () -> {
+                restoreAttachedVolumesForInstance(region, instance);
+                if (portForwardManager != null) {
+                    portForwardManager.reconcile(instance, desiredPublishedPorts(region, instance));
+                }
+            });
+            putForOwner(instances, entry, instance);
         } else if ("stopping".equals(state)) {
             if (hasContainer && !containerManager.stopAndConfirm(instance)) {
                 LOG.warnv("The container of EC2 instance {0}, left stopping by a previous run, could not be "
@@ -1476,6 +1501,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private boolean restoreInstance(AccountAwareStorageBackend.AccountEntry<Instance> entry) {
         Instance instance = entry.value();
         try {
+            // A Docker or host restart stops a protected instance's firewall helper with it; without it neither the
+            // policy nor the workload has a namespace to go back to.
+            containerManager.restartStoppedFirewallHelper(instance);
             restoreInstanceFirewall(instance);
         } catch (Exception e) {
             LOG.warnv("Could not restore EC2 firewall for {0}: {1}", instance.getInstanceId(), e.getMessage());

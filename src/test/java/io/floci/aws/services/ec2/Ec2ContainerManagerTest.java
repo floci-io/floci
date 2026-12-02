@@ -104,6 +104,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Answers.RETURNS_DEEP_STUBS;
 import static org.mockito.Answers.RETURNS_SELF;
@@ -917,6 +918,91 @@ class Ec2ContainerManagerTest {
 
         // As on AWS, a released address is not replaced while a second interface is attached.
         assertEquals(expected, instance.getPublicIpAddress());
+    }
+
+    /**
+     * A Docker or host restart stops a protected instance's firewall helper with its workload: the helper is started
+     * again, through the firewall manager that applies its default-deny table, so the workload has a namespace again.
+     */
+    @Test
+    void aStoppedFirewallHelperOfAProtectedInstanceIsStartedAgain() {
+        HelperRestart restart = helperRestart(false, PROTECTED_HELPER_LABELS);
+
+        restart.manager().restartStoppedFirewallHelper(restart.instance());
+
+        verify(restart.firewall()).restartNamespace("helper-1");
+    }
+
+    /** A running helper, an unprotected instance or enforcement off leaves the helper alone. */
+    @Test
+    void aRunningHelperOrAnUnprotectedInstanceIsLeftAlone() {
+        HelperRestart running = helperRestart(true, PROTECTED_HELPER_LABELS);
+        running.manager().restartStoppedFirewallHelper(running.instance());
+        verify(running.firewall(), never()).restartNamespace(anyString());
+
+        HelperRestart disabled = helperRestart(false, PROTECTED_HELPER_LABELS);
+        when(disabled.firewall().enabled()).thenReturn(false);
+        disabled.manager().restartStoppedFirewallHelper(disabled.instance());
+        verify(disabled.firewall(), never()).restartNamespace(anyString());
+    }
+
+    /** A helper Floci didn't make for this instance is refused, as a start refuses it, rather than started. */
+    @Test
+    void aHelperMadeForAnotherInstanceIsRefusedRatherThanStarted() {
+        HelperRestart restart = helperRestart(false, Map.of(
+                "floci.security-group-helper", "true",
+                "io.floci.service", "ec2",
+                "io.floci.resource-id", "i-other",
+                "floci_owner_port", "4566"));
+
+        IllegalStateException refused = assertThrows(IllegalStateException.class,
+                () -> restart.manager().restartStoppedFirewallHelper(restart.instance()));
+
+        assertEquals("EC2 workload network namespace is not Floci protected", refused.getMessage());
+        verify(restart.firewall(), never()).restartNamespace(anyString());
+    }
+
+    private static final Map<String, String> PROTECTED_HELPER_LABELS = Map.of(
+            "floci.security-group-helper", "true",
+            "io.floci.service", "ec2",
+            "io.floci.resource-id", "i-protected",
+            "floci_owner_port", "4566");
+
+    private record HelperRestart(Ec2ContainerManager manager, SecurityGroupFirewallManager firewall,
+                                 Instance instance) {
+    }
+
+    /** Protected instance {@code i-protected} in {@code helper-1}'s namespace, its helper running or not. */
+    private static HelperRestart helperRestart(boolean helperRunning, Map<String, String> helperLabels) {
+        DockerClient dockerClient = mock(DockerClient.class);
+        InspectContainerResponse workload = mock(InspectContainerResponse.class, RETURNS_DEEP_STUBS);
+        when(workload.getHostConfig().getNetworkMode()).thenReturn("container:helper-1");
+        InspectContainerCmd inspectWorkload = mock(InspectContainerCmd.class);
+        when(inspectWorkload.exec()).thenReturn(workload);
+        when(dockerClient.inspectContainerCmd(TEST_CONTAINER_ID)).thenReturn(inspectWorkload);
+        InspectContainerResponse helper = mock(InspectContainerResponse.class, RETURNS_DEEP_STUBS);
+        when(helper.getConfig().getLabels()).thenReturn(helperLabels);
+        when(helper.getState().getRunning()).thenReturn(helperRunning);
+        InspectContainerCmd inspectHelper = mock(InspectContainerCmd.class);
+        when(inspectHelper.exec()).thenReturn(helper);
+        when(dockerClient.inspectContainerCmd("helper-1")).thenReturn(inspectHelper);
+
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.port()).thenReturn(4566);
+        when(config.docker().resourceNamespace()).thenReturn(Optional.empty());
+        SecurityGroupFirewallManager firewall = mock(SecurityGroupFirewallManager.class);
+        when(firewall.enabled()).thenReturn(true);
+        Ec2ContainerManager manager = new Ec2ContainerManager(
+                mock(ContainerBuilder.class), mock(ContainerLifecycleManager.class),
+                mock(ContainerLogStreamer.class), mock(ContainerDetector.class),
+                mock(DockerHostResolver.class), dockerClient, mock(PortAllocator.class), config,
+                mock(Ec2MetadataServer.class), mock(Ec2PortForwardManager.class), mock(RegionResolver.class),
+                mock(ContainerNetworkReachability.class), mock(VpcNetworkManager.class),
+                mock(ContainerReachableEndpoint.class), firewall);
+        Instance instance = new Instance();
+        instance.setInstanceId("i-protected");
+        instance.setDockerContainerId(TEST_CONTAINER_ID);
+        return new HelperRestart(manager, firewall, instance);
     }
 
     @Test

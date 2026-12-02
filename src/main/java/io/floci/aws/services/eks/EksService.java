@@ -1439,6 +1439,8 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             Cluster updated = requireClusterInRequestRegion(name);
             if (updated.getContainerId() != null) {
                 clusterManager.applyCompute(updated.getContainerId(), updated);
+                // Auto Mode's nodes may now run the pods the node ran, or no longer.
+                clusterManager.applyControlPlaneTaint(updated, updated.getContainerId());
             }
         }
         if ((nextAutoMode != null && nextAutoMode.computeOn()) || requestedMode != null) {
@@ -2214,7 +2216,24 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                 }
             }
         }
+        if (nodeGroup.getStatus() == NodegroupStatus.ACTIVE) {
+            applyControlPlaneTaint(clusterName);
+        }
         return nodeGroup;
+    }
+
+    /**
+     * Keeps the running node's control plane taint in step with the cluster's node groups: the node runs user pods
+     * only while it stands for a node group's nodes. A cluster not running yet gets it when it is finalized.
+     */
+    private void applyControlPlaneTaint(String clusterName) {
+        if (config.services().eks().mock() || clusterManager == null) {
+            return;
+        }
+        Cluster cluster = describeCluster(clusterName);
+        if (cluster.getStatus() == ClusterStatus.ACTIVE && cluster.getContainerId() != null) {
+            clusterManager.applyControlPlaneTaint(cluster, cluster.getContainerId());
+        }
     }
 
     /**
@@ -2351,14 +2370,16 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
     public Nodegroup deleteNodeGroup(String clusterName, String nodegroupName) {
         String clusterKey = requestClusterKey(clusterName);
         Object capacityLock = capacityLock(regionResolver.getAccountId(), clusterKey);
+        Nodegroup nodeGroup;
         synchronized (capacityLock) {
-            Nodegroup nodeGroup = describeNodeGroup(clusterName, nodegroupName);
+            nodeGroup = describeNodeGroup(clusterName, nodegroupName);
             deleteNodeGroupAutoScalingGroup(regionResolver.getAccountId(), regionOfKey(clusterKey), nodeGroup);
             nodeGroup.setStatus(NodegroupStatus.DELETING);
             nodeGroup.setModifiedAt(Instant.now());
             nodeGroupStorage.delete(nodeGroupKey(clusterKey, nodegroupName));
-            return nodeGroup;
         }
+        applyControlPlaneTaint(clusterName);
+        return nodeGroup;
     }
 
     public synchronized FargateProfile createFargateProfile(String clusterName, CreateFargateProfileRequest request) {

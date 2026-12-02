@@ -372,7 +372,8 @@ public class S3Controller {
             }
             if (hasQueryParam(uriInfo, "policy")) {
                 s3Service.authorizeBucketWrite(bucket, "s3:PutBucketPolicy", authorization);
-                s3Service.putBucketPolicy(bucket, new String(body, StandardCharsets.UTF_8));
+                s3Service.putBucketPolicy(bucket, new String(body, StandardCharsets.UTF_8),
+                        requestContext.getAccessKeyId());
                 return Response.ok().build();
             }
             if (hasQueryParam(uriInfo, "cors")) {

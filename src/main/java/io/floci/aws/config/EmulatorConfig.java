@@ -4427,6 +4427,17 @@ public interface EmulatorConfig {
         boolean keepRunningOnShutdown();
 
         /**
+         * Whether a cluster with no node, neither a managed node group nor EKS Auto Mode compute, runs user pods on its
+         * k3s node, its control plane. Env: {@code FLOCI_SERVICES_EKS_CONTROL_PLANE_RUNS_PODS_WITHOUT_NODES}
+         *
+         * <p>EKS runs no pod on its control plane, so such a cluster leaves its pods {@code Pending}. Floci runs them
+         * on the node by default; false taints the node {@code node-role.kubernetes.io/control-plane:NoSchedule}, as
+         * EKS behaves. A cluster with a managed node group, or with Auto Mode compute, is not affected.
+         */
+        @WithDefault("true")
+        boolean controlPlaneRunsPodsWithoutNodes();
+
+        /**
          * Controls the endpoint that {@code describe-cluster} returns in real mode:
          * <ul>
          *   <li>{@code host} (default) — {@code https://localhost:<hostPort>}, reachable from the
