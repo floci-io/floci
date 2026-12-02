@@ -107,7 +107,7 @@ class RdsEndpointsInVpcTest {
         when(rds.iamTokenEndpointBinding()).thenReturn(true);
         when(rds.mock()).thenReturn(false);
         when(rds.endpointsInVpc()).thenReturn(true);
-        when(rds.defaultSqlServerImage()).thenReturn("mcr.microsoft.com/mssql/server:2022-latest");
+        when(rds.defaultSqlServerImage()).thenReturn("mcr.microsoft.com/mssql/server:2022-CU28-ubuntu-22.04");
         when(config.services().ec2().vpcNetworks().enabled()).thenReturn(true);
         when(config.services().ec2().mock()).thenReturn(false);
 

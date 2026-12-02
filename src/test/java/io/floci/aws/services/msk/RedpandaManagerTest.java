@@ -92,7 +92,7 @@ class RedpandaManagerTest {
         lenient().when(config.services()).thenReturn(services);
         lenient().when(services.msk()).thenReturn(msk);
         lenient().when(services.dockerNetwork()).thenReturn(Optional.empty());
-        lenient().when(msk.defaultImage()).thenReturn("redpandadata/redpanda:latest");
+        lenient().when(msk.defaultImage()).thenReturn("redpandadata/redpanda:v26.3.1");
         lenient().when(msk.kafkaHostPortBase()).thenReturn(9300);
         lenient().when(msk.kafkaHostPortMax()).thenReturn(9399);
         lenient().when(config.docker()).thenReturn(docker);
@@ -557,12 +557,12 @@ class RedpandaManagerTest {
     @Test
     void tryStartContainerPropagatesFailuresWhileTheDaemonIsReachable() {
         when(lifecycleManager.createAndStart(any()))
-                .thenThrow(new RuntimeException("no such image: redpandadata/redpanda:latest"));
+                .thenThrow(new RuntimeException("no such image: redpandadata/redpanda:v26.3.1"));
         when(lifecycleManager.isDockerReachable()).thenReturn(true);
 
         RuntimeException failure = assertThrows(RuntimeException.class,
                 () -> manager.tryStartContainer(newCluster()));
-        assertEquals("no such image: redpandadata/redpanda:latest", failure.getMessage());
+        assertEquals("no such image: redpandadata/redpanda:v26.3.1", failure.getMessage());
     }
 
     @Test

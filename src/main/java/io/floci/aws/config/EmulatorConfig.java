@@ -1908,7 +1908,7 @@ public interface EmulatorConfig {
         @WithDefault("false")
         boolean mock();
 
-        @WithDefault("redpandadata/redpanda:latest")
+        @WithDefault("redpandadata/redpanda:v26.3.1")
         String defaultImage();
 
         @WithDefault("9300")
@@ -2185,7 +2185,7 @@ public interface EmulatorConfig {
         Optional<String> defaultMariadbImage();
 
         /** Docker image used for SQL Server instances when no override is configured. */
-        @WithDefault("mcr.microsoft.com/mssql/server:2022-latest")
+        @WithDefault("mcr.microsoft.com/mssql/server:2022-CU28-ubuntu-22.04")
         String defaultSqlServerImage();
 
         /** Hostname advertised for RDS endpoints. Uses published Docker ports when configured. */
@@ -4389,7 +4389,7 @@ public interface EmulatorConfig {
         @WithDefault("k3s")
         String provider();
 
-        @WithDefault("rancher/k3s:latest")
+        @WithDefault("rancher/k3s:v1.36.0-k3s1")
         String defaultImage();
 
         /**
