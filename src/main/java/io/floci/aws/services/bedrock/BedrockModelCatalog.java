@@ -41,9 +41,11 @@ final class BedrockModelCatalog {
     /**
      * @param routes the destination Regions each source Region routes to, in the order the model
      *               card lists them
+     * @param global whether this is a {@code global.} profile, whose models also include the
+     *               Regionless foundation model ARN
      */
     record InferenceProfile(String inferenceProfileId, String inferenceProfileName, String modelId,
-                            Instant createdAt, Map<String, List<String>> routes) {
+                            Instant createdAt, Map<String, List<String>> routes, boolean global) {
     }
 
     static final List<FoundationModel> MODELS;
@@ -58,7 +60,7 @@ final class BedrockModelCatalog {
                 .toList();
         PROFILES = catalog.inferenceProfiles.stream()
                 .map(entry -> new InferenceProfile(entry.inferenceProfileId, entry.inferenceProfileName,
-                        entry.modelId, Instant.parse(entry.createdAt), copyRoutes(entry.routes)))
+                        entry.modelId, Instant.parse(entry.createdAt), routesOf(entry), entry.globalRegions != null))
                 .toList();
     }
 
@@ -77,9 +79,14 @@ final class BedrockModelCatalog {
         return PROFILES.stream().filter(profile -> profile.routes().containsKey(region)).toList();
     }
 
-    private static Map<String, List<String>> copyRoutes(Map<String, List<String>> routes) {
-        return routes.entrySet().stream()
-                .collect(Collectors.toUnmodifiableMap(Map.Entry::getKey, entry -> List.copyOf(entry.getValue())));
+    /** A global profile routes each of its Regions to itself; any other profile lists its routes. */
+    private static Map<String, List<String>> routesOf(ProfileEntry entry) {
+        if (entry.globalRegions != null) {
+            return entry.globalRegions.stream()
+                    .collect(Collectors.toUnmodifiableMap(region -> region, region -> List.of(region)));
+        }
+        return entry.routes.entrySet().stream()
+                .collect(Collectors.toUnmodifiableMap(Map.Entry::getKey, route -> List.copyOf(route.getValue())));
     }
 
     private static Catalog load() {
@@ -115,5 +122,6 @@ final class BedrockModelCatalog {
         public String modelId;
         public String createdAt;
         public Map<String, List<String>> routes = Map.of();
+        public List<String> globalRegions;
     }
 }
