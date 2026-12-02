@@ -122,7 +122,7 @@ final class PassedRoleMembers {
         return new Table(Map.copyOf(members), Set.copyOf(byHand), Set.copyOf(notRead),
                 Set.copyOf(document.path("namespaces").propertyStream().map(Map.Entry::getKey).toList()),
                 Set.copyOf(document.path("notCovered").propertyStream().map(Map.Entry::getKey).toList()),
-                Set.copyOf(document.path("otherNamespaces").valueStream().map(JsonNode::asString).toList()));
+                Set.copyOf(document.path("otherNamespaces").valueStream().map(JsonNodes::asText).toList()));
     }
 
     private static Member member(String operation, JsonNode role) {

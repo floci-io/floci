@@ -314,7 +314,7 @@ public class SecretsManagerJsonHandler {
         }
 
         List<String> versionStages = request.has("VersionStages") && request.path("VersionStages").isArray()
-                ? StreamSupport.stream(request.path("VersionStages").spliterator(), false).map(JsonNode::asString).toList()
+                ? StreamSupport.stream(request.path("VersionStages").spliterator(), false).map(JsonNodes::asText).toList()
                 : null;
 
         Secret secret = service.describeSecret(secretId, region);

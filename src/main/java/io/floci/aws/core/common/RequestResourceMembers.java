@@ -555,7 +555,7 @@ final class RequestResourceMembers {
                     Set<String> integers = names(document.path("integerVariables").path(namespace.getKey())
                             .path(type.getKey()));
                     List<String> alternates = document.path("alternateFormats").path(namespace.getKey())
-                            .path(type.getKey()).valueStream().map(JsonNode::asString).toList();
+                            .path(type.getKey()).valueStream().map(JsonNodes::asText).toList();
                     types.put(type.getKey(), new ArnFormat(format, pattern(format, alternates),
                             unqualified.contains(type.getKey()), minted.contains(type.getKey()),
                             integers.isEmpty() ? null : pattern(format, integers),
@@ -685,7 +685,7 @@ final class RequestResourceMembers {
                 byAction.forEach((action, named) -> actions.put(action, List.copyOf(named)));
                 checkedAs.put(operation.getKey(), Collections.unmodifiableMap(actions));
             }
-            List<String> types = operation.getValue().path("types").valueStream().map(JsonNode::asString).toList();
+            List<String> types = operation.getValue().path("types").valueStream().map(JsonNodes::asText).toList();
             actsOn.put(operation.getKey(), types);
             List<Resource> made = new ArrayList<>();
             for (JsonNode resource : operation.getValue().path("makes")) {
@@ -913,7 +913,7 @@ final class RequestResourceMembers {
     private static StatementRequest statementRequest(String statement, JsonNode request, JsonNode actions,
                                                      Map<String, Map<String, ArnFormat>> formats) {
         String action = JsonNodes.asText(request.path("action"), "");
-        Set<String> types = Set.copyOf(actions.path(action).valueStream().map(JsonNode::asString).toList());
+        Set<String> types = Set.copyOf(actions.path(action).valueStream().map(JsonNodes::asText).toList());
         Map<String, ArnFormat> namespaceFormats = formats.getOrDefault(
                 action.substring(0, Math.max(0, action.indexOf(':'))), Map.of());
         List<StatementResource> resources = new ArrayList<>();
@@ -993,7 +993,7 @@ final class RequestResourceMembers {
     }
 
     private static Set<String> names(JsonNode list) {
-        return Set.copyOf(list.valueStream().map(JsonNode::asString).toList());
+        return Set.copyOf(list.valueStream().map(JsonNodes::asText).toList());
     }
 
     /** A row of the resources an operation reads, with the APIs it names it is read for ({@code apis}), if any. */
@@ -1008,7 +1008,7 @@ final class RequestResourceMembers {
                     + ", which is no list of protocols with their API versions");
         }
         return resource(operation, ((ObjectNode) row.deepCopy()).without("apis"), formats)
-                .withApis(apis.valueStream().map(JsonNode::asString).toList());
+                .withApis(apis.valueStream().map(JsonNodes::asText).toList());
     }
 
     private static Resource resource(String operation, JsonNode resource, Map<String, ArnFormat> formats) {
@@ -1036,7 +1036,7 @@ final class RequestResourceMembers {
                     + ", no key of its kind of resource");
         }
         if (resource.has("through")) {
-            List<String> types = resource.path("types").valueStream().map(JsonNode::asString).toList();
+            List<String> types = resource.path("types").valueStream().map(JsonNodes::asText).toList();
             Member through = fillMember(operation, JsonNodes.asText(resource.path("through"), ""));
             if (types.isEmpty() || !formats.keySet().containsAll(types) || resource.properties()
                     .stream().map(Map.Entry::getKey).anyMatch(key -> !THROUGH_KEYS.contains(key))) {
@@ -1048,7 +1048,7 @@ final class RequestResourceMembers {
                     Map.of(), Map.of(), null, Map.of(), false, List.of(), endpoint, through);
         }
         if (resource.has("arn")) {
-            List<String> types = resource.path("types").valueStream().map(JsonNode::asString).toList();
+            List<String> types = resource.path("types").valueStream().map(JsonNodes::asText).toList();
             if (types.isEmpty() || !formats.keySet().containsAll(types)) {
                 throw new IllegalStateException(RESOURCE_NAME + " reads an ARN for " + operation
                         + " of types with no format: " + types);
@@ -1154,7 +1154,7 @@ final class RequestResourceMembers {
 
     /** The user who signs a request, of one of {@code types}, {@code when} the request gives those members' values. */
     private static Resource signerResource(String operation, JsonNode resource, Map<String, ArnFormat> formats) {
-        List<String> types = resource.path("types").valueStream().map(JsonNode::asString).toList();
+        List<String> types = resource.path("types").valueStream().map(JsonNodes::asText).toList();
         if (types.size() != 1 || !formats.containsKey(types.getFirst()) || !resource.path("signer").isBoolean()
                 || !resource.path("signer").booleanValue() || resource.properties().stream()
                         .map(Map.Entry::getKey).anyMatch(key -> !SIGNER_KEYS.contains(key))) {
@@ -1171,7 +1171,7 @@ final class RequestResourceMembers {
      * word the service's parse of the statement names it by, and the statement's verb.
      */
     private static Resource statementResource(String operation, JsonNode resource, Map<String, ArnFormat> formats) {
-        List<String> types = resource.path("types").valueStream().map(JsonNode::asString).toList();
+        List<String> types = resource.path("types").valueStream().map(JsonNodes::asText).toList();
         Map<String, String> names = new LinkedHashMap<>();
         resource.path("names").properties().forEach(name -> names.put(name.getKey(), JsonNodes.asText(name.getValue(), "")));
         Set<String> variables = types.stream().filter(formats::containsKey)

@@ -84,7 +84,7 @@ public class CedarSidecarClient {
             return List.of();
         }
         return StreamSupport.stream(node.spliterator(), false)
-                .map(JsonNode::asString)
+                .map(JsonNodes::asText)
                 .toList();
     }
 

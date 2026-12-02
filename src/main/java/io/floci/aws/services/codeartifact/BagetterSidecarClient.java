@@ -611,7 +611,7 @@ public class BagetterSidecarClient implements RepositorySidecarManager {
             throw new IllegalStateException("Could not parse BaGetter's version listing for " + lowerId, e);
         }
         return versions.isArray()
-                ? versions.valueStream().map(JsonNode::asString).toList()
+                ? versions.valueStream().map(JsonNodes::asText).toList()
                 : List.of();
     }
 

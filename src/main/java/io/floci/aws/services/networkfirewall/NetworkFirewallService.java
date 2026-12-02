@@ -455,7 +455,7 @@ public class NetworkFirewallService {
         ArrayNode result = response.putArray("Firewalls");
         List<String> vpcIds = request != null && request.path("VpcIds").isArray()
                 ? StreamSupport.stream(request.path("VpcIds").spliterator(), false)
-                        .map(JsonNode::asString).toList()
+                        .map(JsonNodes::asText).toList()
                 : List.of();
         firewalls.scan(key -> inRegion(key, region)).stream()
                 .filter(firewall -> vpcIds.isEmpty() || vpcIds.contains(JsonNodes.asText(firewall.path("VpcId"))))
