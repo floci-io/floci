@@ -4,7 +4,6 @@ import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.CreateContainerCmd;
 import com.github.dockerjava.api.command.CreateContainerResponse;
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.services.lambda.launcher.ImageCacheService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 

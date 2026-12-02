@@ -16,6 +16,7 @@ import com.github.dockerjava.api.model.Ports;
 import com.github.dockerjava.api.model.StatisticNetworksConfig;
 import com.github.dockerjava.api.model.Statistics;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.EmulatorConfig.EcsServiceConfig.ImagePullBehavior;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
@@ -29,6 +30,8 @@ import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerReconciler;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.ImagePullPolicy;
+import io.floci.aws.core.common.docker.LaunchImage;
 import io.floci.aws.core.common.docker.LaunchedContainerAwsEnv;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.services.ec2.Ec2Service;
@@ -62,7 +65,6 @@ import io.floci.aws.services.efs.EfsService;
 import io.floci.aws.services.efs.model.AccessPointDescription;
 import io.floci.aws.services.efs.model.CreationInfo;
 import io.floci.aws.services.efs.model.PosixUser;
-import io.floci.aws.services.lambda.launcher.ImageCacheService.LaunchImage;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
@@ -350,7 +352,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
             // tag again cannot swap the image under this task's reported digest.
             for (ContainerDefinition def : launchOrder) {
                 LaunchImage launchImage = lifecycleManager.resolveImageForLaunch(imagesByContainer.get(def),
-                        config.services().ecs().imagePullBehavior(), platform);
+                        imagePullPolicy(config.services().ecs().imagePullBehavior()), platform);
                 imagesByContainer.put(def, launchImage.imageId());
                 if (launchImage.manifestDigest() != null) {
                     imageDigestsByContainer.put(def.getName(), launchImage.manifestDigest());
@@ -743,6 +745,22 @@ public class EcsContainerManager implements DnsClientVpcSource {
             }
         }
         return names;
+    }
+
+    /**
+     * The pull policy that carries out the configured {@code ECS_IMAGE_PULL_BEHAVIOR}; none configured
+     * is the key's default.
+     */
+    static ImagePullPolicy imagePullPolicy(ImagePullBehavior behavior) {
+        if (behavior == null) {
+            return ImagePullPolicy.DEFAULT;
+        }
+        return switch (behavior) {
+            case DEFAULT -> ImagePullPolicy.DEFAULT;
+            case ALWAYS -> ImagePullPolicy.ALWAYS;
+            case ONCE -> ImagePullPolicy.ONCE;
+            case PREFER_CACHED -> ImagePullPolicy.PREFER_CACHED;
+        };
     }
 
     private static boolean isEphemeralVolume(Volume volume) {

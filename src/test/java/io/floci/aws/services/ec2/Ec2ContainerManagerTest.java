@@ -31,7 +31,6 @@ import com.github.dockerjava.api.model.NetworkSettings;
 import com.github.dockerjava.api.model.StreamType;
 import com.github.dockerjava.api.model.WaitResponse;
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.config.EmulatorConfig.EcsServiceConfig.ImagePullBehavior;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerBuilder;
@@ -43,6 +42,8 @@ import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.DockerHostResolver;
+import io.floci.aws.core.common.docker.ImagePullPolicy;
+import io.floci.aws.core.common.docker.LaunchImage;
 import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.core.common.docker.UserDataPipeline;
 import io.floci.aws.services.ec2.model.Instance;
@@ -51,7 +52,6 @@ import io.floci.aws.services.ec2.model.InstanceState;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
 import io.floci.aws.services.ec2instanceconnect.InstanceConnectKeys;
-import io.floci.aws.services.lambda.launcher.ImageCacheService;
 import io.floci.aws.testing.HelperShellFixture;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.ThreadStates;
@@ -103,7 +103,6 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Answers.RETURNS_DEEP_STUBS;
@@ -120,7 +119,6 @@ import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
-import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockingDetails;
@@ -2276,7 +2274,7 @@ class Ec2ContainerManagerTest {
         when(harness.containerBuilder.resolveImage("floci/ami-al2023:worker"))
                 .thenReturn("registry.example/floci/ami-al2023:worker");
         when(harness.lifecycleManager.resolveImageForLaunch("registry.example/floci/ami-al2023:worker",
-                ImagePullBehavior.PREFER_CACHED, null)).thenReturn(new ImageCacheService.LaunchImage(rebuilt, null));
+                ImagePullPolicy.PREFER_CACHED, null)).thenReturn(new LaunchImage(rebuilt, null));
         InspectContainerCmd inspect = mock(InspectContainerCmd.class);
         InspectContainerResponse withIp = inspectResponse("172.18.0.12");
         when(harness.dockerClient.inspectContainerCmd(TEST_CONTAINER_ID)).thenReturn(inspect);
@@ -3115,7 +3113,7 @@ class Ec2ContainerManagerTest {
     /** A launch's image resolves to the reference itself, unless a test resolves it to an id of its own. */
     private static void resolvesImagesToThemselves(ContainerLifecycleManager lifecycleManager) {
         when(lifecycleManager.resolveImageForLaunch(anyString(), any(), any()))
-                .thenAnswer(invocation -> new ImageCacheService.LaunchImage(invocation.getArgument(0), null));
+                .thenAnswer(invocation -> new LaunchImage(invocation.getArgument(0), null));
     }
 
     private static LaunchHarness launchHarness() {
