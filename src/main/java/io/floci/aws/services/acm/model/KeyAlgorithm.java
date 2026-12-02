@@ -1,6 +1,5 @@
 package io.floci.aws.services.acm.model;
 
-import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonValue;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import org.jboss.logging.Logger;
@@ -26,7 +25,6 @@ public enum KeyAlgorithm {
     private final String algorithm;
     private final int keySize;
 
-    @JsonCreator
     KeyAlgorithm(String awsName, String algorithm, int keySize) {
         this.awsName = awsName;
         this.algorithm = algorithm;

@@ -1,6 +1,5 @@
 package io.floci.aws.services.ec2.net;
 
-import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.ConnectToNetworkCmd;
@@ -1322,7 +1321,6 @@ public class VpcNetworkManager {
         @JsonProperty("GwPriority")
         private final int gwPriority;
 
-        @JsonCreator
         GatewayPriorityNetwork(int gwPriority) {
             this.gwPriority = gwPriority;
         }

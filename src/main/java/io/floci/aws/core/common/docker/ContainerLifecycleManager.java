@@ -1,6 +1,5 @@
 package io.floci.aws.core.common.docker;
 
-import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.async.ResultCallback;
@@ -594,7 +593,6 @@ public class ContainerLifecycleManager {
     private static final class LinkLocalIpam extends ContainerNetwork.Ipam {
         private final List<String> linkLocalIps;
 
-        @JsonCreator
         private LinkLocalIpam(List<String> linkLocalIps) {
             this.linkLocalIps = List.copyOf(linkLocalIps);
         }

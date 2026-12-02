@@ -1,6 +1,5 @@
 package io.floci.aws.services.iam.model;
 
-import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
@@ -44,7 +43,6 @@ public class IamPolicy {
         this(policyId, policyName, path, arn, description, new PolicyVersion("v1", document, true));
     }
 
-    @JsonCreator
     private IamPolicy(String policyId, String policyName, String path, String arn,
                       String description, PolicyVersion v1) {
         this(policyId, policyName, path, arn, description, v1, v1.getCreateDate(), v1.getCreateDate());
