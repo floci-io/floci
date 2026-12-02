@@ -165,8 +165,9 @@ The provider posts its response (HTTP-POST binding) to the pool's assertion cons
 `<base-url>/cognito-idp/saml2/idpresponse`, or `https://<domain>/saml2/idpresponse` on a custom
 user pool domain. Floci accepts the response when:
 
-- the `Response` or its `Assertion` carries an enveloped signature that verifies with a signing
-  certificate from the metadata, and the status is `Success`,
+- the `Response` or its `Assertion` carries an enveloped signature that verifies with one of the
+  signing certificates in the metadata, each tried in turn, and the status is `Success`. As on
+  AWS, a signature carrying a `ds:Object` is refused,
 - the `Response` answers the `AuthnRequest` Floci sent (`InResponseTo`),
 - the assertion's `Issuer` is the metadata's `entityID`, one of its `Audience` values is the pool's
   entity ID, and it is within its `Conditions` window (`NotBefore` / `NotOnOrAfter`) give or take
@@ -175,7 +176,10 @@ user pool domain. Floci accepts the response when:
   answers the `AuthnRequest` (`InResponseTo`), so an assertion signed on its own stays tied to the
   request it answers.
 
-As on AWS, the response's `Destination` and the confirmation's `NotOnOrAfter` are not checked.
+Every element these checks and the user's attributes come from is read from its parent's own
+children, never from deeper, so nothing placed inside a signature, which the digest leaves out,
+is read. As on AWS, the response's `Destination` and the confirmation's `NotOnOrAfter` are not
+checked.
 A response that fails redirects to the client's callback with `error=server_error`, an
 `error_description` worded as AWS words it (for example `Invalid SAML response received: SAML
 Response signature is invalid. `), and the request's `state`.

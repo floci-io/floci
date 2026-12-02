@@ -55,41 +55,57 @@ final class SamlTestIdentityProvider {
 
     static final String ENTITY_ID = "https://idp.example/saml";
     static final String SSO_URL = "https://idp.example/sso";
+    private static final String ASSERTION = "urn:oasis:names:tc:SAML:2.0:assertion";
+    private static final String DS = "http://www.w3.org/2000/09/xmldsig#";
 
     private final KeyPair keys;
     private final X509Certificate certificate;
 
     SamlTestIdentityProvider() {
         try {
-            Security.addProvider(new BouncyCastleProvider());
             KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
             generator.initialize(2048);
             keys = generator.generateKeyPair();
-            Instant now = Instant.now();
-            X500Name name = new X500Name("CN=Floci SAML test IdP");
-            X509CertificateHolder holder = new JcaX509v3CertificateBuilder(name, BigInteger.ONE,
-                    Date.from(now.minusSeconds(60)), Date.from(now.plusSeconds(3600)), name, keys.getPublic())
-                    .build(new JcaContentSignerBuilder("SHA256withRSA").setProvider("BC").build(keys.getPrivate()));
-            certificate = new JcaX509CertificateConverter().setProvider("BC").getCertificate(holder);
+            certificate = selfSigned(keys, "SHA256withRSA");
         } catch (Exception e) {
             throw new IllegalStateException(e);
         }
     }
 
     String metadata() {
+        return metadata(certificateBase64());
+    }
+
+    String certificateBase64() {
         try {
-            return metadata(Base64.getEncoder().encodeToString(certificate.getEncoded()));
+            return Base64.getEncoder().encodeToString(certificate.getEncoded());
         } catch (Exception e) {
             throw new IllegalStateException(e);
         }
     }
 
-    static String metadata(String certificateBase64) {
+    /** A signing certificate for an EC key, which no response here is signed with. */
+    static String ecCertificateBase64() {
+        try {
+            KeyPairGenerator generator = KeyPairGenerator.getInstance("EC");
+            generator.initialize(256);
+            return Base64.getEncoder().encodeToString(selfSigned(generator.generateKeyPair(), "SHA256withECDSA").getEncoded());
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** Metadata listing a signing {@code KeyDescriptor} for each certificate, in order. */
+    static String metadata(String... certificatesBase64) {
+        StringBuilder keyDescriptors = new StringBuilder();
+        for (String certificateBase64 : certificatesBase64) {
+            keyDescriptors.append("<md:KeyDescriptor use=\"signing\"><ds:KeyInfo xmlns:ds=\"").append(DS).append("\">")
+                    .append("<ds:X509Data><ds:X509Certificate>").append(certificateBase64)
+                    .append("</ds:X509Certificate></ds:X509Data></ds:KeyInfo></md:KeyDescriptor>");
+        }
         return "<md:EntityDescriptor xmlns:md=\"urn:oasis:names:tc:SAML:2.0:metadata\" entityID=\"" + ENTITY_ID + "\">"
                 + "<md:IDPSSODescriptor protocolSupportEnumeration=\"urn:oasis:names:tc:SAML:2.0:protocol\">"
-                + "<md:KeyDescriptor use=\"signing\"><ds:KeyInfo xmlns:ds=\"http://www.w3.org/2000/09/xmldsig#\">"
-                + "<ds:X509Data><ds:X509Certificate>" + certificateBase64 + "</ds:X509Certificate></ds:X509Data>"
-                + "</ds:KeyInfo></md:KeyDescriptor>"
+                + keyDescriptors
                 + "<md:SingleSignOnService Binding=\"urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST\""
                 + " Location=\"" + SSO_URL + "/post\"/>"
                 + "<md:SingleSignOnService Binding=\"urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect\""
@@ -223,6 +239,53 @@ final class SamlTestIdentityProvider {
             }
         }
         return null;
+    }
+
+    /**
+     * {@code encodedResponse} with {@code xml} added to the signature of its {@code signed} element,
+     * {@code "Response"} or {@code "Assertion"}: inside the signature's {@code ds:KeyInfo}, or as a
+     * {@code ds:Object} when {@code asObject}. The enveloped signature leaves both out of its digest.
+     */
+    static String addToSignature(String encodedResponse, String signed, boolean asObject, String xml) {
+        try {
+            Document document = XmlParser.parseDocument(
+                    new String(Base64.getDecoder().decode(encodedResponse), StandardCharsets.UTF_8));
+            Element element = "Response".equals(signed) ? document.getDocumentElement()
+                    : child(document.getDocumentElement(), ASSERTION, "Assertion");
+            Element signature = child(element, DS, "Signature");
+            Element target = asObject ? document.createElementNS(DS, "ds:Object") : child(signature, DS, "KeyInfo");
+            Element added = XmlParser.parseDocument(
+                    "<added xmlns:saml=\"" + ASSERTION + "\">" + xml + "</added>").getDocumentElement();
+            for (Node node = added.getFirstChild(); node != null; node = node.getNextSibling()) {
+                target.appendChild(document.importNode(node, true));
+            }
+            if (asObject) {
+                signature.appendChild(target);
+            }
+            return Base64.getEncoder().encodeToString(serialize(document).getBytes(StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static Element child(Element parent, String namespace, String localName) {
+        for (Node node = parent.getFirstChild(); node != null; node = node.getNextSibling()) {
+            if (node instanceof Element element && namespace.equals(element.getNamespaceURI())
+                    && localName.equals(element.getLocalName())) {
+                return element;
+            }
+        }
+        return null;
+    }
+
+    private static X509Certificate selfSigned(KeyPair keys, String algorithm) throws Exception {
+        Security.addProvider(new BouncyCastleProvider());
+        Instant now = Instant.now();
+        X500Name name = new X500Name("CN=Floci SAML test IdP");
+        X509CertificateHolder holder = new JcaX509v3CertificateBuilder(name, BigInteger.ONE,
+                Date.from(now.minusSeconds(60)), Date.from(now.plusSeconds(3600)), name, keys.getPublic())
+                .build(new JcaContentSignerBuilder(algorithm).setProvider("BC").build(keys.getPrivate()));
+        return new JcaX509CertificateConverter().setProvider("BC").getCertificate(holder);
     }
 
     private void sign(Element element) throws Exception {

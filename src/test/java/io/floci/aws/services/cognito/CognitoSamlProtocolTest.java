@@ -119,6 +119,68 @@ class CognitoSamlProtocolTest {
     }
 
     @Test
+    void certificateOfAnotherAlgorithmListedFirstLeavesTheSigningOneToVerify() {
+        String rollover = SamlTestIdentityProvider.metadata(
+                SamlTestIdentityProvider.ecCertificateBase64(), IDP.certificateBase64());
+        SamlTestIdentityProvider.ResponseSpec spec = spec();
+        CognitoSamlProtocol.Assertion assertion = CognitoSamlProtocol.verify(IDP.response(spec),
+                CognitoSamlProtocol.metadata(Map.of("MetadataFile", rollover), "samlidp"),
+                POOL_ID, REQUEST_ID, ACS, spec.now);
+        assertEquals("SamlUser@Example.com", assertion.nameId());
+    }
+
+    @Test
+    void elementsHiddenInTheAssertionSignatureAreNotRead() {
+        SamlTestIdentityProvider.ResponseSpec spec = spec();
+        spec.signResponse = false;
+        spec.signAssertion = true;
+        String forged = "<saml:Subject><saml:NameID>admin@example.com</saml:NameID>"
+                + "<saml:SubjectConfirmation Method=\"urn:oasis:names:tc:SAML:2.0:cm:bearer\">"
+                + "<saml:SubjectConfirmationData InResponseTo=\"" + REQUEST_ID + "\" Recipient=\"" + ACS + "\"/>"
+                + "</saml:SubjectConfirmation></saml:Subject>"
+                + "<saml:AttributeStatement><saml:Attribute Name=\"role\"><saml:AttributeValue>admin</saml:AttributeValue>"
+                + "</saml:Attribute></saml:AttributeStatement>";
+        String response = SamlTestIdentityProvider.addToSignature(IDP.response(spec), "Assertion", false, forged);
+
+        CognitoSamlProtocol.Assertion assertion = CognitoSamlProtocol.verify(
+                response, metadata(), POOL_ID, REQUEST_ID, ACS, spec.now);
+        assertEquals("SamlUser@Example.com", assertion.nameId());
+        assertEquals(Map.of("email", List.of("saml.user@example.com"), "firstName", List.of("Saml")),
+                assertion.attributes());
+    }
+
+    @Test
+    void signatureCarryingAnObjectIsRefused() {
+        SamlTestIdentityProvider.ResponseSpec assertionSigned = spec();
+        assertionSigned.signResponse = false;
+        assertionSigned.signAssertion = true;
+        String inAssertion = SamlTestIdentityProvider.addToSignature(IDP.response(assertionSigned), "Assertion", true, "");
+        AwsException assertionError = assertThrows(AwsException.class, () -> CognitoSamlProtocol.verify(
+                inAssertion, metadata(), POOL_ID, REQUEST_ID, ACS, assertionSigned.now));
+        assertEquals(CognitoSamlProtocol.INVALID_RESPONSE + ": SAML Assertion signature is invalid. ",
+                assertionError.getMessage());
+
+        SamlTestIdentityProvider.ResponseSpec responseSigned = spec();
+        String inResponse = SamlTestIdentityProvider.addToSignature(IDP.response(responseSigned), "Response", true,
+                "<x:note xmlns:x=\"urn:example:x\">note</x:note>");
+        AwsException responseError = assertThrows(AwsException.class, () -> CognitoSamlProtocol.verify(
+                inResponse, metadata(), POOL_ID, REQUEST_ID, ACS, responseSigned.now));
+        assertEquals(CognitoSamlProtocol.INVALID_RESPONSE + ": SAML Response signature is invalid. ",
+                responseError.getMessage());
+    }
+
+    @Test
+    void assertionSignedByAnotherKeyIsRefused() {
+        SamlTestIdentityProvider.ResponseSpec spec = spec();
+        spec.signResponse = false;
+        spec.signAssertion = true;
+        String otherKey = new SamlTestIdentityProvider().response(spec);
+        AwsException error = assertThrows(AwsException.class, () -> CognitoSamlProtocol.verify(
+                otherKey, metadata(), POOL_ID, REQUEST_ID, ACS, spec.now));
+        assertEquals(CognitoSamlProtocol.INVALID_RESPONSE + ": SAML Assertion signature is invalid. ", error.getMessage());
+    }
+
+    @Test
     void responseChangedAfterSigningIsRefused() {
         String xml = new String(Base64.getDecoder().decode(IDP.response(spec())), StandardCharsets.UTF_8);
         String tampered = Base64.getEncoder().encodeToString(

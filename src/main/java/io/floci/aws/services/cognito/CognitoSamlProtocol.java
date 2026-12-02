@@ -8,6 +8,7 @@ import org.w3c.dom.Element;
 import org.w3c.dom.Node;
 import org.w3c.dom.NodeList;
 
+import javax.xml.crypto.dsig.XMLSignatureException;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.net.URLEncoder;
@@ -103,14 +104,14 @@ final class CognitoSamlProtocol {
             NodeList entities = document.getElementsByTagNameNS(METADATA, "EntityDescriptor");
             for (int i = 0; i < entities.getLength() && descriptor == null; i++) {
                 Element entity = (Element) entities.item(i);
-                if (first(entity, METADATA, "IDPSSODescriptor") != null) {
+                if (child(entity, METADATA, "IDPSSODescriptor") != null) {
                     descriptor = entity;
                 }
             }
             if (descriptor == null) {
                 throw new IllegalArgumentException("no IDPSSODescriptor");
             }
-            Element idp = first(descriptor, METADATA, "IDPSSODescriptor");
+            Element idp = child(descriptor, METADATA, "IDPSSODescriptor");
             String singleSignOnUrl = null;
             NodeList services = idp.getElementsByTagNameNS(METADATA, "SingleSignOnService");
             for (int i = 0; i < services.getLength() && singleSignOnUrl == null; i++) {
@@ -180,7 +181,7 @@ final class CognitoSamlProtocol {
             if (!PROTOCOL.equals(response.getNamespaceURI()) || !"Response".equals(response.getLocalName())) {
                 throw invalid("The document is not a SAML Response. ");
             }
-            String status = attribute(first(first(response, PROTOCOL, "Status"), PROTOCOL, "StatusCode"), "Value");
+            String status = attribute(child(child(response, PROTOCOL, "Status"), PROTOCOL, "StatusCode"), "Value");
             if (!SUCCESS.equals(status)) {
                 throw new Rejected(STATUS_NOT_SUCCESS);
             }
@@ -205,7 +206,7 @@ final class CognitoSamlProtocol {
             if (metadata.entityId() != null && issuer != null && !metadata.entityId().equals(issuer)) {
                 throw invalid("Invalid SAML metadata. ");
             }
-            Element conditions = first(assertion, ASSERTION, "Conditions");
+            Element conditions = child(assertion, ASSERTION, "Conditions");
             if (conditions != null) {
                 Instant notBefore = instant(conditions.getAttribute("NotBefore"));
                 Instant notOnOrAfter = instant(conditions.getAttribute("NotOnOrAfter"));
@@ -223,7 +224,7 @@ final class CognitoSamlProtocol {
                 throw invalid("Audience restriction in SAML Assertion does not allow it for " + audience + " ");
             }
 
-            Element subject = first(assertion, ASSERTION, "Subject");
+            Element subject = child(assertion, ASSERTION, "Subject");
             String nameId = text(subject, "NameID");
             if (nameId == null) {
                 throw invalid("The assertion has no NameID. ");
@@ -261,6 +262,11 @@ final class CognitoSamlProtocol {
         return "[" + String.join(", ", encoded) + "]";
     }
 
+    /**
+     * Whether {@code signed}, the {@code Response} or the {@code Assertion}, carries a signature;
+     * if it does, it must verify with one of {@code certificates}. A user pool also refuses a
+     * signature carrying a {@code ds:Object}.
+     */
     private static boolean verifySignature(Element signed, List<X509Certificate> certificates) throws Exception {
         List<Element> signatures = children(signed, DS, "Signature");
         if (signatures.isEmpty()) {
@@ -269,16 +275,23 @@ final class CognitoSamlProtocol {
         if (certificates.isEmpty()) {
             throw invalid("The provider's metadata has no signing certificate. ");
         }
-        try {
-            for (X509Certificate certificate : certificates) {
-                if (SamlSignatures.validates(signed, signatures.get(0), certificate.getPublicKey())) {
+        String invalidSignature = "SAML " + signed.getLocalName() + " signature is invalid. ";
+        Element signature = signatures.get(0);
+        if (!children(signature, DS, "Object").isEmpty()) {
+            throw invalid(invalidSignature);
+        }
+        for (X509Certificate certificate : certificates) {
+            try {
+                if (SamlSignatures.validates(signed, signature, certificate.getPublicKey())) {
                     return true;
                 }
+            } catch (SamlSignatures.Rejected e) {
+                throw invalid(invalidSignature);
+            } catch (XMLSignatureException e) {
+                // A key of another algorithm or size throws rather than failing; the next one may be the signer's.
             }
-        } catch (SamlSignatures.Rejected e) {
-            throw invalid("SAML Response signature is invalid. ");
         }
-        throw invalid("SAML Response signature is invalid. ");
+        throw invalid(invalidSignature);
     }
 
     /** Cognito accepts an assertion one of whose audiences is the pool, whatever its other restrictions say. */
@@ -286,10 +299,11 @@ final class CognitoSamlProtocol {
         if (conditions == null) {
             return false;
         }
-        NodeList audiences = conditions.getElementsByTagNameNS(ASSERTION, "Audience");
-        for (int i = 0; i < audiences.getLength(); i++) {
-            if (audience.equals(audiences.item(i).getTextContent().trim())) {
-                return true;
+        for (Element restriction : children(conditions, ASSERTION, "AudienceRestriction")) {
+            for (Element element : children(restriction, ASSERTION, "Audience")) {
+                if (audience.equals(element.getTextContent().trim())) {
+                    return true;
+                }
             }
         }
         return false;
@@ -302,7 +316,7 @@ final class CognitoSamlProtocol {
             return result;
         }
         for (Element confirmation : children(subject, ASSERTION, "SubjectConfirmation")) {
-            Element data = first(confirmation, ASSERTION, "SubjectConfirmationData");
+            Element data = child(confirmation, ASSERTION, "SubjectConfirmationData");
             if (BEARER.equals(confirmation.getAttribute("Method")) && data != null
                     && recipient.equals(data.getAttribute("Recipient"))) {
                 result.add(data);
@@ -313,13 +327,13 @@ final class CognitoSamlProtocol {
 
     private static Map<String, List<String>> attributes(Element assertion) {
         Map<String, List<String>> attributes = new LinkedHashMap<>();
-        NodeList elements = assertion.getElementsByTagNameNS(ASSERTION, "Attribute");
-        for (int i = 0; i < elements.getLength(); i++) {
-            Element attribute = (Element) elements.item(i);
-            List<String> values = attributes.computeIfAbsent(attribute.getAttribute("Name"), ignored -> new ArrayList<>());
-            NodeList valueElements = attribute.getElementsByTagNameNS(ASSERTION, "AttributeValue");
-            for (int j = 0; j < valueElements.getLength(); j++) {
-                values.add(valueElements.item(j).getTextContent());
+        for (Element statement : children(assertion, ASSERTION, "AttributeStatement")) {
+            for (Element attribute : children(statement, ASSERTION, "Attribute")) {
+                List<String> values = attributes.computeIfAbsent(attribute.getAttribute("Name"),
+                        ignored -> new ArrayList<>());
+                for (Element value : children(attribute, ASSERTION, "AttributeValue")) {
+                    values.add(value.getTextContent());
+                }
             }
         }
         return attributes;
@@ -355,16 +369,21 @@ final class CognitoSamlProtocol {
         return result;
     }
 
-    private static Element first(Element parent, String namespace, String localName) {
+    /**
+     * The first child element of that name. Never a deeper descendant: the enveloped signature
+     * leaves its own {@code ds:Signature} out of the digest, so an element placed inside it is
+     * not signed.
+     */
+    private static Element child(Element parent, String namespace, String localName) {
         if (parent == null) {
             return null;
         }
-        NodeList nodes = parent.getElementsByTagNameNS(namespace, localName);
-        return nodes.getLength() == 0 ? null : (Element) nodes.item(0);
+        List<Element> elements = children(parent, namespace, localName);
+        return elements.isEmpty() ? null : elements.get(0);
     }
 
     private static String text(Element parent, String localName) {
-        Element element = first(parent, ASSERTION, localName);
+        Element element = child(parent, ASSERTION, localName);
         return element == null ? null : trimToNull(element.getTextContent());
     }
 
