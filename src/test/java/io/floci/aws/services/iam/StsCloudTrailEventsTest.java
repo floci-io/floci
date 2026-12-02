@@ -139,8 +139,8 @@ class StsCloudTrailEventsTest {
 
     @Test
     void requestDetailsNameTheEndpointThatServedTheCall() {
-        ObjectNode regional = StsCloudTrailEvents.additionalEventData("GetCallerIdentity", "localhost:4566",
-                "eu-west-3", 1789155634441L);
+        ObjectNode regional = StsCloudTrailEvents.additionalEventData("GetCallerIdentity",
+                "sts.eu-west-3.amazonaws.com:443", "eu-west-3", 1789155634441L);
         assertThat(regional.path("RequestDetails").path("endpointType").asString(), equalTo("regional"));
         assertThat(regional.path("RequestDetails").path("awsServingRegion").asString(), equalTo("eu-west-3"));
         ObjectNode global = StsCloudTrailEvents.additionalEventData("AssumeRole", "sts.amazonaws.com", "us-east-1",
