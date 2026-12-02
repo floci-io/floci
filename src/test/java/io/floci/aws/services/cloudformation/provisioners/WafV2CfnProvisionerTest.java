@@ -1,10 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.databind.node.TextNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.wafv2.WafV2Service;
@@ -13,6 +10,10 @@ import io.floci.aws.services.wafv2.model.WebAcl;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.StringNode;
 
 import java.util.HashMap;
 import java.util.List;
@@ -47,7 +48,7 @@ class WafV2CfnProvisionerTest {
 
     private final WafV2Service wafV2 = mock(WafV2Service.class);
     private final WafV2CfnProvisioner provisioner = new WafV2CfnProvisioner(wafV2);
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @Test
     void webAclCreatesBackingResourceAndSetsAwsReferences() {
@@ -138,7 +139,7 @@ class WafV2CfnProvisionerTest {
         props.set("DefaultAction", mapper.createObjectNode());
         ObjectNode resolved = requiredProps("portal");
         resolved.set("DefaultAction",
-                TextNode.valueOf("{\"Allow\":{}}"));
+                StringNode.valueOf("{\"Allow\":{}}"));
         WebAcl created = acl("portal", "acl-1", "REGIONAL", "lock-1");
         when(wafV2.createWebAcl(any(), eq("REGIONAL"), eq("portal"), eq("us-east-1"))).thenReturn(created);
         StackResource resource = resource();

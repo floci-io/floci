@@ -21,7 +21,9 @@ import java.util.Optional;
  * certificate a name names is stored under, its path included, which the name alone does not carry; the user an access
  * key, an SSH public key or a service-specific credential belongs to; the role a service-linked role deletion task
  * deleted; the user who signs a request; what a delegation request records, which is the owner the condition key
- * the Service Reference publishes on that type is evaluated against; and the tags of a user or a role.
+ * the Service Reference publishes on that type is evaluated against; and the tags of a user, a role, a customer managed
+ * policy, an instance profile, an OpenID Connect or SAML provider, a server certificate or a virtual MFA device, the
+ * types the request-resources table gives resource tag keys.
  *
  * <p>Both stores are reached lazily, through providers, rather than injected: the enforcement filter that asks is not a
  * dependency of {@link IamService}, and the delegation store is reached through {@link DelegationRequestOwnership}, as
@@ -36,13 +38,16 @@ public class IamStoredResourceArns implements StoredResourceArns {
 
     private final Instance<DelegationRequestOwnership> delegationRequests;
     private final Instance<IamService> iamService;
+    private final Instance<SAMLProviderService> samlProviders;
     private final RegionResolver regionResolver;
 
     @Inject
     public IamStoredResourceArns(Instance<DelegationRequestOwnership> delegationRequests,
-                                 Instance<IamService> iamService, RegionResolver regionResolver) {
+                                 Instance<IamService> iamService, Instance<SAMLProviderService> samlProviders,
+                                 RegionResolver regionResolver) {
         this.delegationRequests = delegationRequests;
         this.iamService = iamService;
+        this.samlProviders = samlProviders;
         this.regionResolver = regionResolver;
     }
 
@@ -173,8 +178,10 @@ public class IamStoredResourceArns implements StoredResourceArns {
             tags = iam.findUser(parsed.accountId(), name)
                     .filter(user -> namesTheSameResource(parsed, user.getArn()))
                     .map(IamUser::getTags);
+        } else if (resource.startsWith("saml-provider/")) {
+            tags = samlProviders.isUnsatisfied() ? Optional.empty() : Optional.of(samlProviders.get().heldTags(arn));
         } else {
-            tags = Optional.empty();
+            tags = Optional.of(iam.heldTags(arn));
         }
         return tags.map(Map::copyOf).orElse(Map.of());
     }

@@ -316,9 +316,11 @@ the catalog's x86_64 Amazon Linux 2023 image. The `recommended` value is JSON wi
 matching image ID and name; its ECS agent and runtime versions are `unknown` because
 the catalog image is synthetic and does not represent an installed ECS runtime.
 
-Canonical's Ubuntu Server AMI parameters under `/aws/service/canonical/ubuntu/server/` resolve
-too, by version or codename: `24.04`/`noble` (amd64 and arm64, `ebs-gp3`) and `22.04`/`jammy`
-and `20.04`/`focal` (amd64, `ebs-gp2`), each at `stable/current`.
+Canonical's Ubuntu Server AMI parameters under `/aws/service/canonical/ubuntu/server/`
+resolve too, by version or codename, each at `stable/current`:
+
+- `26.04`/`resolute` and `24.04`/`noble`: amd64 and arm64, `ebs-gp3`
+- `22.04`/`jammy` and `20.04`/`focal`: amd64, `ebs-gp2`
 
 ```bash
 aws ssm get-parameter --name /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
@@ -382,6 +384,9 @@ or create the AWS RAM resource share AWS makes for a shared parameter.
 ## Parameter Types
 
 All AWS parameter types are accepted: `String`, `StringList`, `SecureString`.
+An overwrite that omits `Type` keeps the parameter's stored type, as on AWS.
+AWS requires `Type` when a parameter is created. Floci differs here: a create without a
+`Type` is accepted and stored as a `String`.
 
 `PutParameter` encrypts a `SecureString` with Floci's KMS under the parameter's key
 (`alias/aws/ssm` when none was given), with the encryption context `PARAMETER_ARN` set to the

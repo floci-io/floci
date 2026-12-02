@@ -167,7 +167,7 @@ class ElbV2TlsCohortTest {
             secondPublication.get(5, TimeUnit.SECONDS);
             HttpServerRequest request = mock(HttpServerRequest.class);
             HttpServerResponse response = mock(HttpServerResponse.class);
-            when(request.host()).thenReturn(alias);
+            when(request.getHeader("Host")).thenReturn(alias);
             when(request.response()).thenReturn(response);
             when(response.setStatusCode(anyInt())).thenReturn(response);
             handler.getValue().handle(request);
@@ -178,7 +178,7 @@ class ElbV2TlsCohortTest {
             removeRuntime(dataPlane, right.getListenerArn(), right.getPort());
             HttpServerRequest survivingRequest = mock(HttpServerRequest.class);
             HttpServerResponse survivingResponse = mock(HttpServerResponse.class);
-            when(survivingRequest.host()).thenReturn(alias);
+            when(survivingRequest.getHeader("Host")).thenReturn(alias);
             when(survivingRequest.response()).thenReturn(survivingResponse);
             when(survivingResponse.setStatusCode(anyInt())).thenReturn(survivingResponse);
             handler.getValue().handle(survivingRequest);

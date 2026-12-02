@@ -1,0 +1,1 @@
+{"key":"000000000000/us-east-1/Orders","entries":{"pk-2":{"pk":{"S":"pk-2"},"total":{"N":"0.10"},"shipped":{"BOOL":true},"note":{"NULL":true},"blob":{"B":"AAECAwQF/w=="},"tags":{"SS":["a","b"]},"address":{"M":{"city":{"S":"Zürich"},"zip":{"N":"8001"}}}}}}

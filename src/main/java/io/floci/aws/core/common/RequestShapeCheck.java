@@ -1,8 +1,8 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.RequestShapeModel.Shape;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
 
 import java.util.Map;
 import java.util.Set;
@@ -236,7 +236,7 @@ public final class RequestShapeCheck {
             throw refusal(messages, messages.listNotExpected());
         }
         switch (type) {
-            case "string" -> requireToken(value.isTextual(), value, type, messages);
+            case "string" -> requireToken(value.isString(), value, type, messages);
             case "integer", "long", "double", "timestamp" -> requireToken(value.isNumber(), value, type, messages);
             case "boolean" -> checkBoolean(value, messages);
             case "blob" -> checkBlob(value, messages);
@@ -246,8 +246,8 @@ public final class RequestShapeCheck {
     }
 
     private static void checkBoolean(JsonNode value, Messages messages) {
-        if (value.isTextual()) {
-            String text = value.textValue();
+        if (value.isString()) {
+            String text = value.stringValue(null);
             if (!"true".equalsIgnoreCase(text) && !"false".equalsIgnoreCase(text)) {
                 throw refusal(messages, messages.invalidBoolean());
             }
@@ -257,7 +257,7 @@ public final class RequestShapeCheck {
     }
 
     private static void checkBlob(JsonNode value, Messages messages) {
-        if (value.isTextual() || value.isBinary()) {
+        if (value.isString() || value.isBinary()) {
             return;
         }
         if (messages.blobNotText() != null) {

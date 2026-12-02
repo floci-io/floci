@@ -1,10 +1,7 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.rdsdata.RdsDataService;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.InjectMock;
@@ -14,6 +11,10 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -31,7 +32,7 @@ class StepFunctionsRdsDataIntegrationTest {
     private static final String CONTENT_TYPE = "application/x-amz-json-1.0";
     private static final String RESOURCE = "arn:aws:states:::aws-sdk:rdsdata:executeStatement";
     private static final String ROLE_ARN = "arn:aws:iam::000000000000:role/test-role";
-    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+    private static final ObjectMapper OBJECT_MAPPER = JacksonConfig.jsonMapper();
 
     @InjectMock
     RdsDataService rdsDataService;
@@ -45,7 +46,7 @@ class StepFunctionsRdsDataIntegrationTest {
     void stubExecuteStatement() {
         when(rdsDataService.executeStatement(any(JsonNode.class), anyString())).thenAnswer(invocation -> {
             JsonNode request = invocation.getArgument(0);
-            if ("fail".equals(request.path("sql").asText())) {
+            if ("fail".equals(request.path("sql").asString())) {
                 throw new AwsException("BadRequestException", "synthetic failure", 400);
             }
 
@@ -91,14 +92,14 @@ class StepFunctionsRdsDataIntegrationTest {
         JsonNode result = OBJECT_MAPPER.readTree(succeedingOutput(definition, "{}"));
         assertEquals(7, result.path("Records").path(0).path(0).path("LongValue").asInt());
         assertEquals("quoted \"value\"",
-                result.path("Records").path(0).path(1).path("StringValue").asText());
-        assertEquals("BIGINT", result.path("ColumnMetadata").path(0).path("TypeName").asText());
+                result.path("Records").path(0).path(1).path("StringValue").asString());
+        assertEquals("BIGINT", result.path("ColumnMetadata").path(0).path("TypeName").asString());
         assertEquals(0, result.path("NumberOfRecordsUpdated").asInt());
         assertTrue(result.path("records").isMissingNode());
 
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
         verify(rdsDataService).executeStatement(request.capture(), anyString());
-        assertEquals("select :id", request.getValue().path("sql").asText());
+        assertEquals("select :id", request.getValue().path("sql").asString());
         assertEquals(7, request.getValue().path("parameters").path(0)
                 .path("value").path("longValue").asInt());
         assertTrue(request.getValue().path("includeResultMetadata").asBoolean());
@@ -139,7 +140,7 @@ class StepFunctionsRdsDataIntegrationTest {
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
         ArgumentCaptor<String> region = ArgumentCaptor.forClass(String.class);
         verify(rdsDataService).executeStatement(request.capture(), region.capture());
-        assertEquals("select :id", request.getValue().path("sql").asText());
+        assertEquals("select :id", request.getValue().path("sql").asString());
         assertEquals(11, request.getValue().path("parameters").path(0)
                 .path("value").path("longValue").asInt());
         assertEquals("us-east-1", region.getValue());
@@ -169,7 +170,7 @@ class StepFunctionsRdsDataIntegrationTest {
                 """.replace("RESOURCE", RESOURCE);
 
         JsonNode result = OBJECT_MAPPER.readTree(succeedingOutput(definition, "{}"));
-        assertEquals("RdsData.BadRequestException", result.path("Error").asText());
+        assertEquals("RdsData.BadRequestException", result.path("Error").asString());
     }
 
     @Test

@@ -1,11 +1,8 @@
 package io.floci.aws.services.apigatewayv2.websocket;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.ContainerCaBundle;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.SsrfProtection;
 import io.floci.aws.services.apigateway.AwsServiceRouter;
 import io.floci.aws.services.apigateway.VtlTemplateEngine;
@@ -19,6 +16,10 @@ import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import javax.net.ssl.SSLContext;
 import java.io.IOException;
@@ -192,19 +193,19 @@ public class WebSocketIntegrationInvoker {
             try {
                 JsonNode responseNode = objectMapper.readTree(payloadStr);
                 if (responseNode.has("statusCode")) {
-                    statusCode = responseNode.get("statusCode").asInt(200);
+                    statusCode = JsonNodes.asInt(responseNode.get("statusCode"), 200);
                 }
                 if (responseNode.has("body")) {
-                    body = responseNode.get("body").asText();
+                    body = JsonNodes.asText(responseNode.get("body"));
                 }
                 // Extract response headers (used by $connect to propagate to upgrade response)
                 if (responseNode.has("headers") && responseNode.get("headers").isObject()) {
                     responseHeaders = new HashMap<>();
                     JsonNode headersNode = responseNode.get("headers");
-                    Iterator<Map.Entry<String, JsonNode>> fields = headersNode.fields();
+                    Iterator<Map.Entry<String, JsonNode>> fields = headersNode.properties().iterator();
                     while (fields.hasNext()) {
                         Map.Entry<String, JsonNode> field = fields.next();
-                        responseHeaders.put(field.getKey(), field.getValue().asText());
+                        responseHeaders.put(field.getKey(), JsonNodes.asText(field.getValue()));
                     }
                 }
             } catch (Exception e) {
@@ -482,7 +483,7 @@ public class WebSocketIntegrationInvoker {
         }
 
         JsonNode event = readEvent(eventJson);
-        return evaluate(template, event.path("body").asText(""), event, stageVariables);
+        return evaluate(template, JsonNodes.asText(event.path("body"), ""), event, stageVariables);
     }
 
     /**
@@ -534,7 +535,7 @@ public class WebSocketIntegrationInvoker {
     private JsonNode readEvent(String eventJson) {
         try {
             return objectMapper.readTree(eventJson);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Unreadable WebSocket proxy event", e);
         }
     }

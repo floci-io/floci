@@ -1,7 +1,7 @@
 package io.floci.aws.services.bedrockagentcorecontrol;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.TagDispatcher;
 import jakarta.ws.rs.core.HttpHeaders;
@@ -96,7 +96,7 @@ class BedrockAgentCoreTagHandlerTest {
     @ParameterizedTest
     @MethodSource("malformedTagRequests")
     void rejectsMalformedTagPayloadsBeforeAnyBackingServiceMutation(String prefix, String body) {
-        TagDispatcher dispatcher = new TagDispatcher(List.of(handler), resolver, new ObjectMapper());
+        TagDispatcher dispatcher = new TagDispatcher(List.of(handler), resolver, JacksonConfig.jsonMapper());
         AwsException failure = assertThrows(AwsException.class,
                 () -> dispatcher.tagResourcePost(mock(HttpHeaders.class), resourceArn(prefix), body,
                         Response.noContent().build()));
@@ -131,7 +131,7 @@ class BedrockAgentCoreTagHandlerTest {
     @ParameterizedTest
     @ValueSource(strings = {"agent/", "agentEndpoint/", "gateway/", "memory/", "harness/"})
     void keepsEmptyUntagRequestsUnchanged(String prefix) {
-        TagDispatcher dispatcher = new TagDispatcher(List.of(handler), resolver, new ObjectMapper());
+        TagDispatcher dispatcher = new TagDispatcher(List.of(handler), resolver, JacksonConfig.jsonMapper());
         UriInfo uri = mock(UriInfo.class);
         when(uri.getQueryParameters()).thenReturn(new MultivaluedHashMap<>());
         String arn = resourceArn(prefix);

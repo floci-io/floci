@@ -33,7 +33,29 @@ public class ResourcesVpcConfig {
     @JsonProperty("publicAccessCidrs")
     private List<String> publicAccessCidrs;
 
+    /** AWS_MANAGED, CUSTOMER_ROUTED or CUSTOMER_ISOLATED; absent until a request sets it. */
+    @JsonProperty("controlPlaneEgressMode")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String controlPlaneEgressMode;
+
     public ResourcesVpcConfig() {}
+
+    /** A shallow copy: the lists are shared, the fields are not. */
+    public ResourcesVpcConfig copy() {
+        ResourcesVpcConfig c = new ResourcesVpcConfig();
+        c.subnetIds = subnetIds;
+        c.securityGroupIds = securityGroupIds;
+        c.clusterSecurityGroupId = clusterSecurityGroupId;
+        c.vpcId = vpcId;
+        c.endpointPublicAccess = endpointPublicAccess;
+        c.endpointPrivateAccess = endpointPrivateAccess;
+        c.publicAccessCidrs = publicAccessCidrs;
+        c.controlPlaneEgressMode = controlPlaneEgressMode;
+        return c;
+    }
+
+    public String getControlPlaneEgressMode() { return controlPlaneEgressMode; }
+    public void setControlPlaneEgressMode(String controlPlaneEgressMode) { this.controlPlaneEgressMode = controlPlaneEgressMode; }
 
     public List<String> getSubnetIds() { return subnetIds; }
     public void setSubnetIds(List<String> subnetIds) { this.subnetIds = subnetIds; }

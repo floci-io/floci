@@ -1,8 +1,5 @@
 package io.floci.aws.services.lambda;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.RequestScopes;
@@ -14,6 +11,8 @@ import io.floci.aws.services.sqs.SqsService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -173,8 +172,7 @@ public class StreamBatchFailures {
     }
 
     private String invocationRecord(EventSourceMapping esm, DiscardedBatch batch, InvokeResult invokeResult,
-                                    int invokeCount, String condition, boolean withPayload)
-            throws JsonProcessingException {
+                                    int invokeCount, String condition, boolean withPayload) {
         ObjectNode root = objectMapper.createObjectNode();
         ObjectNode requestContext = root.putObject("requestContext");
         requestContext.put("requestId", invokeResult.getRequestId() != null ? invokeResult.getRequestId() : "");

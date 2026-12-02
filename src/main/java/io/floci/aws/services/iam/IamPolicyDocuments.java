@@ -1,10 +1,12 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -109,8 +111,9 @@ final class IamPolicyDocuments {
     private static final String ARN_PREFIX = "arn:";
 
     /** Parsing is a pure function of the text, and this reader holds no state of its own. */
-    private static final ObjectMapper MAPPER = new ObjectMapper()
-            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapperBuilder()
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+            .build();
 
     /**
      * Why a document is no policy document, which is what lets each caller word it as IAM does: a
@@ -255,12 +258,12 @@ final class IamPolicyDocuments {
             return;
         }
         JsonNode version = root.get("Version");
-        if (version != null && !version.isNull() && !VERSIONS.contains(version.asText())) {
+        if (version != null && !version.isNull() && !VERSIONS.contains(JsonNodes.asText(version))) {
             throw malformed(SYNTAX_ERRORS_IN_POLICY);
         }
         for (JsonNode statement : statements(root)) {
             JsonNode effect = statement.get("Effect");
-            if (effect != null && !EFFECTS.contains(effect.asText())) {
+            if (effect != null && !EFFECTS.contains(JsonNodes.asText(effect))) {
                 throw malformed(unreadableEffect);
             }
             // Recorded on CreatePolicy and on the inline writes: an identity policy says who it
@@ -374,7 +377,7 @@ final class IamPolicyDocuments {
             }
             for (JsonNode value : element.isArray() ? element : List.of(element)) {
                 if (value.isValueNode() && !value.isNull()) {
-                    values.add(value.asText());
+                    values.add(JsonNodes.asText(value));
                 }
             }
         }
@@ -404,7 +407,7 @@ final class IamPolicyDocuments {
             // valid JSON text of an IAM policy", so an object with anything after it is no policy
             // document, which is what FAIL_ON_TRAILING_TOKENS answers here.
             return MAPPER.readTree(document);
-        } catch (JsonProcessingException unreadable) {
+        } catch (JacksonException unreadable) {
             // Not JSON, so no policy document either, and the caller's sentence says so.
             return null;
         }

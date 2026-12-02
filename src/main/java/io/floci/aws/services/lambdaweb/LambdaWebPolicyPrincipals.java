@@ -1,11 +1,11 @@
 package io.floci.aws.services.lambdaweb;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.iam.IamService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -44,10 +44,10 @@ public class LambdaWebPolicyPrincipals {
             return;
         }
         List<String> values = new ArrayList<>();
-        if (aws.isTextual()) {
-            values.add(aws.textValue());
+        if (aws.isString()) {
+            values.add(aws.stringValue(null));
         } else {
-            aws.forEach(value -> values.add(value.textValue()));
+            aws.forEach(value -> values.add(value.stringValue(null)));
         }
         for (String value : values) {
             requireExisting(partition, value);

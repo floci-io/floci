@@ -1,9 +1,7 @@
 package io.floci.aws.services.lambda;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.lambda.model.InvocationType;
@@ -24,6 +22,9 @@ import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
@@ -226,7 +227,7 @@ public class ApiGatewayController {
 
         try {
             JsonNode responseNode = objectMapper.readTree(result.getPayload());
-            int statusCode = responseNode.path("statusCode").asInt(200);
+            int statusCode = JsonNodes.asInt(responseNode.path("statusCode"), 200);
 
             // If Lambda returned a function error and no valid statusCode, use 502
             if (result.getFunctionError() != null && !responseNode.has("statusCode")) {
@@ -238,14 +239,14 @@ public class ApiGatewayController {
             // Apply response headers
             JsonNode responseHeaders = responseNode.get("headers");
             if (responseHeaders != null && responseHeaders.isObject()) {
-                responseHeaders.fields().forEachRemaining(e ->
-                        builder.header(e.getKey(), e.getValue().asText()));
+                responseHeaders.properties().iterator().forEachRemaining(e ->
+                        builder.header(e.getKey(), JsonNodes.asText(e.getValue())));
             }
             JsonNode multiValueHeaders = responseNode.get("multiValueHeaders");
             if (multiValueHeaders != null && multiValueHeaders.isObject()) {
-                multiValueHeaders.fields().forEachRemaining(e -> {
+                multiValueHeaders.properties().iterator().forEachRemaining(e -> {
                     if (e.getValue().isArray()) {
-                        e.getValue().forEach(v -> builder.header(e.getKey(), v.asText()));
+                        e.getValue().forEach(v -> builder.header(e.getKey(), JsonNodes.asText(v)));
                     }
                 });
             }
@@ -253,8 +254,8 @@ public class ApiGatewayController {
             // Apply body
             JsonNode bodyNode = responseNode.get("body");
             if (bodyNode != null && !bodyNode.isNull()) {
-                String bodyStr = bodyNode.asText();
-                boolean isBase64 = responseNode.path("isBase64Encoded").asBoolean(false);
+                String bodyStr = JsonNodes.asText(bodyNode);
+                boolean isBase64 = JsonNodes.asBoolean(responseNode.path("isBase64Encoded"), false);
                 byte[] bodyBytes = isBase64 ? Base64.getDecoder().decode(bodyStr)
                         : bodyStr.getBytes();
 
@@ -262,7 +263,7 @@ public class ApiGatewayController {
                 String contentType = MediaType.APPLICATION_JSON;
                 JsonNode ct = responseNode.path("headers").path("Content-Type");
                 if (!ct.isMissingNode() && !ct.isNull()) {
-                    contentType = ct.asText();
+                    contentType = JsonNodes.asText(ct);
                 }
                 builder.entity(bodyBytes).type(contentType);
             }

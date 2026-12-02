@@ -1,11 +1,11 @@
 package io.floci.aws.services.lambda;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.services.iam.ResourcePolicyProvider;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -90,7 +90,7 @@ public class LambdaResourcePolicyProvider implements ResourcePolicyProvider {
         policy.put("Statement", statements);
         try {
             return objectMapper.writeValueAsString(policy);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Could not serialize the function policy", e);
         }
     }

@@ -1,9 +1,8 @@
 package io.floci.aws.services.athena;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamEnforcementFilter;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.storage.StorageFactory;
@@ -31,8 +30,9 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
 
-import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
@@ -144,7 +144,7 @@ class AthenaIcebergSidecarIntegrationTest {
 
         assertEquals(List.of(row("id", "2", "name", "b2", "category", "y"), row("id", "3", "name", "c", "category", "x")),
                 rows("SELECT id, name, category FROM events ORDER BY id"));
-        assertEquals("2", loadTable("events").path("metadata").path("properties").path("format-version").asText());
+        assertEquals("2", loadTable("events").path("metadata").path("properties").path("format-version").asString());
     }
 
     /**
@@ -188,8 +188,8 @@ class AthenaIcebergSidecarIntegrationTest {
         run("CREATE TABLE events (id bigint, category string) PARTITIONED BY (category, bucket(4, id)) LOCATION 's3://"
                 + bucket + "/lake/events/' TBLPROPERTIES ('table_type'='ICEBERG')");
         JsonNode spec = loadTable("events").path("metadata").path("partition-specs").get(0).path("fields");
-        assertEquals("category", spec.get(0).path("name").asText());
-        assertEquals("bucket[4]", spec.get(1).path("transform").asText());
+        assertEquals("category", spec.get(0).path("name").asString());
+        assertEquals("bucket[4]", spec.get(1).path("transform").asString());
 
         run("INSERT INTO events VALUES (1, 'x'), (2, 'y'), (3, 'x')");
 
@@ -227,10 +227,10 @@ class AthenaIcebergSidecarIntegrationTest {
         TableBucket created = RequestScopes.callAs(ACCOUNT, REGION, () -> {
             TableBucket made = s3Tables.createTableBucket(tableBucket, null, null, Map.of(), REGION);
             try {
-                catalogs.createCatalog("s3tablescatalog", new ObjectMapper().readTree(
+                catalogs.createCatalog("s3tablescatalog", JacksonConfig.jsonMapper().readTree(
                         "{\"FederatedCatalog\":{\"Identifier\":\"" + made.getArn()
                                 + "\",\"ConnectionName\":\"aws:s3tables\"}}"), Map.of(), REGION);
-            } catch (IOException e) {
+            } catch (JacksonException e) {
                 throw new IllegalStateException(e);
             }
             return made;

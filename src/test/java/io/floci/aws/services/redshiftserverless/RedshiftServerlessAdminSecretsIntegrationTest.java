@@ -1,7 +1,5 @@
 package io.floci.aws.services.redshiftserverless;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsKey;
 import io.floci.aws.services.redshift.model.Endpoint;
@@ -24,6 +22,8 @@ import software.amazon.awssdk.services.redshiftserverless.model.ValidationExcept
 import software.amazon.awssdk.services.secretsmanager.SecretsManagerClient;
 import software.amazon.awssdk.services.secretsmanager.model.DescribeSecretResponse;
 import software.amazon.awssdk.services.secretsmanager.model.ResourceNotFoundException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.util.Map;
@@ -92,10 +92,10 @@ class RedshiftServerlessAdminSecretsIntegrationTest {
         String arn = created.adminPasswordSecretArn();
         assertNotNull(arn);
         JsonNode value = secretValue(arn);
-        assertEquals("warehouse_admin", value.path("username").asText());
-        assertEquals(GENERATED_PASSWORD, value.path("password").asText());
-        assertEquals("analytics", value.path("dbname").asText());
-        assertEquals("redshift", value.path("engine").asText());
+        assertEquals("warehouse_admin", value.path("username").asString());
+        assertEquals(GENERATED_PASSWORD, value.path("password").asString());
+        assertEquals("analytics", value.path("dbname").asString());
+        assertEquals("redshift", value.path("engine").asString());
         DescribeSecretResponse described = secrets.describeSecret(request -> request.secretId(arn));
         assertEquals("redshift", described.owningService());
         assertEquals(arn, redshift.getNamespace(request -> request.namespaceName(created.namespaceName()))
@@ -170,7 +170,7 @@ class RedshiftServerlessAdminSecretsIntegrationTest {
         String arn = managed.adminPasswordSecretArn();
         assertNotNull(arn);
         assertEquals(secretKey, managed.adminPasswordSecretKmsKeyId());
-        assertEquals(GENERATED_PASSWORD, secretValue(arn).path("password").asText());
+        assertEquals(GENERATED_PASSWORD, secretValue(arn).path("password").asString());
         verify(runtime).changeMasterPassword(any(String.class), eq("us-east-1"), eq(workgroup), eq("admin"),
                 eq("analytics"), eq(ORIGINAL_PASSWORD), eq(GENERATED_PASSWORD));
 
@@ -178,7 +178,7 @@ class RedshiftServerlessAdminSecretsIntegrationTest {
                 .namespaceName(created.namespaceName()).manageAdminPassword(false)));
         assertEquals(arn, redshift.getNamespace(request -> request.namespaceName(created.namespaceName()))
                 .namespace().adminPasswordSecretArn());
-        assertEquals(GENERATED_PASSWORD, secretValue(arn).path("password").asText());
+        assertEquals(GENERATED_PASSWORD, secretValue(arn).path("password").asString());
 
         Namespace unmanaged = redshift.updateNamespace(request -> request.namespaceName(created.namespaceName())
                 .manageAdminPassword(false).adminUserPassword(REPLACEMENT_PASSWORD)).namespace();

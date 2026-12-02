@@ -1,12 +1,13 @@
 package io.floci.aws.services.codebuild;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.JacksonConfig;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
-import java.io.IOException;
 import java.util.Base64;
 import java.util.Comparator;
 import java.util.List;
@@ -14,7 +15,7 @@ import java.util.function.Function;
 
 final class CodeBuildPagination {
 
-    private static final ObjectMapper TOKEN_MAPPER = new ObjectMapper();
+    private static final ObjectMapper TOKEN_MAPPER = JacksonConfig.jsonMapper();
 
     private CodeBuildPagination() {
     }
@@ -40,7 +41,7 @@ final class CodeBuildPagination {
         }
         try {
             return TOKEN_MAPPER.readTree(Base64.getUrlDecoder().decode(token));
-        } catch (IllegalArgumentException | IOException e) {
+        } catch (IllegalArgumentException | JacksonException e) {
             throw new AwsException("InvalidInputException", "Invalid nextToken", 400);
         }
     }

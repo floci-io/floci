@@ -1,10 +1,7 @@
 package io.floci.aws.services.dms;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -17,6 +14,10 @@ import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Subnet;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -46,7 +47,7 @@ class DmsServiceTest {
     private static final String ACCOUNT_ID = "123456789012";
     private static final String VPC_ID = "vpc-0dms";
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private DmsService service;
     private Ec2Service ec2Service;
     /** What an unfiltered DescribeSubnets returns; empty means the region has no default VPC. */
@@ -224,7 +225,7 @@ class DmsServiceTest {
         DmsResource instance = service.createReplicationInstance(instanceRequest("Default"), REGION);
 
         assertEquals("default", instance.getAttributes()
-                .path("ReplicationSubnetGroup").path("ReplicationSubnetGroupIdentifier").asText());
+                .path("ReplicationSubnetGroup").path("ReplicationSubnetGroupIdentifier").asString());
         List<ReplicationSubnetGroup> described =
                 service.describeReplicationSubnetGroups(filterRequest("default"), REGION).items();
         assertEquals(1, described.size());
@@ -732,7 +733,7 @@ class DmsServiceTest {
     void storedArnFindsAResourceByItsIdentifierOrItsArn() {
         ObjectNode endpoint = mapper.createObjectNode().put("EndpointIdentifier", "src-1")
                 .put("EndpointType", "source").put("EngineName", "mysql");
-        String arn = service.createEndpoint(endpoint, REGION).getAttributes().path("EndpointArn").asText();
+        String arn = service.createEndpoint(endpoint, REGION).getAttributes().path("EndpointArn").asString();
         service.createReplicationSubnetGroup(createRequest("Group-1", "group", "subnet-a", "subnet-b"), REGION);
 
         assertEquals(Optional.of(arn), service.storedArn("Endpoint", "src-1", REGION));
@@ -757,7 +758,7 @@ class DmsServiceTest {
         ObjectNode endpoint = mapper.createObjectNode().put("EndpointIdentifier", "tagged-endpoint")
                 .put("EndpointType", "source").put("EngineName", "mysql");
         endpoint.putArray("Tags").addObject().put("Key", "team").put("Value", "red");
-        String endpointArn = service.createEndpoint(endpoint, REGION).getAttributes().path("EndpointArn").asText();
+        String endpointArn = service.createEndpoint(endpoint, REGION).getAttributes().path("EndpointArn").asString();
         String arn = "arn:aws:dms:" + REGION + ":" + ACCOUNT_ID + ":subgrp:tagged";
 
         assertEquals(Map.of("team", "blue"), service.storedTags(arn));
@@ -793,7 +794,7 @@ class DmsServiceTest {
         DmsService withLegacy = new DmsService(legacyStorage, ec2Service, resolver);
         String arn = withLegacy.createEndpoint(mapper.createObjectNode().put("EndpointIdentifier", "legacy-1")
                 .put("EndpointType", "source").put("EngineName", "mysql"), REGION)
-                .getAttributes().path("EndpointArn").asText();
+                .getAttributes().path("EndpointArn").asString();
         String prefixed = raw.keys().iterator().next();
         raw.put(prefixed.substring(ACCOUNT_ID.length() + 1), raw.get(prefixed).orElseThrow());
         raw.delete(prefixed);

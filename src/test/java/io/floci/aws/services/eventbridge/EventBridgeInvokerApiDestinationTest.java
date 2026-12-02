@@ -1,10 +1,10 @@
 package io.floci.aws.services.eventbridge;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpsServer;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.FlociCertificateAuthority;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.eventbridge.model.ApiDestination;
 import io.floci.aws.services.eventbridge.model.Connection;
 import io.floci.aws.services.eventbridge.model.Target;
@@ -108,7 +108,7 @@ class EventBridgeInvokerApiDestinationTest {
     @Test
     void acquireRatePermit_neverGrantsMoreThanTheLimitToConcurrentDeliveries() throws Exception {
         EventBridgeInvoker invoker = new EventBridgeInvoker(mock(LambdaService.class), mock(SqsService.class),
-                mock(SnsService.class), new ObjectMapper(), mock(EmulatorConfig.class));
+                mock(SnsService.class), JacksonConfig.jsonMapper(), mock(EmulatorConfig.class));
         // More than the sweep threshold, so the sweep runs while the deliveries below are counting
         for (int i = 0; i < 300; i++) {
             invoker.acquireRatePermit(rateLimited("filler-" + i, 1));
@@ -199,7 +199,7 @@ class EventBridgeInvokerApiDestinationTest {
                 new ApiDestination("tls", DESTINATION_ARN, CONNECTION_ARN, endpoint, "POST", null, null));
         when(eventBridgeService.findConnectionByArn(CONNECTION_ARN, REGION)).thenReturn(new Connection());
         return new EventBridgeInvoker(mock(LambdaService.class), mock(SqsService.class), mock(SnsService.class),
-                null, null, eventBridgeService, null, null, null, null, null, null, null, new ObjectMapper(), config,
+                null, null, eventBridgeService, null, null, null, null, null, null, null, JacksonConfig.jsonMapper(), config,
                 (AppSyncTargetInvoker) null);
     }
 

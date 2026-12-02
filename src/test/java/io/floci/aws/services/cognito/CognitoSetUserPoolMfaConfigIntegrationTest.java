@@ -1,6 +1,5 @@
 package io.floci.aws.services.cognito;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeAll;
@@ -8,6 +7,7 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import tools.jackson.databind.JsonNode;
 
 import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.cognitoAction;
 import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.cognitoJson;
@@ -39,7 +39,7 @@ class CognitoSetUserPoolMfaConfigIntegrationTest {
         JsonNode pool = cognitoJson("CreateUserPool", """
                 {"PoolName":"MfaConfigTestPool"}
                 """);
-        poolId = pool.path("UserPool").path("Id").asText();
+        poolId = pool.path("UserPool").path("Id").asString();
         assertTrue(!poolId.isEmpty(), "pool id");
     }
 
@@ -52,7 +52,7 @@ class CognitoSetUserPoolMfaConfigIntegrationTest {
                 """
                 {"UserPoolId":"%s"}
                 """.formatted(poolId));
-        assertEquals("OFF", config.path("MfaConfiguration").asText());
+        assertEquals("OFF", config.path("MfaConfiguration").asString());
         assertTrue(config.path("SoftwareTokenMfaConfiguration").isMissingNode(),
                 "SoftwareTokenMfaConfiguration should be absent before it is configured");
     }
@@ -67,7 +67,7 @@ class CognitoSetUserPoolMfaConfigIntegrationTest {
                     "SoftwareTokenMfaConfiguration":{"Enabled":true}
                 }
                 """.formatted(poolId));
-        assertEquals("OPTIONAL", set.path("MfaConfiguration").asText());
+        assertEquals("OPTIONAL", set.path("MfaConfiguration").asString());
         assertTrue(set.path("SoftwareTokenMfaConfiguration").path("Enabled").asBoolean());
 
         // The round trip is what the Terraform provider reads to decide whether
@@ -75,7 +75,7 @@ class CognitoSetUserPoolMfaConfigIntegrationTest {
         JsonNode got = cognitoJson("GetUserPoolMfaConfig", """
                 {"UserPoolId":"%s"}
                 """.formatted(poolId));
-        assertEquals("OPTIONAL", got.path("MfaConfiguration").asText());
+        assertEquals("OPTIONAL", got.path("MfaConfiguration").asString());
         assertTrue(got.path("SoftwareTokenMfaConfiguration").path("Enabled").asBoolean());
     }
 
@@ -90,7 +90,7 @@ class CognitoSetUserPoolMfaConfigIntegrationTest {
         JsonNode pool = cognitoJson("DescribeUserPool", """
                 {"UserPoolId":"%s"}
                 """.formatted(poolId));
-        assertEquals("ON", pool.path("UserPool").path("MfaConfiguration").asText());
+        assertEquals("ON", pool.path("UserPool").path("MfaConfiguration").asString());
     }
 
     @Test
@@ -146,14 +146,14 @@ class CognitoSetUserPoolMfaConfigIntegrationTest {
         JsonNode set = cognitoJson("SetUserPoolMfaConfig", """
                 {"UserPoolId":"%s"}
                 """.formatted(poolId));
-        assertEquals("OFF", set.path("MfaConfiguration").asText());
+        assertEquals("OFF", set.path("MfaConfiguration").asString());
         assertTrue(set.path("SoftwareTokenMfaConfiguration").isMissingNode(),
                 "turning MFA off drops the factor configuration with it");
 
         JsonNode got = cognitoJson("GetUserPoolMfaConfig", """
                 {"UserPoolId":"%s"}
                 """.formatted(poolId));
-        assertEquals("OFF", got.path("MfaConfiguration").asText());
+        assertEquals("OFF", got.path("MfaConfiguration").asString());
         assertTrue(got.path("SoftwareTokenMfaConfiguration").isMissingNode());
     }
 
@@ -166,7 +166,7 @@ class CognitoSetUserPoolMfaConfigIntegrationTest {
                 {"UserPoolId":"%s","MfaConfiguration":"ON",
                  "SoftwareTokenMfaConfiguration":{"Enabled":false}}
                 """.formatted(poolId));
-        assertEquals("ON", set.path("MfaConfiguration").asText());
+        assertEquals("ON", set.path("MfaConfiguration").asString());
         assertEquals(false, set.path("SoftwareTokenMfaConfiguration").path("Enabled").asBoolean());
     }
 
@@ -181,7 +181,7 @@ class CognitoSetUserPoolMfaConfigIntegrationTest {
                  "WebAuthnConfiguration":{"RelyingPartyId":"example.com",
                                           "UserVerification":"preferred"}}
                 """.formatted(poolId));
-        assertEquals("OFF", off.path("MfaConfiguration").asText());
+        assertEquals("OFF", off.path("MfaConfiguration").asString());
 
         String body = cognitoAction("SetUserPoolMfaConfig", """
                 {"UserPoolId":"%s","MfaConfiguration":"OPTIONAL",

@@ -1,12 +1,13 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -37,7 +38,7 @@ class StepFunctionsTimeoutSecondsIntegrationTest {
 
     private static final String SFN_CONTENT_TYPE = "application/x-amz-json-1.0";
     private static final String ROLE_ARN = "arn:aws:iam::000000000000:role/test-role";
-    private static final ObjectMapper mapper = new ObjectMapper();
+    private static final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @BeforeAll
     static void configureRestAssured() {
@@ -71,7 +72,7 @@ class StepFunctionsTimeoutSecondsIntegrationTest {
         JsonNode timedOutEvent = events.get(events.size() - 1);
         assertEquals(0, timedOutEvent.path("previousEventId").asLong());
         assertEquals("States.Timeout",
-                timedOutEvent.path("executionTimedOutEventDetails").path("error").asText());
+                timedOutEvent.path("executionTimedOutEventDetails").path("error").asString());
         assertFalse(timedOutEvent.path("executionTimedOutEventDetails").has("cause"),
                 "ExecutionTimedOut carries only the error: " + timedOutEvent);
     }
@@ -190,7 +191,7 @@ class StepFunctionsTimeoutSecondsIntegrationTest {
                 eventTypes(events), "history was " + events);
         JsonNode timedOut = events.get(events.size() - 2);
         assertEquals("States.Timeout",
-                timedOut.path("activityTimedOutEventDetails").path("error").asText());
+                timedOut.path("activityTimedOutEventDetails").path("error").asString());
         assertFalse(timedOut.path("activityTimedOutEventDetails").has("cause"),
                 "ActivityTimedOut carries only the error: " + timedOut);
     }
@@ -235,7 +236,7 @@ class StepFunctionsTimeoutSecondsIntegrationTest {
 
     private static List<String> eventTypes(JsonNode events) {
         List<String> types = new ArrayList<>();
-        events.forEach(event -> types.add(event.path("type").asText()));
+        events.forEach(event -> types.add(event.path("type").asString()));
         return types;
     }
 

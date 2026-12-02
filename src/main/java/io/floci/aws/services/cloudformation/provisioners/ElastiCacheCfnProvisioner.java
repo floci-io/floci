@@ -1,9 +1,8 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.elasticache.ElastiCacheMemcachedService;
 import io.floci.aws.services.elasticache.ElastiCacheService;
@@ -19,6 +18,9 @@ import io.floci.aws.services.elasticache.model.ReplicationGroupSettings;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -36,7 +38,7 @@ import java.util.Set;
 public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
 
     private static final Logger LOG = Logger.getLogger(ElastiCacheCfnProvisioner.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private static final String CACHE_CLUSTER = "AWS::ElastiCache::CacheCluster";
     private static final String REPLICATION_GROUP = "AWS::ElastiCache::ReplicationGroup";
@@ -451,7 +453,7 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
         try {
             r.getAttributes().put("ReadEndPoint.Addresses.List", MAPPER.writeValueAsString(addresses));
             r.getAttributes().put("ReadEndPoint.Ports.List", MAPPER.writeValueAsString(ports));
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException(e);
         }
     }
@@ -495,7 +497,7 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
                         prior.getTags());
                 try {
                     r.getAttributes().put(SUBNET_GROUP_UPDATE_SNAPSHOT_ATTR, MAPPER.writeValueAsString(snapshot));
-                } catch (JsonProcessingException e) {
+                } catch (JacksonException e) {
                     LOG.errorv("Could not snapshot subnet group {0} before update: {1}", id, e.getMessage());
                 }
             }
@@ -537,7 +539,7 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
                     existing.getEngine());
             try {
                 r.getAttributes().put(USER_UPDATE_SNAPSHOT_ATTR, MAPPER.writeValueAsString(snapshot));
-            } catch (JsonProcessingException e) {
+            } catch (JacksonException e) {
                 LOG.errorv("Could not snapshot user {0} before update: {1}", userId, e.getMessage());
             }
             user = elastiCacheService.modifyUser(userId,
@@ -579,7 +581,7 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
                     new ArrayList<>(existing.getUserIds()));
             try {
                 r.getAttributes().put(USER_GROUP_UPDATE_SNAPSHOT_ATTR, MAPPER.writeValueAsString(snapshot));
-            } catch (JsonProcessingException e) {
+            } catch (JacksonException e) {
                 LOG.errorv("Could not snapshot user group {0} before update: {1}", groupId, e.getMessage());
             }
             group = elastiCacheService.setUserGroupMembers(groupId, userIds, engine);
@@ -594,7 +596,7 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
     private UserAuthentication resolveAuthentication(JsonNode props, ProvisionContext ctx) {
         JsonNode mode = props.has("AuthenticationMode")
                 ? ctx.engine().resolveNode(props.get("AuthenticationMode")) : null;
-        String type = mode != null && mode.hasNonNull("Type") ? mode.get("Type").asText() : null;
+        String type = mode != null && mode.hasNonNull("Type") ? JsonNodes.asText(mode.get("Type")) : null;
         List<String> passwords = mode != null && mode.has("Passwords")
                 ? ctx.engine().resolveStringList(mode.get("Passwords")) : List.of();
         if (passwords.isEmpty()) {

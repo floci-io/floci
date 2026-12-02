@@ -1,9 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.ses.SesIdentityService;
 import io.floci.aws.services.ses.SesService;
@@ -22,6 +20,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
 import java.util.LinkedHashMap;
@@ -50,7 +51,7 @@ import static org.mockito.Mockito.verify;
 @QuarkusTest
 class CloudFormationSesEmailIdentityIntegrationTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String CFN_AUTH =
             "AWS4-HMAC-SHA256 Credential=test/20261001/us-east-1/cloudformation/aws4_request";
     private static final String SES_AUTH =
@@ -1140,7 +1141,7 @@ class CloudFormationSesEmailIdentityIntegrationTest {
             JsonNode value = properties.get(name);
             if (members) {
                 ObjectNode object = MAPPER.createObjectNode();
-                value.fields().forEachRemaining(field -> object.set(field.getKey(), optionalValue(field.getValue())));
+                value.properties().iterator().forEachRemaining(field -> object.set(field.getKey(), optionalValue(field.getValue())));
                 properties.set(name, object);
             } else {
                 properties.set(name, optionalValue(value));

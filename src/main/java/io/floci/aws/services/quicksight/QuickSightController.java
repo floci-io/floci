@@ -1,11 +1,8 @@
 package io.floci.aws.services.quicksight;
 
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.ObjectReader;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import jakarta.inject.Inject;
@@ -20,10 +17,15 @@ import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectReader;
+import tools.jackson.databind.node.ObjectNode;
 
 @Path("/accounts/{account}")
 @Consumes(MediaType.APPLICATION_JSON)
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class QuickSightController {
     private final QuickSightService service;
     private final ObjectReader reader;
@@ -40,28 +42,28 @@ public class QuickSightController {
     @Path("/search/dashboards")
     public Response searchDashboards(@PathParam("account") String account, String body) {
         requireCallerMayActOnAccount(account);
-        return response(service.searchDashboards(account, parse(body)));
+        return response(200, service.searchDashboards(account, parse(body)));
     }
 
     @POST
     @Path("/dashboards/{id}")
     public Response createDashboard(@PathParam("account") String account, @PathParam("id") String id, String body) {
         requireCallerMayActOnAccount(account);
-        return response(service.create(account, "dashboard", id, parse(body)));
+        return response(202, service.create(account, "dashboard", id, parse(body)));
     }
 
     @GET
     @Path("/dashboards/{id}")
     public Response describeDashboard(@PathParam("account") String account, @PathParam("id") String id) {
         requireCallerMayActOnAccount(account);
-        return response(service.describe(account, "dashboard", id));
+        return response(200, service.describe(account, "dashboard", id));
     }
 
     @DELETE
     @Path("/dashboards/{id}")
     public Response deleteDashboard(@PathParam("account") String account, @PathParam("id") String id) {
         requireCallerMayActOnAccount(account);
-        return response(service.delete(account, "dashboard", id));
+        return response(200, service.delete(account, "dashboard", id));
     }
 
     @POST
@@ -69,21 +71,21 @@ public class QuickSightController {
     public Response createDataSet(@PathParam("account") String account, String body) {
         requireCallerMayActOnAccount(account);
         JsonNode request = parse(body);
-        return response(service.create(account, "dataset", request.path("DataSetId").asText(), request));
+        return response(201, service.create(account, "dataset", JsonNodes.asText(request.path("DataSetId")), request));
     }
 
     @GET
     @Path("/data-sets/{id}")
     public Response describeDataSet(@PathParam("account") String account, @PathParam("id") String id) {
         requireCallerMayActOnAccount(account);
-        return response(service.describe(account, "dataset", id));
+        return response(200, service.describe(account, "dataset", id));
     }
 
     @DELETE
     @Path("/data-sets/{id}")
     public Response deleteDataSet(@PathParam("account") String account, @PathParam("id") String id) {
         requireCallerMayActOnAccount(account);
-        return response(service.delete(account, "dataset", id));
+        return response(200, service.delete(account, "dataset", id));
     }
 
     @POST
@@ -91,28 +93,28 @@ public class QuickSightController {
     public Response createDataSource(@PathParam("account") String account, String body) {
         requireCallerMayActOnAccount(account);
         JsonNode request = parse(body);
-        return response(service.create(account, "datasource", request.path("DataSourceId").asText(), request));
+        return response(202, service.create(account, "datasource", JsonNodes.asText(request.path("DataSourceId")), request));
     }
 
     @GET
     @Path("/data-sources/{id}")
     public Response describeDataSource(@PathParam("account") String account, @PathParam("id") String id) {
         requireCallerMayActOnAccount(account);
-        return response(service.describe(account, "datasource", id));
+        return response(200, service.describe(account, "datasource", id));
     }
 
     @DELETE
     @Path("/data-sources/{id}")
     public Response deleteDataSource(@PathParam("account") String account, @PathParam("id") String id) {
         requireCallerMayActOnAccount(account);
-        return response(service.delete(account, "datasource", id));
+        return response(200, service.delete(account, "datasource", id));
     }
 
     @POST
     @Path("/namespaces/{namespace}/users")
     public Response registerUser(@PathParam("account") String account, @PathParam("namespace") String namespace, String body) {
         requireCallerMayActOnAccount(account);
-        return response(service.registerUser(account, namespace, parse(body)));
+        return response(201, service.registerUser(account, namespace, parse(body)));
     }
 
     @GET
@@ -120,7 +122,24 @@ public class QuickSightController {
     public Response describeUser(@PathParam("account") String account, @PathParam("namespace") String namespace,
                                  @PathParam("name") String name) {
         requireCallerMayActOnAccount(account);
-        return response(service.describeUser(account, namespace, name));
+        return response(200, service.describeUser(account, namespace, name));
+    }
+
+    @GET
+    @Path("/namespaces/{namespace}/users")
+    public Response listUsers(@PathParam("account") String account, @PathParam("namespace") String namespace,
+                              @QueryParam("max-results") String maximum, @QueryParam("next-token") String token) {
+        requireCallerMayActOnAccount(account);
+        Integer limit = Pagination.parseMaxResults(maximum, "InvalidParameterValueException");
+        return response(200, service.listUsers(account, namespace, limit == null ? 100 : limit, token));
+    }
+
+    @DELETE
+    @Path("/namespaces/{namespace}/users/{name}")
+    public Response deleteUser(@PathParam("account") String account, @PathParam("namespace") String namespace,
+                               @PathParam("name") String name) {
+        requireCallerMayActOnAccount(account);
+        return response(200, service.deleteUser(account, namespace, name));
     }
 
     @PUT
@@ -128,7 +147,7 @@ public class QuickSightController {
     public Response createIngestion(@PathParam("account") String account, @PathParam("id") String id,
                                    @PathParam("ingestion") String ingestion, String body) {
         requireCallerMayActOnAccount(account);
-        return response(service.createIngestion(account, id, ingestion, parse(body)));
+        return response(201, service.createIngestion(account, id, ingestion, parse(body)));
     }
 
     @GET
@@ -138,7 +157,7 @@ public class QuickSightController {
                                   @QueryParam("next-token") String token) {
         requireCallerMayActOnAccount(account);
         Integer limit = Pagination.parseMaxResults(maximum, "InvalidParameterValueException");
-        return response(service.listIngestions(account, id, limit == null ? 100 : limit, token));
+        return response(200, service.listIngestions(account, id, limit == null ? 100 : limit, token));
     }
 
     @GET
@@ -146,14 +165,14 @@ public class QuickSightController {
     public Response describeIngestion(@PathParam("account") String account, @PathParam("id") String id,
                                      @PathParam("ingestion") String ingestion) {
         requireCallerMayActOnAccount(account);
-        return response(service.describeIngestion(account, id, ingestion));
+        return response(200, service.describeIngestion(account, id, ingestion));
     }
 
     @POST
     @Path("/embed-url/registered-user")
     public Response generateEmbedUrlForRegisteredUser(@PathParam("account") String account, String body) {
         requireCallerMayActOnAccount(account);
-        return response(service.generateEmbedUrl(account, parse(body)));
+        return response(200, service.generateEmbedUrl(account, parse(body)));
     }
 
     private void requireCallerMayActOnAccount(String account) {
@@ -176,7 +195,7 @@ public class QuickSightController {
         }
     }
 
-    private Response response(ObjectNode body) {
-        return Response.status(body.path("Status").asInt(200)).header("x-amzn-RequestId", body.path("RequestId").asText()).entity(body).build();
+    private Response response(int status, ObjectNode body) {
+        return Response.status(status).header("x-amzn-RequestId", JsonNodes.asText(body.path("RequestId"))).entity(body).build();
     }
 }

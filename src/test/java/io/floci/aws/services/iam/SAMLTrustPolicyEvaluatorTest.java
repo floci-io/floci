@@ -1,7 +1,8 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -22,7 +23,7 @@ class SAMLTrustPolicyEvaluatorTest {
             "iss", List.of("https://idp.example.test/saml"),
             "sub", List.of("saml-subject"));
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private final SAMLTrustPolicyEvaluator evaluator =
             new SAMLTrustPolicyEvaluator(MAPPER, new IamPolicyEvaluator(MAPPER));
 

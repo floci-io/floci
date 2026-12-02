@@ -1,11 +1,5 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -13,6 +7,8 @@ import io.floci.aws.core.common.AwsPartition;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.CertificateMaterialException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.Pem;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
@@ -58,6 +54,12 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.lang.ref.WeakReference;
 import java.nio.charset.StandardCharsets;
@@ -122,7 +124,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     private static final String TEMPORARY_ACCESS_KEY_PREFIX = "ASIA";
     private static final String FEDERATED_USER_PREFIX = "federated-user/";
     private static final String ASSUMED_ROLE_PREFIX = "assumed-role/";
-    private static final ObjectMapper POLICY_MAPPER = new ObjectMapper();
+    private static final ObjectMapper POLICY_MAPPER = JacksonConfig.jsonMapper();
     private static final String SCOPED_IDENTITY_SESSION_BASE_POLICY =
             "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"*\",\"Resource\":\"*\"}]}";
     /**
@@ -3261,6 +3263,42 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
                 .filter(profile -> nameOrArn.equals(profile.getArn()));
     }
 
+    /**
+     * The tags IAM holds on the customer managed policy, instance profile, OpenID Connect provider, server certificate
+     * or virtual MFA device the ARN names, read in place in the ARN's account, a pre-multi-account entry of the default
+     * account included, so reading them leaves the store as it is; an instance profile or a server certificate, stored
+     * by its name, only when its ARN, path included, is the one named. Empty for any other resource, or one IAM does
+     * not hold.
+     */
+    public Map<String, String> heldTags(String arn) {
+        if (!AwsArnUtils.isArn(arn)) {
+            return Map.of();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        String account = parsed.accountId();
+        String resource = parsed.resource();
+        String name = resource.substring(resource.lastIndexOf('/') + 1);
+        Optional<Map<String, String>> tags;
+        if (resource.startsWith("policy/")) {
+            tags = AccountAwareStorageBackend.readInAccount(policies, account, arn).map(IamPolicy::getTags);
+        } else if (resource.startsWith("instance-profile/")) {
+            tags = AccountAwareStorageBackend.readInAccount(instanceProfiles, account, name)
+                    .filter(profile -> arn.equals(profile.getArn())).map(InstanceProfile::getTags);
+        } else if (resource.startsWith("oidc-provider/")) {
+            tags = AccountAwareStorageBackend.readInAccount(oidcProviders, account, arn)
+                    .map(OpenIDConnectProvider::getTags);
+        } else if (resource.startsWith("server-certificate/")) {
+            tags = AccountAwareStorageBackend.readInAccount(serverCertificates, account, name)
+                    .filter(certificate -> arn.equals(certificate.getArn())).map(ServerCertificate::getTags);
+        } else if (resource.startsWith("mfa/")) {
+            tags = AccountAwareStorageBackend.readInAccount(virtualMfaDevices, account, arn)
+                    .map(VirtualMfaDevice::getTags);
+        } else {
+            tags = Optional.empty();
+        }
+        return tags.map(Map::copyOf).orElse(Map.of());
+    }
+
     public Optional<InstanceProfile> findInstanceProfile(String accountId, String profileName) {
         if (instanceProfiles instanceof AccountAwareStorageBackend<InstanceProfile> aware) {
             return aware.getForAccount(accountId, profileName);
@@ -6126,23 +6164,46 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
                                                    String secretAccessKey, String sessionToken, String roleArn,
                                                    String roleSessionName, String assumedRoleId,
                                                    String sessionPolicyDocument) {
-        if (accountId == null || accountId.isBlank()) {
-            throw new IllegalArgumentException("Lambda function account ID must not be blank");
-        }
         SessionCredential session = new SessionCredential(
                 sessionAccessKeyId, secretAccessKey, sessionToken, roleArn, null, null, accountId);
-        session.setLambdaExecutionRole(true);
         session.setRoleSessionName(roleSessionName);
         session.setAssumedRoleId(assumedRoleId);
         session.setSessionPolicyDocument(sessionPolicyDocument);
-        issuedNow(session);
-        if (sessions instanceof AccountAwareStorageBackend<SessionCredential> aware) {
-            aware.putForAccount(accountId, sessionAccessKeyId, session);
-        } else {
-            sessions.put(sessionAccessKeyId, session);
-        }
+        storeWorkloadSession(accountId, session);
         LOG.debugv("Registered Lambda execution-role session {0} under account {1} for {2}",
                 sessionAccessKeyId, accountId, roleArn);
+    }
+
+    /**
+     * Stores a non-expiring session of {@code accountId}'s root, assuming no role, for a workload
+     * container that runs with IAM enforcement off and a role IAM does not hold. It carries the same
+     * workload mark as an execution-role session, so the startup sweep removes it once the process
+     * that ran the container is gone.
+     */
+    public void registerWorkloadAccountSession(String accountId, String sessionAccessKeyId,
+                                               String secretAccessKey, String sessionToken) {
+        SessionCredential session = new SessionCredential(
+                sessionAccessKeyId, secretAccessKey, sessionToken, null, null, null, accountId);
+        session.setIssuerArn(regionResolver.buildGlobalArn("iam", accountId, "root"));
+        storeWorkloadSession(accountId, session);
+        LOG.debugv("Registered workload account session {0} under account {1}", sessionAccessKeyId, accountId);
+    }
+
+    /**
+     * Stores a non-expiring session a workload container runs with, under its account and outside request
+     * scope, with the mark that lets the startup sweep remove it once the container's process is gone.
+     */
+    private void storeWorkloadSession(String accountId, SessionCredential session) {
+        if (accountId == null || accountId.isBlank()) {
+            throw new IllegalArgumentException("Workload session account ID must not be blank");
+        }
+        session.setLambdaExecutionRole(true);
+        issuedNow(session);
+        if (sessions instanceof AccountAwareStorageBackend<SessionCredential> aware) {
+            aware.putForAccount(accountId, session.getAccessKeyId(), session);
+        } else {
+            sessions.put(session.getAccessKeyId(), session);
+        }
     }
 
     /** Registers an IMDS session in the profile's account, outside request scope. */
@@ -6584,11 +6645,11 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             try {
                 JsonNode statements = POLICY_MAPPER.readTree(document).path("Statement");
                 for (JsonNode statement : statements.isArray() ? statements : List.of(statements)) {
-                    if ("Deny".equals(statement.path("Effect").asText())) {
+                    if ("Deny".equals(JsonNodes.asText(statement.path("Effect")))) {
                         denies.add(statement);
                     }
                 }
-            } catch (JsonProcessingException e) {
+            } catch (JacksonException e) {
                 LOG.warnv("Skipping an unparseable policy of user {0}: {1}", userName, e.getMessage());
             }
         }

@@ -1,7 +1,7 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
 import org.junit.jupiter.api.Test;
@@ -27,9 +27,9 @@ class NestedTaskCredentialsTest {
         LambdaTaskAuthorizer authorizer = mock(LambdaTaskAuthorizer.class);
         NestedTaskCredentials credentials = new NestedTaskCredentials(iam, config, authorizer);
         assertThrows(AslExecutor.FailStateException.class,
-                () -> credentials.account(new ObjectMapper().createObjectNode().put(
+                () -> credentials.account(JacksonConfig.jsonMapper().createObjectNode().put(
                         "RoleArn", "arn:aws:iam::000000000222:role/target"),
-                        resource, new ObjectMapper().createObjectNode(), new StateMachine()));
+                        resource, JacksonConfig.jsonMapper().createObjectNode(), new StateMachine()));
         verifyNoInteractions(iam, authorizer);
     }
 
@@ -80,10 +80,10 @@ class NestedTaskCredentialsTest {
         String otherRegion = "arn:aws:states:eu-west-1:000000000111:stateMachine:child";
 
         NestedTaskCredentials.validateTarget(resource,
-                new ObjectMapper().createObjectNode().put("StateMachineArn", sameRegion), machine, null);
+                JacksonConfig.jsonMapper().createObjectNode().put("StateMachineArn", sameRegion), machine, null);
         AslExecutor.FailStateException refused = assertThrows(AslExecutor.FailStateException.class,
                 () -> NestedTaskCredentials.validateTarget(resource,
-                        new ObjectMapper().createObjectNode().put("StateMachineArn", otherRegion), machine, null));
+                        JacksonConfig.jsonMapper().createObjectNode().put("StateMachineArn", otherRegion), machine, null));
 
         assertEquals(resource.contains("aws-sdk") ? "Sfn.SfnException" : "StepFunctions.AWSStepFunctionsException",
                 refused.error);

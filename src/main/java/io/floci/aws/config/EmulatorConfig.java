@@ -1911,7 +1911,7 @@ public interface EmulatorConfig {
         @WithDefault("false")
         boolean mock();
 
-        @WithDefault("redpandadata/redpanda:latest")
+        @WithDefault("redpandadata/redpanda:v26.3.1")
         String defaultImage();
 
         @WithDefault("9300")
@@ -2188,7 +2188,7 @@ public interface EmulatorConfig {
         Optional<String> defaultMariadbImage();
 
         /** Docker image used for SQL Server instances when no override is configured. */
-        @WithDefault("mcr.microsoft.com/mssql/server:2022-latest")
+        @WithDefault("mcr.microsoft.com/mssql/server:2022-CU28-ubuntu-22.04")
         String defaultSqlServerImage();
 
         /** Hostname advertised for RDS endpoints. Uses published Docker ports when configured. */
@@ -2920,7 +2920,7 @@ public interface EmulatorConfig {
         /** When set, Floci uses this URL and skips floci-duck container management. */
         Optional<String> url();
 
-        @WithDefault("floci/floci-duck:latest")
+        @WithDefault("floci/floci-duck:0.4.3")
         String defaultImage();
     }
 
@@ -4172,7 +4172,7 @@ public interface EmulatorConfig {
         int maxPublishedPortsPerInstance();
 
         /** Image used for the socat sidecar that forwards published security-group ports. */
-        @WithDefault("alpine/socat")
+        @WithDefault("alpine/socat:1.8.1.3")
         String socatImage();
 
         /**
@@ -4293,7 +4293,7 @@ public interface EmulatorConfig {
      * reused across pipes that share the same source.
      */
     interface KafkaRestBridgeConfig {
-        @WithDefault("ghcr.io/aiven-open/karapace:latest")
+        @WithDefault("ghcr.io/aiven-open/karapace:6.2.4")
         String defaultImage();
 
         @WithDefault("9500")
@@ -4342,6 +4342,10 @@ public interface EmulatorConfig {
     }
 
     interface ElbV2ServiceConfig {
+        /** Optional local probe interval ceiling; zero preserves each target group's interval. */
+        @WithDefault("0")
+        long maxHealthCheckIntervalMillis();
+
         @WithDefault("true")
         boolean enabled();
 
@@ -4362,6 +4366,14 @@ public interface EmulatorConfig {
 
         /** A region entry takes precedence over the global rule, including an explicit AWS reset. */
         Map<String, AlbZoneRule> albZoneRuleByRegion();
+
+        /**
+         * When true, an Application or Network Load Balancer gets its own address in each of its subnets, where
+         * it serves every listener, and Floci's DNS server answers its DNS name with those addresses, so two load
+         * balancers can listen on one port. Off, every load balancer shares Floci's address and its listener ports.
+         */
+        @WithDefault("false")
+        boolean addressesInVpc();
     }
 
     enum AlbZoneRule {
@@ -4396,7 +4408,7 @@ public interface EmulatorConfig {
         @WithDefault("k3s")
         String provider();
 
-        @WithDefault("rancher/k3s:latest")
+        @WithDefault("rancher/k3s:v1.36.0-k3s1")
         String defaultImage();
 
         /**
@@ -4420,6 +4432,17 @@ public interface EmulatorConfig {
 
         @WithDefault("false")
         boolean keepRunningOnShutdown();
+
+        /**
+         * Whether a cluster with no node, neither a managed node group nor EKS Auto Mode compute, runs user pods on its
+         * k3s node, its control plane. Env: {@code FLOCI_SERVICES_EKS_CONTROL_PLANE_RUNS_PODS_WITHOUT_NODES}
+         *
+         * <p>EKS runs no pod on its control plane, so such a cluster leaves its pods {@code Pending}. Floci runs them
+         * on the node by default; false taints the node {@code node-role.kubernetes.io/control-plane:NoSchedule}, as
+         * EKS behaves. A cluster with a managed node group, or with Auto Mode compute, is not affected.
+         */
+        @WithDefault("true")
+        boolean controlPlaneRunsPodsWithoutNodes();
 
         /**
          * Controls the endpoint that {@code describe-cluster} returns in real mode:

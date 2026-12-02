@@ -1,14 +1,15 @@
 package io.floci.aws.services.s3;
 
-import com.fasterxml.jackson.core.JsonParser;
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.JsonToken;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.CsvParser;
+import io.floci.aws.core.common.JsonNodes;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.JsonParser;
+import tools.jackson.core.JsonToken;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.BufferedReader;
 import java.io.FilterReader;
@@ -418,7 +419,7 @@ class S3SelectEvaluator {
         int selected = 0;
         if (startsWithArray(in)) {
             ElementLimitedReader limited = new ElementLimitedReader(in);
-            JsonParser parser = mapper.getFactory().createParser(limited);
+            JsonParser parser = mapper.createParser(limited);
             try {
                 parser.nextToken();
                 while (!query.limitReached(selected)) {
@@ -438,7 +439,7 @@ class S3SelectEvaluator {
                         selected++;
                     }
                 }
-            } catch (JsonProcessingException e) {
+            } catch (JacksonException e) {
                 // An element the parser gave up on past the record limit is over it, whatever stopped
                 // the parser: a number, for one, it reads whole before checking its own length limit.
                 if (limited.overRecordLimit()) {
@@ -458,7 +459,7 @@ class S3SelectEvaluator {
             JsonNode row;
             try {
                 row = mapper.readTree(line);
-            } catch (JsonProcessingException ignored) {
+            } catch (JacksonException ignored) {
                 // A line that is not JSON is not a record; it is skipped, as it always has been.
                 continue;
             }
@@ -495,37 +496,36 @@ class S3SelectEvaluator {
                 yield negate ? !isNull : isNull;
             }
             case BetweenNode(var col, var lo, var hi) -> {
-                String v = row.path(col).asText(null);
+                String v = JsonNodes.asText(row.path(col), null);
                 yield v != null && cmp(v, lo) >= 0 && cmp(v, hi) <= 0;
             }
             case InNode(var col, var vals) -> {
-                String v = row.path(col).asText(null);
+                String v = JsonNodes.asText(row.path(col), null);
                 yield v != null && vals.stream().anyMatch(v::equals);
             }
             case LikeNode(var col, var pattern) -> {
-                String v = row.path(col).asText(null);
+                String v = JsonNodes.asText(row.path(col), null);
                 yield v != null && matchLike(v, pattern);
             }
             case CompNode(var col, var op, var val) -> {
-                String v = row.path(col).asText(null);
+                String v = JsonNodes.asText(row.path(col), null);
                 yield v != null && compareOp(v, op, val);
             }
         };
     }
 
-    private static String projectJsonRow(JsonNode row, String[] columns, boolean toCsv, ObjectMapper mapper)
-            throws JsonProcessingException {
+    private static String projectJsonRow(JsonNode row, String[] columns, boolean toCsv, ObjectMapper mapper) {
         if (columns == null) {
             if (toCsv) {
                 List<String> vals = new ArrayList<>();
-                row.fields().forEachRemaining(e -> vals.add(csvEscape(e.getValue().asText(""))));
+                row.properties().iterator().forEachRemaining(e -> vals.add(csvEscape(JsonNodes.asText(e.getValue(), ""))));
                 return String.join(",", vals);
             }
             return mapper.writeValueAsString(row);
         }
         if (toCsv) {
             return Arrays.stream(columns)
-                    .map(col -> csvEscape(row.path(col).asText("")))
+                    .map(col -> csvEscape(JsonNodes.asText(row.path(col), "")))
                     .collect(Collectors.joining(","));
         }
         ObjectNode projected = mapper.createObjectNode();

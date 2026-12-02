@@ -1,13 +1,14 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.bedrock.BedrockService;
 import io.floci.aws.services.bedrock.model.ApplicationInferenceProfile;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.Collections;
@@ -41,7 +42,7 @@ class BedrockCfnProvisionerTest {
 
     private final BedrockService bedrock = mock(BedrockService.class);
     private final BedrockCfnProvisioner provisioner = new BedrockCfnProvisioner(bedrock);
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private StackResource resource() {
         StackResource resource = new StackResource();
@@ -93,7 +94,7 @@ class BedrockCfnProvisionerTest {
         assertEquals("ACTIVE", resource.getAttributes().get("Status"));
         assertEquals("APPLICATION", resource.getAttributes().get("Type"));
         assertEquals(SOURCE, mapper.readTree(resource.getAttributes().get("Models"))
-                .get(0).path("ModelArn").asText());
+                .get(0).path("ModelArn").asString());
     }
 
     @Test

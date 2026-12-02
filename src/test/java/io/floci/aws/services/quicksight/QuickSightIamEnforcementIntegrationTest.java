@@ -63,6 +63,8 @@ class QuickSightIamEnforcementIntegrationTest {
                         () -> user.registerUser(request -> request.awsAccountId(ACCOUNT).namespace("default").userName(name)
                                 .identityType("QUICKSIGHT").userRole("READER").email("reader@example.com")),
                         () -> user.describeUser(request -> request.awsAccountId(ACCOUNT).namespace("default").userName(name)),
+                        () -> user.listUsers(request -> request.awsAccountId(ACCOUNT).namespace("default")),
+                        () -> user.deleteUser(request -> request.awsAccountId(ACCOUNT).namespace("default").userName(name)),
                         () -> user.createIngestion(request -> request.awsAccountId(ACCOUNT).dataSetId(name).ingestionId("one")),
                         () -> user.describeIngestion(request -> request.awsAccountId(ACCOUNT).dataSetId(name).ingestionId("one")),
                         () -> user.listIngestions(request -> request.awsAccountId(ACCOUNT).dataSetId(name)),
@@ -110,6 +112,17 @@ class QuickSightIamEnforcementIntegrationTest {
             assertEquals(principal, user.describeUser(request -> request.awsAccountId(ACCOUNT).namespace("default").userName(name)).user().arn());
             assertThrows(AccessDeniedException.class,
                     () -> user.describeUser(request -> request.awsAccountId(ACCOUNT).namespace("other").userName(name)));
+            String removed = "arn:aws:quicksight:eu-west-2:" + ACCOUNT + ":user/default/" + name + "-removed";
+            policy(name, "quicksight:RegisterUser", removed);
+            user.registerUser(request -> request.awsAccountId(ACCOUNT).namespace("default").userName(name + "-removed")
+                    .identityType("QUICKSIGHT").userRole("READER").email("reader@example.com"));
+            policy(name, "quicksight:DeleteUser", principal);
+            assertThrows(AccessDeniedException.class, () -> user.deleteUser(request -> request.awsAccountId(ACCOUNT)
+                    .namespace("default").userName(name + "-removed")));
+            policy(name, "quicksight:DeleteUser", removed);
+            user.deleteUser(request -> request.awsAccountId(ACCOUNT).namespace("default").userName(name + "-removed"));
+            assertThrows(ResourceNotFoundException.class, () -> root.describeUser(request -> request.awsAccountId(ACCOUNT)
+                    .namespace("default").userName(name + "-removed")));
             root.createDashboard(request -> request.awsAccountId(ACCOUNT).dashboardId(name).name("Shared")
                     .definition(definition -> definition.sheets(List.of()))
                     .permissions(ResourcePermission.builder().principal(principal).actions("quicksight:DescribeDashboard").build()));

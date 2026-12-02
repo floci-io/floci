@@ -1,6 +1,5 @@
 package io.floci.aws.services.apigateway;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.AwsException;
@@ -14,6 +13,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import tools.jackson.databind.JsonNode;
 
 import java.util.HashMap;
 import java.util.List;
@@ -62,7 +62,7 @@ class ApiGatewayExportServiceTest {
         service.createDeployment(REGION, apiId, Map.of("stageName", "dev"));
         JsonNode exported = service.exportRestApi(REGION, apiId, "dev", "oas30", "apigateway");
         assertTrue(exported.at("/components/securitySchemes/sigv4").has("x-amazon-apigateway-authorizer"));
-        assertEquals("awsSigv4", exported.at("/components/securitySchemes/sigv4_1/x-amazon-apigateway-authtype").asText());
+        assertEquals("awsSigv4", exported.at("/components/securitySchemes/sigv4_1/x-amazon-apigateway-authtype").asString());
         assertTrue(exported.at("/paths/~1/get/security/0").has("sigv4"));
         assertTrue(exported.at("/paths/~1/post/security/0").has("sigv4_1"));
     }
@@ -73,7 +73,7 @@ class ApiGatewayExportServiceTest {
         JsonNode document = service.exportRestApi(REGION, apiId, "dev", format, null);
         String schemes = "swagger".equals(format) ? "securityDefinitions" : "components/securitySchemes";
         assertEquals("TOKEN".equals(kind) ? "custom" : "cognito_user_pools",
-                document.at("/" + schemes + "/Protected/x-amazon-apigateway-authtype").asText());
+                document.at("/" + schemes + "/Protected/x-amazon-apigateway-authtype").asString());
         assertFalse(document.at("/" + schemes + "/Protected").has("x-amazon-apigateway-authorizer"));
         int before = service.getRestApis(REGION).size();
         AwsException rejected = assertThrows(AwsException.class,

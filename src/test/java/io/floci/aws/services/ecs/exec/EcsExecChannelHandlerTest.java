@@ -1,12 +1,12 @@
 package io.floci.aws.services.ecs.exec;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.command.ExecCreateCmd;
 import com.github.dockerjava.api.command.ExecCreateCmdResponse;
 import com.github.dockerjava.api.command.ExecStartCmd;
 import com.github.dockerjava.api.model.Frame;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.services.ssmmessages.AgentMessage;
 import io.floci.aws.services.ssmmessages.DataChannelRouter;
@@ -87,7 +87,7 @@ class EcsExecChannelHandlerTest {
         when(lifecycleManager.getStreamingDockerClient()).thenReturn(streamingDocker);
 
         Router router = Router.router(vertx);
-        EcsExecChannelHandler handler = new EcsExecChannelHandler(sessions, lifecycleManager, new ObjectMapper(), vertx);
+        EcsExecChannelHandler handler = new EcsExecChannelHandler(sessions, lifecycleManager, JacksonConfig.jsonMapper(), vertx);
         new DataChannelRouter(List.of(handler)).init(router);
         HttpServer server = vertx.createHttpServer().requestHandler(router).listen(0, InetAddress.getLoopbackAddress().getHostAddress())
                 .toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS);

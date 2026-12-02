@@ -1,13 +1,14 @@
 package io.floci.aws.services.apigateway;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.http.ContentType;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -25,7 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class ApiGatewayStageMethodSettingsIntegrationTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String STAGE_NAME = "test";
     private static final String WILDCARD_KEY = "*/*";
 
@@ -95,7 +96,7 @@ class ApiGatewayStageMethodSettingsIntegrationTest {
         JsonNode wildcard = methodSettings.path(WILDCARD_KEY);
         assertEquals(true, wildcard.path("metricsEnabled").asBoolean(),
                 "metricsEnabled must persist as true");
-        assertEquals("ERROR", wildcard.path("loggingLevel").asText(),
+        assertEquals("ERROR", wildcard.path("loggingLevel").asString(),
                 "loggingLevel must persist as ERROR");
         assertEquals(true, wildcard.path("dataTraceEnabled").asBoolean(),
                 "dataTraceEnabled must persist as true");

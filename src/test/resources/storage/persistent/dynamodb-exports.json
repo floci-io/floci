@@ -1,0 +1,23 @@
+{
+  "000000000000/us-east-1/completed" : {
+    "ExportArn" : "arn:aws:dynamodb:us-east-1:000000000000:table/Orders/export/01767225600000-abc",
+    "ExportStatus" : "COMPLETED",
+    "TableArn" : "arn:aws:dynamodb:us-east-1:000000000000:table/Orders",
+    "TableId" : "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0",
+    "ExportFormat" : "DYNAMODB_JSON",
+    "ExportType" : "FULL_EXPORT",
+    "ExportTime" : 1767225600.000,
+    "StartTime" : 1767225600.123,
+    "EndTime" : 1767225661.5,
+    "ItemCount" : 1234567890123,
+    "BilledSizeBytes" : 0,
+    "DestinationType" : "S3"
+  },
+  "000000000000/us-east-1/failed" : {
+    "ExportArn" : "arn:aws:dynamodb:us-east-1:000000000000:table/Orders/export/01767225600999-def",
+    "ExportStatus" : "FAILED",
+    "StartTime" : 1.7672256E+9,
+    "FailureCode" : "S3NoSuchBucket",
+    "DestinationType" : "S3"
+  }
+}

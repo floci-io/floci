@@ -1,7 +1,6 @@
 package io.floci.aws.services.athena;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
@@ -19,6 +18,8 @@ import software.amazon.awssdk.services.athena.model.CreateNamedQueryRequest;
 import software.amazon.awssdk.services.athena.model.InvalidRequestException;
 import software.amazon.awssdk.services.athena.model.ListNamedQueriesResponse;
 import software.amazon.awssdk.services.athena.model.NamedQuery;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -309,7 +310,7 @@ class AthenaNamedQueryIntegrationTest {
             "{\"ClientRequestToken\":\"short\"}"
     })
     void createRejectsInvalidInput(String overrides) throws Exception {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         ObjectNode body = mapper.createObjectNode();
         if (!overrides.equals("{}")) {
             body.put("Name", "valid").put("Database", "db").put("QueryString", "select 1")

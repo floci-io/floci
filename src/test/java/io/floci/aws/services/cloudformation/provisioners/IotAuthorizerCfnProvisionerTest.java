@@ -1,13 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.databind.node.TextNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.iot.IotAuthorizerService;
@@ -15,6 +9,13 @@ import io.floci.aws.services.iot.model.IotAuthorizer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.StringNode;
 
 import java.util.HashMap;
 import java.util.List;
@@ -53,7 +54,7 @@ import static org.mockito.Mockito.when;
  */
 class IotAuthorizerCfnProvisionerTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT = "000000000000";
     private static final String STACK = "my-stack";
@@ -76,7 +77,7 @@ class IotAuthorizerCfnProvisionerTest {
             if (node == null || node.isMissingNode() || node.isNull()) {
                 return null;
             }
-            return node.asText();
+            return node.asString();
         });
         when(engine.resolveNode(any())).thenAnswer(i -> resolveNode(i.getArgument(0)));
         when(service.createAuthorizer(anyString(), any(), eq(REGION))).thenAnswer(i -> {
@@ -85,17 +86,17 @@ class IotAuthorizerCfnProvisionerTest {
             IotAuthorizer authorizer = new IotAuthorizer();
             authorizer.setAuthorizerName(name);
             authorizer.setAuthorizerArn(arn(name));
-            authorizer.setAuthorizerFunctionArn(body.path("authorizerFunctionArn").asText());
-            authorizer.setStatus(body.path("status").asText("INACTIVE"));
+            authorizer.setAuthorizerFunctionArn(body.path("authorizerFunctionArn").asString());
+            authorizer.setStatus(body.path("status").asString("INACTIVE"));
             authorizer.setSigningDisabled(body.path("signingDisabled").asBoolean(false));
             authorizer.setEnableCachingForHttp(body.path("enableCachingForHttp").asBoolean(false));
-            authorizer.setTokenKeyName(body.path("tokenKeyName").asText(null));
+            authorizer.setTokenKeyName(body.path("tokenKeyName").asString(null));
             if (body.path("tokenSigningPublicKeys").isObject()) {
                 authorizer.setTokenSigningPublicKeys(MAPPER.convertValue(body.get("tokenSigningPublicKeys"),
                         new TypeReference<Map<String, String>>() {}));
             }
             Map<String, String> tags = new TreeMap<>();
-            body.path("tags").forEach(tag -> tags.put(tag.path("Key").asText(), tag.path("Value").asText()));
+            body.path("tags").forEach(tag -> tags.put(tag.path("Key").asString(), tag.path("Value").asString()));
             authorizer.setTags(tags);
             authorizers.put(name, authorizer);
             return authorizer;
@@ -105,13 +106,13 @@ class IotAuthorizerCfnProvisionerTest {
             IotAuthorizer authorizer = stored(i.getArgument(0));
             JsonNode body = i.getArgument(1);
             if (body.has("status")) {
-                authorizer.setStatus(body.get("status").asText());
+                authorizer.setStatus(body.get("status").asString());
             }
             if (body.has("enableCachingForHttp")) {
                 authorizer.setEnableCachingForHttp(body.get("enableCachingForHttp").asBoolean());
             }
             if (body.has("authorizerFunctionArn")) {
-                authorizer.setAuthorizerFunctionArn(body.get("authorizerFunctionArn").asText());
+                authorizer.setAuthorizerFunctionArn(body.get("authorizerFunctionArn").asString());
             }
             return authorizer;
         });
@@ -678,7 +679,7 @@ class IotAuthorizerCfnProvisionerTest {
     private static JsonNode json(String text) {
         try {
             return MAPPER.readTree(text);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalArgumentException(e);
         }
     }
@@ -693,7 +694,7 @@ class IotAuthorizerCfnProvisionerTest {
             return node;
         }
         if (isNoValue(node)) {
-            return TextNode.valueOf("");
+            return StringNode.valueOf("");
         }
         if (node.has("Fn::If")) {
             return resolveNode(node.get("Fn::If").get(2));
@@ -704,7 +705,7 @@ class IotAuthorizerCfnProvisionerTest {
     }
 
     private static boolean isNoValue(JsonNode node) {
-        return node.isObject() && "AWS::NoValue".equals(node.path("Ref").asText());
+        return node.isObject() && "AWS::NoValue".equals(node.path("Ref").asString());
     }
 
     private static String nameOf(String arn) {

@@ -1,5 +1,6 @@
 package io.floci.aws.services.redshiftserverless;
 
+import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.services.redshiftserverless.model.ScheduledAction;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
@@ -17,7 +18,6 @@ import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -108,7 +108,7 @@ class RedshiftServerlessRuntimeDockerNightlyIntegrationTest {
                 .pollDelay(Duration.ZERO)
                 .pollInterval(Duration.ofMillis(500))
                 .ignoreExceptions()
-                .until(() -> DriverManager.getConnection(jdbcUrl(), user, password), Objects::nonNull);
+                .until(() -> JdbcConnections.open(jdbcUrl(), user, password), Objects::nonNull);
     }
 
     private String executeAndWait(String sql) {
@@ -140,7 +140,7 @@ class RedshiftServerlessRuntimeDockerNightlyIntegrationTest {
             assertEquals(1, result.getInt(1));
         }
 
-        assertThrows(SQLException.class, () -> DriverManager.getConnection(jdbcUrl(), "admin", "wrong-password"));
+        assertThrows(SQLException.class, () -> JdbcConnections.open(jdbcUrl(), "admin", "wrong-password"));
     }
 
     @Test
@@ -234,7 +234,7 @@ class RedshiftServerlessRuntimeDockerNightlyIntegrationTest {
             assertTrue(rs.next());
             assertEquals(dbUser, rs.getString(1));
         }
-        assertThrows(SQLException.class, () -> DriverManager.getConnection(jdbcUrl(), dbUser, "stale-password"));
+        assertThrows(SQLException.class, () -> JdbcConnections.open(jdbcUrl(), dbUser, "stale-password"));
     }
 
     @Test
@@ -274,7 +274,7 @@ class RedshiftServerlessRuntimeDockerNightlyIntegrationTest {
                 "{\"namespaceName\":\"" + NAMESPACE + "\",\"adminUserPassword\":\"Rotated123\"}")
                 .then().statusCode(200);
         try {
-            assertThrows(SQLException.class, () -> DriverManager.getConnection(jdbcUrl(), "admin", ADMIN_PASSWORD));
+            assertThrows(SQLException.class, () -> JdbcConnections.open(jdbcUrl(), "admin", ADMIN_PASSWORD));
             try (Connection connection = connect("admin", "Rotated123")) {
                 assertTrue(connection.isValid(5));
             }

@@ -63,7 +63,7 @@ class SessionDocumentResolverServiceTest {
     void absentPreferencesFallBackToImplicitShell() {
         ResolvedDocument document = resolver.resolve(REGION, null, Map.of());
         assertEquals(DEFAULT, document.name());
-        assertEquals("Standard_Stream", document.content().path("sessionType").asText());
+        assertEquals("Standard_Stream", document.content().path("sessionType").asString());
         assertTrue(document.parameters().isEmpty());
     }
 
@@ -77,7 +77,7 @@ class SessionDocumentResolverServiceTest {
     void implicitDefaultReadsStoredAccountPreferences() {
         stored(DEFAULT, "Session", CUSTOM_SHELL);
         ResolvedDocument document = resolver.resolve(REGION, null, Map.of("requiredSample", List.of("given")));
-        assertEquals("echo {{ requiredSample }}", document.content().at("/inputs/shellProfile/linux").asText());
+        assertEquals("echo {{ requiredSample }}", document.content().at("/inputs/shellProfile/linux").asString());
         assertEquals("arn:aws:ssm:" + REGION + ":" + ACCOUNT + ":document/" + DEFAULT, document.arn());
     }
 
@@ -144,7 +144,7 @@ class SessionDocumentResolverServiceTest {
         stored(CUSTOM, "Session", source);
 
         ResolvedDocument document = resolver.resolve(REGION, CUSTOM, Map.of());
-        assertEquals(description, document.content().path("description").asText());
+        assertEquals(description, document.content().path("description").asString());
     }
 
     @ParameterizedTest

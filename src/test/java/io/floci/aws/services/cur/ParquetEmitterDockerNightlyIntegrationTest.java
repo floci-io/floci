@@ -31,7 +31,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *
  * <p>This test boots Floci's full stack including the {@code floci-duck}
  * sidecar container, so it requires a running Docker daemon and pulls
- * {@code floci/floci-duck:latest} on first run. Same prerequisite as
+ * {@code floci/floci-duck:0.4.3} on first run. Same prerequisite as
  * {@code AthenaIntegrationTest}.
  */
 @QuarkusTest

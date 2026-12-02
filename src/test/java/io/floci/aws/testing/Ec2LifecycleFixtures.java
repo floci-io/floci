@@ -1,10 +1,8 @@
 package io.floci.aws.testing;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerDetector;
@@ -17,15 +15,20 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.ContainerNetworkReachability;
 import io.floci.aws.services.ec2.Ec2ContainerManager;
+import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog;
 import io.floci.aws.services.ec2.Ec2MetadataServer;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceState;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Clock;
 import java.util.Map;
 
 import static org.mockito.Mockito.mock;
@@ -41,7 +44,7 @@ public final class Ec2LifecycleFixtures {
     public static final String ACCOUNT = "000000000000";
     public static final String REGION = "us-east-1";
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
 
     private Ec2LifecycleFixtures() {
     }
@@ -64,6 +67,19 @@ public final class Ec2LifecycleFixtures {
                 mock(PortAllocator.class), config, mock(Ec2MetadataServer.class), portForwards,
                 mock(RegionResolver.class), mock(ContainerNetworkReachability.class),
                 mock(VpcNetworkManager.class), mock(ContainerReachableEndpoint.class));
+    }
+
+    /** A manager that stamps native lifecycle transitions with the supplied clock. */
+    public static Ec2ContainerManager manager(EmulatorConfig config, DockerClient docker,
+                                              ContainerLifecycleManager lifecycle,
+                                              Ec2PortForwardManager portForwards, Clock clock) {
+        return new Ec2ContainerManager(
+                mock(ContainerBuilder.class), lifecycle, mock(ContainerLogStreamer.class),
+                mock(ContainerDetector.class), mock(DockerHostResolver.class), docker,
+                mock(PortAllocator.class), config, mock(Ec2MetadataServer.class), portForwards,
+                mock(RegionResolver.class), mock(ContainerNetworkReachability.class),
+                mock(VpcNetworkManager.class), mock(ContainerReachableEndpoint.class),
+                null, new Ec2InstanceTypeCatalog(), clock);
     }
 
     public static Instance instance(String id, InstanceState state, String containerId) {
@@ -103,7 +119,7 @@ public final class Ec2LifecycleFixtures {
     /** The state name stored for instance {@code id}, or null when no such record is stored. */
     public static String persistedState(Path dir, String id) throws IOException {
         JsonNode record = persistedRecord(dir, "ec2-instances.json", id);
-        return record == null ? null : record.path("state").path("name").asText();
+        return record == null ? null : record.path("state").path("name").asString();
     }
 
     /** The {@code terminatedAt} stored for instance {@code id}, or -1 when no such record is stored. */

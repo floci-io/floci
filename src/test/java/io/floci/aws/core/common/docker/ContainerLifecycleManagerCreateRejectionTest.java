@@ -25,6 +25,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -74,11 +76,13 @@ class ContainerLifecycleManagerCreateRejectionTest {
         assertTrue(rejected.getMessage().contains("--mounts is not allowed"), rejected.getMessage());
     }
 
-    @Test
-    void createReportsABadRequestAsARejection() {
-        failCreateWith(new BadRequestException("invalid mount config"));
+    @ParameterizedTest
+    @ValueSource(strings = {"invalid mount config", "network setup failed: connection reset by peer"})
+    void createReportsABadRequestAsARejection(String message) {
+        failCreateWith(new BadRequestException(message));
 
         assertThrows(ContainerRejectedException.class, () -> manager().create(spec()));
+        verify(dockerClient, never()).listContainersCmd();
     }
 
     @ParameterizedTest

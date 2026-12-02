@@ -1,13 +1,14 @@
 package io.floci.aws.services.paymentcryptography;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.paymentcryptography.crypto.DukptCrypto;
 import io.floci.aws.services.paymentcryptography.crypto.PinBlockFormat;
 import io.floci.aws.services.paymentcryptography.crypto.PinCrypto;
 import io.floci.aws.services.paymentcryptography.model.PaymentCryptographyKey;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
 
 import java.security.SecureRandom;
 import java.util.LinkedHashMap;
@@ -478,7 +479,7 @@ public class PaymentCryptographyPinOperations {
         if (declared == null || declared.isNull()) {
             return;
         }
-        if (!declared.isIntegralNumber() || declared.asInt() != VISA_PIN_LENGTH) {
+        if (!declared.isIntegralNumber() || JsonNodes.asInt(declared, 0) != VISA_PIN_LENGTH) {
             throw validation("Visa PVV requires a 4-digit PIN (PinDataLength 4)");
         }
     }
@@ -534,7 +535,7 @@ public class PaymentCryptographyPinOperations {
      * @return the index of the verification key
      */
     private static int pvki(JsonNode visa) {
-        return visa.path("PinVerificationKeyIndex").asInt();
+        return JsonNodes.asInt(visa.path("PinVerificationKeyIndex"), 0);
     }
 
     /**

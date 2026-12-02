@@ -1,12 +1,8 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.CustomResourceResponseStore;
@@ -18,6 +14,11 @@ import io.floci.aws.services.lambda.model.InvokeResult;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -141,7 +142,7 @@ public class CustomResourceCfnProvisioner implements CfnResourceProvisioner {
                 region, stackId);
         requireSuccess(response);
 
-        String returnedPhysicalId = response.path("PhysicalResourceId").asText(null);
+        String returnedPhysicalId = JsonNodes.asText(response.path("PhysicalResourceId"), null);
         if (returnedPhysicalId != null && !returnedPhysicalId.isBlank()) {
             r.setPhysicalId(returnedPhysicalId);
         } else if (priorPhysicalId != null) {
@@ -172,9 +173,9 @@ public class CustomResourceCfnProvisioner implements CfnResourceProvisioner {
         }
         try {
             JsonNode response = invokeDelete(r, r.getPhysicalId(), resourceProperties, region);
-            if (!"SUCCESS".equals(response.path("Status").asText("FAILED"))) {
+            if (!"SUCCESS".equals(JsonNodes.asText(response.path("Status"), "FAILED"))) {
                 LOG.warnv("Custom resource {0} Delete reported FAILED: {1}",
-                        r.getLogicalId(), response.path("Reason").asText("(no reason given)"));
+                        r.getLogicalId(), JsonNodes.asText(response.path("Reason"), "(no reason given)"));
             }
         } catch (Exception e) {
             // Best-effort, consistent with the rest of the delete path.
@@ -219,10 +220,10 @@ public class CustomResourceCfnProvisioner implements CfnResourceProvisioner {
         }
         try {
             requireSuccess(invokeDelete(resource, replacedId, (ObjectNode) snapshot.get("properties"),
-                    snapshot.path("region").asText()));
+                    JsonNodes.asText(snapshot.path("region"))));
             return new UpdateCleanupResult(true, true, replacedId, 0, null);
         } catch (AwsException e) {
-            int attempts = snapshot.path("cleanupAttempts").asInt() + 1;
+            int attempts = JsonNodes.asInt(snapshot.path("cleanupAttempts"), 0) + 1;
             ((ObjectNode) snapshot).put("cleanupAttempts", attempts);
             resource.getAttributes().put(CfnRollback.CUSTOM_RESOURCE_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
             return new UpdateCleanupResult(true, false, replacedId, attempts, e.getMessage());
@@ -271,14 +272,14 @@ public class CustomResourceCfnProvisioner implements CfnResourceProvisioner {
         JsonNode snapshot;
         try {
             snapshot = objectMapper.readTree(raw);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Could not read the custom resource update snapshot for "
                     + resource.getLogicalId(), e);
         }
-        String priorPhysicalId = snapshot.path("physicalId").asText();
+        String priorPhysicalId = JsonNodes.asText(snapshot.path("physicalId"));
         ObjectNode oldProperties = (ObjectNode) snapshot.get("properties");
         ObjectNode attemptedProperties = (ObjectNode) snapshot.get("attempted");
-        String region = snapshot.path("region").asText();
+        String region = JsonNodes.asText(snapshot.path("region"));
         String currentPhysicalId = resource.getPhysicalId();
         // CloudFormation holds the rollback target as the resource's properties even when the handler
         // fails it: a later Delete, or the next update's OldResourceProperties, carries them.
@@ -296,7 +297,7 @@ public class CustomResourceCfnProvisioner implements CfnResourceProvisioner {
                     resource.getResourceType(), currentPhysicalId, oldProperties, attemptedProperties,
                     region, stackId);
             requireSuccess(response);
-            String returnedPhysicalId = response.path("PhysicalResourceId").asText(null);
+            String returnedPhysicalId = JsonNodes.asText(response.path("PhysicalResourceId"), null);
             if (returnedPhysicalId != null && !returnedPhysicalId.isBlank()
                     && !returnedPhysicalId.equals(currentPhysicalId)) {
                 // Floci has no rollback cleanup phase, so the id the rollback displaced goes now.
@@ -331,16 +332,16 @@ public class CustomResourceCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private static void requireSuccess(JsonNode response) {
-        if (!"SUCCESS".equals(response.path("Status").asText("FAILED"))) {
+        if (!"SUCCESS".equals(JsonNodes.asText(response.path("Status"), "FAILED"))) {
             throw new AwsException("CustomResourceFailed",
                     "Custom resource handler reported FAILED: "
-                            + response.path("Reason").asText("(no reason given)"), 400);
+                            + JsonNodes.asText(response.path("Reason"), "(no reason given)"), 400);
         }
     }
 
     private static void putData(StackResource r, JsonNode data) {
         if (data.isObject()) {
-            data.fields().forEachRemaining(e -> {
+            data.properties().iterator().forEachRemaining(e -> {
                 if (!e.getKey().startsWith(RESERVED_ATTR_PREFIX)) {
                     r.getAttributes().put(e.getKey(), nodeToAttributeValue(e.getValue()));
                 }
@@ -419,7 +420,7 @@ public class CustomResourceCfnProvisioner implements CfnResourceProvisioner {
         if (node == null || node.isNull()) {
             return "";
         }
-        return node.isValueNode() ? node.asText() : node.toString();
+        return node.isValueNode() ? JsonNodes.asText(node) : node.toString();
     }
 
     /**
@@ -433,7 +434,7 @@ public class CustomResourceCfnProvisioner implements CfnResourceProvisioner {
         }
         if (node.isObject()) {
             ObjectNode out = objectMapper.createObjectNode();
-            node.fields().forEachRemaining(e -> out.set(e.getKey(), stringifyScalars(e.getValue())));
+            node.properties().iterator().forEachRemaining(e -> out.set(e.getKey(), stringifyScalars(e.getValue())));
             return out;
         }
         if (node.isArray()) {
@@ -441,7 +442,7 @@ public class CustomResourceCfnProvisioner implements CfnResourceProvisioner {
             node.forEach(e -> out.add(stringifyScalars(e)));
             return out;
         }
-        return objectMapper.getNodeFactory().textNode(node.asText());
+        return objectMapper.getNodeFactory().textNode(JsonNodes.asText(node));
     }
 
     /**

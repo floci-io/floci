@@ -1,9 +1,5 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.databind.node.TextNode;
 import io.floci.aws.core.common.PassedRoleMembers.Into;
 import io.floci.aws.core.common.PassedRoleMembers.Member;
 import io.floci.aws.core.common.PassedRoleMembers.Step;
@@ -14,6 +10,10 @@ import jakarta.ws.rs.core.MediaType;
 import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.StringNode;
 
 import java.io.ByteArrayInputStream;
 import java.net.URLEncoder;
@@ -39,7 +39,7 @@ import static org.mockito.Mockito.when;
  */
 class PassedRoleMembersTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String ROLE = "arn:aws:iam::111122223333:role/passed";
     private static final String NAMED = "named-role";
     private static final String HELD = "arn:aws:iam::111122223333:role/held/named-role";
@@ -214,7 +214,7 @@ class PassedRoleMembersTest {
             }
             value = definition.toString();
         }
-        JsonNode node = TextNode.valueOf(value);
+        JsonNode node = StringNode.valueOf(value);
         List<Step> steps = member.steps();
         for (int i = steps.size() - 1; i >= 0; i--) {
             Step step = steps.get(i);

@@ -1,7 +1,6 @@
 package io.floci.aws.services.cognito;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.testing.MutableClock;
@@ -15,6 +14,8 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.net.URLDecoder;
@@ -73,7 +74,7 @@ class CognitoManagedLoginIntegrationTest {
     private static final String PRE_TOKEN_GENERATION_ARN = "arn:aws:lambda:::pre-token-generation";
     private static final String ADMIN_SCOPE = "aws.cognito.signin.user.admin";
     private static final String POST_AUTHENTICATION_ARN = "arn:aws:lambda:::post-authentication";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     /**
      * Only the PreTokenGeneration and PostAuthentication triggers are configured on any pool here, each by
@@ -213,12 +214,12 @@ class CognitoManagedLoginIntegrationTest {
 
         tokens.then().statusCode(200).body("token_type", equalTo("Bearer"));
         JsonNode idToken = jwtPayload(tokens.path("id_token"));
-        assertEquals(pool.sub(), idToken.path("sub").asText());
-        assertEquals(pool.username(), idToken.path("cognito:username").asText());
-        assertEquals("client-nonce", idToken.path("nonce").asText());
-        assertEquals(pool.clientId(), idToken.path("aud").asText());
+        assertEquals(pool.sub(), idToken.path("sub").asString());
+        assertEquals(pool.username(), idToken.path("cognito:username").asString());
+        assertEquals("client-nonce", idToken.path("nonce").asString());
+        assertEquals(pool.clientId(), idToken.path("aud").asString());
         JsonNode accessToken = jwtPayload(tokens.path("access_token"));
-        assertEquals(pool.username(), accessToken.path("username").asText());
+        assertEquals(pool.username(), accessToken.path("username").asString());
         assertFalse(accessToken.has("nonce"));
     }
 
@@ -241,16 +242,16 @@ class CognitoManagedLoginIntegrationTest {
 
         tokens.then().statusCode(200);
         JsonNode triggerEvent = MAPPER.readTree(event.getValue());
-        assertEquals("TokenGeneration_HostedAuth", triggerEvent.path("triggerSource").asText(),
+        assertEquals("TokenGeneration_HostedAuth", triggerEvent.path("triggerSource").asString(),
                 "AWS uses TokenGeneration_HostedAuth for a sign-in through the hosted UI");
         assertEquals(List.of("openid", "email"),
                 MAPPER.convertValue(triggerEvent.path("request").path("scopes"), List.class),
                 "the authorization request's scopes reach the trigger");
         JsonNode idToken = jwtPayload(tokens.path("id_token"));
-        assertEquals("acme", idToken.path("tenant").asText(), "the trigger's claim should reach the ID token");
-        assertEquals("client-nonce", idToken.path("nonce").asText(),
+        assertEquals("acme", idToken.path("tenant").asString(), "the trigger's claim should reach the ID token");
+        assertEquals("client-nonce", idToken.path("nonce").asString(),
                 "the request's nonce must outrank a trigger that tries to replace it");
-        assertEquals("acme", jwtPayload(tokens.path("access_token")).path("tenant").asText(),
+        assertEquals("acme", jwtPayload(tokens.path("access_token")).path("tenant").asString(),
                 "the trigger's claim should reach the access token");
     }
 
@@ -349,16 +350,16 @@ class CognitoManagedLoginIntegrationTest {
             assertEquals(request.getValue(), fieldNames(refreshed), "scope=" + request.getKey());
             JsonNode redeemedClaims = jwtPayload(tokens.path("access_token"));
             JsonNode refreshedClaims = jwtPayload(refreshed.path("access_token"));
-            assertEquals(request.getKey(), refreshedClaims.path("scope").asText());
-            assertEquals(redeemedClaims.path("scope").asText(), refreshedClaims.path("scope").asText());
-            assertNotEquals(redeemedClaims.path("jti").asText(), refreshedClaims.path("jti").asText());
-            assertEquals(redeemedClaims.path("origin_jti").asText(), refreshedClaims.path("origin_jti").asText());
+            assertEquals(request.getKey(), refreshedClaims.path("scope").asString());
+            assertEquals(redeemedClaims.path("scope").asString(), refreshedClaims.path("scope").asString());
+            assertNotEquals(redeemedClaims.path("jti").asString(), refreshedClaims.path("jti").asString());
+            assertEquals(redeemedClaims.path("origin_jti").asString(), refreshedClaims.path("origin_jti").asString());
             assertEquals(redeemedClaims.path("auth_time").asLong(), refreshedClaims.path("auth_time").asLong());
 
             JsonNode viaApi = cognitoJson("InitiateAuth", """
                     {"ClientId":"%s","AuthFlow":"REFRESH_TOKEN_AUTH","AuthParameters":{"REFRESH_TOKEN":"%s"}}
                     """.formatted(pool.clientId(), tokens.path("refresh_token"))).path("AuthenticationResult");
-            assertEquals(request.getKey(), jwtPayload(viaApi.path("AccessToken").asText()).path("scope").asText());
+            assertEquals(request.getKey(), jwtPayload(viaApi.path("AccessToken").asString()).path("scope").asString());
             assertEquals(request.getValue().contains("id_token"), viaApi.has("IdToken"), "scope=" + request.getKey());
         }
     }
@@ -406,7 +407,7 @@ class CognitoManagedLoginIntegrationTest {
 
         refreshed.then().statusCode(200);
         assertEquals(Set.of("access_token", "expires_in", "token_type"), fieldNames(refreshed));
-        assertEquals("email", jwtPayload(refreshed.path("access_token")).path("scope").asText());
+        assertEquals("email", jwtPayload(refreshed.path("access_token")).path("scope").asString());
     }
 
     @Test
@@ -539,7 +540,7 @@ class CognitoManagedLoginIntegrationTest {
         }
 
         JsonNode user = cognitoJson("GetUser", "{\"AccessToken\":\"%s\"}".formatted(withAdmin));
-        assertEquals(pool.username(), user.path("Username").asText(), "the user was not signed out");
+        assertEquals(pool.username(), user.path("Username").asString(), "the user was not signed out");
         assertTrue(user.path("UserAttributes").toString().contains("\"email\""), user.toString());
         assertFalse(user.path("UserAttributes").toString().contains("given_name"), user.toString());
         code(signIn(null, pool, authorizeRequest(pool.clientId())));
@@ -677,7 +678,7 @@ class CognitoManagedLoginIntegrationTest {
         assertTrue(again.getHeader("Location").startsWith(CALLBACK + "?code="));
         JsonNode idToken = jwtPayload(redeem(null, pool.clientId(), code(again), VERIFIER)
                 .then().statusCode(200).extract().path("id_token"));
-        assertEquals(pool.username(), idToken.path("cognito:username").asText());
+        assertEquals(pool.username(), idToken.path("cognito:username").asString());
     }
 
     /**
@@ -704,7 +705,7 @@ class CognitoManagedLoginIntegrationTest {
 
         tokens.then().statusCode(200);
         JsonNode idToken = jwtPayload(tokens.path("id_token"));
-        assertNotEquals(signInIdToken.path("jti").asText(), idToken.path("jti").asText(), "new tokens were issued");
+        assertNotEquals(signInIdToken.path("jti").asString(), idToken.path("jti").asString(), "new tokens were issued");
         assertEquals(authTime, idToken.path("auth_time").asLong());
         assertEquals(authTime, jwtPayload(tokens.path("access_token")).path("auth_time").asLong());
         String refreshToken = tokens.path("refresh_token");
@@ -716,9 +717,9 @@ class CognitoManagedLoginIntegrationTest {
                 """.formatted(pool.clientId(), refreshToken)).path("AuthenticationResult");
         Response viaTokenEndpoint = refreshGrant(null, pool.clientId(), refreshToken);
         viaTokenEndpoint.then().statusCode(200);
-        for (String token : List.of(viaInitiateAuth.path("IdToken").asText(),
-                viaInitiateAuth.path("AccessToken").asText(), viaGetTokens.path("IdToken").asText(),
-                viaGetTokens.path("AccessToken").asText(), viaTokenEndpoint.path("id_token"),
+        for (String token : List.of(viaInitiateAuth.path("IdToken").asString(),
+                viaInitiateAuth.path("AccessToken").asString(), viaGetTokens.path("IdToken").asString(),
+                viaGetTokens.path("AccessToken").asString(), viaTokenEndpoint.path("id_token"),
                 viaTokenEndpoint.path("access_token"))) {
             assertEquals(authTime, jwtPayload(token).path("auth_time").asLong());
         }
@@ -870,7 +871,7 @@ class CognitoManagedLoginIntegrationTest {
 
     private static Pool federatedPool(boolean nativeProvider) throws Exception {
         String poolId = cognitoJson("CreateUserPool", "{\"PoolName\":\"FederatedLoginPool\"}")
-                .path("UserPool").path("Id").asText();
+                .path("UserPool").path("Id").asString();
         cognitoJson("CreateIdentityProvider", """
                 {"UserPoolId":"%s","ProviderName":"ExampleOidc","ProviderType":"OIDC",
                  "ProviderDetails":{"authorize_url":"https://idp.example.test/authorize","client_id":"idp-client","attributes_request_method":"GET","oidc_issuer":"https://idp.example.test"}}
@@ -880,7 +881,7 @@ class CognitoManagedLoginIntegrationTest {
                 {"UserPoolId":"%s","ClientName":"federated-login","AllowedOAuthFlowsUserPoolClient":true,
                  "AllowedOAuthFlows":["code"],"AllowedOAuthScopes":["openid","email"],"CallbackURLs":["%s"],
                  "SupportedIdentityProviders":[%s]}
-                """.formatted(poolId, CALLBACK, providers)).path("UserPoolClient").path("ClientId").asText();
+                """.formatted(poolId, CALLBACK, providers)).path("UserPoolClient").path("ClientId").asString();
         return new Pool(poolId, clientId, null, null);
     }
 
@@ -895,7 +896,7 @@ class CognitoManagedLoginIntegrationTest {
     void emailUsernamePoolSignsInByEmail() throws Exception {
         String poolId = cognitoJson("CreateUserPool", """
                 {"PoolName":"EmailUsernamePool","UsernameAttributes":["email"]}
-                """).path("UserPool").path("Id").asText();
+                """).path("UserPool").path("Id").asString();
         String clientId = codeClient(poolId);
         String email = "alias-" + System.nanoTime() + "@example.com";
         Pool pool = withUser(poolId, clientId, email);
@@ -905,14 +906,14 @@ class CognitoManagedLoginIntegrationTest {
 
         JsonNode idToken = jwtPayload(redeem(null, clientId, code(signedIn), VERIFIER)
                 .then().statusCode(200).extract().path("id_token"));
-        assertEquals(pool.username(), idToken.path("cognito:username").asText());
-        assertEquals(pool.sub(), idToken.path("sub").asText());
-        assertEquals(email, idToken.path("email").asText());
+        assertEquals(pool.username(), idToken.path("cognito:username").asString());
+        assertEquals(pool.sub(), idToken.path("sub").asString());
+        assertEquals(email, idToken.path("email").asString());
     }
 
     @Test
     void userWhoMustSetANewPasswordIsToldWhy() throws Exception {
-        String poolId = cognitoJson("CreateUserPool", "{\"PoolName\":\"TemporaryPasswordPool\"}").path("UserPool").path("Id").asText();
+        String poolId = cognitoJson("CreateUserPool", "{\"PoolName\":\"TemporaryPasswordPool\"}").path("UserPool").path("Id").asString();
         String clientId = codeClient(poolId);
         String username = "temporary-" + System.nanoTime();
         cognitoAction("AdminCreateUser", """
@@ -1055,9 +1056,9 @@ class CognitoManagedLoginIntegrationTest {
         assertNotNull(setCookie(signedIn, "cognito"));
         JsonNode idToken = jwtPayload(redeem(null, pool.clientId(), code(signedIn), VERIFIER)
                 .then().statusCode(200).extract().path("id_token"));
-        assertEquals(pool.sub(), idToken.path("sub").asText());
-        assertEquals(pool.email(), idToken.path("email").asText());
-        assertEquals("client-nonce", idToken.path("nonce").asText());
+        assertEquals(pool.sub(), idToken.path("sub").asString());
+        assertEquals(pool.email(), idToken.path("email").asString());
+        assertEquals("client-nonce", idToken.path("nonce").asString());
     }
 
     @Test
@@ -1348,14 +1349,14 @@ class CognitoManagedLoginIntegrationTest {
     }
 
     private static Pool newPool(List<String> allowedScopes) throws Exception {
-        String poolId = cognitoJson("CreateUserPool", "{\"PoolName\":\"ManagedLoginPool\"}").path("UserPool").path("Id").asText();
+        String poolId = cognitoJson("CreateUserPool", "{\"PoolName\":\"ManagedLoginPool\"}").path("UserPool").path("Id").asString();
         return withUser(poolId, codeClient(poolId, allowedScopes), "user-" + System.nanoTime());
     }
 
     private static Pool newPoolWithPreTokenGenerationTrigger() throws Exception {
         String poolId = cognitoJson("CreateUserPool", """
                 {"PoolName":"ManagedLoginTriggerPool","LambdaConfig":{"PreTokenGeneration":"%s"}}
-                """.formatted(PRE_TOKEN_GENERATION_ARN)).path("UserPool").path("Id").asText();
+                """.formatted(PRE_TOKEN_GENERATION_ARN)).path("UserPool").path("Id").asString();
         return withUser(poolId, codeClient(poolId), "user-" + System.nanoTime());
     }
 
@@ -1387,7 +1388,7 @@ class CognitoManagedLoginIntegrationTest {
                  "AllowedOAuthFlows":["code"],"AllowedOAuthScopes":%s,"CallbackURLs":["%s"],
                  "LogoutURLs":["%s"],"SupportedIdentityProviders":["COGNITO"],"ExplicitAuthFlows":["ALLOW_REFRESH_TOKEN_AUTH"]}
                 """.formatted(poolId, MAPPER.writeValueAsString(allowedScopes), CALLBACK, SIGNED_OUT))
-                .path("UserPoolClient").path("ClientId").asText();
+                .path("UserPoolClient").path("ClientId").asString();
     }
 
     /** Replaces the client's AllowedOAuthScopes, sending the rest of its OAuth configuration unchanged. */
@@ -1413,11 +1414,11 @@ class CognitoManagedLoginIntegrationTest {
                 """.formatted(poolId, username));
         String sub = null;
         for (JsonNode attribute : user.path("UserAttributes")) {
-            if ("sub".equals(attribute.path("Name").asText())) {
-                sub = attribute.path("Value").asText();
+            if ("sub".equals(attribute.path("Name").asString())) {
+                sub = attribute.path("Value").asString();
             }
         }
-        return new Pool(poolId, clientId, user.path("Username").asText(), sub);
+        return new Pool(poolId, clientId, user.path("Username").asString(), sub);
     }
 
     /** A pool with email usernames and a sign-in policy, a client that allows USER_AUTH, and a user with a verified email. */
@@ -1435,20 +1436,20 @@ class CognitoManagedLoginIntegrationTest {
                 {"PoolName":"PasswordlessPool","UsernameAttributes":["email"],
                  "Policies":{"SignInPolicy":{"AllowedFirstAuthFactors":%s}},"LambdaConfig":%s}
                 """.formatted(MAPPER.writeValueAsString(firstFactors), MAPPER.writeValueAsString(lambdaConfig)))
-                .path("UserPool").path("Id").asText();
+                .path("UserPool").path("Id").asString();
         String clientId = cognitoJson("CreateUserPoolClient", """
                 {"UserPoolId":"%s","ClientName":"passwordless","AllowedOAuthFlowsUserPoolClient":true,
                  "AllowedOAuthFlows":["code"],"AllowedOAuthScopes":["openid","email"],"CallbackURLs":["%s"],
                  "SupportedIdentityProviders":["COGNITO"],"ExplicitAuthFlows":["ALLOW_USER_AUTH","ALLOW_REFRESH_TOKEN_AUTH"]}
-                """.formatted(poolId, CALLBACK)).path("UserPoolClient").path("ClientId").asText();
+                """.formatted(poolId, CALLBACK)).path("UserPoolClient").path("ClientId").asString();
         String email = addEmailUser(poolId, withPassword, true);
         JsonNode user = cognitoJson("AdminGetUser", """
                 {"UserPoolId":"%s","Username":"%s"}
                 """.formatted(poolId, email));
         String sub = null;
         for (JsonNode attribute : user.path("UserAttributes")) {
-            if ("sub".equals(attribute.path("Name").asText())) {
-                sub = attribute.path("Value").asText();
+            if ("sub".equals(attribute.path("Name").asString())) {
+                sub = attribute.path("Value").asString();
             }
         }
         return new PasswordlessPool(poolId, clientId, email, sub);
@@ -1502,7 +1503,7 @@ class CognitoManagedLoginIntegrationTest {
     private static String latestEmailCode(String email) throws Exception {
         JsonNode messages = emailsTo(email);
         assertEquals(1, messages.size(), messages.toString());
-        return CognitoCodes.emailSignInCode(messages.get(0).path("Body").path("text_part").asText());
+        return CognitoCodes.emailSignInCode(messages.get(0).path("Body").path("text_part").asString());
     }
 
     private static JsonNode emailsTo(String email) {
@@ -1633,12 +1634,12 @@ class CognitoManagedLoginIntegrationTest {
 
     /** The access token's scopes, as a set: AWS does not promise their order. */
     private static Set<String> scopes(String accessToken) throws Exception {
-        return Set.of(jwtPayload(accessToken).path("scope").asText().split(" "));
+        return Set.of(jwtPayload(accessToken).path("scope").asString().split(" "));
     }
 
     private static Set<String> fieldNames(Response tokens) throws Exception {
         Set<String> names = new HashSet<>();
-        MAPPER.readTree(tokens.asString()).fieldNames().forEachRemaining(names::add);
+        MAPPER.readTree(tokens.asString()).propertyNames().iterator().forEachRemaining(names::add);
         return names;
     }
 

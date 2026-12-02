@@ -6,6 +6,7 @@ import io.vertx.core.Promise;
 import io.vertx.core.Vertx;
 import io.vertx.core.net.NetClient;
 import io.vertx.core.net.NetServer;
+import io.vertx.core.net.NetServerOptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
@@ -51,7 +52,7 @@ class TlsProxyServerReservedPortTest {
 
         Vertx vertx = mock(Vertx.class);
         when(vertx.createNetClient()).thenReturn(mock(NetClient.class));
-        when(vertx.createNetServer(any())).thenReturn(server);
+        when(vertx.createNetServer(any(NetServerOptions.class))).thenReturn(server);
 
         return new TlsProxyServer(vertx, config, "127.0.0.1", 4510, 4511);
     }
@@ -85,7 +86,7 @@ class TlsProxyServerReservedPortTest {
 
         Vertx vertx = mock(Vertx.class);
         when(vertx.createNetClient()).thenReturn(mock(NetClient.class));
-        when(vertx.createNetServer(any())).thenReturn(server);
+        when(vertx.createNetServer(any(NetServerOptions.class))).thenReturn(server);
 
         TlsProxyServer proxy = new TlsProxyServer(vertx, config, "127.0.0.1", 4510, 4511);
         beforeStart.accept(proxy);

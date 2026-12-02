@@ -1,12 +1,13 @@
 package io.floci.aws.services.pipes;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
@@ -16,7 +17,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class PipesFilterMatcherTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String EVENT = "{\"source\":\"com.shop\",\"detail-type\":\"Order Placed\","
             + "\"resources\":[\"arn:aws:sqs:us-east-1:000000000000:a\",\"r2\"],"
             + "\"detail\":{\"total\":750,\"status\":\"NEW\",\"customer\":{\"tier\":\"gold\"},\"note\":null,"
@@ -62,8 +63,8 @@ class PipesFilterMatcherTest {
                 ]}}""");
         List<JsonNode> result = matcher.applyFilterCriteria(records, sp);
         assertEquals(2, result.size());
-        assertEquals("aws:sqs", result.get(0).get("eventSource").asText());
-        assertEquals("aws:kinesis", result.get(1).get("eventSource").asText());
+        assertEquals("aws:sqs", result.get(0).get("eventSource").asString());
+        assertEquals("aws:kinesis", result.get(1).get("eventSource").asString());
     }
 
     // ──────────────────────────── matchesRecord ────────────────────────────

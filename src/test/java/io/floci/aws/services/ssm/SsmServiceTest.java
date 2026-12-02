@@ -1,8 +1,7 @@
 package io.floci.aws.services.ssm;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -22,6 +21,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -49,7 +50,7 @@ import static org.mockito.Mockito.when;
 
 class SsmServiceTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final List<Map<String, Object>> events = new ArrayList<>();
     private SsmService ssmService;
@@ -179,6 +180,35 @@ class SsmServiceTest {
         ssmService.putParameter("/app/key", "v1", "String", null, false, region);
         assertThrows(AwsException.class, () ->
                 ssmService.putParameter("/app/key", "v2", "String", null, false, region));
+    }
+
+    @Test
+    void putParameterOverwriteWithoutATypeKeepsTheStoredType() {
+        String region = "eu-west-1";
+        ssmService.putParameter("/app/hosts", "a,b", "StringList", null, false, region);
+        ssmService.putParameter("/app/hosts", "a,b,c", null, null, true, region);
+        Parameter param = ssmService.getParameter("/app/hosts", region);
+
+        assertEquals("StringList", param.getType());
+        assertEquals("a,b,c", param.getValue());
+        assertEquals(2, param.getVersion());
+    }
+
+    @Test
+    void putParameterOverwriteWithATypeReplacesTheStoredType() {
+        String region = "eu-west-1";
+        ssmService.putParameter("/app/hosts", "a,b", "StringList", null, false, region);
+        ssmService.putParameter("/app/hosts", "a", "String", null, true, region);
+
+        assertEquals("String", ssmService.getParameter("/app/hosts", region).getType());
+    }
+
+    @Test
+    void putParameterCreateWithoutATypeStoresAString() {
+        String region = "eu-west-1";
+        ssmService.putParameter("/app/new", "v1", null, null, false, region);
+
+        assertEquals("String", ssmService.getParameter("/app/new", region).getType());
     }
 
     @Test

@@ -1,11 +1,8 @@
 package io.floci.aws.services.applicationautoscaling;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.services.applicationautoscaling.model.Alarm;
 import io.floci.aws.services.applicationautoscaling.model.PredefinedMetricSpecification;
@@ -21,6 +18,10 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -183,10 +184,10 @@ public class ApplicationAutoScalingJsonHandler {
         }
         List<String> names = new ArrayList<>();
         for (JsonNode name : value) {
-            if (!name.isTextual()) {
+            if (!name.isString()) {
                 throw new AwsException("ValidationException", "ScheduledActionNames must contain only strings.", 400);
             }
-            names.add(name.textValue());
+            names.add(name.stringValue(null));
         }
         return names;
     }
@@ -196,10 +197,10 @@ public class ApplicationAutoScalingJsonHandler {
         if (value == null) {
             return null;
         }
-        if (!value.isTextual()) {
+        if (!value.isString()) {
             throw new AwsException("ValidationException", field + " must be a string.", 400);
         }
-        return value.textValue();
+        return value.stringValue(null);
     }
 
     private static Integer strictInteger(JsonNode request, String field) {
@@ -207,10 +208,10 @@ public class ApplicationAutoScalingJsonHandler {
         if (value == null) {
             return null;
         }
-        if (!value.isIntegralNumber() || !value.canConvertToInt()) {
+        if (!value.isIntegralNumber() || !JsonNodes.canConvertToInt(value)) {
             throw new AwsException("ValidationException", field + " must be an integer.", 400);
         }
-        return value.intValue();
+        return JsonNodes.intValue(value);
     }
 
     // ---------------------------------------------------------------- scaling policies
@@ -435,9 +436,9 @@ public class ApplicationAutoScalingJsonHandler {
             return null;
         }
         SuspendedState state = new SuspendedState();
-        state.setDynamicScalingInSuspended(node.path("DynamicScalingInSuspended").asBoolean(false));
-        state.setDynamicScalingOutSuspended(node.path("DynamicScalingOutSuspended").asBoolean(false));
-        state.setScheduledScalingSuspended(node.path("ScheduledScalingSuspended").asBoolean(false));
+        state.setDynamicScalingInSuspended(JsonNodes.asBoolean(node.path("DynamicScalingInSuspended"), false));
+        state.setDynamicScalingOutSuspended(JsonNodes.asBoolean(node.path("DynamicScalingOutSuspended"), false));
+        state.setScheduledScalingSuspended(JsonNodes.asBoolean(node.path("ScheduledScalingSuspended"), false));
         return state;
     }
 
@@ -454,10 +455,10 @@ public class ApplicationAutoScalingJsonHandler {
             return null;
         }
         Map<String, String> tags = new HashMap<>();
-        Iterator<Map.Entry<String, JsonNode>> fields = node.fields();
+        Iterator<Map.Entry<String, JsonNode>> fields = node.properties().iterator();
         while (fields.hasNext()) {
             Map.Entry<String, JsonNode> entry = fields.next();
-            tags.put(entry.getKey(), entry.getValue().asText());
+            tags.put(entry.getKey(), JsonNodes.asText(entry.getValue()));
         }
         return tags;
     }
@@ -467,18 +468,18 @@ public class ApplicationAutoScalingJsonHandler {
             return List.of();
         }
         List<String> values = new ArrayList<>();
-        node.forEach(item -> values.add(item.asText()));
+        node.forEach(item -> values.add(JsonNodes.asText(item)));
         return values;
     }
 
     private static String text(JsonNode node, String field) {
         JsonNode value = node.path(field);
-        return value.isMissingNode() || value.isNull() ? null : value.asText();
+        return value.isMissingNode() || value.isNull() ? null : JsonNodes.asText(value);
     }
 
     private static Integer integer(JsonNode node, String field) {
         JsonNode value = node.path(field);
-        return value.isMissingNode() || value.isNull() ? null : value.asInt();
+        return value.isMissingNode() || value.isNull() ? null : JsonNodes.asInt(value, 0);
     }
 
     private static Integer optionalMaxResults(JsonNode request) {
@@ -486,9 +487,9 @@ public class ApplicationAutoScalingJsonHandler {
         if (value == null || value.isNull()) {
             return null;
         }
-        if (!value.isIntegralNumber() || !value.canConvertToInt()) {
+        if (!value.isIntegralNumber() || !JsonNodes.canConvertToInt(value)) {
             throw new AwsException("ValidationException", "MaxResults must be an integer.", 400);
         }
-        return value.intValue();
+        return JsonNodes.intValue(value);
     }
 }

@@ -2,6 +2,7 @@ package io.floci.aws.services.eventbridgev2;
 
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -12,6 +13,7 @@ import java.util.concurrent.locks.LockSupport;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class OrderedQueueTest {
@@ -121,6 +123,48 @@ class OrderedQueueTest {
         release.countDown();
         await().atMost(5, TimeUnit.SECONDS).until(() -> seen.size() == 1);
         assertEquals(List.of(1), seen);
+    }
+
+    @Test
+    void close_dropsTheWaitingItemsAndMarksTheQueueClosed() {
+        OrderedQueue<Integer> queue = new OrderedQueue<>();
+        queue.addAll(List.of(1, 2, 3));
+        assertFalse(queue.isClosed());
+
+        queue.close();
+
+        assertTrue(queue.isClosed());
+        assertEquals(0, queue.size());
+    }
+
+    @Test
+    void awaitClosed_returnsEarlyOnceClosed() throws InterruptedException {
+        OrderedQueue<Integer> queue = new OrderedQueue<>();
+        CountDownLatch started = new CountDownLatch(1);
+        List<Boolean> results = Collections.synchronizedList(new ArrayList<>());
+        Thread waiter = Thread.ofVirtual().start(() -> {
+            started.countDown();
+            try {
+                results.add(queue.awaitClosed(Duration.ofHours(1)));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        assertTrue(started.await(5, TimeUnit.SECONDS));
+
+        queue.close();
+
+        waiter.join(10_000);
+        assertEquals(List.of(true), results);
+        assertTrue(queue.awaitClosed(Duration.ofHours(1)));
+    }
+
+    @Test
+    void awaitClosed_returnsFalseAfterTheTimeoutWhenNotClosed() throws InterruptedException {
+        OrderedQueue<Integer> queue = new OrderedQueue<>();
+
+        assertFalse(queue.awaitClosed(Duration.ofMillis(20)));
+        assertFalse(queue.isClosed());
     }
 
     private static void work(int item, AtomicInteger running, AtomicInteger highest, List<Integer> seen) {

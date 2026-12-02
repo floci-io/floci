@@ -23,7 +23,7 @@ class CognitoDeletionProtectionIntegrationTest {
     void deleteUserPool_deletionProtectionActive_isRefusedUntilDeactivated() throws Exception {
         String poolId = cognitoJson("CreateUserPool", """
                 {"PoolName": "cognito-deletion-protection-it", "DeletionProtection": "ACTIVE"}
-                """).path("UserPool").path("Id").asText();
+                """).path("UserPool").path("Id").asString();
 
         cognitoAction("DescribeUserPool", "{\"UserPoolId\": \"" + poolId + "\"}")
                 .then()
@@ -59,14 +59,14 @@ class CognitoDeletionProtectionIntegrationTest {
     void deleteUserPool_deletionProtectionInactiveOrUnset_deletes() throws Exception {
         String unset = cognitoJson("CreateUserPool", """
                 {"PoolName": "cognito-deletion-protection-unset-it"}
-                """).path("UserPool").path("Id").asText();
+                """).path("UserPool").path("Id").asString();
         cognitoAction("DeleteUserPool", "{\"UserPoolId\": \"" + unset + "\"}")
                 .then()
                 .statusCode(200);
 
         String inactive = cognitoJson("CreateUserPool", """
                 {"PoolName": "cognito-deletion-protection-inactive-it", "DeletionProtection": "INACTIVE"}
-                """).path("UserPool").path("Id").asText();
+                """).path("UserPool").path("Id").asString();
         cognitoAction("DeleteUserPool", "{\"UserPoolId\": \"" + inactive + "\"}")
                 .then()
                 .statusCode(200);

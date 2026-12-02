@@ -1,15 +1,17 @@
 package io.floci.aws.services.bedrockruntime.backend;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonExceptions;
 import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
 import io.vertx.ext.web.RoutingContext;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -123,8 +125,8 @@ public class ProxyBackend implements BedrockBackend {
             try (InputStream body = call.response().body();
                  Stream<String> lines = new BufferedReader(new InputStreamReader(body, StandardCharsets.UTF_8)).lines()) {
                 BedrockOpenAiTranslator.streamBedrockEvents(objectMapper, lines, output, startNanos);
-            } catch (IOException failure) {
-                throw new UncheckedIOException(failure);
+            } catch (IOException | JacksonException failure) {
+                throw new UncheckedIOException(JacksonExceptions.asIOException(failure));
             } finally {
                 call.finish();
             }

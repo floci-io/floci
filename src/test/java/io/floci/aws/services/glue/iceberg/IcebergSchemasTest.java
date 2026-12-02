@@ -1,9 +1,10 @@
 package io.floci.aws.services.glue.iceberg;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.glue.model.Column;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -15,7 +16,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /** The Iceberg {@code CreateTableRequest} an Athena Iceberg {@code CREATE TABLE} describes. */
 class IcebergSchemasTest {
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private static Column column(String name, String type) {
         return new Column(name, type);
@@ -48,9 +49,9 @@ class IcebergSchemasTest {
                  {"id":6,"name":"ts","required":false,"type":"timestamp"},
                  {"id":7,"name":"flag","required":false,"type":"boolean"}]}
                 """), request.path("schema"));
-        assertEquals("events", request.path("name").asText());
-        assertEquals("s3://lake/events", request.path("location").asText());
-        assertEquals("2", request.path("properties").path("format-version").asText());
+        assertEquals("events", request.path("name").asString());
+        assertEquals("s3://lake/events", request.path("location").asString());
+        assertEquals("2", request.path("properties").path("format-version").asString());
     }
 
     @Test
@@ -101,8 +102,8 @@ class IcebergSchemasTest {
         JsonNode spec = IcebergSchemas.createTableRequest("t", columns, List.of(
                 new IcebergSchemas.PartitionField("month", null, "dt"),
                 new IcebergSchemas.PartitionField("bucket", 8, "name")), null, Map.of()).path("partition-spec");
-        assertEquals("month", spec.path("fields").get(0).path("transform").asText());
-        assertEquals("bucket[8]", spec.path("fields").get(1).path("transform").asText());
+        assertEquals("month", spec.path("fields").get(0).path("transform").asString());
+        assertEquals("bucket[8]", spec.path("fields").get(1).path("transform").asString());
     }
 
     @Test

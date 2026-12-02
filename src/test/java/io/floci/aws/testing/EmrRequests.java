@@ -1,10 +1,11 @@
 package io.floci.aws.testing;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.emr.EmrService;
 import io.floci.aws.services.emr.model.EmrCluster;
 import io.restassured.response.Response;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
 import java.util.List;
@@ -16,7 +17,7 @@ import static org.awaitility.Awaitility.await;
 /** One EMR JSON-protocol call, in the default Region or a named one. */
 public final class EmrRequests {
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final Set<String> UNFINISHED_STEP_STATES = Set.of("PENDING", "RUNNING");
     private static final Set<String> TERMINATED_CLUSTER_STATES = Set.of("TERMINATED", "TERMINATED_WITH_ERRORS");
     private static final Duration STEP_TIMEOUT = Duration.ofMinutes(5);

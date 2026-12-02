@@ -1,11 +1,12 @@
 package io.floci.aws.services.ecr;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.ObjectReader;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectReader;
 
 import java.util.ArrayList;
 import java.util.EnumMap;
@@ -81,7 +82,7 @@ public record EcrLifecyclePolicy(List<Rule> rules) {
                        StorageClass storageClass, CountType countType, int countNumber, ActionType action) {}
 
     private static final ObjectReader SINGLE_JSON_VALUE =
-            new ObjectMapper().reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+            JacksonConfig.jsonMapper().reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     private static final int MAX_RULES = 50;
     private static final int MAX_TAG_PREFIXES = 10;
     private static final int MAX_PATTERN_WILDCARDS = 4;
@@ -98,7 +99,7 @@ public record EcrLifecyclePolicy(List<Rule> rules) {
         JsonNode policy;
         try {
             policy = text == null ? null : SINGLE_JSON_VALUE.readTree(text);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw parsingFailure();
         }
         if (policy == null || policy.isMissingNode()) {
@@ -160,7 +161,7 @@ public record EcrLifecyclePolicy(List<Rule> rules) {
      * {@code days}, and none takes a member the guide does not list.
      */
     private static boolean matchesACountSchema(JsonNode selection) {
-        for (Iterator<String> members = selection.fieldNames(); members.hasNext(); ) {
+        for (Iterator<String> members = selection.propertyNames().iterator(); members.hasNext(); ) {
             if (!SELECTION_MEMBERS.contains(members.next())) {
                 return false;
             }
@@ -172,17 +173,17 @@ public record EcrLifecyclePolicy(List<Rule> rules) {
         JsonNode countUnit = selection.get("countUnit");
         return countType == CountType.IMAGE_COUNT_MORE_THAN
                 ? countUnit == null
-                : countUnit != null && countUnit.isTextual() && countUnit.asText().equals("days");
+                : countUnit != null && countUnit.isString() && JsonNodes.asText(countUnit).equals("days");
     }
 
     /** An expire action carries only its type; a transition can also carry where it moves images to. */
     private static void checkActionSchema(JsonNode action) {
-        String type = action.path("type").isTextual() ? action.get("type").asText() : "";
+        String type = action.path("type").isString() ? JsonNodes.asText(action.get("type")) : "";
         JsonNode target = action.get("targetStorageClass");
         boolean matched = switch (type) {
             case "expire" -> action.size() == 1;
-            case "transition" -> action.size() == 1 || action.size() == 2 && target != null && target.isTextual()
-                    && target.asText().equals(StorageClass.ARCHIVE.wireName);
+            case "transition" -> action.size() == 1 || action.size() == 2 && target != null && target.isString()
+                    && JsonNodes.asText(target).equals(StorageClass.ARCHIVE.wireName);
             default -> false;
         };
         if (!matched) {
@@ -215,7 +216,7 @@ public record EcrLifecyclePolicy(List<Rule> rules) {
         requireType(node, "integer");
         if (node.bigIntegerValue().signum() < 1) {
             throw schemaFailure("numeric instance is lower than the required minimum (minimum: 1, found: "
-                    + node.asText() + ")");
+                    + JsonNodes.asText(node) + ")");
         }
     }
 
@@ -253,32 +254,32 @@ public record EcrLifecyclePolicy(List<Rule> rules) {
         StorageClass storageClass = selection.has("storageClass")
                 ? wireValue(selection.get("storageClass"), StorageClass.values(), storage -> storage.wireName)
                 : StorageClass.STANDARD;
-        boolean transition = action.get("type").asText().equals("transition");
-        if (tagStatus == null || storageClass == null || !rule.get("rulePriority").canConvertToInt()
-                || !selection.get("countNumber").canConvertToInt()
+        boolean transition = JsonNodes.asText(action.get("type")).equals("transition");
+        if (tagStatus == null || storageClass == null || !JsonNodes.canConvertToInt(rule.get("rulePriority"))
+                || !JsonNodes.canConvertToInt(selection.get("countNumber"))
                 || transition && !action.has("targetStorageClass")) {
             throw parsingFailure();
         }
-        return new Rule(rule.get("rulePriority").intValue(), tagStatus, strings(selection.get("tagPatternList")),
+        return new Rule(JsonNodes.intValue(rule.get("rulePriority")), tagStatus, strings(selection.get("tagPatternList")),
                 strings(selection.get("tagPrefixList")), storageClass,
                 wireValue(selection.get("countType"), CountType.values(), CountType::wireName),
-                selection.get("countNumber").intValue(), transition ? ActionType.TRANSITION : ActionType.EXPIRE);
+                JsonNodes.intValue(selection.get("countNumber")), transition ? ActionType.TRANSITION : ActionType.EXPIRE);
     }
 
     private static List<String> strings(JsonNode values) {
         List<String> strings = new ArrayList<>();
         if (values != null) {
-            values.forEach(value -> strings.add(value.asText()));
+            values.forEach(value -> strings.add(JsonNodes.asText(value)));
         }
         return List.copyOf(strings);
     }
 
     private static <E> E wireValue(JsonNode node, E[] values, Function<E, String> wireName) {
-        if (node == null || !node.isTextual()) {
+        if (node == null || !node.isString()) {
             return null;
         }
         for (E value : values) {
-            if (wireName.apply(value).equals(node.asText())) {
+            if (wireName.apply(value).equals(JsonNodes.asText(node))) {
                 return value;
             }
         }

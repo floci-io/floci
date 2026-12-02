@@ -1,9 +1,9 @@
 package io.floci.aws.core.storage;
 
-import com.fasterxml.jackson.core.JsonFactory;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import io.floci.aws.core.common.JacksonConfig;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.cfg.DateTimeFeature;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * The JSON form the file storages keep records in: Java time types, written as ISO-8601 text rather than numbers.
@@ -18,12 +18,17 @@ public final class StorageJson {
 
     /** A mapper that reads and writes records as the file storages do. */
     public static ObjectMapper mapper() {
-        return configure(new ObjectMapper());
+        return builder().build();
     }
 
-    /** As above, over {@code factory}, as the write-ahead log's CBOR mapper is. */
-    static ObjectMapper mapper(JsonFactory factory) {
-        return configure(new ObjectMapper(factory));
+    /** A builder of {@link #mapper()}, for a storage that writes its file differently (indented). */
+    static JsonMapper.Builder builder() {
+        return JacksonConfig.jsonMapperBuilder().disable(DateTimeFeature.WRITE_DATES_AS_TIMESTAMPS);
+    }
+
+    /** As {@link #mapper()}, in CBOR, as the write-ahead log's records are. */
+    static ObjectMapper cborMapper() {
+        return JacksonConfig.cborMapperBuilder().disable(DateTimeFeature.WRITE_DATES_AS_TIMESTAMPS).build();
     }
 
     /**
@@ -33,9 +38,5 @@ public final class StorageJson {
     @SuppressWarnings("unchecked")
     public static <V> V copy(V record) {
         return (V) COPIES.convertValue(record, record.getClass());
-    }
-
-    private static ObjectMapper configure(ObjectMapper mapper) {
-        return mapper.registerModule(new JavaTimeModule()).disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
     }
 }

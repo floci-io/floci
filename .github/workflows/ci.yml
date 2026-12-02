@@ -10,6 +10,9 @@ on:
       - '.github/ci/**'
       - '.github/scripts/release-binaries-*'
       - '.github/scripts/release-images-*'
+      - '.github/scripts/nightly-images-*'
+      - '.github/workflows/nightly.yml'
+      - '.github/release-tooling/contributors*'
       - '.github/workflows/ci.yml'
   pull_request:
     # ready_for_review is not a default type: without it, marking a draft ready
@@ -21,6 +24,9 @@ on:
       - '.github/ci/**'
       - '.github/scripts/release-binaries-*'
       - '.github/scripts/release-images-*'
+      - '.github/scripts/nightly-images-*'
+      - '.github/workflows/nightly.yml'
+      - '.github/release-tooling/contributors*'
       - '.github/workflows/ci.yml'
 
 permissions:
@@ -70,7 +76,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           java-version: '25'
           distribution: 'temurin'
@@ -114,6 +120,8 @@ jobs:
           python3 -m unittest discover -s .github/ci -p test_partition.py
           python3 -m unittest discover -s .github/ci -p test_release_binaries.py
           python3 -m unittest discover -s .github/ci -p test_release_images.py
+          python3 -m unittest discover -s .github/ci -p test_nightly_images.py
+          node --test .github/release-tooling/contributors.test.mjs
           .github/ci/partition.sh all-classes.txt "$SHARD_TOTAL" "${{ matrix.shard }}" > shard.txt
           # An empty includesFile makes surefire fall back to its default includes
           # and run the ENTIRE suite into this shard's timeout.

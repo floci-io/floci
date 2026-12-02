@@ -1,7 +1,5 @@
 package io.floci.aws.services.cloudtrail;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.cloudtrail.model.DataResource;
 import io.floci.aws.services.cloudtrail.model.EventSelector;
@@ -12,6 +10,8 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayInputStream;
 import java.util.List;
@@ -79,9 +79,9 @@ class CloudTrailAccountDeliveryIntegrationTest {
                 }
                 JsonNode records = readDeliveredRecords(account, REGION, buckets.get(account));
                 assertEquals(1, records.size());
-                assertEquals("Data", records.get(0).path("eventCategory").asText());
-                assertEquals(account, records.get(0).path("recipientAccountId").asText());
-                assertEquals(account, records.get(0).path("userIdentity").path("accountId").asText());
+                assertEquals("Data", records.get(0).path("eventCategory").asString());
+                assertEquals(account, records.get(0).path("recipientAccountId").asString());
+                assertEquals(account, records.get(0).path("userIdentity").path("accountId").asString());
                 RequestScopes.runAs(account, REGION, () -> assertEquals(0,
                         trails.pendingRecordCount(new CloudTrailService.TrailKey(REGION, name, REGION))));
             }
@@ -119,9 +119,9 @@ class CloudTrailAccountDeliveryIntegrationTest {
                     s3.listObjects(buckets.get(REGION), null, null, 100).isEmpty()));
             JsonNode records = readDeliveredRecords(FIRST_ACCOUNT, retainedRegion, buckets.get(retainedRegion));
             assertEquals(1, records.size());
-            assertEquals(FIRST_ACCOUNT, records.get(0).path("recipientAccountId").asText());
-            assertEquals(retainedRegion, records.get(0).path("awsRegion").asText());
-            assertEquals("PutObject", records.get(0).path("eventName").asText());
+            assertEquals(FIRST_ACCOUNT, records.get(0).path("recipientAccountId").asString());
+            assertEquals(retainedRegion, records.get(0).path("awsRegion").asString());
+            assertEquals("PutObject", records.get(0).path("eventName").asString());
             RequestScopes.runAs(FIRST_ACCOUNT, retainedRegion, () -> assertEquals(0,
                     trails.pendingRecordCount(new CloudTrailService.TrailKey(retainedRegion, name, retainedRegion))));
         } finally {

@@ -1,6 +1,6 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -25,7 +25,7 @@ final class VendoredShapes {
         Map<String, Pattern> patterns = new HashMap<>();
         for (Map.Entry<String, JsonNode> shape : shapes.properties()) {
             if (shape.getValue().has("pattern")) {
-                patterns.put(shape.getKey(), VendoredPatterns.compile(shape.getValue().get("pattern").asText()));
+                patterns.put(shape.getKey(), VendoredPatterns.compile(JsonNodes.asText(shape.getValue().get("pattern"))));
             }
         }
         return patterns;
@@ -64,7 +64,7 @@ final class VendoredShapes {
     private static void addLength(List<String> violations, JsonNode shape, String text, String path,
                                   SmithyValidationErrors.Violations messages) {
         String length = messages.lengthOutOfRange(path, text,
-                shape.path("min").asInt(0), shape.path("max").asInt(Integer.MAX_VALUE));
+                JsonNodes.asInt(shape.path("min"), 0), JsonNodes.asInt(shape.path("max"), Integer.MAX_VALUE));
         if (length != null) {
             violations.add(length);
         }
@@ -88,7 +88,7 @@ final class VendoredShapes {
     /** The values a shape's enum admits, in the model's order, or none for a shape without one. */
     static List<String> enumValues(JsonNode shape) {
         List<String> values = new ArrayList<>();
-        shape.path("enum").forEach(choice -> values.add(choice.asText()));
+        shape.path("enum").forEach(choice -> values.add(JsonNodes.asText(choice)));
         return values;
     }
 

@@ -115,14 +115,30 @@ public class IamActionRegistry {
 
     /** The serving method identifies these actions even when path encoding or matrix parameters vary. */
     public String resolveMatchedRoute(String credentialScope, ResourceInfo resourceInfo) {
+        IamOperation iamOperation = iamOperation(credentialScope, resourceInfo);
+        return iamOperation == null ? null
+                : IamAuthorizedActions.actionFor(iamOperation.namespace(), iamOperation.operation());
+    }
+
+    /**
+     * The operation, as {@code <namespace>:<Operation>}, of a request JAX-RS matched to a route whose method or
+     * controller names the generated IAM operation it serves; null when neither does, or names another namespace.
+     */
+    public String matchedRouteOperation(String credentialScope, ResourceInfo resourceInfo) {
+        IamOperation iamOperation = iamOperation(credentialScope, resourceInfo);
+        return iamOperation == null ? null : iamOperation.namespace() + ":" + iamOperation.operation();
+    }
+
+    private static IamOperation iamOperation(String credentialScope, ResourceInfo resourceInfo) {
         if (resourceInfo == null || resourceInfo.getResourceClass() == null) {
             return null;
         }
-        IamOperation iamOperation = resourceInfo.getResourceClass().getAnnotation(IamOperation.class);
-        if (iamOperation == null || !credentialScope.equals(iamOperation.namespace())) {
-            return null;
+        IamOperation iamOperation = resourceInfo.getResourceMethod() == null ? null
+                : resourceInfo.getResourceMethod().getAnnotation(IamOperation.class);
+        if (iamOperation == null) {
+            iamOperation = resourceInfo.getResourceClass().getAnnotation(IamOperation.class);
         }
-        return IamAuthorizedActions.actionFor(iamOperation.namespace(), iamOperation.operation());
+        return iamOperation == null || !credentialScope.equals(iamOperation.namespace()) ? null : iamOperation;
     }
 
     /**

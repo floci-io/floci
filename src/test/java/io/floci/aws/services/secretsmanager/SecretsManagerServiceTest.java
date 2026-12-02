@@ -1,8 +1,7 @@
 package io.floci.aws.services.secretsmanager;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
@@ -20,6 +19,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentMatchers;
 import org.mockito.Mockito;
+import tools.jackson.databind.JsonNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -423,7 +423,7 @@ class SecretsManagerServiceTest {
         SecretsManagerService svc = new SecretsManagerService(
                 new InMemoryStorage<String, Secret>(), 30,
                 new RegionResolver("us-east-1", "000000000000"),
-                mockLambda, new ObjectMapper());
+                mockLambda, JacksonConfig.jsonMapper());
 
         svc.createSecret("my-secret", "value", null, null, null, null, REGION);
         
@@ -454,7 +454,7 @@ class SecretsManagerServiceTest {
         SecretsManagerService svc = new SecretsManagerService(
                 new InMemoryStorage<>(), 30,
                 new RegionResolver("us-east-1", "000000000000"),
-                mockLambda, new ObjectMapper());
+                mockLambda, JacksonConfig.jsonMapper());
 
         svc.createSecret("my-secret", "value", null, null, null, null, REGION);
         Secret.RotationRules rules = new Secret.RotationRules(30, null, null);
@@ -488,7 +488,7 @@ class SecretsManagerServiceTest {
         SecretsManagerService svc = new SecretsManagerService(
                 new InMemoryStorage<>(), 30,
                 new RegionResolver("us-east-1", "000000000000"),
-                mockLambda, new ObjectMapper());
+                mockLambda, JacksonConfig.jsonMapper());
 
         // The secret RDS manages: rotated by RDS itself, so it carries no rotation Lambda.
         svc.createSecret("rds!db-1234", "value", null, null, null, null, "rds", REGION);
@@ -1145,7 +1145,7 @@ class SecretsManagerServiceTest {
         SecretsManagerService svc = new SecretsManagerService(
                 new InMemoryStorage<>(), 30,
                 new RegionResolver("us-east-1", "000000000000"),
-                mockLambda, new ObjectMapper());
+                mockLambda, JacksonConfig.jsonMapper());
 
         svc.createSecret("my-secret", "value", null, null, null, null, REGION);
         Secret.RotationRules rules = new Secret.RotationRules(30, null, null);
@@ -1170,16 +1170,16 @@ class SecretsManagerServiceTest {
         SecretsManagerService svc = new SecretsManagerService(
                 new InMemoryStorage<>(), 30,
                 new RegionResolver("us-east-1", "000000000000"),
-                mockLambda, new ObjectMapper());
+                mockLambda, JacksonConfig.jsonMapper());
 
         svc.createSecret("my-secret", "old-value", null, null, null, null, REGION);
 
         Mockito.when(mockLambda.invoke(Mockito.anyString(), Mockito.anyString(), Mockito.any(byte[].class), Mockito.any()))
                 .thenAnswer(invocation -> {
                     byte[] payloadBytes = invocation.getArgument(2);
-                    JsonNode payload = new ObjectMapper().readTree(payloadBytes);
-                    String step = payload.get("Step").asText();
-                    String token = payload.get("ClientRequestToken").asText();
+                    JsonNode payload = JacksonConfig.jsonMapper().readTree(payloadBytes);
+                    String step = payload.get("Step").asString();
+                    String token = payload.get("ClientRequestToken").asString();
 
                     switch (step) {
                         case "createSecret" ->
@@ -1221,7 +1221,7 @@ class SecretsManagerServiceTest {
         SecretsManagerService svc = new SecretsManagerService(
                 new InMemoryStorage<String, Secret>(), 30,
                 new RegionResolver("us-east-1", "000000000000"),
-                mockLambda, new ObjectMapper());
+                mockLambda, JacksonConfig.jsonMapper());
 
         svc.createSecret("my-secret", "old-value", null, null, null, null, REGION);
 
@@ -1243,7 +1243,7 @@ class SecretsManagerServiceTest {
         SecretsManagerService svc = new SecretsManagerService(
                 new InMemoryStorage<String, Secret>(), 30,
                 new RegionResolver("us-east-1", "000000000000"),
-                mockLambda, new ObjectMapper());
+                mockLambda, JacksonConfig.jsonMapper());
 
         svc.createSecret("my-secret", "old-value", null, null, null, null, REGION);
         
@@ -1253,9 +1253,9 @@ class SecretsManagerServiceTest {
                 .thenAnswer(invocation -> {
                     // Create secret and hold the lock on executor to simulate delay
                     byte[] payloadBytes = invocation.getArgument(2);
-                    JsonNode payload = new ObjectMapper().readTree(payloadBytes);
-                    String step = payload.get("Step").asText();
-                    String token = payload.get("ClientRequestToken").asText();
+                    JsonNode payload = JacksonConfig.jsonMapper().readTree(payloadBytes);
+                    String step = payload.get("Step").asString();
+                    String token = payload.get("ClientRequestToken").asString();
 
                     if ("createSecret".equals(step)) {
                         svc.putSecretValue("my-secret", "new-rotated-value", null, token, REGION, List.of("AWSPENDING"));
@@ -1481,7 +1481,7 @@ class SecretsManagerServiceTest {
      */
     private SecretsManagerService serviceWithKms(KmsService kms) {
         return new SecretsManagerService(new InMemoryStorage<>(), 30,
-                new RegionResolver(REGION, "000000000000"), null, new ObjectMapper(), kms);
+                new RegionResolver(REGION, "000000000000"), null, JacksonConfig.jsonMapper(), kms);
     }
 
     private static KmsKey kmsKey(boolean enabled, String state) {

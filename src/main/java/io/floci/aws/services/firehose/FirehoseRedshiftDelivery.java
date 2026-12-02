@@ -2,6 +2,7 @@ package io.floci.aws.services.firehose;
 
 import io.floci.aws.core.common.DatabaseSecretCredentials;
 import io.floci.aws.core.common.ServicePrincipals;
+import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.services.firehose.model.RedshiftDestination;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
@@ -15,7 +16,6 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
@@ -169,7 +169,7 @@ public class FirehoseRedshiftDelivery {
     }
 
     private static void runJdbc(String jdbcUrl, String user, String password, String sql) throws SQLException {
-        Connection connection = DriverManager.getConnection(jdbcUrl, connectionProperties(user, password));
+        Connection connection = JdbcConnections.open(jdbcUrl, connectionProperties(user, password));
         executeAndClose(connection, sql);
     }
 

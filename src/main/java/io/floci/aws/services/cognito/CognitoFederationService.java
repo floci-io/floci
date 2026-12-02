@@ -1,13 +1,14 @@
 package io.floci.aws.services.cognito;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cognito.model.CognitoAuthorizationCode;
 import io.floci.aws.services.cognito.model.CognitoAuthorizationTransaction;
 import io.floci.aws.services.cognito.model.CognitoUser;
 import io.floci.aws.services.cognito.model.IdentityProvider;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
 
 import java.net.URI;
 import java.net.URLEncoder;
@@ -135,7 +136,7 @@ public class CognitoFederationService {
         for (Map.Entry<String, String> mapping : provider.getAttributeMapping().entrySet()) {
             JsonNode claim = claims.get(mapping.getValue());
             if (claim != null && !claim.isNull() && claim.isValueNode()) {
-                attributes.put(mapping.getKey(), claim.asText());
+                attributes.put(mapping.getKey(), JsonNodes.asText(claim));
             }
         }
         return attributes;
@@ -160,10 +161,10 @@ public class CognitoFederationService {
             return null;
         }
         JsonNode value = json.get(fieldName);
-        if (value == null || value.isNull() || !value.isValueNode() || value.asText().isBlank()) {
+        if (value == null || value.isNull() || !value.isValueNode() || JsonNodes.asText(value).isBlank()) {
             return null;
         }
-        return value.asText();
+        return JsonNodes.asText(value);
     }
 
     private String requiredProviderDetail(IdentityProvider provider, String detailName, String description) {

@@ -256,6 +256,13 @@ class Ec2SystemdGuestDockerIntegrationTest {
             ContainerExec.Result cgroupfs =ContainerExec.runMerged(docker, containerId,
                     new String[]{"sh", "-c", "mkdir /sys/fs/cgroup/.floci-w && rmdir /sys/fs/cgroup/.floci-w"}, 30);
             assertEquals(0, cgroupfs.exitCode(), "guest's cgroupfs is not writable: " + cgroupfs.summary());
+
+            // Its /run is a shared mount, as systemd makes it on an instance, so a pod's mount propagation from
+            // under it (istio-cni's /var/run/netns) works on a node whose kubelet runs in the guest.
+            ContainerExec.Result run = ContainerExec.runMerged(docker, containerId,
+                    new String[]{"sh", "-c", "grep ' /run ' /proc/self/mountinfo"}, 30);
+            assertEquals(0, run.exitCode(), "guest has no /run mount: " + run.summary());
+            assertTrue(run.stdout().contains(" shared:"), "guest's /run is not shared: " + run.stdout());
         } finally {
             // terminate() removes the container and releases the SSH port in the shared allocator.
             CountDownLatch torndown = new CountDownLatch(1);

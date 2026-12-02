@@ -1,6 +1,5 @@
 package io.floci.aws.services.fis;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -10,6 +9,7 @@ import io.floci.aws.services.fis.model.IdempotencyRecord;
 import io.floci.aws.services.fis.model.ResolvedTarget;
 import io.floci.aws.services.fis.model.SafetyLever;
 import io.floci.aws.services.fis.model.TargetAccountConfiguration;
+import tools.jackson.core.type.TypeReference;
 
 import java.util.Map;
 

@@ -1,6 +1,7 @@
 package io.floci.aws.services.codeartifact;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.MultipartFormParser;
 import io.floci.aws.core.common.StreamingResponses;
 import io.floci.aws.services.codeartifact.CodeArtifactService.AuthorizationTokenScope;
@@ -99,7 +100,7 @@ public class CodeArtifactNuGetController {
 
     @GET
     @Path("v3/index.json")
-    @Produces(MediaType.APPLICATION_JSON)
+    @Produces(MediaTypes.APPLICATION_JSON_UTF8)
     public Response serviceIndex(@Context HttpHeaders headers, @PathParam("domain") String domain,
                                   @PathParam("repository") String repository) {
         RepositoryHandle handle = requireRepository(headers, domain, repository);
@@ -130,7 +131,7 @@ public class CodeArtifactNuGetController {
 
     @GET
     @Path("v3/package/{id}/index.json")
-    @Produces(MediaType.APPLICATION_JSON)
+    @Produces(MediaTypes.APPLICATION_JSON_UTF8)
     public Response packageVersions(@Context HttpHeaders headers, @PathParam("domain") String domain,
                                      @PathParam("repository") String repository, @PathParam("id") String id) {
         RepositoryHandle handle = requireRepository(headers, domain, repository);

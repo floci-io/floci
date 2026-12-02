@@ -1,12 +1,12 @@
 package io.floci.aws.core.storage;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.testing.FileSystemAssumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.core.type.TypeReference;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -66,7 +66,7 @@ class StorageFactoryPartitionedTest {
 
     @Test
     void anExistingSingleFileIsMigratedOnFirstUse() throws Exception {
-        new ObjectMapper().writeValue(tempDir.resolve("svc-items.json").toFile(),
+        JacksonConfig.jsonMapper().writeValue(tempDir.resolve("svc-items.json").toFile(),
                 Map.of("000000000000/table-a", Map.of("k", "v")));
 
         AccountAwareStorageBackend<Map<String, String>> store = newFactory("persistent")
@@ -151,7 +151,7 @@ class StorageFactoryPartitionedTest {
         legacy.put("000000000000/table-a", Map.of("k", "from-wal"));
         legacy.shutdown();
         Path plain = tempDir.resolve("svc-items.json");
-        new ObjectMapper().writeValue(plain.toFile(), Map.of("000000000000/table-a", Map.of("k", "from-plain")));
+        JacksonConfig.jsonMapper().writeValue(plain.toFile(), Map.of("000000000000/table-a", Map.of("k", "from-plain")));
         FileTime older = FileTime.from(Instant.parse("2020-01-01T00:00:00Z"));
         Files.setLastModifiedTime(tempDir.resolve("svc-items-snapshot.json"), older);
         Files.setLastModifiedTime(tempDir.resolve("svc-items.wal"), older);

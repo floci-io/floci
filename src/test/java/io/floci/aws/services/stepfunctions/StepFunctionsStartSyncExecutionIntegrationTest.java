@@ -1,7 +1,6 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
@@ -10,6 +9,8 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -27,7 +28,7 @@ class StepFunctionsStartSyncExecutionIntegrationTest {
     private static final String SFN_CONTENT_TYPE = "application/x-amz-json-1.0";
     private static final String ROLE_ARN = "arn:aws:iam::000000000000:role/test-role";
     private static final String RESOURCE = "arn:aws:states:::aws-sdk:sfn:startSyncExecution";
-    private static final ObjectMapper mapper = new ObjectMapper();
+    private static final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private static String succeedingChildArn;
     private static String failingChildArn;
@@ -109,16 +110,16 @@ class StepFunctionsStartSyncExecutionIntegrationTest {
         assertEquals("SUCCEEDED", describe.jsonPath().getString("status"));
 
         JsonNode output = mapper.readTree(describe.jsonPath().getString("output"));
-        assertEquals("SUCCEEDED", output.path("status").asText());
-        assertEquals(succeedingChildArn, output.path("childArn").asText());
+        assertEquals("SUCCEEDED", output.path("status").asString());
+        assertEquals(succeedingChildArn, output.path("childArn").asString());
 
         // The SDK renders a timestamp as ISO-8601, where the wire response carries epoch seconds.
-        assertTrue(output.path("startDate").asText()
+        assertTrue(output.path("startDate").asString()
                         .matches("\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z"),
                 "StartDate is not the SDK's ISO-8601 rendering: " + output.path("startDate"));
 
         // Output arrives as a JSON string, the way the AWS SDK integration returns it.
-        JsonNode childOutput = mapper.readTree(output.path("childOutput").asText());
+        JsonNode childOutput = mapper.readTree(output.path("childOutput").asString());
         assertTrue(childOutput.path("approved").asBoolean());
         assertEquals(1200, childOutput.path("echoedAmount").asInt());
     }
@@ -153,9 +154,9 @@ class StepFunctionsStartSyncExecutionIntegrationTest {
         assertEquals("SUCCEEDED", describe.jsonPath().getString("status"));
 
         JsonNode output = mapper.readTree(describe.jsonPath().getString("output"));
-        assertEquals("FAILED", output.path("status").asText());
-        assertEquals("PoolClosed", output.path("error").asText());
-        assertEquals("the pool is already closed", output.path("cause").asText());
+        assertEquals("FAILED", output.path("status").asString());
+        assertEquals("PoolClosed", output.path("error").asString());
+        assertEquals("the pool is already closed", output.path("cause").asString());
     }
 
     @Test
