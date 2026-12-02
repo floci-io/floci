@@ -183,6 +183,28 @@ class CloudWatchLogsResourcePolicyIntegrationTest {
     }
 
     @Test
+    void aScopedPutNeedsTheCurrentRevisionToUpdateAndRefusesOneOnFirstCreate() {
+        String arn = "arn:aws:logs:us-east-1:000000000000:log-group:rp-" + UUID.randomUUID();
+        try (CloudWatchLogsClient logs = client()) {
+            InvalidParameterException first = assertThrows(InvalidParameterException.class,
+                    () -> logs.putResourcePolicy(request -> request.resourceArn(arn).policyDocument(DOCUMENT)
+                            .expectedRevisionId("r")));
+            assertEquals("expectedRevisionId must be omitted when creating the resource policy for a "
+                    + "resource for the first time", first.awsErrorDetails().errorMessage());
+            assertNull(resourcePolicyFor(logs, arn));
+
+            String revision = logs.putResourcePolicy(request -> request.resourceArn(arn)
+                    .policyDocument(DOCUMENT)).revisionId();
+            InvalidParameterException missing = assertThrows(InvalidParameterException.class,
+                    () -> logs.putResourcePolicy(request -> request.resourceArn(arn).policyDocument(DOCUMENT)));
+            assertEquals("expectedRevisionId is required when resourceArn names a resource that already "
+                    + "has a resource policy", missing.awsErrorDetails().errorMessage());
+            assertEquals(revision, resourcePolicyFor(logs, arn).revisionId());
+            logs.deleteResourcePolicy(request -> request.resourceArn(arn).expectedRevisionId(revision));
+        }
+    }
+
+    @Test
     void putResourcePolicyRejectsBothANameAndAnArn() {
         try (CloudWatchLogsClient logs = client()) {
             InvalidParameterException e = assertThrows(InvalidParameterException.class,

@@ -1398,9 +1398,20 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
         String key = resourcePolicyKey(region, scoped ? scopedKey(resourceArn) : policyName);
         synchronized (resourcePolicyStore) {
             ResourcePolicy existing = resourcePolicyStore.get(key).orElse(null);
-            if (scoped && existing != null && expectedRevisionId != null
-                    && !expectedRevisionId.equals(existing.getRevisionId())) {
-                throw revisionConflict(expectedRevisionId, region);
+            if (scoped) {
+                if (existing == null && expectedRevisionId != null) {
+                    throw new AwsException("InvalidParameterException",
+                            "expectedRevisionId must be omitted when creating the resource policy for a "
+                                    + "resource for the first time", 400);
+                }
+                if (existing != null && expectedRevisionId == null) {
+                    throw new AwsException("InvalidParameterException",
+                            "expectedRevisionId is required when resourceArn names a resource that already "
+                                    + "has a resource policy", 400);
+                }
+                if (existing != null && !expectedRevisionId.equals(existing.getRevisionId())) {
+                    throw revisionConflict(expectedRevisionId, region);
+                }
             }
             ResourcePolicy policy = new ResourcePolicy();
             policy.setPolicyName(scoped ? (existing != null ? existing.getPolicyName()
