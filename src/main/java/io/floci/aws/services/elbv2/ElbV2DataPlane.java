@@ -293,17 +293,22 @@ public class ElbV2DataPlane implements Resettable {
                            boolean secure, Set<String> certificateHosts, List<CertificateMaterial> certificates,
                            boolean tcp) {}
 
-    @PostConstruct
-    void init() {
-        if (config.services().elbv2().maxHealthCheckIntervalMillis() < 0) {
+    static void validateConfiguration(EmulatorConfig.ElbV2ServiceConfig config) {
+        if (config.maxHealthCheckIntervalMillis() < 0) {
             throw new IllegalArgumentException(
                     "floci.services.elbv2.max-health-check-interval-millis must not be negative");
         }
-        int keepAliveTimeoutSeconds = config.services().elbv2().backendKeepAliveTimeoutSeconds();
+        int keepAliveTimeoutSeconds = config.backendKeepAliveTimeoutSeconds();
         if (keepAliveTimeoutSeconds < 0) {
             throw new IllegalArgumentException(
                     "floci.services.elbv2.backend-keep-alive-timeout-seconds must be non-negative");
         }
+    }
+
+    @PostConstruct
+    void init() {
+        validateConfiguration(config.services().elbv2());
+        int keepAliveTimeoutSeconds = config.services().elbv2().backendKeepAliveTimeoutSeconds();
         proxyClient = vertx.createHttpClient(new HttpClientOptions()
                 .setTrustAll(true)
                 .setVerifyHost(false)
