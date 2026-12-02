@@ -1,6 +1,7 @@
 package io.floci.aws.core.common;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.storage.StorageCatalog;
 import io.floci.aws.services.accessanalyzer.AccessAnalyzerController;
 import io.floci.aws.services.account.AccountController;
 import io.floci.aws.services.amazonmq.AmazonMqController;
@@ -127,7 +128,7 @@ import java.util.Optional;
 import java.util.Set;
 
 @ApplicationScoped
-public class ResolvedServiceCatalog {
+public class ResolvedServiceCatalog implements StorageCatalog {
 
     /**
      * Signing scopes that share another service's IAM namespace. S3 Express One Zone clients sign
@@ -962,6 +963,14 @@ public class ResolvedServiceCatalog {
 
     public List<ServiceDescriptor> allStatusDescriptors() {
         return catalog.allStatusDescriptors();
+    }
+
+    @Override
+    public List<StoredService> storedServices() {
+        return all().stream()
+                .filter(d -> d.enabled() && d.supportsStorage())
+                .map(d -> new StoredService(d.storageKey(), d.storageMode()))
+                .toList();
     }
 
     private static ServiceDescriptor descriptor(
