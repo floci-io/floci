@@ -3,13 +3,20 @@ package io.floci.aws.services.iot;
 import io.floci.aws.testing.S3EnforceAuthProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.quarkus.test.common.http.TestHTTPResource;
 import io.restassured.common.mapper.TypeRef;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.eclipse.paho.client.mqttv3.MqttClient;
 import org.eclipse.paho.client.mqttv3.MqttConnectOptions;
 import org.eclipse.paho.client.mqttv3.persist.MemoryPersistence;
 import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
+import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.iot.IotClient;
+import software.amazon.awssdk.services.iot.model.GetThingConnectivityDataResponse;
 
+import java.net.URI;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Map;
@@ -30,6 +37,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 @TestProfile(S3EnforceAuthProfile.class)
 class IotFleetIndexingConnectivityIntegrationTest {
+
+    @TestHTTPResource
+    URI endpoint;
 
     @ConfigProperty(name = "floci.services.iot.mqtt.port")
     int mqttPort;
@@ -52,10 +62,15 @@ class IotFleetIndexingConnectivityIntegrationTest {
         long afterConnect = System.currentTimeMillis();
         Map<String, Object> connected = connectivity(null, thingName);
         long connectedAt = ((Number) connected.get("timestamp")).longValue();
-        Map<String, Object> device = deviceConnectivity(thingName);
-        assertEquals(true, device.get("connected"));
-        assertEquals("NONE", device.get("disconnectReason"));
-        assertEquals(connectedAt / 1000.0, ((Number) device.get("timestamp")).doubleValue(), 0.001);
+        try (IotClient iot = IotClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
+                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")))
+                .build()) {
+            GetThingConnectivityDataResponse device = iot.getThingConnectivityData(r -> r.thingName(thingName));
+            assertEquals(thingName, device.thingName());
+            assertTrue(device.connected());
+            assertEquals("NONE", device.disconnectReasonAsString());
+            assertEquals(Instant.ofEpochMilli(connectedAt), device.timestamp());
+        }
         assertTrue(connectedAt >= beforeConnect && connectedAt <= afterConnect, "connect timestamp " + connectedAt);
         assertEquals(Map.of("connected", true, "timestamp", connected.get("timestamp"), "keepAliveDuration", 30,
                 "cleanSession", true, "clientId", thingName), connected);
