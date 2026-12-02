@@ -32,13 +32,7 @@ public class GlueViewDdlBuilder {
          * Hive-format-sniffed {@code read_*} functions, so it is installed and loaded once, up
          * front, only when the batch actually contains an Iceberg table.
          */
-        ICEBERG_EXTENSION("INSTALL iceberg; LOAD iceberg;\n"),
-        /**
-         * A view reading a Parquet timestamp converts in the session's time zone, which must be
-         * Athena's, UTC: see {@link GlueTableResolver#readsParquetTimestamps}. floci-duck's sessions
-         * default to UTC only because its container does; this keeps the result from depending on it.
-         */
-        UTC_SESSION("SET TimeZone = 'UTC';\n");
+        ICEBERG_EXTENSION("INSTALL iceberg; LOAD iceberg;\n");
 
         private final String sql;
 
@@ -151,9 +145,6 @@ public class GlueViewDdlBuilder {
                 String target = qualified
                         ? quote(schemaOrNull) + "." + quote(t.getName())
                         : quote(t.getName());
-                if (GlueTableResolver.readsParquetTimestamps(t)) {
-                    setup.add(SessionSetup.UTC_SESSION);
-                }
                 String fromClause;
                 if (GlueTableResolver.isIcebergTable(t) && GlueTableResolver.icebergMetadataLocation(t) != null
                         && !GlueTableResolver.icebergMetadataLocation(t).isBlank()) {

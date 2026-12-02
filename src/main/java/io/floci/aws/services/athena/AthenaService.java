@@ -75,6 +75,7 @@ public class AthenaService {
      */
     private static final Pattern DUCKDB_TIMESTAMP = Pattern.compile(
             "(\\d{4,}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2})(?:\\.(\\d+))?");
+    private static final String DUCKDB_UTC_OFFSET = "+00";
     public static final String DEFAULT_CATALOG = "AwsDataCatalog";
     private static final String DEFAULT_OUTPUT_BUCKET = "floci-athena-results";
     private static final String DEFAULT_WORKGROUP = "primary";
@@ -1568,7 +1569,11 @@ public class AthenaService {
         List<ResultSet.Datum> data = new ArrayList<>();
         for (int i = 0; i < values.length; i++) {
             String type = i < athenaTypes.size() ? athenaTypes.get(i) : "varchar";
-            data.add(new ResultSet.Datum("timestamp".equals(type) ? athenaTimestamp(values[i]) : values[i]));
+            data.add(new ResultSet.Datum(switch (type) {
+                case "timestamp" -> athenaTimestamp(values[i]);
+                case "timestamp with time zone" -> athenaTimestampWithTimeZone(values[i]);
+                default -> values[i];
+            }));
         }
         return new ResultSet.Row(data);
     }
@@ -1601,6 +1606,24 @@ public class AthenaService {
         return fraction.length() >= 3
                 ? value
                 : timestamp.group(1) + "." + fraction + "000".substring(fraction.length());
+    }
+
+    /**
+     * A {@code timestamp with time zone} value as Athena renders it: the time as {@link #athenaTimestamp}
+     * pads it, then the zone, {@code 2026-03-14 09:30:00.000 UTC}.
+     *
+     * <p>DuckDB writes the session's offset, {@code 2026-03-14 09:30:00+00}. A query's session is pinned to
+     * UTC, Athena's own zone ({@link TrinoSqlCompatibility#FUNCTION_MACROS}), so that is the only offset
+     * rendered; a value with another one keeps DuckDB's form. Trino renders a value in the zone it was written with, which
+     * DuckDB's type does not keep, so a value Athena shows as {@code 17:22:50.000 +09:00} is shown here
+     * as the same instant in UTC.
+     */
+    static String athenaTimestampWithTimeZone(String value) {
+        if (value == null || !value.endsWith(DUCKDB_UTC_OFFSET)) {
+            return value;
+        }
+        String time = value.substring(0, value.length() - DUCKDB_UTC_OFFSET.length());
+        return DUCKDB_TIMESTAMP.matcher(time).matches() ? athenaTimestamp(time) + " UTC" : value;
     }
 
     private String extractBucket(String s3Path) {
