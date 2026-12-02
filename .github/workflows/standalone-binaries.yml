@@ -3,15 +3,17 @@ name: Standalone Binaries
 # Builds and smoke-tests the macOS and Windows floci-aws binaries. The Linux release binaries are
 # the native artifacts release.yml builds for the images.
 #
-# Releases build darwin-amd64 and windows-amd64 only. darwin-arm64 cannot build on the free
-# macos-latest runner (native-image analysis needs about 6.6 GB, the runner gives it 5.68 GB), so
-# Apple Silicon Macs run the darwin-amd64 binary under Rosetta 2 until a larger runner is in place.
+# darwin-arm64 needs a native-image heap of about 7 GB for analysis. The free macos-latest runner
+# comes with either about 16 GB or about 8 GB of memory: the first builds it with a 9 GB heap in
+# about 15 minutes, the second cannot (it swaps until native-image's watchdog aborts), so the job
+# checks the memory first and fails in seconds on a small runner. Re-run the job, or backfill the
+# binary later (see release.yml); macos-runner: macos-latest-xlarge avoids the lottery.
 #
 # release.yml calls this for every version tag, and publish-binaries there uploads what it built.
 # Run it by hand (Actions > Standalone Binaries > Run workflow) to try a branch, a runner or a
 # native-image setting without cutting a release: a manual run only uploads workflow artifacts,
 # it never writes to a GitHub Release. Examples:
-#   platforms: darwin-arm64     native-args: -Dquarkus.native.native-image-xmx=6g
+#   platforms: darwin-arm64     native-args: -Dquarkus.native.native-image-xmx=10g
 #   platforms: darwin-arm64     macos-runner: macos-latest-xlarge
 #   platforms: darwin-amd64     macos-amd64-runner: macos-latest   (builds under Rosetta 2)
 #
@@ -103,6 +105,15 @@ jobs:
     timeout-minutes: ${{ fromJSON(format('{0}', inputs.timeout-minutes || 0)) > 0 && fromJSON(format('{0}', inputs.timeout-minutes || 0)) || 60 }}
 
     steps:
+      - name: Check the runner's memory
+        run: |
+          gib=$(( $(sysctl -n hw.memsize) / 1073741824 ))
+          echo "Runner memory: ${gib} GiB"
+          if [ "$gib" -lt 12 ]; then
+            echo "::error::This runner has ${gib} GiB; the darwin-arm64 build needs a 16 GiB one. Re-run the job or backfill the binary later."
+            exit 1
+          fi
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.ref }}
@@ -117,10 +128,15 @@ jobs:
       - name: Build native executable
         env:
           NATIVE_ARGS: ${{ inputs.native-args }}
-        # NATIVE_ARGS splits on spaces into separate Maven arguments.
+        # -Ob and two threads keep analysis at 6.8 GB of the 9 GB heap and the peak RSS at 7.5 GB.
+        # NATIVE_ARGS comes last, so a manual run can override either setting, and splits on spaces
+        # into separate Maven arguments.
         run: |
           read -ra extra <<< "$NATIVE_ARGS"
-          mvn clean package -Dnative -DskipTests -B ${extra[@]+"${extra[@]}"}
+          mvn clean package -Dnative -DskipTests -B \
+            -Dquarkus.native.native-image-xmx=9g \
+            -Dquarkus.native.additional-build-args-append=-Ob,--parallelism=2 \
+            ${extra[@]+"${extra[@]}"}
 
       - name: Smoke-test the standalone binary
         env:

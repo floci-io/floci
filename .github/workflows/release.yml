@@ -41,7 +41,7 @@ on:
         required: true
         type: string
       platforms:
-        description: missing, all, none, or a comma list of linux-amd64, linux-arm64, linux-arm64-baseline, darwin-amd64, windows-amd64
+        description: missing, all, none, or a comma list of linux-amd64, linux-arm64, linux-arm64-baseline, darwin-arm64, darwin-amd64, windows-amd64
         required: false
         type: string
         default: missing
@@ -319,8 +319,6 @@ jobs:
   # The Linux release binaries are the native-amd64, native-arm64 and native-arm64-baseline
   # artifacts above, which also go into the images. macOS and Windows are built only for the
   # release assets, by standalone-binaries.yml, which can also be run by hand to try a change.
-  # darwin-arm64 is left out: it cannot build on a free runner, and Apple Silicon Macs run the
-  # darwin-amd64 binary under Rosetta 2 instead.
   standalone-binaries:
     name: Standalone binaries
     needs: plan
@@ -399,6 +397,7 @@ jobs:
           [ "$LINUX_AMD64" = true ] && stage native-amd64 floci-aws-linux-amd64
           [ "$LINUX_ARM64" = true ] && stage native-arm64 floci-aws-linux-arm64
           [ "$LINUX_ARM64_BASELINE" = true ] && stage native-arm64-baseline floci-aws-linux-arm64-baseline
+          selected darwin-arm64 && optional binary-darwin-arm64 floci-aws-darwin-arm64
           selected darwin-amd64 && optional binary-darwin-amd64 floci-aws-darwin-amd64
           selected windows-amd64 && optional binary-windows-amd64 floci-aws-windows-amd64.exe
           compgen -G "dist/floci-aws-*" > /dev/null || { echo "::error::nothing was built to publish"; exit 1; }
