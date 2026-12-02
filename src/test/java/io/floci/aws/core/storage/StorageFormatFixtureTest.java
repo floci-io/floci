@@ -1,6 +1,7 @@
 package io.floci.aws.core.storage;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.services.dynamodb.model.ExportDescription;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.services.secretsmanager.model.Secret;
@@ -52,6 +53,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * have on disk; never regenerate them to make it pass.
  */
 class StorageFormatFixtureTest {
+
+    /** Reads fixture JSON for comparison only; it never writes. */
+    private static final ObjectMapper TREE_READER = new ObjectMapper();
 
     private static final Map<String, String> FIXTURES = new TreeMap<>(Map.ofEntries(
             Map.entry("hybrid/sqs-messages.json",
@@ -255,7 +259,8 @@ class StorageFormatFixtureTest {
             if (name.startsWith("wal/") && name.endsWith(".wal")) {
                 assertEquals(walRecords(expected), walRecords(actual), name);
             } else if (name.endsWith(".json")) {
-                assertEquals(jsonLines(expected), jsonLines(actual), name);
+                assertEquals(jsonTree(expected), jsonTree(actual), name + ": values or structure differ");
+                assertEquals(jsonLines(expected), jsonLines(actual), name + ": formatting differs");
             } else {
                 assertArrayEquals(expected, actual, name);
             }
@@ -274,7 +279,16 @@ class StorageFormatFixtureTest {
     }
 
     /**
-     * A JSON file's lines without trailing commas, sorted. Jackson writes the properties a class has no field for
+     * A JSON file as a tree: each value stays inside its object and arrays keep their order, while the order of an
+     * object's properties is ignored (see {@link #jsonLines}).
+     */
+    private static JsonNode jsonTree(byte[] json) throws IOException {
+        return TREE_READER.readTree(json);
+    }
+
+    /**
+     * A JSON file's lines without trailing commas, sorted. This pins the formatting (indentation, how each value is
+     * written), which {@link #jsonTree} does not; the tree check pins which object each line belongs to. Jackson writes the properties a class has no field for
      * (S3Object's {@code etag}, from {@code getETag()}) in the order the JVM lists the class's methods, which
      * changes from one JVM to the next; every line, its indentation and every value still have to match.
      */
