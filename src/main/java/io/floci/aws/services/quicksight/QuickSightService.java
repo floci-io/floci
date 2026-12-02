@@ -25,6 +25,8 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
 import java.util.function.Function;
 
@@ -141,6 +143,15 @@ public class QuickSightService implements Resettable, StoredResourceArns {
         return response().put("Arn", JsonNodes.asText(resource.path("Arn"))).put(resourceKind.idField, id);
     }
 
+    public ObjectNode listNamespaces(String account, int maximum, String token) {
+        List<ObjectNode> found = namespaces(account).stream().map(name -> mapper.createObjectNode()
+                .put("Arn", arn(account, "namespace", name)).put("Name", name)
+                .put("CapacityRegion", regions.getRegion()).put("CreationStatus", "CREATED")
+                .put("IdentityStore", "QUICKSIGHT")).toList();
+        return page(found, maximum, token, account + ":" + regions.getRegion() + ":namespaces",
+                "Namespaces", value -> JsonNodes.asText(value.path("Name")));
+    }
+
     public synchronized ObjectNode registerUser(String account, String namespace, JsonNode request) {
         String name = required(request, "UserName");
         if (!List.of("READER", "AUTHOR", "ADMIN").contains(required(request, "UserRole"))) {
@@ -178,7 +189,99 @@ public class QuickSightService implements Resettable, StoredResourceArns {
         String id = namespace + "/" + name;
         get(account, "user", id);
         resources.deleteForAccount(account, key(account, "user", id));
+        String prefix = key(account, "membership", namespace + "/");
+        resources.keysForAccount(account).stream().filter(value -> value.startsWith(prefix) && value.endsWith("/" + name))
+                .forEach(value -> resources.deleteForAccount(account, value));
         return response();
+    }
+
+    public synchronized ObjectNode createGroup(String account, String namespace, JsonNode request) {
+        String name = required(request, "GroupName");
+        String id = namespace + "/" + name;
+        if (resources.getForAccount(account, key(account, "group", id)).isPresent()) {
+            throw new AwsException("ResourceExistsException", "Group already exists.", 409);
+        }
+        ObjectNode group = mapper.createObjectNode().put("Arn", arn(account, "group", id)).put("GroupName", name);
+        JsonNode description = request.path("Description");
+        if (description.isString() && !JsonNodes.asText(description).isBlank()) {
+            group.put("Description", JsonNodes.asText(description));
+        }
+        resources.putForAccount(account, key(account, "group", id), new QuickSightResource(group));
+        return response().set("Group", group.deepCopy());
+    }
+
+    public ObjectNode describeGroup(String account, String namespace, String name) {
+        return response().set("Group", get(account, "group", namespace + "/" + name));
+    }
+
+    public ObjectNode listGroups(String account, String namespace, int maximum, String token) {
+        String prefix = key(account, "group", namespace + "/");
+        List<ObjectNode> found = resources.scanForAccount(account, value -> value.startsWith(prefix)).stream()
+                .map(QuickSightResource::document)
+                .map(ObjectNode::deepCopy).toList();
+        return page(found, maximum, token, account + ":" + regions.getRegion() + ":groups:" + namespace,
+                "GroupList", value -> JsonNodes.asText(value.path("GroupName")));
+    }
+
+    public synchronized ObjectNode deleteGroup(String account, String namespace, String name) {
+        String id = namespace + "/" + name;
+        get(account, "group", id);
+        resources.deleteForAccount(account, key(account, "group", id));
+        membershipKeys(account, id).forEach(value -> resources.deleteForAccount(account, value));
+        return response();
+    }
+
+    public synchronized ObjectNode createGroupMembership(String account, String namespace, String group, String member) {
+        String groupId = namespace + "/" + group;
+        get(account, "group", groupId);
+        String membershipKey = key(account, "membership", groupId + "/" + member);
+        // A PUT the API models without ResourceExistsException: a repeated call reports the membership it made.
+        Optional<ObjectNode> stored = resources.getForAccount(account, membershipKey)
+                .map(value -> value.document().deepCopy());
+        if (stored.isPresent()) {
+            return response().set("GroupMember", stored.get());
+        }
+        ObjectNode user = get(account, "user", namespace + "/" + member);
+        ObjectNode membership = mapper.createObjectNode().put("Arn", JsonNodes.asText(user.path("Arn"))).put("MemberName", member);
+        resources.putForAccount(account, membershipKey, new QuickSightResource(membership));
+        return response().set("GroupMember", membership.deepCopy());
+    }
+
+    public ObjectNode listGroupMemberships(String account, String namespace, String group, int maximum, String token) {
+        get(account, "group", namespace + "/" + group);
+        String prefix = key(account, "membership", namespace + "/" + group + "/");
+        List<ObjectNode> found = resources.scanForAccount(account, value -> value.startsWith(prefix)).stream()
+                .map(QuickSightResource::document)
+                .map(ObjectNode::deepCopy).toList();
+        return page(found, maximum, token, account + ":" + regions.getRegion() + ":group-memberships:" + namespace + "/" + group,
+                "GroupMemberList", value -> JsonNodes.asText(value.path("MemberName")));
+    }
+
+    public synchronized ObjectNode deleteGroupMembership(String account, String namespace, String group, String member) {
+        String groupId = namespace + "/" + group;
+        get(account, "group", groupId);
+        String membershipKey = key(account, "membership", groupId + "/" + member);
+        if (resources.getForAccount(account, membershipKey).isEmpty()) {
+            throw missing(member);
+        }
+        resources.deleteForAccount(account, membershipKey);
+        return response();
+    }
+
+    private List<String> membershipKeys(String account, String groupId) {
+        String prefix = key(account, "membership", groupId + "/");
+        return resources.keysForAccount(account).stream().filter(value -> value.startsWith(prefix)).toList();
+    }
+
+    /** Namespaces are implicit in Floci, so a namespace is listed once it holds a user or a group. */
+    private List<String> namespaces(String account) {
+        Set<String> names = new TreeSet<>(List.of("default"));
+        for (String kind : List.of("user", "group")) {
+            String prefix = key(account, kind, "");
+            resources.keysForAccount(account).stream().filter(value -> value.startsWith(prefix))
+                    .forEach(value -> names.add(value.substring(prefix.length()).split("/")[0]));
+        }
+        return List.copyOf(names);
     }
 
     public ObjectNode searchDashboards(String account, JsonNode request) {

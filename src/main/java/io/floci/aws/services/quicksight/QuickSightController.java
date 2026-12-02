@@ -110,6 +110,15 @@ public class QuickSightController {
         return response(200, service.delete(account, "datasource", id));
     }
 
+    @GET
+    @Path("/namespaces")
+    public Response listNamespaces(@PathParam("account") String account,
+                                   @QueryParam("max-results") String maximum, @QueryParam("next-token") String token) {
+        requireCallerMayActOnAccount(account);
+        Integer limit = Pagination.parseMaxResults(maximum, "InvalidParameterValueException");
+        return response(200, service.listNamespaces(account, limit == null ? 100 : limit, token));
+    }
+
     @POST
     @Path("/namespaces/{namespace}/users")
     public Response registerUser(@PathParam("account") String account, @PathParam("namespace") String namespace, String body) {
@@ -140,6 +149,64 @@ public class QuickSightController {
                                @PathParam("name") String name) {
         requireCallerMayActOnAccount(account);
         return response(200, service.deleteUser(account, namespace, name));
+    }
+
+    @POST
+    @Path("/namespaces/{namespace}/groups")
+    public Response createGroup(@PathParam("account") String account, @PathParam("namespace") String namespace, String body) {
+        requireCallerMayActOnAccount(account);
+        return response(200, service.createGroup(account, namespace, parse(body)));
+    }
+
+    @GET
+    @Path("/namespaces/{namespace}/groups")
+    public Response listGroups(@PathParam("account") String account, @PathParam("namespace") String namespace,
+                               @QueryParam("max-results") String maximum, @QueryParam("next-token") String token) {
+        requireCallerMayActOnAccount(account);
+        Integer limit = Pagination.parseMaxResults(maximum, "InvalidParameterValueException");
+        return response(200, service.listGroups(account, namespace, limit == null ? 100 : limit, token));
+    }
+
+    @GET
+    @Path("/namespaces/{namespace}/groups/{name}")
+    public Response describeGroup(@PathParam("account") String account, @PathParam("namespace") String namespace,
+                                  @PathParam("name") String name) {
+        requireCallerMayActOnAccount(account);
+        return response(200, service.describeGroup(account, namespace, name));
+    }
+
+    @DELETE
+    @Path("/namespaces/{namespace}/groups/{name}")
+    public Response deleteGroup(@PathParam("account") String account, @PathParam("namespace") String namespace,
+                                @PathParam("name") String name) {
+        requireCallerMayActOnAccount(account);
+        return response(200, service.deleteGroup(account, namespace, name));
+    }
+
+    @PUT
+    @Path("/namespaces/{namespace}/groups/{name}/members/{member}")
+    public Response createGroupMembership(@PathParam("account") String account, @PathParam("namespace") String namespace,
+                                         @PathParam("name") String name, @PathParam("member") String member) {
+        requireCallerMayActOnAccount(account);
+        return response(200, service.createGroupMembership(account, namespace, name, member));
+    }
+
+    @GET
+    @Path("/namespaces/{namespace}/groups/{name}/members")
+    public Response listGroupMemberships(@PathParam("account") String account, @PathParam("namespace") String namespace,
+                                         @PathParam("name") String name, @QueryParam("max-results") String maximum,
+                                         @QueryParam("next-token") String token) {
+        requireCallerMayActOnAccount(account);
+        Integer limit = Pagination.parseMaxResults(maximum, "InvalidParameterValueException");
+        return response(200, service.listGroupMemberships(account, namespace, name, limit == null ? 100 : limit, token));
+    }
+
+    @DELETE
+    @Path("/namespaces/{namespace}/groups/{name}/members/{member}")
+    public Response deleteGroupMembership(@PathParam("account") String account, @PathParam("namespace") String namespace,
+                                          @PathParam("name") String name, @PathParam("member") String member) {
+        requireCallerMayActOnAccount(account);
+        return response(200, service.deleteGroupMembership(account, namespace, name, member));
     }
 
     @PUT
