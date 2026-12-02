@@ -1184,6 +1184,13 @@ public class AwsConfigService {
                 ConfigurationRecorder recorder = configurationRecorders.get(region);
                 yield recorder != null && arn.equals(recorder.arn()) ? recorderLockKey(region) : null;
             }
+            case "config-aggregator" -> {
+                Map<String, ConfigurationAggregator> aggregators = configurationAggregators.get(runtimeKey(region));
+                yield aggregators == null ? null : aggregators.values().stream()
+                        .filter(a -> arn.equals(a.configurationAggregatorArn()))
+                        .map(a -> aggregatorLockKey(region, a.configurationAggregatorName()))
+                        .findFirst().orElse(null);
+            }
             default -> null;
         };
         if (lockKey == null) {
@@ -1287,7 +1294,7 @@ public class AwsConfigService {
     }
 
     /**
-     * The ARN the Region's config rule, configuration recorder or conformance pack of the name is stored under, which
+     * The ARN the Region's config rule, configuration recorder, conformance pack or configuration aggregator of the name is stored under, which
      * carries the id the service minted for it; empty for a name it holds none of, any other type, or a recorder saved
      * before recorders had an ARN. Reads the stores without adding a Region to them.
      */
@@ -1299,6 +1306,9 @@ public class AwsConfigService {
                     .filter(recorder -> recorder.name().equals(name)).map(ConfigurationRecorder::arn);
             case "ConformancePack" -> Optional.ofNullable(conformancePacks.getOrDefault(region, Map.of()).get(name))
                     .map(ConformancePack::conformancePackArn);
+            case "ConfigurationAggregator" -> Optional.ofNullable(
+                    configurationAggregators.getOrDefault(runtimeKey(region), Map.of()).get(name))
+                    .map(ConfigurationAggregator::configurationAggregatorArn);
             default -> Optional.empty();
         };
     }

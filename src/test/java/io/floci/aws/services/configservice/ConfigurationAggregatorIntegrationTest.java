@@ -6,8 +6,14 @@ import io.restassured.response.Response;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
 class ConfigurationAggregatorIntegrationTest {
@@ -159,12 +165,22 @@ class ConfigurationAggregatorIntegrationTest {
 
     @Test
     void describeDefaultPageSizeIsOneHundred() {
-        for (int i = 0; i < 12; i++) {
+        int total = 105;
+        for (int i = 0; i < total; i++) {
             call("PutConfigurationAggregator", "{\"ConfigurationAggregatorName\": \"agg-page-" + i + "\", "
                     + "\"AccountAggregationSources\": " + ACCOUNTS + "}").then().statusCode(200);
         }
-        call("DescribeConfigurationAggregators", "{}").then()
-            .body("ConfigurationAggregators.size()", greaterThanOrEqualTo(12))
-            .body("NextToken", nullValue());
+        Response first = call("DescribeConfigurationAggregators", "{}");
+        first.then().body("ConfigurationAggregators.size()", equalTo(100)).body("NextToken", notNullValue());
+        Response second = call("DescribeConfigurationAggregators",
+                "{\"NextToken\": \"" + first.path("NextToken") + "\"}");
+        second.then().body("NextToken", nullValue());
+
+        List<String> names = new ArrayList<>(first.<List<String>>path("ConfigurationAggregators.ConfigurationAggregatorName"));
+        names.addAll(second.<List<String>>path("ConfigurationAggregators.ConfigurationAggregatorName"));
+        assertEquals(names.size(), new HashSet<>(names).size());
+        for (int i = 0; i < total; i++) {
+            assertTrue(names.contains("agg-page-" + i));
+        }
     }
 }
