@@ -1,12 +1,13 @@
 package io.floci.aws.services.pipes;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JsonNodes;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
-import java.io.IOException;
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Iterator;
@@ -57,7 +58,7 @@ public class PipesFilterMatcher {
             if (patternNode.isMissingNode()) {
                 continue;
             }
-            String patternStr = patternNode.isTextual() ? patternNode.asText() : patternNode.toString();
+            String patternStr = patternNode.isString() ? JsonNodes.asText(patternNode) : patternNode.toString();
             if (matchesRecord(record, patternStr)) {
                 return true;
             }
@@ -75,7 +76,7 @@ public class PipesFilterMatcher {
         }
         try {
             return matches(objectMapper.readTree(pattern), record, objectMapper);
-        } catch (IllegalArgumentException | IOException e) {
+        } catch (IllegalArgumentException | JacksonException e) {
             LOG.warnv("Invalid filter pattern {0}: {1}", pattern, e.getMessage());
             return false;
         }
@@ -95,7 +96,7 @@ public class PipesFilterMatcher {
         if (!pattern.isObject()) {
             throw new IllegalArgumentException("a pattern must be a JSON object");
         }
-        Iterator<Map.Entry<String, JsonNode>> fields = pattern.fields();
+        Iterator<Map.Entry<String, JsonNode>> fields = pattern.properties().iterator();
         while (fields.hasNext()) {
             Map.Entry<String, JsonNode> field = fields.next();
             if ("$or".equals(field.getKey())) {
@@ -108,11 +109,11 @@ public class PipesFilterMatcher {
             JsonNode expected = field.getValue();
             // Kinesis data arrives base64-encoded; decode it for both object and array patterns.
             JsonNode decodedValue = value;
-            if (value != null && value.isTextual() && "data".equals(field.getKey())
-                    && actual != null && "aws:kinesis".equals(actual.path("eventSource").asText())) {
-                String decoded = PipesTargetInvoker.decodedSourceText(field.getKey(), value.asText(),
+            if (value != null && value.isString() && "data".equals(field.getKey())
+                    && actual != null && "aws:kinesis".equals(JsonNodes.asText(actual.path("eventSource")))) {
+                String decoded = PipesTargetInvoker.decodedSourceText(field.getKey(), JsonNodes.asText(value),
                         actual);
-                if (!decoded.equals(value.asText()) && decoder != null) {
+                if (!decoded.equals(JsonNodes.asText(value)) && decoder != null) {
                     decodedValue = decoder.getNodeFactory().textNode(decoded);
                 }
             }
@@ -148,15 +149,15 @@ public class PipesFilterMatcher {
     }
 
     private static JsonNode decoded(JsonNode value, ObjectMapper decoder) {
-        if (decoder == null || !value.isTextual()) {
+        if (decoder == null || !value.isString()) {
             return value;
         }
         try {
-            JsonNode parsed = decoder.readTree(value.textValue());
+            JsonNode parsed = decoder.readTree(value.stringValue(null));
             if (parsed != null && (parsed.isObject() || parsed.isArray())) {
                 return parsed;
             }
-        } catch (IOException ignored) {
+        } catch (JacksonException ignored) {
             // Not JSON: matched as the string it is, which a nested pattern never matches.
         }
         return value;
@@ -181,7 +182,7 @@ public class PipesFilterMatcher {
                 throw new IllegalArgumentException("field " + field + " must list values and matchers, not lists");
             }
             if (alternative.isObject() && alternative.has("exists")) {
-                if (alternative.get("exists").asBoolean() == (value != null)) {
+                if (JsonNodes.asBoolean(alternative.get("exists"), false) == (value != null)) {
                     return true;
                 }
                 continue;
@@ -213,7 +214,7 @@ public class PipesFilterMatcher {
             return matchesAffix(alternative.get("suffix"), value, false);
         }
         if (alternative.has("equals-ignore-case")) {
-            return value.isTextual() && value.textValue().equalsIgnoreCase(alternative.get("equals-ignore-case").asText());
+            return value.isString() && value.stringValue(null).equalsIgnoreCase(JsonNodes.asText(alternative.get("equals-ignore-case")));
         }
         if (alternative.has("numeric")) {
             return matchesNumeric(alternative.get("numeric"), value);
@@ -243,7 +244,7 @@ public class PipesFilterMatcher {
             if (excluded.has("equals-ignore-case")) {
                 JsonNode names = excluded.get("equals-ignore-case");
                 for (JsonNode name : names.isArray() ? names : List.of(names)) {
-                    if (value.isTextual() && value.textValue().equalsIgnoreCase(name.asText())) {
+                    if (value.isString() && value.stringValue(null).equalsIgnoreCase(JsonNodes.asText(name))) {
                         return true;
                     }
                 }
@@ -256,17 +257,17 @@ public class PipesFilterMatcher {
 
     /** A prefix or suffix, given as a string or as {@code {"equals-ignore-case": ...}}. */
     private static boolean matchesAffix(JsonNode affix, JsonNode value, boolean prefix) {
-        if (!value.isTextual()) {
+        if (!value.isString()) {
             return false;
         }
-        String text = value.textValue();
+        String text = value.stringValue(null);
         if (affix.isObject() && affix.has("equals-ignore-case")) {
-            String wanted = affix.get("equals-ignore-case").asText();
+            String wanted = JsonNodes.asText(affix.get("equals-ignore-case"));
             return text.length() >= wanted.length() && (prefix
                     ? text.regionMatches(true, 0, wanted, 0, wanted.length())
                     : text.regionMatches(true, text.length() - wanted.length(), wanted, 0, wanted.length()));
         }
-        return prefix ? text.startsWith(affix.asText()) : text.endsWith(affix.asText());
+        return prefix ? text.startsWith(JsonNodes.asText(affix)) : text.endsWith(JsonNodes.asText(affix));
     }
 
     public static boolean matchesNumeric(JsonNode conditions, JsonNode value) {
@@ -276,14 +277,14 @@ public class PipesFilterMatcher {
         if (!value.isNumber()) {
             return false;
         }
-        BigDecimal actual = value.decimalValue();
+        BigDecimal actual = JsonNodes.decimalValue(value);
         for (int i = 0; i < conditions.size(); i += 2) {
             JsonNode operand = conditions.get(i + 1);
             if (!operand.isNumber()) {
                 throw new IllegalArgumentException("numeric operand " + operand + " is not a number");
             }
-            int compared = actual.compareTo(operand.decimalValue());
-            boolean holds = switch (conditions.get(i).asText()) {
+            int compared = actual.compareTo(JsonNodes.decimalValue(operand));
+            boolean holds = switch (JsonNodes.asText(conditions.get(i))) {
                 case "=" -> compared == 0;
                 case ">" -> compared > 0;
                 case ">=" -> compared >= 0;
@@ -305,8 +306,8 @@ public class PipesFilterMatcher {
         if (expected.isNumber()) {
             return value.isNumber() && expected.decimalValue().compareTo(value.decimalValue()) == 0;
         }
-        if (expected.isTextual()) {
-            return value.isTextual() && expected.textValue().equals(value.textValue());
+        if (expected.isString()) {
+            return value.isString() && expected.stringValue(null).equals(value.stringValue(null));
         }
         if (expected.isBoolean()) {
             return value.isBoolean() && expected.booleanValue() == value.booleanValue();

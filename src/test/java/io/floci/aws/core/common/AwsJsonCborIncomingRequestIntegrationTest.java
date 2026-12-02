@@ -1,14 +1,14 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.jboss.resteasy.reactive.server.jaxrs.HttpHeadersImpl;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayOutputStream;
 import java.util.Map;
@@ -37,7 +37,7 @@ class AwsJsonCborIncomingRequestIntegrationTest {
     @Test
     void gzippedRequestIsDecompressed() throws Exception {
 
-        ObjectMapper jsonMapper = new ObjectMapper();
+        ObjectMapper jsonMapper = JacksonConfig.jsonMapper();
         ObjectNode metrics = jsonMapper.createObjectNode();
         metrics.put("Namespace", "Test");
         ArrayNode metricData = metrics.putArray("MetricData");

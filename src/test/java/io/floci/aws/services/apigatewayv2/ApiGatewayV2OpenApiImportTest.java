@@ -1,13 +1,14 @@
 package io.floci.aws.services.apigatewayv2;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.http.ContentType;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -24,7 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class ApiGatewayV2OpenApiImportTest {
 
-    private static final ObjectMapper mapper = new ObjectMapper();
+    private static final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private static final String SPEC_WITH_AUTHORIZER = """
             {
@@ -89,7 +90,7 @@ class ApiGatewayV2OpenApiImportTest {
 
     private static JsonNode findRoute(JsonNode routes, String routeKey) {
         for (JsonNode route : routes.get("items")) {
-            if (routeKey.equals(route.path("routeKey").asText())) {
+            if (routeKey.equals(route.path("routeKey").asString())) {
                 return route;
             }
         }
@@ -107,47 +108,47 @@ class ApiGatewayV2OpenApiImportTest {
                 .extract().asString();
 
         JsonNode api = mapper.readTree(response);
-        String apiId = api.get("apiId").asText();
-        assertEquals("ImportedHttpApi", api.get("name").asText());
-        assertEquals("HTTP", api.get("protocolType").asText());
+        String apiId = api.get("apiId").asString();
+        assertEquals("ImportedHttpApi", api.get("name").asString());
+        assertEquals("HTTP", api.get("protocolType").asString());
 
         JsonNode authorizers = get("/v2/apis/" + apiId + "/authorizers");
         assertEquals(1, authorizers.get("items").size());
         JsonNode authorizer = authorizers.get("items").get(0);
-        assertEquals("LambdaAuth", authorizer.get("name").asText());
-        assertEquals("REQUEST", authorizer.get("authorizerType").asText());
+        assertEquals("LambdaAuth", authorizer.get("name").asString());
+        assertEquals("REQUEST", authorizer.get("authorizerType").asString());
         assertEquals("arn:aws:iam::000000000000:role/authorizer",
-                authorizer.path("authorizerCredentialsArn").asText());
-        assertEquals("2.0", authorizer.get("authorizerPayloadFormatVersion").asText());
+                authorizer.path("authorizerCredentialsArn").asString());
+        assertEquals("2.0", authorizer.get("authorizerPayloadFormatVersion").asString());
         assertTrue(authorizer.get("enableSimpleResponses").asBoolean());
         assertEquals(300, authorizer.get("authorizerResultTtlInSeconds").asInt());
         // The comma-separated extension value becomes the AWS list form.
         assertEquals(2, authorizer.get("identitySource").size());
-        assertEquals("$request.header.Authorization", authorizer.get("identitySource").get(0).asText());
-        assertEquals("$context.routeKey", authorizer.get("identitySource").get(1).asText());
+        assertEquals("$request.header.Authorization", authorizer.get("identitySource").get(0).asString());
+        assertEquals("$context.routeKey", authorizer.get("identitySource").get(1).asString());
 
         JsonNode integrations = get("/v2/apis/" + apiId + "/integrations");
         assertEquals(2, integrations.get("items").size());
         JsonNode integration = integrations.get("items").get(0);
-        assertEquals("AWS_PROXY", integration.get("integrationType").asText());
+        assertEquals("AWS_PROXY", integration.get("integrationType").asString());
         assertEquals("arn:aws:iam::000000000000:role/integration",
-                integration.path("credentialsArn").asText());
-        assertEquals("POST", integration.get("integrationMethod").asText());
-        assertEquals("2.0", integration.get("payloadFormatVersion").asText());
+                integration.path("credentialsArn").asString());
+        assertEquals("POST", integration.get("integrationMethod").asString());
+        assertEquals("2.0", integration.get("payloadFormatVersion").asString());
 
         JsonNode routes = get("/v2/apis/" + apiId + "/routes");
         assertEquals(2, routes.get("items").size());
 
         JsonNode secured = findRoute(routes, "GET /api/items");
         assertNotNull(secured);
-        assertEquals("CUSTOM", secured.get("authorizationType").asText());
-        assertEquals(authorizer.get("authorizerId").asText(), secured.get("authorizerId").asText());
-        assertTrue(secured.get("target").asText().startsWith("integrations/"));
+        assertEquals("CUSTOM", secured.get("authorizationType").asString());
+        assertEquals(authorizer.get("authorizerId").asString(), secured.get("authorizerId").asString());
+        assertTrue(secured.get("target").asString().startsWith("integrations/"));
 
         // security: [] on the operation overrides the document-level requirement.
         JsonNode publicRoute = findRoute(routes, "GET /api/public");
         assertNotNull(publicRoute);
-        assertEquals("NONE", publicRoute.get("authorizationType").asText());
+        assertEquals("NONE", publicRoute.get("authorizationType").asString());
         assertTrue(publicRoute.path("authorizerId").isMissingNode()
                 || publicRoute.get("authorizerId").isNull());
     }
@@ -168,7 +169,7 @@ class ApiGatewayV2OpenApiImportTest {
                 .when().post("/v2/apis")
                 .then().statusCode(201)
                 .extract().asString();
-        String apiId = mapper.readTree(created).get("apiId").asText();
+        String apiId = mapper.readTree(created).get("apiId").asString();
 
         // A route that the spec does not declare must not survive the reimport.
         given().contentType(ContentType.JSON)
@@ -187,10 +188,10 @@ class ApiGatewayV2OpenApiImportTest {
         assertNotNull(findRoute(routes, "GET /api/items"));
 
         JsonNode api = get("/v2/apis/" + apiId);
-        assertEquals("ImportedHttpApi", api.get("name").asText());
+        assertEquals("ImportedHttpApi", api.get("name").asString());
         // The spec has no x-amazon-apigateway-cors, so the API keeps the CORS it was created with.
         assertEquals("https://example.com",
-                api.get("corsConfiguration").get("allowOrigins").get(0).asText());
+                api.get("corsConfiguration").get("allowOrigins").get(0).asString());
     }
 
     @Test
@@ -202,7 +203,7 @@ class ApiGatewayV2OpenApiImportTest {
                 .when().post("/v2/apis")
                 .then().statusCode(201)
                 .extract().asString();
-        String apiId = mapper.readTree(created).get("apiId").asText();
+        String apiId = mapper.readTree(created).get("apiId").asString();
 
         for (int i = 0; i < 2; i++) {
             given().contentType(ContentType.JSON)
@@ -240,14 +241,14 @@ class ApiGatewayV2OpenApiImportTest {
                 .when().put("/v2/apis")
                 .then().statusCode(201)
                 .extract().asString();
-        String apiId = mapper.readTree(response).get("apiId").asText();
+        String apiId = mapper.readTree(response).get("apiId").asString();
 
         JsonNode routes = get("/v2/apis/" + apiId + "/routes");
         assertEquals(1, routes.get("items").size());
         assertNotNull(findRoute(routes, "ANY /proxy"));
 
         JsonNode integrations = get("/v2/apis/" + apiId + "/integrations");
-        assertEquals("HTTP_PROXY", integrations.get("items").get(0).get("integrationType").asText());
+        assertEquals("HTTP_PROXY", integrations.get("items").get(0).get("integrationType").asString());
     }
 
     @Test
@@ -295,8 +296,8 @@ class ApiGatewayV2OpenApiImportTest {
                 .when().put("/v2/apis")
                 .then().statusCode(201)
                 .extract().asString();
-        String apiId = mapper.readTree(response).get("apiId").asText();
-        return get("/v2/apis/" + apiId + "/routes").get("items").get(0).get("routeKey").asText();
+        String apiId = mapper.readTree(response).get("apiId").asString();
+        return get("/v2/apis/" + apiId + "/routes").get("items").get(0).get("routeKey").asString();
     }
 
     @Test
@@ -309,8 +310,8 @@ class ApiGatewayV2OpenApiImportTest {
                 .body(envelope(SPEC_WITH_BASE_PATH))
                 .when().put("/v2/apis")
                 .then().statusCode(201).extract().asString();
-        String apiId = mapper.readTree(response).get("apiId").asText();
-        assertEquals("GET /e", get("/v2/apis/" + apiId + "/routes").get("items").get(0).get("routeKey").asText());
+        String apiId = mapper.readTree(response).get("apiId").asString();
+        assertEquals("GET /e", get("/v2/apis/" + apiId + "/routes").get("items").get(0).get("routeKey").asString());
     }
 
     @Test
@@ -337,9 +338,9 @@ class ApiGatewayV2OpenApiImportTest {
                 .body(envelope(spec))
                 .when().put("/v2/apis")
                 .then().statusCode(201).extract().asString();
-        String apiId = mapper.readTree(response).get("apiId").asText();
+        String apiId = mapper.readTree(response).get("apiId").asString();
         assertEquals("GET /v1/api/e",
-                get("/v2/apis/" + apiId + "/routes").get("items").get(0).get("routeKey").asText());
+                get("/v2/apis/" + apiId + "/routes").get("items").get(0).get("routeKey").asString());
     }
 
     @Test
@@ -371,7 +372,7 @@ class ApiGatewayV2OpenApiImportTest {
                 .extract().asString();
 
         JsonNode api = mapper.readTree(response);
-        JsonNode importInfo = get("/v2/apis/" + api.get("apiId").asText()).get("importInfo");
+        JsonNode importInfo = get("/v2/apis/" + api.get("apiId").asString()).get("importInfo");
         assertNotNull(importInfo);
         assertTrue(importInfo.toString().contains("GET /bare"));
     }
@@ -393,7 +394,7 @@ class ApiGatewayV2OpenApiImportTest {
                 .body("{\"name\": \"failOnWarningsTarget\", \"protocolType\": \"HTTP\"}")
                 .when().post("/v2/apis")
                 .then().statusCode(201).extract().asString();
-        String apiId = mapper.readTree(created).get("apiId").asText();
+        String apiId = mapper.readTree(created).get("apiId").asString();
 
         given().contentType(ContentType.JSON)
                 .body(envelope(SPEC_WITH_AUTHORIZER))
@@ -442,7 +443,7 @@ class ApiGatewayV2OpenApiImportTest {
                 .body("{\"name\": \"badAuthorizerTarget\", \"protocolType\": \"HTTP\"}")
                 .when().post("/v2/apis")
                 .then().statusCode(201).extract().asString();
-        String apiId = mapper.readTree(created).get("apiId").asText();
+        String apiId = mapper.readTree(created).get("apiId").asString();
 
         given().contentType(ContentType.JSON)
                 .body(envelope(SPEC_WITH_AUTHORIZER))
@@ -482,7 +483,7 @@ class ApiGatewayV2OpenApiImportTest {
                 .when().put("/v2/apis")
                 .then().statusCode(201)
                 .extract().asString();
-        String apiId = mapper.readTree(response).get("apiId").asText();
+        String apiId = mapper.readTree(response).get("apiId").asString();
 
         JsonNode warnings = get("/v2/apis/" + apiId).get("warnings");
         assertNotNull(warnings);
@@ -491,7 +492,7 @@ class ApiGatewayV2OpenApiImportTest {
 
         JsonNode route = findRoute(get("/v2/apis/" + apiId + "/routes"), "GET /secret");
         assertNotNull(route);
-        assertEquals("NONE", route.get("authorizationType").asText());
+        assertEquals("NONE", route.get("authorizationType").asString());
 
         // failOnWarnings turns that same document into a rejection.
         given().contentType(ContentType.JSON)
@@ -525,7 +526,7 @@ class ApiGatewayV2OpenApiImportTest {
                 .when().put("/v2/apis")
                 .then().statusCode(201)
                 .extract().asString();
-        String apiId = mapper.readTree(response).get("apiId").asText();
+        String apiId = mapper.readTree(response).get("apiId").asString();
 
         JsonNode warnings = get("/v2/apis/" + apiId).get("warnings");
         assertNotNull(warnings, "ANY-method security must be examined like any other operation");
@@ -570,7 +571,7 @@ class ApiGatewayV2OpenApiImportTest {
                 .when().put("/v2/apis")
                 .then().statusCode(201)
                 .extract().asString();
-        String apiId = mapper.readTree(response).get("apiId").asText();
+        String apiId = mapper.readTree(response).get("apiId").asString();
 
         String warnings = get("/v2/apis/" + apiId).get("warnings").toString();
         assertTrue(warnings.contains("GET /both"), warnings);
@@ -578,7 +579,7 @@ class ApiGatewayV2OpenApiImportTest {
 
         // The resolvable half is still enforced.
         JsonNode route = findRoute(get("/v2/apis/" + apiId + "/routes"), "GET /both");
-        assertEquals("CUSTOM", route.get("authorizationType").asText());
+        assertEquals("CUSTOM", route.get("authorizationType").asString());
     }
 
     @Test
@@ -603,11 +604,11 @@ class ApiGatewayV2OpenApiImportTest {
                 .when().put("/v2/apis")
                 .then().statusCode(201)
                 .extract().asString();
-        String apiId = mapper.readTree(response).get("apiId").asText();
+        String apiId = mapper.readTree(response).get("apiId").asString();
 
         JsonNode route = findRoute(get("/v2/apis/" + apiId + "/routes"), "GET /signed");
         assertNotNull(route);
-        assertEquals("AWS_IAM", route.get("authorizationType").asText());
+        assertEquals("AWS_IAM", route.get("authorizationType").asString());
 
         JsonNode warnings = get("/v2/apis/" + apiId).get("warnings");
         assertFalse(warnings != null && warnings.toString().contains("does not enforce"),
@@ -640,7 +641,7 @@ class ApiGatewayV2OpenApiImportTest {
                 .body("{\"name\": \"scalarAudienceTarget\", \"protocolType\": \"HTTP\"}")
                 .when().post("/v2/apis")
                 .then().statusCode(201).extract().asString();
-        String apiId = mapper.readTree(created).get("apiId").asText();
+        String apiId = mapper.readTree(created).get("apiId").asString();
 
         given().contentType(ContentType.JSON)
                 .body(envelope(SPEC_WITH_AUTHORIZER))
@@ -654,8 +655,8 @@ class ApiGatewayV2OpenApiImportTest {
                 .then().statusCode(201);
 
         JsonNode authorizer = get("/v2/apis/" + apiId + "/authorizers").get("items").get(0);
-        assertEquals("JWT", authorizer.get("authorizerType").asText());
-        assertEquals("single-aud", authorizer.get("jwtConfiguration").get("audience").get(0).asText());
+        assertEquals("JWT", authorizer.get("authorizerType").asString());
+        assertEquals("single-aud", authorizer.get("jwtConfiguration").get("audience").get(0).asString());
 
         // A shape neither string nor array is refused, with the previous definition kept.
         String badAudience = scalarAudienceSpec.replace("\"single-aud\"", "{\"nope\": 1}");
@@ -674,7 +675,7 @@ class ApiGatewayV2OpenApiImportTest {
                 .body("{\"name\": \"ttlRangeTarget\", \"protocolType\": \"HTTP\"}")
                 .when().post("/v2/apis")
                 .then().statusCode(201).extract().asString();
-        String apiId = mapper.readTree(created).get("apiId").asText();
+        String apiId = mapper.readTree(created).get("apiId").asString();
 
         given().contentType(ContentType.JSON)
                 .body(envelope(SPEC_WITH_AUTHORIZER))
@@ -722,12 +723,12 @@ class ApiGatewayV2OpenApiImportTest {
                 .body(envelope(spec))
                 .when().put("/v2/apis")
                 .then().statusCode(201).extract().asString();
-        String apiId = mapper.readTree(created).get("apiId").asText();
+        String apiId = mapper.readTree(created).get("apiId").asString();
 
         JsonNode responseParameters = get("/v2/apis/" + apiId + "/integrations")
                 .get("items").get(0).get("responseParameters");
-        assertEquals("403", responseParameters.path("500").path("overwrite:statuscode").asText());
-        assertEquals("$context.requestId", responseParameters.path("500").path("append:header.header1").asText());
+        assertEquals("403", responseParameters.path("500").path("overwrite:statuscode").asString());
+        assertEquals("$context.requestId", responseParameters.path("500").path("append:header.header1").asString());
 
         given().contentType(ContentType.JSON)
                 .body(envelope(spec.replace("\"500\":", "\"700\":")))
@@ -740,6 +741,6 @@ class ApiGatewayV2OpenApiImportTest {
                 .then().statusCode(400);
 
         assertEquals("403", get("/v2/apis/" + apiId + "/integrations").get("items").get(0)
-                .path("responseParameters").path("500").path("overwrite:statuscode").asText());
+                .path("responseParameters").path("500").path("overwrite:statuscode").asString());
     }
 }

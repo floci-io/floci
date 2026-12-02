@@ -1,7 +1,6 @@
 package io.floci.aws.services.dynamodb;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
@@ -13,6 +12,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
@@ -118,7 +119,7 @@ class DynamoDbIntegrationTest {
             .extract()
             .response();
 
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         JsonNode createSseDescription = mapper.readTree(createResponse.asString())
                 .path("TableDescription").path("SSEDescription");
 
@@ -4131,7 +4132,7 @@ given()
     @Test
     @Order(33)
     void gsiQueryPaginationWithSharedSortKey() throws Exception {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         String tableName = "gsi-pagination-test";
 
         given()
@@ -4225,7 +4226,7 @@ given()
             pages++;
 
             for (JsonNode item : root.path("Items")) {
-                allCollected.add(item.path("PK").path("S").asText());
+                allCollected.add(item.path("PK").path("S").asString());
             }
 
             JsonNode lek = root.path("LastEvaluatedKey");
@@ -4255,7 +4256,7 @@ given()
 
     @Test
     void partiqlBindsParametersOfEveryAttributeValueType() throws Exception {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         String tableName = "PartiqlOperandTypeTable";
 
         given()
@@ -4488,7 +4489,7 @@ given()
 
     @Test
     void partiqlSelectWithoutWhereClausePerformsScan() throws Exception {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         String tableName = "PartiqlScanTable";
 
         given()
@@ -4554,7 +4555,7 @@ given()
                 "Paginated response must include NextToken");
 
         // Use NextToken to get the remaining item
-        String nextToken = limitedResult.get("NextToken").asText();
+        String nextToken = limitedResult.get("NextToken").asString();
         String nextPage = given()
             .header("X-Amz-Target", "DynamoDB_20120810.ExecuteStatement")
             .contentType(DYNAMODB_CONTENT_TYPE)

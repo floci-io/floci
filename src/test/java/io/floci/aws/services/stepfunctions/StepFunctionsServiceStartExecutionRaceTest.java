@@ -1,7 +1,7 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageBackend;
@@ -136,7 +136,7 @@ class StepFunctionsServiceStartExecutionRaceTest {
 
         AslExecutor executor = mock(AslExecutor.class);
         StepFunctionsService service =
-                new StepFunctionsService(factory, region, executor, new ObjectMapper(), mock(SfnMockLoader.class),
+                new StepFunctionsService(factory, region, executor, JacksonConfig.jsonMapper(), mock(SfnMockLoader.class),
                 mock(StepFunctionsEventPublisher.class));
 
         StateMachine sm = new StateMachine();

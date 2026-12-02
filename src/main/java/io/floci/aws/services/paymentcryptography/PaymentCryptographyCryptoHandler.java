@@ -1,7 +1,7 @@
 package io.floci.aws.services.paymentcryptography;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.paymentcryptography.crypto.BlockMode;
 import io.floci.aws.services.paymentcryptography.crypto.Ciphers;
 import io.floci.aws.services.paymentcryptography.crypto.DukptCrypto;
@@ -9,6 +9,7 @@ import io.floci.aws.services.paymentcryptography.model.PaymentCryptographyKey;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.bouncycastle.crypto.Digest;
+import tools.jackson.databind.JsonNode;
 
 import java.security.MessageDigest;
 import java.util.HexFormat;
@@ -271,7 +272,7 @@ public class PaymentCryptographyCryptoHandler {
                             + "(Symmetric)", 400);
         }
         JsonNode symmetric = attributes.get(variant);
-        String modeName = symmetric == null ? "" : symmetric.path("Mode").asText();
+        String modeName = symmetric == null ? "" : JsonNodes.asText(symmetric.path("Mode"));
         BlockMode mode = BlockMode.from(modeName);
         if (mode == null) {
             throw new AwsException("ValidationException",
@@ -285,7 +286,7 @@ public class PaymentCryptographyCryptoHandler {
         }
         byte[] iv = null;
         if (symmetric != null && symmetric.hasNonNull("InitializationVector")) {
-            String hex = symmetric.path("InitializationVector").asText();
+            String hex = JsonNodes.asText(symmetric.path("InitializationVector"));
             if (!hex.isEmpty()) {
                 // The model's pattern says the vector is hexadecimal, so it only decodes here.
                 iv = HexFormat.of().parseHex(hex);
@@ -407,7 +408,7 @@ public class PaymentCryptographyCryptoHandler {
 
     /** The key the request names, in the member the operation names it in. */
     private PaymentCryptographyKey requiredKey(JsonNode request, String region, String member) {
-        String identifier = request.path(member).asText();
+        String identifier = JsonNodes.asText(request.path(member));
         if (identifier.isEmpty()) {
             throw new AwsException("ValidationException", member + " is required", 400);
         }
@@ -622,7 +623,7 @@ public class PaymentCryptographyCryptoHandler {
      * member is there, that it is a string and what it holds, so this only decodes it.
      */
     private static byte[] blob(JsonNode request, String member) {
-        return PaymentCryptographyCrypto.fromHex(request.get(member).textValue());
+        return PaymentCryptographyCrypto.fromHex(request.get(member).stringValue(null));
     }
 
     /**
@@ -649,7 +650,7 @@ public class PaymentCryptographyCryptoHandler {
         if (declared == null || declared.isNull() || leg.ignoresLength) {
             return fallback;
         }
-        int characters = declared.asInt(-1);
+        int characters = JsonNodes.asInt(declared, -1);
         if (characters < 0) {
             throw new AwsException("ValidationException", "MacLength must be a number", 400);
         }

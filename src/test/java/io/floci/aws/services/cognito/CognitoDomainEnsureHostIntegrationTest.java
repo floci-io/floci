@@ -1,12 +1,12 @@
 package io.floci.aws.services.cognito;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
 
 import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.cognitoAction;
 import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.cognitoJson;
@@ -98,11 +98,11 @@ class CognitoDomainEnsureHostIntegrationTest {
 
     private static String requestCertificate(String domain) throws Exception {
         return RestAssuredJsonUtils.awsActionJson("CertificateManager", "RequestCertificate",
-                "{\"DomainName\": \"" + domain + "\", \"ValidationMethod\": \"DNS\"}").path("CertificateArn").asText();
+                "{\"DomainName\": \"" + domain + "\", \"ValidationMethod\": \"DNS\"}").path("CertificateArn").asString();
     }
 
     private static String createPool() throws Exception {
         JsonNode pool = cognitoJson("CreateUserPool", "{\"PoolName\": \"EnsureHostPool\"}");
-        return pool.path("UserPool").path("Id").asText();
+        return pool.path("UserPool").path("Id").asString();
     }
 }

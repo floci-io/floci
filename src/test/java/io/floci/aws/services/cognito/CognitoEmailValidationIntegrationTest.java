@@ -1,13 +1,13 @@
 package io.floci.aws.services.cognito;
 
-import com.fasterxml.jackson.core.json.JsonWriteFeature;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.json.JsonMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.json.JsonWriteFeature;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -19,7 +19,7 @@ import static org.hamcrest.Matchers.equalTo;
 
 @QuarkusTest
 class CognitoEmailValidationIntegrationTest {
-    private static final ObjectMapper JSON = JsonMapper.builder().enable(JsonWriteFeature.ESCAPE_NON_ASCII).build();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapperBuilder().enable(JsonWriteFeature.ESCAPE_NON_ASCII).build();
 
     @BeforeAll
     static void setUpJson() {
@@ -30,12 +30,12 @@ class CognitoEmailValidationIntegrationTest {
     @ValueSource(strings = {"", " ", "\t\r\n", "\u2003"})
     void bothUpdateApisDeleteBlankEmailsButCreationStillRejectsThem(String email) throws Exception {
         String poolId = cognitoJson("CreateUserPool", JSON.writeValueAsString(Map.of(
-                "PoolName", "blank-email-" + UUID.randomUUID()))).path("UserPool").path("Id").asText();
+                "PoolName", "blank-email-" + UUID.randomUUID()))).path("UserPool").path("Id").asString();
         try {
             String clientId = cognitoJson("CreateUserPoolClient", JSON.writeValueAsString(Map.of(
                     "UserPoolId", poolId, "ClientName", "email-client",
                     "ExplicitAuthFlows", List.of("ALLOW_USER_PASSWORD_AUTH"))))
-                    .path("UserPoolClient").path("ClientId").asText();
+                    .path("UserPoolClient").path("ClientId").asString();
             for (String operation : List.of("AdminUpdateUserAttributes", "UpdateUserAttributes")) {
                 cognitoAction("AdminCreateUser", JSON.writeValueAsString(Map.of("UserPoolId", poolId,
                         "Username", operation, "MessageAction", "SUPPRESS", "UserAttributes", List.of(
@@ -48,7 +48,7 @@ class CognitoEmailValidationIntegrationTest {
                 String token = cognitoJson("InitiateAuth", JSON.writeValueAsString(Map.of("ClientId", clientId,
                         "AuthFlow", "USER_PASSWORD_AUTH", "AuthParameters",
                         Map.of("USERNAME", operation, "PASSWORD", "Passw0rd!x"))))
-                        .path("AuthenticationResult").path("AccessToken").asText();
+                        .path("AuthenticationResult").path("AccessToken").asString();
                 List<Map<String, String>> attributes = List.of(Map.of("Name", "email", "Value", email));
                 Map<String, Object> request = operation.equals("AdminUpdateUserAttributes")
                         ? Map.of("UserPoolId", poolId, "Username", operation, "UserAttributes", attributes)
@@ -76,12 +76,12 @@ class CognitoEmailValidationIntegrationTest {
     @ValueSource(strings = {"alice smith@example.com", "alice\\@example.com", "\"alice@example.com\""})
     void allFourApisReturnCognitoValidationErrorsAndPreserveExistingAttributes(String email) throws Exception {
         String poolId = cognitoJson("CreateUserPool", JSON.writeValueAsString(Map.of(
-                "PoolName", "email-validation-" + UUID.randomUUID()))).path("UserPool").path("Id").asText();
+                "PoolName", "email-validation-" + UUID.randomUUID()))).path("UserPool").path("Id").asString();
         try {
             String clientId = cognitoJson("CreateUserPoolClient", JSON.writeValueAsString(Map.of(
                     "UserPoolId", poolId, "ClientName", "email-client",
                     "ExplicitAuthFlows", List.of("ALLOW_USER_PASSWORD_AUTH"))))
-                    .path("UserPoolClient").path("ClientId").asText();
+                    .path("UserPoolClient").path("ClientId").asString();
             cognitoAction("AdminCreateUser", JSON.writeValueAsString(Map.of("UserPoolId", poolId,
                     "Username", "alice", "MessageAction", "SUPPRESS", "UserAttributes",
                     List.of(Map.of("Name", "email", "Value", "alice@example.com")))))
@@ -90,7 +90,7 @@ class CognitoEmailValidationIntegrationTest {
                     "Username", "alice", "Password", "Passw0rd!x", "Permanent", true))).then().statusCode(200);
             String token = cognitoJson("InitiateAuth", JSON.writeValueAsString(Map.of("ClientId", clientId,
                     "AuthFlow", "USER_PASSWORD_AUTH", "AuthParameters", Map.of("USERNAME", "alice", "PASSWORD", "Passw0rd!x"))))
-                    .path("AuthenticationResult").path("AccessToken").asText();
+                    .path("AuthenticationResult").path("AccessToken").asString();
             List<Map<String, String>> attributes = List.of(Map.of("Name", "name", "Value", "must-not-be-saved"),
                     Map.of("Name", "email", "Value", email));
             Map<String, Map<String, Object>> requests = Map.of(

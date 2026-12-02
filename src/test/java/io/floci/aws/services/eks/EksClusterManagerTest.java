@@ -1,9 +1,5 @@
 package io.floci.aws.services.eks;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.command.CopyArchiveToContainerCmd;
@@ -25,6 +21,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.FlociCertificateAuthority;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.dns.DnsAnswer;
 import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
@@ -93,6 +90,9 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mockito;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -735,8 +735,8 @@ class EksClusterManagerTest {
 
     private static Container containerFromJson(String json) {
         try {
-            return new ObjectMapper().readValue(json, Container.class);
-        } catch (JsonProcessingException e) {
+            return JacksonConfig.jsonMapper().readValue(json, Container.class);
+        } catch (JacksonException e) {
             throw new IllegalStateException(e);
         }
     }
@@ -4102,7 +4102,7 @@ class EksClusterManagerTest {
                     : "[{\"key\": \"kubernetes.io/arch\", \"operator\": \"In\", \"values\": [\""
                             + String.join("\", \"", architectures.split(" ")) + "\"]}]";
             try {
-                return EksAutoModeNodes.nodePools(new ObjectMapper().readTree("{\"items\": [{\"metadata\": "
+                return EksAutoModeNodes.nodePools(JacksonConfig.jsonMapper().readTree("{\"items\": [{\"metadata\": "
                         + "{\"name\": \"custom\"}, \"spec\": {\"template\": {\"spec\": {\"requirements\": "
                         + requirements + "}}}}]}"));
             } catch (Exception e) {
@@ -4112,7 +4112,7 @@ class EksClusterManagerTest {
 
         private JsonNode node(String name, String taint) {
             try {
-                return new ObjectMapper().readTree("{\"metadata\": {\"name\": \"" + name + "\"}, \"spec\": "
+                return JacksonConfig.jsonMapper().readTree("{\"metadata\": {\"name\": \"" + name + "\"}, \"spec\": "
                         + "{\"taints\": [" + taint + "]}}");
             } catch (Exception e) {
                 throw new IllegalStateException(e);
@@ -4756,7 +4756,7 @@ class EksClusterManagerTest {
 
         @Test
         void resolveClusterImagePreservesExplicitVersionAcrossSerializationRoundTrip() throws Exception {
-            ObjectMapper mapper = new ObjectMapper();
+            ObjectMapper mapper = JacksonConfig.jsonMapper();
 
             // Cluster with explicit version 1.29 (matching default version string)
             Cluster explicit129 = new Cluster();
@@ -4983,13 +4983,13 @@ class EksClusterManagerTest {
             Cluster cluster = cluster();
             cluster.setComputeConfig(new ComputeConfig(true, List.of(), "arn:aws:iam::000000000000:role/" + role));
 
-            List<JsonNode> objects = new ObjectMapper(new YAMLFactory()).readerFor(JsonNode.class)
+            List<JsonNode> objects = JacksonConfig.yamlMapper().readerFor(JsonNode.class)
                     .<JsonNode>readValues(manager.computeManifest(cluster)).readAll();
 
-            JsonNode spec = objects.stream().filter(o -> "NodeClass".equals(o.path("kind").asText())).findFirst()
+            JsonNode spec = objects.stream().filter(o -> "NodeClass".equals(o.path("kind").asString())).findFirst()
                     .orElseThrow().path("spec");
-            assertTrue(spec.path("role").isTextual());
-            assertEquals(role, spec.path("role").asText());
+            assertTrue(spec.path("role").isString());
+            assertEquals(role, spec.path("role").asString());
         }
 
         /** The running node gets the Auto Mode label while compute is on and loses it once it is off. */
@@ -6376,30 +6376,30 @@ class EksClusterManagerTest {
             List<String[]> sent = commands.getAllValues();
             assertEquals(2, sent.size());
             String apply = sent.get(0)[2];
-            JsonNode leases = new ObjectMapper().readTree(apply.substring(apply.indexOf('\'') + 1,
+            JsonNode leases = JacksonConfig.jsonMapper().readTree(apply.substring(apply.indexOf('\'') + 1,
                     apply.lastIndexOf("' | kubectl apply -f -")));
-            assertEquals("List", leases.path("kind").asText());
+            assertEquals("List", leases.path("kind").asString());
             assertEquals(2, leases.path("items").size());
             for (int i = 0; i < 2; i++) {
                 JsonNode lease = leases.path("items").get(i);
                 String name = i == 0 ? readyNode : unknownNode;
-                assertEquals("Lease", lease.path("kind").asText());
-                assertEquals(name, lease.path("metadata").path("name").asText());
-                assertEquals("kube-node-lease", lease.path("metadata").path("namespace").asText());
+                assertEquals("Lease", lease.path("kind").asString());
+                assertEquals(name, lease.path("metadata").path("name").asString());
+                assertEquals("kube-node-lease", lease.path("metadata").path("namespace").asString());
                 JsonNode owner = lease.path("metadata").path("ownerReferences").get(0);
                 assertEquals("Node " + name + " " + (i == 0 ? "uid-ready" : "uid-unknown"),
-                        owner.path("kind").asText() + " " + owner.path("name").asText() + " " + owner.path("uid").asText());
-                assertEquals(name, lease.path("spec").path("holderIdentity").asText());
+                        owner.path("kind").asString() + " " + owner.path("name").asString() + " " + owner.path("uid").asString());
+                assertEquals(name, lease.path("spec").path("holderIdentity").asString());
                 assertEquals(40, lease.path("spec").path("leaseDurationSeconds").asInt());
-                assertTrue(lease.path("spec").path("renewTime").asText().matches("\\d{4}-\\d{2}-\\d{2}T[0-9:]{8}\\.\\d{6}Z"));
+                assertTrue(lease.path("spec").path("renewTime").asString().matches("\\d{4}-\\d{2}-\\d{2}T[0-9:]{8}\\.\\d{6}Z"));
             }
             String[] patch = sent.get(1);
             assertArrayEquals(new String[]{"kubectl", "patch", "node", unknownNode, "--subresource=status",
                     "--type=strategic", "-p"}, Arrays.copyOf(patch, 7));
-            JsonNode condition = new ObjectMapper().readTree(patch[7]).path("status").path("conditions").get(0);
-            assertEquals("Ready True KubeletReady", condition.path("type").asText() + " "
-                    + condition.path("status").asText() + " " + condition.path("reason").asText());
-            assertTrue(condition.path("lastHeartbeatTime").isTextual());
+            JsonNode condition = JacksonConfig.jsonMapper().readTree(patch[7]).path("status").path("conditions").get(0);
+            assertEquals("Ready True KubeletReady", condition.path("type").asString() + " "
+                    + condition.path("status").asString() + " " + condition.path("reason").asString());
+            assertTrue(condition.path("lastHeartbeatTime").isString());
         }
 
         /** A cluster whose node's API hasn't answered yet, or with no joined instance to renew, isn't asked. */
@@ -7191,7 +7191,9 @@ class EksClusterManagerTest {
             Cluster copy = cluster.copy();
             assertEquals("10.0.1.25", copy.getNodePrivateIp());
 
-            ObjectMapper mapper = new ObjectMapper().findAndRegisterModules();
+            ObjectMapper mapper = JacksonConfig.jsonMapperBuilder()
+                    .findAndAddModules()
+                    .build();
             String persistedJson = mapper.writeValueAsString(cluster);
             assertTrue(persistedJson.contains("\"nodePrivateIp\":\"10.0.1.25\""));
             Cluster deserialized = mapper.readValue(persistedJson, Cluster.class);
@@ -7240,7 +7242,9 @@ class EksClusterManagerTest {
                     Mockito.mock(EksAccessEntryService.class),
                     Mockito.mock(EksPodIdentityAssociationService.class),
                     Mockito.mock(EksAddonService.class),
-                    new ObjectMapper().findAndRegisterModules(),
+                    JacksonConfig.jsonMapperBuilder()
+                            .findAndAddModules()
+                            .build(),
                     Mockito.mock(EksClusterManager.class));
 
             @SuppressWarnings("unchecked")
@@ -7263,7 +7267,9 @@ class EksClusterManagerTest {
                     Mockito.mock(EksAccessEntryService.class),
                     Mockito.mock(EksPodIdentityAssociationService.class),
                     Mockito.mock(EksAddonService.class),
-                    new ObjectMapper().findAndRegisterModules(),
+                    JacksonConfig.jsonMapperBuilder()
+                            .findAndAddModules()
+                            .build(),
                     Mockito.mock(EksClusterManager.class));
 
             @SuppressWarnings("unchecked")

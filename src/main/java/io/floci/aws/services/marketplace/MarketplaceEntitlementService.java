@@ -1,17 +1,18 @@
 package io.floci.aws.services.marketplace;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.marketplace.model.MarketplaceEntitlementRecord;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -56,15 +57,15 @@ public class MarketplaceEntitlementService implements Resettable {
         int maxResults = 25;
         if (request != null && request.has("MaxResults")) {
             if (!request.get("MaxResults").isIntegralNumber()
-                    || !request.get("MaxResults").canConvertToInt()) {
+                    || !JsonNodes.canConvertToInt(request.get("MaxResults"))) {
                 throw invalid("MaxResults must be an integer between 1 and 25.");
             }
-            maxResults = request.get("MaxResults").asInt();
+            maxResults = JsonNodes.asInt(request.get("MaxResults"), 0);
             if (maxResults < 1 || maxResults > 25) {
                 throw invalid("MaxResults must be between 1 and 25.");
             }
         }
-        int offset = parseToken(request == null ? null : request.path("NextToken").asText(null));
+        int offset = parseToken(request == null ? null : JsonNodes.asText(request.path("NextToken"), null));
 
         List<StoredEntitlement> matches = new ArrayList<>();
         for (JsonNode value : entitlements.scan(key -> key.startsWith(productCode + "/"))) {
@@ -95,7 +96,7 @@ public class MarketplaceEntitlementService implements Resettable {
         if (filter.has("CUSTOMER_IDENTIFIER") && filter.has("CUSTOMER_AWS_ACCOUNT_ID")) {
             throw invalid("CustomerIdentifier and CustomerAWSAccountId are mutually exclusive.");
         }
-        filter.fields().forEachRemaining(entry -> {
+        filter.properties().iterator().forEachRemaining(entry -> {
             if (!FILTER_KEYS.contains(entry.getKey())) {
                 throw invalid("Unsupported filter key: " + entry.getKey());
             }
@@ -104,7 +105,7 @@ public class MarketplaceEntitlementService implements Resettable {
                 throw invalid("Filter values for " + entry.getKey() + " must be a non-empty list.");
             }
             for (JsonNode value : values) {
-                if (!value.isTextual() || value.asText().isBlank()) {
+                if (!value.isString() || JsonNodes.asText(value).isBlank()) {
                     throw invalid("Filter values for " + entry.getKey() + " must be non-empty strings.");
                 }
             }
@@ -115,7 +116,7 @@ public class MarketplaceEntitlementService implements Resettable {
         if (filter == null || filter.isNull()) {
             return true;
         }
-        Iterator<Map.Entry<String, JsonNode>> fields = filter.fields();
+        Iterator<Map.Entry<String, JsonNode>> fields = filter.properties().iterator();
         while (fields.hasNext()) {
             Map.Entry<String, JsonNode> entry = fields.next();
             String actual = switch (entry.getKey()) {
@@ -127,7 +128,7 @@ public class MarketplaceEntitlementService implements Resettable {
             };
             boolean matched = false;
             for (JsonNode wanted : entry.getValue()) {
-                if (wanted.asText().equals(actual)) {
+                if (JsonNodes.asText(wanted).equals(actual)) {
                     matched = true;
                     break;
                 }
@@ -170,10 +171,10 @@ public class MarketplaceEntitlementService implements Resettable {
 
     private static String requireText(JsonNode request, String field, int min, int max) {
         JsonNode value = request == null ? null : request.get(field);
-        if (value == null || !value.isTextual()) {
+        if (value == null || !value.isString()) {
             throw invalid(field + " is required.");
         }
-        String text = value.asText();
+        String text = JsonNodes.asText(value);
         if (text.length() < min || text.length() > max) {
             throw invalid(field + " must be between " + min + " and " + max + " characters.");
         }

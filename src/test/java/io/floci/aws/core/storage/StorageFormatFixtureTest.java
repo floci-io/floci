@@ -1,13 +1,14 @@
 package io.floci.aws.core.storage;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.dynamodb.model.ExportDescription;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.services.sqs.model.Message;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayInputStream;
 import java.io.DataInputStream;
@@ -55,7 +56,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class StorageFormatFixtureTest {
 
     /** Reads fixture JSON for comparison only; it never writes. */
-    private static final ObjectMapper TREE_READER = new ObjectMapper();
+    private static final ObjectMapper TREE_READER = JacksonConfig.jsonMapper();
 
     private static final Map<String, String> FIXTURES = new TreeMap<>(Map.ofEntries(
             Map.entry("hybrid/sqs-messages.json",
@@ -282,7 +283,7 @@ class StorageFormatFixtureTest {
      * A JSON file as a tree: each value stays inside its object and arrays keep their order, while the order of an
      * object's properties is ignored (see {@link #jsonLines}).
      */
-    private static JsonNode jsonTree(byte[] json) throws IOException {
+    private static JsonNode jsonTree(byte[] json) {
         return TREE_READER.readTree(json);
     }
 

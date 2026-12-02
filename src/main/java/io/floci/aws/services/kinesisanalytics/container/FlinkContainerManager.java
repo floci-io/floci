@@ -1,8 +1,5 @@
 package io.floci.aws.services.kinesisanalytics.container;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.github.dockerjava.api.model.Container;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
@@ -28,9 +25,12 @@ import io.floci.aws.services.s3.model.S3Object;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.Closeable;
-import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -299,7 +299,7 @@ public class FlinkContainerManager {
         });
         try {
             return objectMapper.writeValueAsBytes(root);
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Could not serialize application_properties.json", e);
         }
     }

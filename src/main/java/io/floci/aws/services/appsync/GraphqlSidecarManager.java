@@ -1,9 +1,7 @@
 package io.floci.aws.services.appsync;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
@@ -15,6 +13,9 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -180,9 +181,9 @@ public class GraphqlSidecarManager {
             }
             return;
         }
-        String contract = health.path("contract").asText();
-        String name = health.path("name").asText("unknown");
-        String version = health.path("version").asText("unknown");
+        String contract = JsonNodes.asText(health.path("contract"));
+        String name = JsonNodes.asText(health.path("name"), "unknown");
+        String version = JsonNodes.asText(health.path("version"), "unknown");
         if (!REQUIRED_CONTRACT.equals(contract)) {
             throw new IllegalStateException("GraphQL sidecar at " + baseUrl + " (" + name + " " + version
                     + ") speaks sidecar contract " + contract + " but this Floci requires contract "
@@ -198,7 +199,7 @@ public class GraphqlSidecarManager {
     private JsonNode parseHealth(String body) {
         try {
             return objectMapper.readTree(body);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             LOG.debugv(e, "GraphQL sidecar health body is not JSON: {0}", body);
             return null;
         }

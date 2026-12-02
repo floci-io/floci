@@ -1,12 +1,12 @@
 package io.floci.aws.services.emrcontainers;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.services.emrserverless.EmrServerlessJobRunService;
 import io.floci.aws.services.emrserverless.EmrServerlessSparkRunner;
 import io.floci.aws.services.emrserverless.SessionServers;
 import io.floci.aws.services.emrserverless.SparkJobRunner;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.net.URI;
@@ -623,8 +623,8 @@ final class EmrContainersGateways {
      * host's loopback interface alone, and checks the session token first.
      */
     static SparkJobRunner.Job job(ObjectNode endpoint, String imageTemplate, String dockerNetwork, String secret) {
-        AwsArnUtils.Arn arn = AwsArnUtils.parse(endpoint.get("arn").textValue());
-        String releaseLabel = endpoint.get("releaseLabel").textValue();
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(endpoint.get("arn").stringValue(null));
+        String releaseLabel = endpoint.get("releaseLabel").stringValue(null);
         Map<String, String> sparkDefaults = sparkDefaults(endpoint);
         Map<String, String> environment = environment(sparkDefaults);
         environment.put(PROGRAM_VARIABLE, PROGRAM);
@@ -632,7 +632,7 @@ final class EmrContainersGateways {
         if (!kernelImages.isEmpty()) {
             environment.put(OVERRIDES_VARIABLE, String.join(",", kernelImages.keySet()));
             environment.put(KERNEL_CONTAINERS_VARIABLE,
-                    EmrContainersKernelContainersRoute.PATH + endpoint.get("id").textValue() + "/");
+                    EmrContainersKernelContainersRoute.PATH + endpoint.get("id").stringValue(null) + "/");
             environment.put(SECRET_VARIABLE, secret);
         }
         List<String> command = new ArrayList<>(List.of("/bin/bash", "-c", "mkdir -p " + HOME + " && printf '%s' \"$"
@@ -645,9 +645,9 @@ final class EmrContainersGateways {
                 command.add("--" + property + "=" + jegConfig.get(property));
             }
         }
-        return new SparkJobRunner.Job(EmrContainersService.SERVICE, endpoint.get("id").textValue(), arn.accountId(),
+        return new SparkJobRunner.Job(EmrContainersService.SERVICE, endpoint.get("id").stringValue(null), arn.accountId(),
                 arn.region(), releaseLabel, SparkJobRunner.Engine.SPARK, image(imageTemplate, releaseLabel), null,
-                dockerNetwork, endpoint.get("executionRoleArn").textValue(), sparkDefaults, List.of(), command,
+                dockerNetwork, endpoint.get("executionRoleArn").stringValue(null), sparkDefaults, List.of(), command,
                 Duration.ZERO, null, null, environment, List.of(), null, Map.of(), Map.of(), Map.of(), Map.of(),
                 Map.of(), null).listeningOn(PORT);
     }
@@ -664,8 +664,8 @@ final class EmrContainersGateways {
                                         String responseAddress, String publicKey,
                                         Map<String, String> kernelEnvironment, String imageTemplate,
                                         String dockerNetwork) {
-        AwsArnUtils.Arn arn = AwsArnUtils.parse(endpoint.get("arn").textValue());
-        String releaseLabel = endpoint.get("releaseLabel").textValue();
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(endpoint.get("arn").stringValue(null));
+        String releaseLabel = endpoint.get("releaseLabel").stringValue(null);
         Map<String, String> sparkDefaults = sparkDefaults(endpoint);
         Map<String, String> environment = environment(sparkDefaults);
         kernelEnvironment.forEach((name, value) -> {
@@ -685,7 +685,7 @@ final class EmrContainersGateways {
                         "kernel", kernelId, responseAddress, publicKey);
         return new SparkJobRunner.Job(EmrContainersService.SERVICE, runId, arn.accountId(), arn.region(),
                 releaseLabel, SparkJobRunner.Engine.SPARK, image(imageTemplate, releaseLabel),
-                kernelImages(endpoint).get(kernelName), dockerNetwork, endpoint.get("executionRoleArn").textValue(),
+                kernelImages(endpoint).get(kernelName), dockerNetwork, endpoint.get("executionRoleArn").stringValue(null),
                 sparkDefaults, List.of(), command, Duration.ZERO, null, null, environment, List.of(), null, Map.of(),
                 Map.of(), Map.of(), Map.of(), Map.of(), null);
     }
@@ -697,14 +697,14 @@ final class EmrContainersGateways {
     static Map<String, String> kernelImages(ObjectNode endpoint) {
         Map<String, String> images = new LinkedHashMap<>();
         for (JsonNode configuration : endpoint.path("configurationOverrides").path("applicationConfiguration")) {
-            if (!KERNEL_OVERRIDES.equals(configuration.path("classification").textValue())) {
+            if (!KERNEL_OVERRIDES.equals(configuration.path("classification").stringValue(null))) {
                 continue;
             }
             for (JsonNode kernel : configuration.path("configurations")) {
-                String name = kernel.path("classification").textValue();
+                String name = kernel.path("classification").stringValue(null);
                 JsonNode image = kernel.path("properties").path(CONTAINER_IMAGE);
-                if (OVERRIDABLE_KERNELS.contains(name) && image.isTextual()) {
-                    images.put(name, image.textValue());
+                if (OVERRIDABLE_KERNELS.contains(name) && image.isString()) {
+                    images.put(name, image.stringValue(null));
                 }
             }
         }

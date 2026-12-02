@@ -1,7 +1,6 @@
 package io.floci.aws.services.eventbridge;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.appsync.GraphqlSidecarClient;
 import io.floci.aws.services.iam.IamService;
@@ -27,6 +26,8 @@ import software.amazon.awssdk.services.eventbridge.model.InputTransformer;
 import software.amazon.awssdk.services.eventbridge.model.Target;
 import software.amazon.awssdk.services.sqs.SqsClient;
 import software.amazon.awssdk.services.sqs.model.Message;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 import java.util.Map;
@@ -49,7 +50,7 @@ class EventBridgeAppSyncSidecarIntegrationTest {
     private static final String OPERATION = "mutation Publish($id: ID!) { publish(id: $id) { id caller } }";
     private static final String SCHEMA = "type Message { id: ID! caller: String } type Query { unused: String } "
             + "type Mutation { publish(id: ID!): Message }";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @Inject
     IamService iam;

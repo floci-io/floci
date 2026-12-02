@@ -1,6 +1,5 @@
 package io.floci.aws.services.cloudwatch.logs;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
@@ -13,6 +12,7 @@ import io.floci.aws.services.cloudwatch.logs.model.QueryDefinition;
 import io.floci.aws.services.cloudwatch.logs.model.QueryDefinitionToken;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
 
 import java.time.Clock;
 import java.time.Duration;

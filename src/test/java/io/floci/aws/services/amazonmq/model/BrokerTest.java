@@ -1,7 +1,8 @@
 package io.floci.aws.services.amazonmq.model;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -20,7 +21,9 @@ class BrokerTest {
      */
     @Test
     void internalFieldsPersistAcrossSerialization() throws Exception {
-        ObjectMapper mapper = new ObjectMapper().findAndRegisterModules();
+        ObjectMapper mapper = JacksonConfig.jsonMapperBuilder()
+                .findAndAddModules()
+                .build();
         Broker broker = new Broker("b-1", "arn:aws:mq:us-east-1:000000000000:broker:n:b-1",
                 "n", "RABBITMQ", "3.13", "SINGLE_INSTANCE", "mq.t3.micro");
         broker.setContainerId("container-xyz");
@@ -42,7 +45,9 @@ class BrokerTest {
 
     @Test
     void createBrokerMembersPersistAcrossSerialization() throws Exception {
-        ObjectMapper mapper = new ObjectMapper().findAndRegisterModules();
+        ObjectMapper mapper = JacksonConfig.jsonMapperBuilder()
+                .findAndAddModules()
+                .build();
         Broker broker = new Broker("b-1", "arn", "n", "RABBITMQ", "3.13", "SINGLE_INSTANCE", "mq.t3.micro");
         broker.setSecurityGroups(List.of("sg-1"));
         broker.setMaintenanceWindowStartTime(Map.of("dayOfWeek", "MONDAY"));
@@ -60,7 +65,9 @@ class BrokerTest {
     /** A broker persisted before these members existed must still load, with them absent. */
     @Test
     void brokerPersistedWithoutNewMembersStillLoads() throws Exception {
-        ObjectMapper mapper = new ObjectMapper().findAndRegisterModules();
+        ObjectMapper mapper = JacksonConfig.jsonMapperBuilder()
+                .findAndAddModules()
+                .build();
         Broker old = mapper.readValue(
                 "{\"brokerId\":\"b-1\",\"brokerName\":\"n\",\"engineType\":\"RABBITMQ\",\"containerId\":\"c\"}",
                 Broker.class);

@@ -1,9 +1,7 @@
 package io.floci.aws.services.athena;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.services.floci.duck.FlociDuckClient;
@@ -21,6 +19,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -53,7 +54,7 @@ class AthenaIcebergStatementsTest {
     private static final long NOW = 1_000_000_000L;
     private static final long DAY = Duration.ofDays(1).toMillis();
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private GlueIcebergCatalog catalog;
     private GlueService glue;
     private S3Service s3;
@@ -216,8 +217,8 @@ class AthenaIcebergStatementsTest {
 
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
         verify(catalog).createTable(eq(":"), eq("lake"), request.capture());
-        assertEquals("events", request.getValue().path("name").asText());
-        assertEquals("s3://lake/events/", request.getValue().path("location").asText());
+        assertEquals("events", request.getValue().path("name").asString());
+        assertEquals("s3://lake/events/", request.getValue().path("location").asString());
         assertEquals(Map.of("format", "parquet", "vacuum_max_snapshot_age_seconds", "60", "format-version", "2"),
                 mapper.convertValue(request.getValue().path("properties"), Map.class));
     }

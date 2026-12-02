@@ -1,10 +1,7 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.databind.node.TextNode;
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.apigatewayv2.JwtSignatureVerifier;
 import io.floci.aws.services.iam.model.IamRole;
@@ -28,6 +25,10 @@ import software.amazon.awssdk.services.iam.model.Role;
 import software.amazon.awssdk.services.sts.StsClient;
 import software.amazon.awssdk.services.sts.model.AssumeRoleWithWebIdentityResponse;
 import software.amazon.awssdk.services.sts.model.StsException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.StringNode;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -63,7 +64,7 @@ class StsRegisteredOidcProviderIntegrationTest {
     private static final String KEY_ID = "registered-key";
     private static final String SUBJECT = "repro";
 
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private final List<String> sessions = new ArrayList<>();
 
     @TestHTTPResource("/")
@@ -255,7 +256,7 @@ class StsRegisteredOidcProviderIntegrationTest {
     @Test
     void aTokensSourceIdentityIsTheSessionsWhereTheTrustPolicyAllowsSettingIt() throws Exception {
         StsException refused = assertThrows(StsException.class, () -> assume(token(issuer, "sts.amazonaws.com",
-                privateKey, KEY_ID, sourceIdentity(TextNode.valueOf("Admin")))));
+                privateKey, KEY_ID, sourceIdentity(StringNode.valueOf("Admin")))));
         assertEquals(403, refused.statusCode());
         assertTrue(refused.awsErrorDetails().errorMessage().contains("sts:SetSourceIdentity"), refused.getMessage());
 
@@ -268,12 +269,12 @@ class StsRegisteredOidcProviderIntegrationTest {
                 .assumeRolePolicyDocument(trust)).role();
         try {
             AssumeRoleWithWebIdentityResponse response = assume(permitting, token(issuer, "sts.amazonaws.com",
-                    privateKey, KEY_ID, sourceIdentity(TextNode.valueOf("Admin"))));
+                    privateKey, KEY_ID, sourceIdentity(StringNode.valueOf("Admin"))));
             assertEquals("Admin", response.sourceIdentity());
             assertEquals(Map.of("aws:SourceIdentity", "Admin"),
                     iamService.callerCarriedKeys(response.credentials().accessKeyId()));
             StsException other = assertThrows(StsException.class, () -> assume(permitting, token(issuer,
-                    "sts.amazonaws.com", privateKey, KEY_ID, sourceIdentity(TextNode.valueOf("Other")))));
+                    "sts.amazonaws.com", privateKey, KEY_ID, sourceIdentity(StringNode.valueOf("Other")))));
             assertEquals(403, other.statusCode());
         } finally {
             iam.deleteRole(b -> b.roleName(permitting.roleName()));
@@ -286,7 +287,7 @@ class StsRegisteredOidcProviderIntegrationTest {
      */
     @Test
     void aSourceIdentityClaimThatIsNotOneValidStringIsRefused() throws Exception {
-        for (JsonNode value : List.of(objectMapper.createArrayNode().add("Admin"), TextNode.valueOf("bad identity"))) {
+        for (JsonNode value : List.of(objectMapper.createArrayNode().add("Admin"), StringNode.valueOf("bad identity"))) {
             StsException refused = assertThrows(StsException.class, () -> assume(token(issuer, "sts.amazonaws.com",
                     privateKey, KEY_ID, sourceIdentity(value))));
             assertEquals(400, refused.statusCode());

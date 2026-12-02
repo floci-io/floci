@@ -1,7 +1,6 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.rdsdata.RdsDataService;
 import io.floci.aws.services.redshiftdata.RedshiftDataService;
 import io.floci.aws.testing.IamEnforcementProfile;
@@ -23,6 +22,8 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.util.ArrayList;
@@ -62,7 +63,7 @@ class StepFunctionsDataTaskIamIntegrationTest {
     private static final String ACCOUNT = "000000000461";
     private static final String OTHER_ACCOUNT = "000000000462";
     private static final String REGION = "us-east-1";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String READ_ONLY = allow("*", "sns:ListTopics");
     private static final String ASSUME = allow("*", "sts:AssumeRole");
     private static final String SECRET = "arn:aws:secretsmanager:" + REGION + ":" + ACCOUNT + ":secret:db-AbCdEf";
@@ -184,7 +185,7 @@ class StepFunctionsDataTaskIamIntegrationTest {
         assertEquals("SUCCEEDED", completed.jsonPath().getString("status"), completed.asString());
         target.reached().check();
         assertEquals(taskRole, eventsOfType(execution, "TaskScheduled").getFirst()
-                .path("taskScheduledEventDetails").path("taskCredentials").path("roleArn").asText());
+                .path("taskScheduledEventDetails").path("taskCredentials").path("roleArn").asString());
     }
 
     @ParameterizedTest
@@ -265,7 +266,7 @@ class StepFunctionsDataTaskIamIntegrationTest {
         assertEquals("SUCCEEDED", completed.jsonPath().getString("status"), completed.asString());
         assertEquals(retried ? 2 : 1, eventsOfType(execution, "TaskFailed").size());
         assertEquals(target.error(), eventsOfType(execution, "TaskFailed").getLast()
-                .path("taskFailedEventDetails").path("error").asText());
+                .path("taskFailedEventDetails").path("error").asString());
     }
 
     /** Each optimized API needs its own action: the same role with every other one is refused. */
@@ -766,7 +767,7 @@ class StepFunctionsDataTaskIamIntegrationTest {
                 () -> {
                     ArgumentCaptor<JsonNode> sent = ArgumentCaptor.forClass(JsonNode.class);
                     verify(rdsDataService, timeout(5000)).executeStatement(sent.capture(), anyString());
-                    return sent.getValue().path("sql").asText();
+                    return sent.getValue().path("sql").asString();
                 }, null);
     }
 
@@ -781,7 +782,7 @@ class StepFunctionsDataTaskIamIntegrationTest {
                 () -> {
                     ArgumentCaptor<JsonNode> sent = ArgumentCaptor.forClass(JsonNode.class);
                     verify(redshiftDataService, timeout(5000)).executeStatement(sent.capture(), anyString());
-                    return sent.getValue().path("Sql").asText();
+                    return sent.getValue().path("Sql").asString();
                 }, null);
     }
 
@@ -812,7 +813,7 @@ class StepFunctionsDataTaskIamIntegrationTest {
         do {
             JsonNode items = MAPPER.readTree(dynamoDb("Scan", Map.of("TableName", table)).asString()).path("Items");
             if (!items.isEmpty()) {
-                return items.get(0).path("pk").path("S").asText();
+                return items.get(0).path("pk").path("S").asString();
             }
             Thread.sleep(25);
         } while (System.nanoTime() < deadline);

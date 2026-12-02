@@ -1,17 +1,17 @@
 package io.floci.aws.services.eventbridgev2;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.json.JsonMapper;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsPartitions;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.eventbridgev2.model.EventSourceV2;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Iterator;
 import java.util.List;
@@ -31,7 +31,7 @@ final class ServiceEventsConfigurations {
 
     private static final List<String> RESERVED_PATTERN_KEYS = List.of("source", "account", "region");
     static final String QUEUE_ARN_PATTERN = "arn:aws(-[a-z0-9]+)*:sqs:[a-z][a-z0-9]*(-[a-z0-9]+)*:[0-9]{12}:([A-Za-z0-9_-]{1,80}|[A-Za-z0-9_-]{1,75}\\.fifo)(?![\\s\\S]).*"; // partition-literal: the model pattern AWS prints in its refusal
-    private static final ObjectMapper STRICT = JsonMapper.builder()
+    private static final ObjectMapper STRICT = JacksonConfig.jsonMapperBuilder()
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
             .build();
 
@@ -62,14 +62,14 @@ final class ServiceEventsConfigurations {
      * rule sets itself, and a partner source may.
      */
     static void checkPattern(JsonNode variant, boolean refuseReservedKeys) {
-        String text = variant.path("Pattern").textValue();
+        String text = variant.path("Pattern").stringValue(null);
         if (text == null || text.isEmpty()) {
             return;
         }
         JsonNode pattern;
         try {
             pattern = STRICT.readTree(text);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw invalidInput("Pattern is not valid JSON");
         }
         if (pattern == null || !pattern.isObject()) {
@@ -78,7 +78,7 @@ final class ServiceEventsConfigurations {
         if (!refuseReservedKeys) {
             return;
         }
-        Iterator<String> keys = pattern.fieldNames();
+        Iterator<String> keys = pattern.propertyNames().iterator();
         while (keys.hasNext()) {
             String key = keys.next();
             if (RESERVED_PATTERN_KEYS.contains(key)) {
@@ -90,7 +90,7 @@ final class ServiceEventsConfigurations {
 
     /** Checks that the dead-letter queue lives in the caller's Region and account and is a standard queue. */
     static void checkOnFailure(JsonNode variant, String region, String accountId) {
-        String arn = variant.path("OnFailureConfiguration").path("Arn").textValue();
+        String arn = variant.path("OnFailureConfiguration").path("Arn").stringValue(null);
         if (arn == null) {
             return;
         }
@@ -116,7 +116,7 @@ final class ServiceEventsConfigurations {
     }
 
     static void checkPartnerRegion(JsonNode variant, String region) {
-        String arn = variant.path("PartnerEventSourceArn").textValue();
+        String arn = variant.path("PartnerEventSourceArn").stringValue(null);
         String arnRegion = AwsArnUtils.parse(arn).region();
         if (!arnRegion.equals(region)) {
             throw invalidInput("PartnerEventSourceArn region '" + arnRegion + "' must match the caller's region '"
@@ -126,7 +126,7 @@ final class ServiceEventsConfigurations {
 
     /** The error for a partner source that Floci does not model, named as AWS words it. */
     static AwsException partnerSourceMissing(JsonNode variant) {
-        String arn = variant.path("PartnerEventSourceArn").textValue();
+        String arn = variant.path("PartnerEventSourceArn").stringValue(null);
         String name = AwsArnUtils.parse(arn).resource().substring("event-source/".length());
         return invalidInput("The partner event source " + name + " could not be described: Event source " + name
                 + " does not exist.");
@@ -142,7 +142,7 @@ final class ServiceEventsConfigurations {
      */
     static String forwardingPattern(JsonNode variant, String accountId, String region) {
         ObjectNode pattern = JsonNodeFactory.instance.objectNode();
-        pattern.putArray("source").add(variant.get("AwsService").textValue());
+        pattern.putArray("source").add(variant.get("AwsService").stringValue(null));
         pattern.putArray("account").add(accountId);
         pattern.putArray("region").add(region);
         JsonNode own = ownPattern(variant);
@@ -153,19 +153,19 @@ final class ServiceEventsConfigurations {
     }
 
     static boolean givesPattern(JsonNode variant) {
-        String text = variant.path("Pattern").textValue();
+        String text = variant.path("Pattern").stringValue(null);
         return text != null && !text.isEmpty();
     }
 
     /** The source's own pattern, empty when it gives none. */
     static JsonNode ownPattern(JsonNode variant) {
-        String text = variant.path("Pattern").textValue();
+        String text = variant.path("Pattern").stringValue(null);
         if (text == null || text.isEmpty()) {
             return JsonNodeFactory.instance.objectNode();
         }
         try {
             return STRICT.readTree(text);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("The pattern of a checked event source is not JSON", e);
         }
     }

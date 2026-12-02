@@ -1,6 +1,6 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.model.CallerContext;
 import org.junit.jupiter.api.Test;
@@ -23,7 +23,7 @@ class IamStatementPatternValuesTest {
 
     private static final String RESOURCE = "arn:aws:s3:::b/k";
 
-    private final IamPolicyEvaluator evaluator = new IamPolicyEvaluator(new ObjectMapper());
+    private final IamPolicyEvaluator evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
 
     private Decision decide(String document) {
         return evaluator.evaluate(

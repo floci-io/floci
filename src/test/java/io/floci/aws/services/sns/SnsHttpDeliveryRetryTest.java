@@ -1,7 +1,7 @@
 package io.floci.aws.services.sns;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.sns.model.Subscription;
@@ -95,7 +95,7 @@ class SnsHttpDeliveryRetryTest {
     private SnsService newService() {
         return new SnsService(new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), regionResolver,
-                sqsService, null, null, BASE_URL, new ObjectMapper(), SnsMessageSigner.inMemory(BASE_URL),
+                sqsService, null, null, BASE_URL, JacksonConfig.jsonMapper(), SnsMessageSigner.inMemory(BASE_URL),
                 (delay, task) -> {
                     scheduledDelays.add(delay);
                     if (holdRetries) {

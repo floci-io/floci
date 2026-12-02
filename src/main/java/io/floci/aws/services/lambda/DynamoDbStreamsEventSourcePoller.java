@@ -1,11 +1,8 @@
 package io.floci.aws.services.lambda;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.services.dynamodb.DynamoDbTtlIdentity;
 import io.floci.aws.services.dynamodb.backend.DynamoDbStreamReader;
@@ -19,6 +16,10 @@ import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.time.format.DateTimeFormatter;
@@ -513,12 +514,12 @@ public class DynamoDbStreamsEventSourcePoller implements Resettable {
             int lowestFailedIndex = fetched.size();
             for (JsonNode item : failures) {
                 JsonNode identifier = item.get("itemIdentifier");
-                if (identifier == null || identifier.isNull() || identifier.asText().isEmpty()) {
+                if (identifier == null || identifier.isNull() || JsonNodes.asText(identifier).isEmpty()) {
                     return new CheckpointOutcome(
                             retryWholeBatch(esm, previousCheckpoint,
                                     "entry has a missing, null or empty itemIdentifier"), 0);
                 }
-                String sequenceNumber = identifier.asText();
+                String sequenceNumber = JsonNodes.asText(identifier);
                 Integer index = fetchedIndexes.get(sequenceNumber);
                 if (index == null || !deliveredSequences.contains(sequenceNumber)) {
                     return new CheckpointOutcome(
@@ -559,7 +560,7 @@ public class DynamoDbStreamsEventSourcePoller implements Resettable {
     }
 
     private static long approximateCreationSeconds(DynamoDbStreamReader.Record rec) {
-        return rec.awsRecord().path("dynamodb").path("ApproximateCreationDateTime").asLong();
+        return JsonNodes.asLong(rec.awsRecord().path("dynamodb").path("ApproximateCreationDateTime"), 0L);
     }
 
     long retryBackoffMs(int retries) {
@@ -609,7 +610,7 @@ public class DynamoDbStreamsEventSourcePoller implements Resettable {
         item.put("eventSourceARN", esm.getEventSourceArn());
         JsonNode created = item.path("dynamodb").path("ApproximateCreationDateTime");
         if (created.isNumber()) {
-            ((ObjectNode) item.get("dynamodb")).put("ApproximateCreationDateTime", created.asDouble());
+            ((ObjectNode) item.get("dynamodb")).put("ApproximateCreationDateTime", JsonNodes.asDouble(created, 0.0));
         }
         return item;
     }

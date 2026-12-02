@@ -1,10 +1,13 @@
 package io.floci.aws.services.codeartifact;
 
-import com.fasterxml.jackson.core.JsonFactory;
-import com.fasterxml.jackson.core.JsonParser;
-import com.fasterxml.jackson.core.JsonToken;
-import com.fasterxml.jackson.core.StreamReadConstraints;
-import com.fasterxml.jackson.core.StreamReadFeature;
+import io.floci.aws.core.common.JacksonExceptions;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.JsonParser;
+import tools.jackson.core.JsonToken;
+import tools.jackson.core.StreamReadConstraints;
+import tools.jackson.core.StreamReadFeature;
+import tools.jackson.core.exc.StreamConstraintsException;
+import tools.jackson.core.json.JsonFactory;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -125,13 +128,31 @@ final class NpmPublishEnvelopeScanner {
             NpmPublishEnvelopeScanner scanner = new NpmPublishEnvelopeScanner(parser);
             scanner.parseEnvelope();
             return scanner.envelope();
+        } catch (StreamConstraintsException e) {
+            throw new LimitExceeded(e);
+        } catch (JacksonException e) {
+            // Callers tell an envelope that is not one from one that is by this IOException.
+            throw JacksonExceptions.asIOException(e);
+        }
+    }
+
+    /**
+     * An envelope past one of the parser's limits (a string or nesting the strict scan refuses), as opposed to
+     * one that is not JSON; Jackson 2 reported both as IOExceptions of their own types.
+     */
+    static final class LimitExceeded extends IOException {
+
+        private static final long serialVersionUID = 1L;
+
+        LimitExceeded(StreamConstraintsException cause) {
+            super(cause.getMessage(), cause);
         }
     }
 
     private void parseEnvelope() throws IOException {
         parser.nextToken();
         requireToken(JsonToken.START_OBJECT);
-        while (parser.nextToken() == JsonToken.FIELD_NAME) {
+        while (parser.nextToken() == JsonToken.PROPERTY_NAME) {
             String key = parser.currentName();
             parser.nextToken();
             switch (key) {
@@ -174,7 +195,7 @@ final class NpmPublishEnvelopeScanner {
                 // plain skipChildren() below; this keeps that same tolerance for this one field
                 // now that it is read instead of skipped.
                 if (parser.currentToken() == JsonToken.VALUE_STRING) {
-                    fields.put("readme", parser.getText());
+                    fields.put("readme", parser.getString());
                 } else {
                     parser.skipChildren();
                 }
@@ -191,7 +212,7 @@ final class NpmPublishEnvelopeScanner {
      */
     private void forEachField(FieldHandler handler) throws IOException {
         requireToken(JsonToken.START_OBJECT);
-        while (parser.nextToken() == JsonToken.FIELD_NAME) {
+        while (parser.nextToken() == JsonToken.PROPERTY_NAME) {
             String fieldName = parser.currentName();
             parser.nextToken();
             handler.accept(fieldName);
@@ -201,7 +222,7 @@ final class NpmPublishEnvelopeScanner {
 
     private String stringValue() throws IOException {
         requireToken(JsonToken.VALUE_STRING);
-        return parser.getText();
+        return parser.getString();
     }
 
     /**

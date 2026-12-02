@@ -1,7 +1,5 @@
 package io.floci.aws.services.elbv2;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.TlsProxyServer;
 import io.floci.aws.config.TlsProxyServer.PinnedRoute;
@@ -41,6 +39,7 @@ import io.vertx.core.http.HttpServer;
 import io.vertx.core.http.HttpServerOptions;
 import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.http.HttpServerResponse;
+import io.vertx.core.http.PoolOptions;
 import io.vertx.core.http.RequestOptions;
 import io.vertx.core.net.JdkSSLEngineOptions;
 import io.vertx.core.net.KeyCertOptions;
@@ -56,11 +55,12 @@ import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import javax.naming.InvalidNameException;
 import javax.naming.ldap.LdapName;
 import javax.naming.ldap.Rdn;
-
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -312,13 +312,12 @@ public class ElbV2DataPlane implements Resettable {
         proxyClient = vertx.createHttpClient(new HttpClientOptions()
                 .setTrustAll(true)
                 .setVerifyHost(false)
-                .setMaxPoolSize(100)
                 .setConnectTimeout(10_000)
                 .setSslHandshakeTimeout(10)
                 .setSslHandshakeTimeoutUnit(TimeUnit.SECONDS)
                 .setKeepAlive(true)
                 .setKeepAliveTimeout(keepAliveTimeoutSeconds)
-                .setMaxHeaderSize(MAX_RESPONSE_HEADER_SIZE));
+                .setMaxHeaderSize(MAX_RESPONSE_HEADER_SIZE), new PoolOptions().setHttp1MaxSize(100));
         tcpClient = vertx.createNetClient(new NetClientOptions().setConnectTimeout(5000)
                 .setTcpKeepAlive(true));
     }
@@ -1333,7 +1332,7 @@ public class ElbV2DataPlane implements Resettable {
                     client = pin.client();
                 }
             } else {
-                listener = resolveListener(routing, req.host(), true);
+                listener = resolveListener(routing, RequestHost.of(req), true);
             }
         }
         if (listener == null) {
@@ -1802,7 +1801,7 @@ public class ElbV2DataPlane implements Resettable {
                         resp.pipeTo(req.response());
                         resp.exceptionHandler(error -> {
                             if (req.response().headWritten()) {
-                                req.response().close();
+                                req.connection().close();
                             } else {
                                 req.response().setStatusCode(502).end("Body error");
                             }
@@ -1811,7 +1810,7 @@ public class ElbV2DataPlane implements Resettable {
                         vertx.runOnContext(ignored -> {
                             if (requestFailed.compareAndSet(false, true)) {
                                 if (responseStarted.get() || req.response().headWritten()) {
-                                    req.response().close();
+                                    req.connection().close();
                                 } else {
                                     req.response().setStatusCode(502).end("Bad gateway");
                                 }
@@ -1933,7 +1932,7 @@ public class ElbV2DataPlane implements Resettable {
                                         host, String.valueOf(port), err.getMessage());
                                 req.resume();
                                 if (req.response().headWritten()) {
-                                    req.response().close();
+                                    req.connection().close();
                                 } else {
                                     req.response().setStatusCode(502).end("Bad gateway");
                                 }
@@ -1981,7 +1980,7 @@ public class ElbV2DataPlane implements Resettable {
     }
 
     private void executeRedirect(HttpServerRequest req, Action action) {
-        String reqHost = req.host();
+        String reqHost = RequestHost.of(req);
         String reqPort = "";
         if (reqHost != null && reqHost.contains(":")) {
             String[] parts = reqHost.split(":", 2);
@@ -2183,7 +2182,7 @@ public class ElbV2DataPlane implements Resettable {
                     List<String> patterns = condition.getHostHeaderValues().isEmpty()
                             ? condition.getValues()
                             : condition.getHostHeaderValues();
-                    String host = req.host();
+                    String host = RequestHost.of(req);
                     if (host != null && host.contains(":")) {
                         host = host.substring(0, host.indexOf(':'));
                     }

@@ -1,15 +1,8 @@
 package io.floci.aws.services.firehose;
 
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.ObjectReader;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.databind.node.TextNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription;
@@ -26,6 +19,14 @@ import io.floci.aws.services.s3.S3Service;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectReader;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.StringNode;
 
 import java.io.ByteArrayOutputStream;
 import java.math.BigDecimal;
@@ -281,7 +282,7 @@ public class FirehoseParquetConverter {
             // readValue rather than readTree: an empty or blank record makes the tree
             // reader answer with nothing at all, which would then be mistaken for a
             // parsed non-object, where this raises Jackson's own end-of-input error.
-            node = recordReader.readValue(record, JsonNode.class);
+            node = recordReader.forType(JsonNode.class).readValue(record);
         } catch (Exception e) {
             throw new RecordConversionException("DataFormatConversion.ParseError",
                     "Encountered malformed JSON. " + e.getMessage());
@@ -361,7 +362,7 @@ public class FirehoseParquetConverter {
                 // schema over a 128 MiB batch would otherwise cost columns x fields.
                 // First occurrence wins, as the per-column scan it replaces did.
                 Map<String, JsonNode> byLowerKey = new LinkedHashMap<>();
-                Iterator<Map.Entry<String, JsonNode>> fields = record.fields();
+                Iterator<Map.Entry<String, JsonNode>> fields = record.properties().iterator();
                 while (fields.hasNext()) {
                     Map.Entry<String, JsonNode> field = fields.next();
                     byLowerKey.putIfAbsent(field.getKey().toLowerCase(Locale.ROOT), field.getValue());
@@ -667,7 +668,7 @@ public class FirehoseParquetConverter {
                 // type its own parser read the scalar as.
                 throw new RecordConversionException("DataFormatConversion.MalformedData",
                         "Data does not match the schema. Data is not JSONObject  but "
-                                + javaTypeName(value) + " with value " + value.asText());
+                                + javaTypeName(value) + " with value " + JsonNodes.asText(value));
             }
             Map<String, JsonNode> byLowerKey = rules.caseInsensitive() ? lowerKeyIndex(value) : Map.of();
             Map<String, Object> members = new LinkedHashMap<>();
@@ -723,12 +724,12 @@ public class FirehoseParquetConverter {
                                 + (node.isArray() ? "array." : "scalar."));
             }
             Map<Object, Object> entries = new LinkedHashMap<>();
-            Iterator<Map.Entry<String, JsonNode>> fields = node.fields();
+            Iterator<Map.Entry<String, JsonNode>> fields = node.properties().iterator();
             while (fields.hasNext()) {
                 Map.Entry<String, JsonNode> field = fields.next();
                 String name = rules.lowercaseKeys() ? field.getKey().toLowerCase(Locale.ROOT) : field.getKey();
                 JsonNode member = field.getValue();
-                entries.put(key.coerce(TextNode.valueOf(name)),
+                entries.put(key.coerce(StringNode.valueOf(name)),
                         member == null || member.isNull() ? null : value.coerce(member));
             }
             return entries;
@@ -737,7 +738,7 @@ public class FirehoseParquetConverter {
 
     private static Map<String, JsonNode> lowerKeyIndex(JsonNode node) {
         Map<String, JsonNode> byLowerKey = new LinkedHashMap<>();
-        Iterator<Map.Entry<String, JsonNode>> fields = node.fields();
+        Iterator<Map.Entry<String, JsonNode>> fields = node.properties().iterator();
         while (fields.hasNext()) {
             Map.Entry<String, JsonNode> field = fields.next();
             byLowerKey.putIfAbsent(field.getKey().toLowerCase(Locale.ROOT), field.getValue());
@@ -1037,7 +1038,7 @@ public class FirehoseParquetConverter {
                     case INTEGRAL -> coerceIntegral(value);
                     case FLOATING -> coerceFloating(value);
                     case DECIMAL -> coerceDecimal(value);
-                    case TEXT -> value.isValueNode() ? value.asText() : jsonText(value);
+                    case TEXT -> value.isValueNode() ? JsonNodes.asText(value) : jsonText(value);
                     case DATE -> coerceDate(value);
                     case TIMESTAMP -> coerceTimestamp(value);
                 };
@@ -1070,7 +1071,7 @@ public class FirehoseParquetConverter {
         private void refuseWhatHiveRefuses(JsonNode value) {
             boolean numeric = kind == ColumnKind.INTEGRAL || kind == ColumnKind.FLOATING
                     || kind == ColumnKind.DECIMAL;
-            if (numeric && value.isTextual()) {
+            if (numeric && value.isString()) {
                 throw shapeMismatch("Current token (VALUE_STRING) not numeric,"
                         + " can not use numeric value accessors");
             }
@@ -1083,7 +1084,7 @@ public class FirehoseParquetConverter {
         private static JsonNode lowercaseKeys(JsonNode node) {
             if (node.isObject()) {
                 ObjectNode lowered = JsonNodeFactory.instance.objectNode();
-                Iterator<Map.Entry<String, JsonNode>> fields = node.fields();
+                Iterator<Map.Entry<String, JsonNode>> fields = node.properties().iterator();
                 while (fields.hasNext()) {
                     Map.Entry<String, JsonNode> field = fields.next();
                     lowered.set(field.getKey().toLowerCase(Locale.ROOT), lowercaseKeys(field.getValue()));
@@ -1113,7 +1114,7 @@ public class FirehoseParquetConverter {
                     // A finite record value past the double range arrives here already
                     // turned to infinity, which would stage as a value the record
                     // never wrote.
-                    throw outOfRange(value.decimalValue());
+                    throw outOfRange(JsonNodes.decimalValue(value));
                 }
             } else {
                 String text = requireScalar(value).trim();
@@ -1212,7 +1213,7 @@ public class FirehoseParquetConverter {
                         "Data does not match the schema. Column " + name + " cannot hold a JSON "
                                 + (value.isArray() ? "array." : "object."));
             }
-            return value.asText();
+            return JsonNodes.asText(value);
         }
 
         private Object coerceBoolean(JsonNode value) {

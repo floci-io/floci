@@ -1,16 +1,17 @@
 package io.floci.aws.services.cloudwatch.metrics;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.Descriptors.FieldDescriptor;
 import com.google.protobuf.DynamicMessage;
 import com.google.protobuf.InvalidProtocolBufferException;
+import io.floci.aws.core.common.JacksonConfig;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.math.BigDecimal;
 import java.util.Base64;
@@ -57,7 +58,7 @@ final class PromQlSeries {
     static final Comparator<SortedMap<String, String>> ORDER = PromQlSeries::compareLabels;
 
     private static final Logger LOG = Logger.getLogger(PromQlSeries.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final JsonMapper MAPPER = JacksonConfig.jsonMapper();
     private static final int FLAG_NO_RECORDED_VALUE = 1;
     private static final long NANOS_PER_MILLI = 1_000_000L;
 
@@ -205,7 +206,7 @@ final class PromQlSeries {
         if (set == OtlpDescriptors.ARRAY_VALUE || set == OtlpDescriptors.KVLIST_VALUE) {
             try {
                 return MAPPER.writeValueAsString(json(value));
-            } catch (JsonProcessingException e) {
+            } catch (JacksonException e) {
                 throw new IllegalStateException("An OTLP attribute value could not be written as JSON", e);
             }
         }

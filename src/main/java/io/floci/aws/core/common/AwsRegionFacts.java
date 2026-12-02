@@ -1,7 +1,7 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -127,7 +127,7 @@ public final class AwsRegionFacts {
         String suffix = "";
         if (entry != null) {
             if (contains(entry.path("vpcEndpointPrefixServices"), service)) {
-                prefix = entry.path("vpcEndpointExceptionPrefix").asText(DEFAULT_VPC_ENDPOINT_PREFIX);
+                prefix = JsonNodes.asText(entry.path("vpcEndpointExceptionPrefix"), DEFAULT_VPC_ENDPOINT_PREFIX);
             }
             if (contains(entry.path("vpcEndpointCnSuffixServices"), service)) {
                 suffix = ".cn";
@@ -141,14 +141,14 @@ public final class AwsRegionFacts {
         Set<String> services = new LinkedHashSet<>();
         JsonNode entry = regionNode(region);
         if (entry != null) {
-            entry.path("vpcEndpointPrefixServices").forEach(node -> services.add(node.asText()));
+            entry.path("vpcEndpointPrefixServices").forEach(node -> services.add(JsonNodes.asText(node)));
         }
         return services;
     }
 
     private static boolean contains(JsonNode array, String value) {
         for (JsonNode node : array) {
-            if (node.asText().equals(value)) {
+            if (JsonNodes.asText(node).equals(value)) {
                 return true;
             }
         }
@@ -157,7 +157,7 @@ public final class AwsRegionFacts {
 
     private static Optional<String> regionText(String region, String field) {
         JsonNode entry = regionNode(region);
-        return entry == null || !entry.hasNonNull(field) ? Optional.empty() : Optional.of(entry.get(field).asText());
+        return entry == null || !entry.hasNonNull(field) ? Optional.empty() : Optional.of(JsonNodes.asText(entry.get(field)));
     }
 
     private static Optional<String> partitionText(String partition, String field) {
@@ -165,7 +165,7 @@ public final class AwsRegionFacts {
             return Optional.empty();
         }
         JsonNode entry = Holder.FACTS.path("partitions").get(partition.trim().toLowerCase(Locale.ROOT));
-        return entry == null || !entry.hasNonNull(field) ? Optional.empty() : Optional.of(entry.get(field).asText());
+        return entry == null || !entry.hasNonNull(field) ? Optional.empty() : Optional.of(JsonNodes.asText(entry.get(field)));
     }
 
     private static JsonNode regionNode(String region) {
@@ -180,12 +180,12 @@ public final class AwsRegionFacts {
             if (in == null) {
                 throw new IllegalStateException("Region facts resource not found: " + RESOURCE_NAME);
             }
-            JsonNode root = new ObjectMapper().readTree(in);
+            JsonNode root = JacksonConfig.jsonMapper().readTree(in);
             if (!root.path("regions").isObject() || !root.path("partitions").isObject()) {
                 throw new IllegalStateException(RESOURCE_NAME + " lacks the regions or partitions object");
             }
             return root;
-        } catch (IOException e) {
+        } catch (JacksonException | IOException e) {
             throw new IllegalStateException("Failed to read the region facts " + RESOURCE_NAME, e);
         }
     }

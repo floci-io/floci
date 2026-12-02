@@ -1,8 +1,7 @@
 package io.floci.aws.services.redshiftdata;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.redshift.RedshiftAuditLogPublisher;
@@ -13,9 +12,11 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.time.Clock;
@@ -68,7 +69,7 @@ class RedshiftDataAuditTest {
             } else {
                 sqls.add(command).add("SELECT 1");
             }
-            String id = fixture.service.batchExecuteStatement(request, "us-east-1").path("Id").asText();
+            String id = fixture.service.batchExecuteStatement(request, "us-east-1").path("Id").asString();
             ObjectNode identifier = fixture.mapper.createObjectNode().put("Id", id);
             try {
                 assertTrue(committing.await(5, TimeUnit.SECONDS));
@@ -83,7 +84,7 @@ class RedshiftDataAuditTest {
                 releaseTail.countDown();
             }
             Awaitility.await().atMost(Duration.ofSeconds(5)).untilAsserted(() ->
-                    assertEquals("FINISHED", fixture.service.describeStatement(identifier).path("Status").asText()));
+                    assertEquals("FINISHED", fixture.service.describeStatement(identifier).path("Status").asString()));
             assertEquals(List.of("alice"), fixture.loggedUsers());
         }
     }
@@ -146,7 +147,7 @@ class RedshiftDataAuditTest {
             assertEquals(List.of("kept", "after_rollback"), fixture.loggedUsers());
             verify(connection).prepareStatement(" CREATE USER kept");
             assertEquals(sql, fixture.service.describeStatement(fixture.mapper.createObjectNode()
-                    .put("Id", response.path("Id").asText())).path("SubStatements").get(0).path("QueryString").asText());
+                    .put("Id", response.path("Id").asString())).path("SubStatements").get(0).path("QueryString").asString());
         }
     }
 
@@ -177,7 +178,7 @@ class RedshiftDataAuditTest {
             when(connection.prepareStatement("SELECT broken")).thenThrow(new SQLException("broken", "42P01"));
             ObjectNode response = fixture.batch("CREATE USER committed", "END", "CREATE USER discarded", "SELECT broken");
             assertEquals("FAILED", fixture.service.describeStatement(fixture.mapper.createObjectNode()
-                    .put("Id", response.path("Id").asText())).path("Status").asText());
+                    .put("Id", response.path("Id").asString())).path("Status").asString());
             assertEquals(List.of("committed"), fixture.loggedUsers());
         }
     }
@@ -189,7 +190,7 @@ class RedshiftDataAuditTest {
             when(connection.prepareStatement(" SELECT broken")).thenThrow(new SQLException("broken", "42P01"));
             ObjectNode response = fixture.batch("CREATE USER committed", "COMMIT; SELECT broken");
             assertEquals("FAILED", fixture.service.describeStatement(fixture.mapper.createObjectNode()
-                    .put("Id", response.path("Id").asText())).path("Status").asText());
+                    .put("Id", response.path("Id").asString())).path("Status").asString());
             assertEquals(List.of("committed"), fixture.loggedUsers());
         }
     }
@@ -199,7 +200,7 @@ class RedshiftDataAuditTest {
         try (Fixture fixture = new Fixture()) {
             fixture.mockSuccessfulBackend();
             String session = fixture.service.executeStatement(fixture.request("BEGIN")
-                    .put("SessionKeepAliveSeconds", 60), "us-east-1").path("SessionId").asText();
+                    .put("SessionKeepAliveSeconds", 60), "us-east-1").path("SessionId").asString();
             fixture.reuse(session, "CREATE USER kept");
             ObjectNode request = fixture.mapper.createObjectNode().put("SessionId", session).put("WaitTimeSeconds", 5);
             request.putArray("Sqls").add("SAVEPOINT s").add("CREATE USER discarded").add("ROLLBACK TO s");
@@ -213,7 +214,7 @@ class RedshiftDataAuditTest {
         try (Fixture fixture = new Fixture()) {
             fixture.mockSuccessfulBackend();
             String session = fixture.service.executeStatement(fixture.request("BEGIN")
-                    .put("SessionKeepAliveSeconds", 60), "us-east-1").path("SessionId").asText();
+                    .put("SessionKeepAliveSeconds", 60), "us-east-1").path("SessionId").asString();
             fixture.reuse(session, "CREATE USER kept");
             fixture.reuse(session, "SAVEPOINT s");
             fixture.reuse(session, "CREATE USER discarded");
@@ -229,8 +230,8 @@ class RedshiftDataAuditTest {
         try (Fixture fixture = new Fixture()) {
             ObjectNode response = fixture.batch("/* ROLLBACK */ SELECT 'SAVEPOINT s; COMMIT'", "SELECT 2");
             ObjectNode description = fixture.service.describeStatement(fixture.mapper.createObjectNode()
-                    .put("Id", response.path("Id").asText()));
-            assertEquals("FINISHED", description.path("Status").asText(), description.toString());
+                    .put("Id", response.path("Id").asString()));
+            assertEquals("FINISHED", description.path("Status").asString(), description.toString());
             assertEquals(2, fixture.records("useractivitylog").size());
         }
     }
@@ -239,7 +240,7 @@ class RedshiftDataAuditTest {
     void retainedSessionPublishesUserChangesOnCommitAndDiscardsThemOnRollback() throws Exception {
         try (Fixture fixture = new Fixture()) {
             String session = fixture.service.executeStatement(fixture.request("BEGIN")
-                    .put("SessionKeepAliveSeconds", 60), "us-east-1").path("SessionId").asText();
+                    .put("SessionKeepAliveSeconds", 60), "us-east-1").path("SessionId").asString();
             fixture.reuse(session, "CREATE USER alice PASSWORD 'secret'");
             assertTrue(fixture.records("userlog").isEmpty());
             fixture.reuse(session, "COMMIT");
@@ -261,7 +262,7 @@ class RedshiftDataAuditTest {
     void retainedConnectionLogsAuthenticationOnceAndDisconnectionWhenRetired() throws Exception {
         try (Fixture fixture = new Fixture()) {
             String session = fixture.service.executeStatement(fixture.request("SELECT 1")
-                    .put("SessionKeepAliveSeconds", 60), "us-east-1").path("SessionId").asText();
+                    .put("SessionKeepAliveSeconds", 60), "us-east-1").path("SessionId").asString();
             fixture.reuse(session, "SELECT 2");
             assertEquals(1, fixture.records("connectionlog").size(), fixture.events.toString());
             assertTrue(fixture.records("connectionlog").getFirst().startsWith("authenticated,"));
@@ -293,7 +294,7 @@ class RedshiftDataAuditTest {
     private record Event(String group, String message) { }
 
     private static final class Fixture implements AutoCloseable {
-        private final ObjectMapper mapper = new ObjectMapper();
+        private final ObjectMapper mapper = JacksonConfig.jsonMapper();
         private final List<Event> events = new CopyOnWriteArrayList<>();
         private final RedshiftDataConnectionFactory factory = mock(RedshiftDataConnectionFactory.class);
         private final RedshiftDataExecutor executor = new RedshiftDataExecutor(2, 8, 1);
@@ -303,8 +304,8 @@ class RedshiftDataAuditTest {
         private Fixture() throws Exception {
             Driver.load();
             String url = "jdbc:h2:mem:" + UUID.randomUUID();
-            keeper = DriverManager.getConnection(url);
-            when(factory.open(any())).thenAnswer(invocation -> DriverManager.getConnection(url));
+            keeper = JdbcConnections.open(url);
+            when(factory.open(any())).thenAnswer(invocation -> JdbcConnections.open(url));
             Cluster cluster = new Cluster();
             cluster.setClusterIdentifier("warehouse");
             cluster.setLoggingEnabled(true);
@@ -346,8 +347,8 @@ class RedshiftDataAuditTest {
         }
 
         private void assertFinished(ObjectNode response) {
-            ObjectNode described = service.describeStatement(mapper.createObjectNode().put("Id", response.path("Id").asText()));
-            assertEquals("FINISHED", described.path("Status").asText(), described.toString());
+            ObjectNode described = service.describeStatement(mapper.createObjectNode().put("Id", response.path("Id").asString()));
+            assertEquals("FINISHED", described.path("Status").asString(), described.toString());
         }
 
         private ObjectNode request(String sql) {

@@ -1,12 +1,13 @@
 package io.floci.aws.services.dynamodb;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.dynamodb.model.GlobalSecondaryIndex;
 import io.floci.aws.services.dynamodb.model.KeySchemaElement;
 import io.floci.aws.services.dynamodb.model.LocalSecondaryIndex;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Iterator;
@@ -374,7 +375,7 @@ public final class DynamoDbConditionKeys {
         }
         Set<String> modes = new LinkedHashSet<>();
         for (String field : List.of("ReturnValues", "ReturnValuesOnConditionCheckFailure")) {
-            String mode = body.path(field).asText("NONE");
+            String mode = JsonNodes.asText(body.path(field), "NONE");
             if (!"NONE".equals(mode)) {
                 modes.add(mode);
             }
@@ -404,7 +405,7 @@ public final class DynamoDbConditionKeys {
             return context;
         }
         boolean read = "TransactGetItems".equals(enclosing);
-        String tableName = part.hasNonNull("TableName") ? part.get("TableName").asText().trim() : "";
+        String tableName = part.hasNonNull("TableName") ? JsonNodes.asText(part.get("TableName")).trim() : "";
         TableDefinition table;
         try {
             table = tableName.isEmpty() ? null
@@ -416,7 +417,7 @@ public final class DynamoDbConditionKeys {
         context.put("dynamodb:EnclosingOperation", List.of(enclosing));
         context.putAll((read ? extractTransactionGet(part, table) : extract(action, part, table)).conditionKeys());
         if (!read && part.hasNonNull("ReturnValuesOnConditionCheckFailure")) {
-            context.put("dynamodb:ReturnValues", List.of(part.path("ReturnValuesOnConditionCheckFailure").asText()));
+            context.put("dynamodb:ReturnValues", List.of(JsonNodes.asText(part.path("ReturnValuesOnConditionCheckFailure"))));
         }
         return context;
     }
@@ -476,7 +477,7 @@ public final class DynamoDbConditionKeys {
             return List.of(requestItems.get(tableName));
         }
         List<JsonNode> all = new ArrayList<>();
-        requestItems.elements().forEachRemaining(all::add);
+        requestItems.values().iterator().forEachRemaining(all::add);
         return all;
     }
 
@@ -494,7 +495,7 @@ public final class DynamoDbConditionKeys {
         if (attributeMap == null || !attributeMap.isObject()) {
             return;
         }
-        Iterator<String> names = attributeMap.fieldNames();
+        Iterator<String> names = attributeMap.propertyNames().iterator();
         while (names.hasNext()) {
             attributes.add(names.next());
         }
@@ -505,8 +506,8 @@ public final class DynamoDbConditionKeys {
             return;
         }
         for (JsonNode attribute : attributesToGet) {
-            if (attribute.isTextual()) {
-                attributes.add(attribute.asText());
+            if (attribute.isString()) {
+                attributes.add(JsonNodes.asText(attribute));
             }
         }
     }
@@ -528,9 +529,9 @@ public final class DynamoDbConditionKeys {
         if (exprAttrNames == null || !exprAttrNames.isObject()) {
             return;
         }
-        exprAttrNames.elements().forEachRemaining(value -> {
-            if (value.isTextual()) {
-                attributes.add(value.asText());
+        exprAttrNames.values().iterator().forEachRemaining(value -> {
+            if (value.isString()) {
+                attributes.add(JsonNodes.asText(value));
             }
         });
     }
@@ -645,7 +646,7 @@ public final class DynamoDbConditionKeys {
 
     private static String resolveAlias(String segment, JsonNode exprAttrNames) {
         if (segment.startsWith("#") && exprAttrNames != null && exprAttrNames.has(segment)) {
-            return exprAttrNames.get(segment).asText();
+            return JsonNodes.asText(exprAttrNames.get(segment));
         }
         return segment;
     }
@@ -657,18 +658,18 @@ public final class DynamoDbConditionKeys {
         }
         for (String type : List.of("S", "N", "B")) {
             JsonNode payload = attributeValue.get(type);
-            if (payload != null && payload.isTextual()) {
-                return payload.asText();
+            if (payload != null && payload.isString()) {
+                return JsonNodes.asText(payload);
             }
         }
         return null;
     }
 
     private static String textOrNull(JsonNode node) {
-        if (node == null || !node.isTextual()) {
+        if (node == null || !node.isString()) {
             return null;
         }
-        String text = node.asText();
+        String text = JsonNodes.asText(node);
         return text.isEmpty() ? null : text;
     }
 }

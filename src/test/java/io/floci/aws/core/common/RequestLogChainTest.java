@@ -1,7 +1,5 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.testing.ParallelLocks;
 import jakarta.annotation.Priority;
@@ -17,6 +15,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
@@ -52,7 +52,7 @@ import static org.mockito.Mockito.when;
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class RequestLogChainTest {
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     /**
      * The body has to be read post-matching, on the worker thread: reading it pre-matching fails on the Vert.x IO
@@ -83,20 +83,20 @@ class RequestLogChainTest {
                 .until(() -> Files.exists(log) ? Files.readAllLines(log) : List.<String>of(), lines -> lines.size() == 1)
                 .stream().map(this::parse).findFirst().orElseThrow();
         JsonNode logged = entry.path("request");
-        assertThat(logged.path("method").asText(), equalTo("POST"));
-        assertThat(logged.path("postData").path("text").asText(), equalTo("Action=ListQueues&Version=2012-11-05"));
-        assertThat(logged.path("postData").path("mimeType").asText(),
+        assertThat(logged.path("method").asString(), equalTo("POST"));
+        assertThat(logged.path("postData").path("text").asString(), equalTo("Action=ListQueues&Version=2012-11-05"));
+        assertThat(logged.path("postData").path("mimeType").asString(),
                 containsString("application/x-www-form-urlencoded"));
         assertThat(logged.path("bodySize").asInt(), equalTo(body.length));
-        assertThat(entry.path("callerAccessKeyId").asText(), equalTo("AKIAEXAMPLE"));
+        assertThat(entry.path("callerAccessKeyId").asString(), equalTo("AKIAEXAMPLE"));
         assertThat(header(logged, "Authorization"), equalTo(RequestLogFilter.REDACTED));
         assertThat(header(logged, "X-Amz-Security-Token"), equalTo(RequestLogFilter.REDACTED));
         assertThat(header(logged, "Cookie"), equalTo(RequestLogFilter.REDACTED));
         assertThat(header(logged, "Content-Type"), containsString("application/x-www-form-urlencoded"));
-        assertThat(logged.path("url").asText(), not(containsString("deadbeef")));
+        assertThat(logged.path("url").asString(), not(containsString("deadbeef")));
         JsonNode answered = entry.path("response");
         assertThat(answered.path("status").asInt(), equalTo(200));
-        assertThat(answered.path("content").path("text").asText(), containsString("ListQueuesResponse"));
+        assertThat(answered.path("content").path("text").asString(), containsString("ListQueuesResponse"));
         assertThat(header(answered, "Set-Cookie"), equalTo(RequestLogFilter.REDACTED));
     }
 
@@ -161,8 +161,8 @@ class RequestLogChainTest {
 
     private static String header(JsonNode side, String name) {
         for (JsonNode header : side.path("headers")) {
-            if (name.equalsIgnoreCase(header.path("name").asText())) {
-                return header.path("value").asText();
+            if (name.equalsIgnoreCase(header.path("name").asString())) {
+                return header.path("value").asString();
             }
         }
         return null;

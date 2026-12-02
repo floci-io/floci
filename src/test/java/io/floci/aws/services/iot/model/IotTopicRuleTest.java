@@ -1,9 +1,10 @@
 package io.floci.aws.services.iot.model;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.iot.rules.RuleSql;
 import io.floci.aws.services.iot.rules.RuleSqlParser;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -11,7 +12,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 
 class IotTopicRuleTest {
 
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
 
     @Test
     void theParsedStatementIsNeverPersisted() throws Exception {

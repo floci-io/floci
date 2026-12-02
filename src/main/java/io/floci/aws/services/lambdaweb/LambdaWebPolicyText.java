@@ -1,15 +1,16 @@
 package io.floci.aws.services.lambdaweb;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.ObjectReader;
-import com.fasterxml.jackson.databind.cfg.JsonNodeFeature;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.databind.node.TextNode;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.JsonNodes;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectReader;
+import tools.jackson.databind.cfg.JsonNodeFeature;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.StringNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -44,7 +45,7 @@ final class LambdaWebPolicyText {
                 .with(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
                 .without(JsonNodeFeature.STRIP_TRAILING_BIGDECIMAL_ZEROES), policy);
         ObjectNode kept = mapper.createObjectNode();
-        kept.set("Version", document.has("Version") ? document.get("Version") : TextNode.valueOf(DEFAULT_VERSION));
+        kept.set("Version", document.has("Version") ? document.get("Version") : StringNode.valueOf(DEFAULT_VERSION));
         if (document.has("Id")) {
             kept.set("Id", document.get("Id"));
         }
@@ -64,7 +65,7 @@ final class LambdaWebPolicyText {
                 if (!(statement.get(member) instanceof ObjectNode principal)) {
                     continue;
                 }
-                Iterator<Map.Entry<String, JsonNode>> types = principal.fields();
+                Iterator<Map.Entry<String, JsonNode>> types = principal.properties().iterator();
                 while (types.hasNext()) {
                     Map.Entry<String, JsonNode> type = types.next();
                     LinkedHashSet<String> distinct = new LinkedHashSet<>();
@@ -88,7 +89,7 @@ final class LambdaWebPolicyText {
                 continue;
             }
             kept.set(key, switch (key) {
-                case "Effect" -> TextNode.valueOf(value.textValue().equalsIgnoreCase("Allow") ? "Allow" : "Deny");
+                case "Effect" -> StringNode.valueOf(value.stringValue(null).equalsIgnoreCase("Allow") ? "Allow" : "Deny");
                 case "Principal", "NotPrincipal" -> principal(mapper, value);
                 case "Condition" -> condition(mapper, value);
                 default -> values(mapper, value);
@@ -115,12 +116,12 @@ final class LambdaWebPolicyText {
             return condition;
         }
         Map<String, JsonNode> byName = new TreeMap<>();
-        condition.fields().forEachRemaining(operator -> byName.put(operator.getKey(), operator.getValue()));
+        condition.properties().iterator().forEachRemaining(operator -> byName.put(operator.getKey(), operator.getValue()));
         Map<String, ObjectNode> operators = new HashMap<>();
         byName.forEach((operator, keyValues) -> {
             if (keyValues.isObject() && !keyValues.isEmpty()) {
                 ObjectNode keys = mapper.createObjectNode();
-                keyValues.fields().forEachRemaining(key -> keys.set(key.getKey(), values(mapper, key.getValue())));
+                keyValues.properties().iterator().forEachRemaining(key -> keys.set(key.getKey(), values(mapper, key.getValue())));
                 operators.put(operator, keys);
             }
         });
@@ -136,7 +137,7 @@ final class LambdaWebPolicyText {
 
     private static JsonNode written(ObjectMapper mapper, List<String> values) {
         if (values.size() == 1) {
-            return TextNode.valueOf(values.getFirst());
+            return StringNode.valueOf(values.getFirst());
         }
         ArrayNode list = mapper.createArrayNode();
         values.forEach(list::add);
@@ -146,7 +147,7 @@ final class LambdaWebPolicyText {
     private static List<String> texts(JsonNode node) {
         List<String> values = new ArrayList<>();
         for (JsonNode item : node.isArray() ? node : List.of(node)) {
-            values.add(item.asText());
+            values.add(JsonNodes.asText(item));
         }
         return values;
     }
@@ -154,7 +155,7 @@ final class LambdaWebPolicyText {
     private static JsonNode parse(ObjectReader reader, String policy) {
         try {
             return reader.readTree(policy);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("A checked policy is JSON", e);
         }
     }
@@ -162,7 +163,7 @@ final class LambdaWebPolicyText {
     private static String write(ObjectMapper mapper, JsonNode document) {
         try {
             return mapper.writeValueAsString(document);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("A kept policy is written as JSON", e);
         }
     }

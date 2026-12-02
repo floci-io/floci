@@ -1,8 +1,8 @@
 package io.floci.aws.services.eventbridgev2;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.eventbridgev2.EventBridgeV2EventSources.LocatedSource;
 import io.floci.aws.services.eventbridgev2.model.EventSourceV2;
@@ -11,6 +11,7 @@ import io.floci.aws.services.secretsmanager.model.SecretVersion;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -104,7 +105,7 @@ public class EventBridgeV2Webhooks {
 
         Map<String, String> metadata = WebhookEvents.metadata(webhook.path("MetadataHttpHeaders"), request.headers());
         boolean contentBased = WebhookEvents.CONTENT_BASED.equals(
-                webhook.path("DeduplicationConfiguration").path("DeduplicationType").asText());
+                JsonNodes.asText(webhook.path("DeduplicationConfiguration").path("DeduplicationType")));
         String groupId = contentBased ? WebhookEvents.contentHash(request.body(), metadata)
                 : UUID.randomUUID().toString();
         if (contentBased && !sources.firstSeen(source, groupId)) {

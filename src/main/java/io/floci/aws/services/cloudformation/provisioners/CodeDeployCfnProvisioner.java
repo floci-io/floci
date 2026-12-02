@@ -1,13 +1,15 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.codedeploy.CodeDeployService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -27,7 +29,7 @@ public class CodeDeployCfnProvisioner implements CfnResourceProvisioner {
     private static final int CONFIG_NAME_MAX_LENGTH = 100;
     private static final String UNCHANGED_CONFIG_ATTR = "__FlociCodeDeployUnchangedConfiguration";
     private static final int APPLICATION_NAME_MAX_LENGTH = 100;
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     /** The tags an in-place update is about to change, for {@link #rollbackUpdate} to put back. */
     static final String SNAPSHOT_ATTR = "__FlociCodeDeployApplicationUpdateSnapshot";
     /** The tag keys the template that provisioned the application set: the next update drops the ones it omits. */
@@ -234,20 +236,20 @@ public class CodeDeployCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private static Object configurationValue(JsonNode value, String property) {
-        if (value.isContainerNode() || value.isNull()) {
+        if (value.isContainer() || value.isNull()) {
             throw invalid(property + " must be a scalar");
         }
         try {
             if (CONFIG_INTEGER_FIELDS.contains(property)) {
-                return Integer.parseInt(value.asText());
+                return Integer.parseInt(JsonNodes.asText(value));
             }
             if (CONFIG_LONG_FIELDS.contains(property)) {
-                return Long.parseLong(value.asText());
+                return Long.parseLong(JsonNodes.asText(value));
             }
         } catch (NumberFormatException invalidNumber) {
             throw invalid(property + " must be a valid integer");
         }
-        return value.asText();
+        return JsonNodes.asText(value);
     }
 
     private static AwsException invalid(String message) {
@@ -289,8 +291,8 @@ public class CodeDeployCfnProvisioner implements CfnResourceProvisioner {
 
     private void restoreTags(JsonNode snapshot) {
         List<String> touched = new ArrayList<>();
-        snapshot.path("touched").forEach(key -> touched.add(key.asText()));
-        String arn = codeDeployService.applicationArn(snapshot.path("region").asText(), snapshot.path("name").asText());
+        snapshot.path("touched").forEach(key -> touched.add(JsonNodes.asText(key)));
+        String arn = codeDeployService.applicationArn(JsonNodes.asText(snapshot.path("region")), JsonNodes.asText(snapshot.path("name")));
         reconcileTags(arn, touched, CfnRollback.snapshotTags(snapshot));
     }
 

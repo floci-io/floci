@@ -1,6 +1,5 @@
 package io.floci.aws.services.cognito;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.testing.IndependentServiceSettingsProfile;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
@@ -9,6 +8,7 @@ import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import tools.jackson.databind.JsonNode;
 
 import static io.floci.aws.services.cognito.CognitoCustomDomainFixtures.jwtPayload;
 import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.cognitoAction;
@@ -40,7 +40,7 @@ class CognitoTokenValidityLimitsOffIntegrationTest {
     void oneMinuteTokensAreAcceptedAndIssued() throws Exception {
         String poolId = cognitoJson("CreateUserPool", """
                 {"PoolName": "ShortTokensPool"}
-                """).path("UserPool").path("Id").asText();
+                """).path("UserPool").path("Id").asString();
         cleanup.register(() -> cognitoAction("DeleteUserPool", """
                 {"UserPoolId": "%s"}
                 """.formatted(poolId)).then().statusCode(200));
@@ -62,10 +62,10 @@ class CognitoTokenValidityLimitsOffIntegrationTest {
         JsonNode result = cognitoJson("InitiateAuth", """
                 {"ClientId": "%s", "AuthFlow": "USER_PASSWORD_AUTH",
                  "AuthParameters": {"USERNAME": "carol", "PASSWORD": "%s"}}
-                """.formatted(client.path("ClientId").asText(), PASSWORD)).path("AuthenticationResult");
+                """.formatted(client.path("ClientId").asString(), PASSWORD)).path("AuthenticationResult");
 
         assertEquals(60, result.path("ExpiresIn").asInt());
-        JsonNode idToken = jwtPayload(result.path("IdToken").asText());
+        JsonNode idToken = jwtPayload(result.path("IdToken").asString());
         assertEquals(60, idToken.path("exp").asLong() - idToken.path("iat").asLong());
     }
 }

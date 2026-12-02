@@ -1,7 +1,7 @@
 package io.floci.aws.services.secretsmanager;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.lambda.LambdaService;
@@ -331,7 +331,7 @@ class SecretsManagerWriteLockTest {
         ok.setStatusCode(200);
         when(lambda.invoke(anyString(), anyString(), any(byte[].class), any())).thenReturn(ok);
         SecretsManagerService rotating = new SecretsManagerService(
-                storage, 30, new RegionResolver(REGION, "000000000000"), lambda, new ObjectMapper());
+                storage, 30, new RegionResolver(REGION, "000000000000"), lambda, JacksonConfig.jsonMapper());
         try {
             // The rotation's last write is the one that records LastRotatedDate.
             storage.parkOn((key, secret) -> secret.getLastRotatedDate() != null);

@@ -1,6 +1,7 @@
 package io.floci.aws.services.dsql.dataplane;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.services.dsql.DsqlPrincipals;
 import io.floci.aws.services.dsql.ExternalPostgresServer;
 import io.floci.aws.services.dsql.model.DsqlCluster;
@@ -17,7 +18,6 @@ import org.junit.jupiter.api.TestInstance;
 import org.opentest4j.TestAbortedException;
 
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -99,7 +99,7 @@ class ExternalDsqlBackendIntegrationTest {
         assertEquals("postgres", again.superuser());
         assertEquals(PASSWORD, again.superuserPassword());
         assertEquals(first.credentials().passwordFor(ADMIN), again.credentials().passwordFor(ADMIN));
-        try (Connection admin = DriverManager.getConnection(again.jdbcUrl(), ADMIN,
+        try (Connection admin = JdbcConnections.open(again.jdbcUrl(), ADMIN,
                 again.credentials().passwordFor(ADMIN)); Statement statement = admin.createStatement()) {
             statement.execute("CALL sys.run_role_ddl($$CREATE ROLE d" + ID + "_app$$)");
         }
@@ -114,7 +114,7 @@ class ExternalDsqlBackendIntegrationTest {
         List<String> roles = backend.rolesToDrop(cluster);
         assertEquals(List.of("d" + ID + "_app", ADMIN, CONNECT, OWNER), roles);
         cluster.setPendingBackendRoles(roles);
-        try (Connection open = DriverManager.getConnection(again.jdbcUrl(), ADMIN,
+        try (Connection open = JdbcConnections.open(again.jdbcUrl(), ADMIN,
                 again.credentials().passwordFor(ADMIN))) {
             // A session still open on the database does not keep it from being dropped.
             backend.stop(cluster, true);
@@ -136,7 +136,7 @@ class ExternalDsqlBackendIntegrationTest {
         ExternalDsqlBackend backend = new ExternalDsqlBackend(config());
         DsqlCluster cluster = cluster(id);
         DsqlDatabases.Backend started = backend.start(cluster);
-        try (Connection open = DriverManager.getConnection(started.jdbcUrl(), admin,
+        try (Connection open = JdbcConnections.open(started.jdbcUrl(), admin,
                 started.credentials().passwordFor(admin)); Statement statement = open.createStatement()) {
             List<String> roles = backend.rolesToDrop(cluster);
             cluster.setPendingBackendRoles(roles);
@@ -212,7 +212,7 @@ class ExternalDsqlBackendIntegrationTest {
 
             assertEquals(verifier, postgres.single("SELECT rolpassword FROM pg_authid WHERE rolname = '"
                     + admin + "'"));
-            try (Connection login = DriverManager.getConnection(started.jdbcUrl(), admin, password);
+            try (Connection login = JdbcConnections.open(started.jdbcUrl(), admin, password);
                  Statement statement = login.createStatement();
                  ResultSet row = statement.executeQuery("SELECT current_user")) {
                 assertTrue(row.next());
@@ -237,7 +237,7 @@ class ExternalDsqlBackendIntegrationTest {
         ExternalDsqlBackend backend = new ExternalDsqlBackend(config());
         DsqlCluster cluster = cluster(id);
         DsqlDatabases.Backend started = backend.start(cluster);
-        try (Connection login = DriverManager.getConnection(started.jdbcUrl(), admin,
+        try (Connection login = JdbcConnections.open(started.jdbcUrl(), admin,
                 started.credentials().passwordFor(admin)); Statement statement = login.createStatement()) {
             statement.execute("CALL sys.run_role_ddl($$CREATE ROLE d" + id + "_app$$)");
         }

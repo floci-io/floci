@@ -1,9 +1,8 @@
 package io.floci.aws.services.codegurureviewer;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -14,6 +13,8 @@ import io.floci.aws.services.codegurureviewer.model.RepositoryAssociation;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
 
 import java.time.Instant;
 import java.util.Comparator;
@@ -313,7 +314,7 @@ public class CodeGuruReviewerService implements TagHandler {
         if (value == null || value.isNull()) {
             return null;
         }
-        return value.asText();
+        return JsonNodes.asText(value);
     }
 
     private AwsException associationNotFound(String associationArn) {

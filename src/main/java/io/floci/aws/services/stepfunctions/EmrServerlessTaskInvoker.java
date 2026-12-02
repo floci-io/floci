@@ -1,14 +1,7 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.MissingNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.RequestShapeModel;
 import io.floci.aws.services.emrserverless.EmrServerlessController;
@@ -17,6 +10,14 @@ import io.floci.aws.services.emrserverless.model.StartJobRunRequest;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.MissingNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Map;
 import java.util.Optional;
@@ -118,7 +119,7 @@ public class EmrServerlessTaskInvoker {
                 // on as its JSON, for the cancel to refuse as it refuses one in the query string.
                 JsonNode grace = field(request, "ShutdownGracePeriodInSeconds");
                 String gracePeriod = grace.isMissingNode() || grace.isNull() ? null
-                        : grace.isValueNode() ? grace.asText() : grace.toString();
+                        : grace.isValueNode() ? JsonNodes.asText(grace) : grace.toString();
                 ObjectNode response = toStates(call(region,
                         () -> emrServerless.cancelJobRun(applicationId, jobRunId, gracePeriod)),
                         "CancelJobRunResponse");
@@ -140,11 +141,11 @@ public class EmrServerlessTaskInvoker {
         if (job.jobRunId() != null) {
             described = toStates(call(region, () -> emrServerless.getJobRun(job.applicationId(), job.jobRunId(), null)),
                     "GetJobRunResponse");
-            state = described.path("JobRun").path("State").asText();
+            state = JsonNodes.asText(described.path("JobRun").path("State"));
         } else {
             described = toStates(call(region, () -> emrServerless.getApplication(job.applicationId())),
                     "GetApplicationResponse");
-            state = described.path("Application").path("State").asText();
+            state = JsonNodes.asText(described.path("Application").path("State"));
         }
         Wait wait = WAITS.get(job.api());
         if (wait.deadEnds().contains(state)) {
@@ -189,7 +190,7 @@ public class EmrServerlessTaskInvoker {
         }
         ObjectNode response = toStates(call(region, () -> emrServerless.createApplication(create)),
                 "CreateApplicationResponse");
-        return new Job("createApplication", response.path("ApplicationId").asText(), null, response);
+        return new Job("createApplication", JsonNodes.asText(response.path("ApplicationId")), null, response);
     }
 
     private Job startJobRun(JsonNode request, String region) {
@@ -200,7 +201,7 @@ public class EmrServerlessTaskInvoker {
         }
         ObjectNode response = toStates(call(region, () -> emrServerless.startJobRun(applicationId, start)),
                 "StartJobRunResponse");
-        return new Job("startJobRun", applicationId, response.path("JobRunId").asText(), response);
+        return new Job("startJobRun", applicationId, JsonNodes.asText(response.path("JobRunId")), response);
     }
 
     /** The guide's {@code {"ApplicationId": "string"}}, where the API answers nothing. */
@@ -224,7 +225,7 @@ public class EmrServerlessTaskInvoker {
         try {
             return objectMapper.readerFor(type).with(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
                     .treeToValue(recase(request, shape, false), type);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw refused("The request does not match the EMR Serverless model: " + e.getOriginalMessage());
         }
     }
@@ -309,8 +310,8 @@ public class EmrServerlessTaskInvoker {
 
     private static void putId(ObjectNode sent, JsonNode request, String name) {
         JsonNode id = field(request, name);
-        if (id.isTextual() && !id.asText().isBlank()) {
-            sent.put(name, id.asText());
+        if (id.isString() && !JsonNodes.asText(id).isBlank()) {
+            sent.put(name, JsonNodes.asText(id));
         }
     }
 

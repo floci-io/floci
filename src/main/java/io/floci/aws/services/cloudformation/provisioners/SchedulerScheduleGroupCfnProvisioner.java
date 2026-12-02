@@ -1,9 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
 import io.floci.aws.services.scheduler.SchedulerService;
@@ -11,6 +9,9 @@ import io.floci.aws.services.scheduler.model.ScheduleGroup;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Collection;
 import java.util.HashMap;
@@ -132,7 +133,7 @@ public class SchedulerScheduleGroupCfnProvisioner implements CfnResourceProvisio
         if (snapshot == null) {
             return false;
         }
-        reconcileTags(resource.getPhysicalId(), snapshot.path("region").asText(),
+        reconcileTags(resource.getPhysicalId(), JsonNodes.asText(snapshot.path("region")),
                 CfnRollback.snapshotTagKeys(snapshot), CfnRollback.snapshotTags(snapshot));
         resource.getAttributes().remove(SNAPSHOT_ATTR);
         return true;

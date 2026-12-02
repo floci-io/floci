@@ -1,8 +1,7 @@
 package io.floci.aws.services.scheduler;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.scheduler.model.Schedule;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.Message;
@@ -15,6 +14,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -42,7 +43,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @TestProfile(IndependentServiceSettingsProfile.class)
 class SchedulerRateFirstOccurrenceIntegrationTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @Inject
     SchedulerService schedulerService;
@@ -120,10 +121,10 @@ class SchedulerRateFirstOccurrenceIntegrationTest {
         if (!sdkTask) {
             if (update) {
                 given().contentType("application/json").body(request.toString())
-                        .when().put("/schedules/" + request.path("Name").asText()).then().statusCode(200);
+                        .when().put("/schedules/" + request.path("Name").asString()).then().statusCode(200);
             } else {
                 given().contentType("application/json").body(request.toString())
-                        .when().post("/schedules/" + request.path("Name").asText()).then().statusCode(200);
+                        .when().post("/schedules/" + request.path("Name").asString()).then().statusCode(200);
             }
             return;
         }

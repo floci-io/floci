@@ -1,7 +1,7 @@
 package io.floci.aws.services.organizations;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.organizations.model.CreateAccountStatus;
@@ -47,7 +47,7 @@ class OrganizationsServiceTest {
     void setUp() {
         handshakes = AccountAwareStorageBackend.inMemory(MANAGEMENT_ACCOUNT);
         service = new OrganizationsService(
-                new ObjectMapper(),
+                JacksonConfig.jsonMapper(),
                 REGION_RESOLVER,
                 AccountAwareStorageBackend.inMemory(MANAGEMENT_ACCOUNT),
                 AccountAwareStorageBackend.inMemory(MANAGEMENT_ACCOUNT),
@@ -199,7 +199,7 @@ class OrganizationsServiceTest {
 
     private OrganizationsService serviceWithProvisioner(RecordedProvisions provisioner) {
         return new OrganizationsService(
-                new ObjectMapper(),
+                JacksonConfig.jsonMapper(),
                 REGION_RESOLVER,
                 AccountAwareStorageBackend.inMemory(MANAGEMENT_ACCOUNT),
                 AccountAwareStorageBackend.inMemory(MANAGEMENT_ACCOUNT),
@@ -312,7 +312,7 @@ class OrganizationsServiceTest {
     @Test
     void organizationsArnsTakeTheRequestsPartition() {
         OrganizationsService china = new OrganizationsService(
-                new ObjectMapper(),
+                JacksonConfig.jsonMapper(),
                 new RegionResolver("cn-north-1", MANAGEMENT_ACCOUNT),
                 AccountAwareStorageBackend.inMemory(MANAGEMENT_ACCOUNT),
                 AccountAwareStorageBackend.inMemory(MANAGEMENT_ACCOUNT),
@@ -659,7 +659,7 @@ class OrganizationsServiceTest {
     @Test
     void effectiveScpLevelsAreNullWhenEnforcementDisabled() {
         OrganizationsService disabled = new OrganizationsService(
-                new ObjectMapper(),
+                JacksonConfig.jsonMapper(),
                 REGION_RESOLVER,
                 AccountAwareStorageBackend.inMemory(MANAGEMENT_ACCOUNT),
                 AccountAwareStorageBackend.inMemory(MANAGEMENT_ACCOUNT),
@@ -684,7 +684,7 @@ class OrganizationsServiceTest {
     @Test
     void managementAccountEmailOverrideIsUsedForOrganizationAndAccount() {
         OrganizationsService configured = new OrganizationsService(
-                new ObjectMapper(),
+                JacksonConfig.jsonMapper(),
                 REGION_RESOLVER,
                 AccountAwareStorageBackend.inMemory(MANAGEMENT_ACCOUNT),
                 AccountAwareStorageBackend.inMemory(MANAGEMENT_ACCOUNT),
@@ -706,7 +706,7 @@ class OrganizationsServiceTest {
     @Test
     void malformedManagementAccountEmailOverrideIsRejected() {
         assertThrows(IllegalArgumentException.class, () -> new OrganizationsService(
-                new ObjectMapper(),
+                JacksonConfig.jsonMapper(),
                 REGION_RESOLVER,
                 AccountAwareStorageBackend.inMemory(MANAGEMENT_ACCOUNT),
                 AccountAwareStorageBackend.inMemory(MANAGEMENT_ACCOUNT),

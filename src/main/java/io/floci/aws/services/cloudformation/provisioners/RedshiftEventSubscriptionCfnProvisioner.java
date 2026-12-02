@@ -1,16 +1,18 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.redshift.RedshiftService;
 import io.floci.aws.services.redshift.model.EventSubscription;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -23,7 +25,7 @@ public class RedshiftEventSubscriptionCfnProvisioner implements CfnResourceProvi
 
     private static final String TYPE = "AWS::Redshift::EventSubscription";
     private static final String UPDATE_SNAPSHOT = CfnRollback.USES_ATTR_PREFIX + "RedshiftEventSubscriptionUpdate";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private final RedshiftService redshift;
 
     @Inject
@@ -114,16 +116,16 @@ public class RedshiftEventSubscriptionCfnProvisioner implements CfnResourceProvi
         try {
             JsonNode snapshot = MAPPER.readTree(raw);
             Map<String, String> tags = new LinkedHashMap<>();
-            snapshot.path("tags").fields().forEachRemaining(entry -> tags.put(entry.getKey(), entry.getValue().asText()));
-            redshift.restoreEventSubscription(resource.getPhysicalId(), snapshot.path("topic").asText(),
-                    snapshot.path("type").asText(null), readStrings(snapshot.path("ids")),
-                    readStrings(snapshot.path("categories")), snapshot.path("severity").asText(null),
-                    snapshot.path("enabled").asBoolean(), tags, snapshot.path("status").asText());
+            snapshot.path("tags").properties().iterator().forEachRemaining(entry -> tags.put(entry.getKey(), JsonNodes.asText(entry.getValue())));
+            redshift.restoreEventSubscription(resource.getPhysicalId(), JsonNodes.asText(snapshot.path("topic")),
+                    JsonNodes.asText(snapshot.path("type"), null), readStrings(snapshot.path("ids")),
+                    readStrings(snapshot.path("categories")), JsonNodes.asText(snapshot.path("severity"), null),
+                    JsonNodes.asBoolean(snapshot.path("enabled"), false), tags, JsonNodes.asText(snapshot.path("status")));
             resource.getAttributes().clear();
-            snapshot.path("attributes").fields().forEachRemaining(entry ->
-                    resource.getAttributes().put(entry.getKey(), entry.getValue().asText()));
+            snapshot.path("attributes").properties().iterator().forEachRemaining(entry ->
+                    resource.getAttributes().put(entry.getKey(), JsonNodes.asText(entry.getValue())));
             return true;
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Invalid Redshift event subscription update snapshot", e);
         }
     }
@@ -145,7 +147,7 @@ public class RedshiftEventSubscriptionCfnProvisioner implements CfnResourceProvi
 
     private static List<String> readStrings(JsonNode array) {
         List<String> values = new ArrayList<>();
-        array.forEach(member -> values.add(member.asText()));
+        array.forEach(member -> values.add(JsonNodes.asText(member)));
         return values;
     }
 

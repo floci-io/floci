@@ -1,11 +1,13 @@
 package io.floci.aws.services.emrserverless;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.emrserverless.SparkJobRunner.Executors;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
-import java.io.IOException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -34,7 +36,7 @@ import java.util.regex.Pattern;
 final class SparkExecutors {
 
     private static final Logger LOG = Logger.getLogger(SparkExecutors.class);
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
 
     /** The variable the run's secret is in, in the driver's container and each executor's. */
     static final String SECRET_VARIABLE = "FLOCI_SPARK_SECRET";
@@ -367,14 +369,14 @@ final class SparkExecutors {
             return null;
         }
         String environment = driver.get(DRIVER_UI_PORT,
-                "/api/v1/applications/" + list.get(0).path("id").asText() + "/environment");
+                "/api/v1/applications/" + JsonNodes.asText(list.get(0).path("id")) + "/environment");
         JsonNode properties = environment != null ? parse(environment) : null;
         if (properties == null) {
             return null;
         }
         Map<String, String> settings = new HashMap<>();
         for (JsonNode pair : properties.path("sparkProperties")) {
-            settings.put(pair.path(0).asText(), pair.path(1).asText());
+            settings.put(JsonNodes.asText(pair.path(0)), JsonNodes.asText(pair.path(1)));
         }
         dynamic = Boolean.parseBoolean(settings.getOrDefault("spark.dynamicAllocation.enabled", "false"));
         instances = (int) Math.max(0, number(settings.get("spark.executor.instances"), 2));
@@ -427,7 +429,7 @@ final class SparkExecutors {
         }
         for (Map.Entry<String, JsonNode> gauge : gauges.path("gauges").properties()) {
             if (gauge.getKey().endsWith("ExecutorAllocationManager.executors.numberTargetExecutors")) {
-                return gauge.getValue().path("value").asInt();
+                return JsonNodes.asInt(gauge.getValue().path("value"), 0);
             }
         }
         return null;
@@ -448,7 +450,7 @@ final class SparkExecutors {
         }
         Map<String, Integer> coresUsed = new HashMap<>();
         for (JsonNode worker : master.path("workers")) {
-            coresUsed.put(worker.path("host").asText(), worker.path("coresused").asInt());
+            coresUsed.put(JsonNodes.asText(worker.path("host")), JsonNodes.asInt(worker.path("coresused"), 0));
         }
         for (int i = workers.size() - 1; i >= 0 && count > 0; i--) {
             Worker worker = workers.get(i);
@@ -465,7 +467,7 @@ final class SparkExecutors {
     private static JsonNode parse(String json) {
         try {
             return JSON.readTree(json);
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             return null;
         }
     }

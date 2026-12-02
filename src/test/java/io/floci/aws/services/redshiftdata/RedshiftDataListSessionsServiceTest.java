@@ -1,19 +1,20 @@
 package io.floci.aws.services.redshiftdata;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestContext;
+import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.testing.ManualClock;
 import org.h2.Driver;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
@@ -45,9 +46,9 @@ class RedshiftDataListSessionsServiceTest {
 
     @Test
     void anotherCallersExpiredConnectionCleanupFailureDoesNotFailListing() throws Exception {
-        try (Fixture fixture = new Fixture(); Connection broken = spy(DriverManager.getConnection(fixture.url))) {
+        try (Fixture fixture = new Fixture(); Connection broken = spy(JdbcConnections.open(fixture.url))) {
             when(fixture.factory.open(any())).thenReturn(broken)
-                    .thenAnswer(invocation -> DriverManager.getConnection(fixture.url));
+                    .thenAnswer(invocation -> JdbcConnections.open(fixture.url));
             fixture.context.setAccessKeyId("other");
             fixture.create("broken");
             doThrow(new SQLException("close failed", "08006")).doCallRealMethod().when(broken).close();
@@ -59,7 +60,7 @@ class RedshiftDataListSessionsServiceTest {
             ObjectNode listed = fixture.list();
 
             assertEquals(1, listed.path("Sessions").size());
-            assertEquals(healthy, listed.path("Sessions").get(0).path("SessionId").asText());
+            assertEquals(healthy, listed.path("Sessions").get(0).path("SessionId").asString());
             verify(broken).close();
         }
     }
@@ -69,11 +70,11 @@ class RedshiftDataListSessionsServiceTest {
         try (Fixture fixture = new Fixture()) {
             String id = fixture.create("warehouse");
             JsonNode session = fixture.list().path("Sessions").get(0);
-            assertEquals(id, session.path("SessionId").asText());
-            assertEquals("AVAILABLE", session.path("Status").asText());
-            assertEquals("warehouse", session.path("ClusterIdentifier").asText());
-            assertEquals("dev", session.path("Database").asText());
-            assertEquals("admin", session.path("DbUser").asText());
+            assertEquals(id, session.path("SessionId").asString());
+            assertEquals("AVAILABLE", session.path("Status").asString());
+            assertEquals("warehouse", session.path("ClusterIdentifier").asString());
+            assertEquals("dev", session.path("Database").asString());
+            assertEquals("admin", session.path("DbUser").asString());
             assertEquals(60, session.path("SessionAliveSeconds").asInt());
             assertEquals(fixture.clock.instant().getEpochSecond(), session.path("CreatedAt").asLong());
             assertEquals(fixture.clock.instant().plusSeconds(60).getEpochSecond(), session.path("SessionTtl").asLong());
@@ -87,11 +88,11 @@ class RedshiftDataListSessionsServiceTest {
                     .put("SessionKeepAliveSeconds", 0).put("WaitTimeSeconds", 5), "us-east-1");
             assertTrue(fixture.list().path("Sessions").isEmpty());
             JsonNode closed = fixture.list(fixture.json().put("Status", "CLOSED")).path("Sessions").get(0);
-            assertEquals(id, closed.path("SessionId").asText());
-            assertEquals("CLOSED", closed.path("Status").asText());
+            assertEquals(id, closed.path("SessionId").asString());
+            assertEquals("CLOSED", closed.path("Status").asString());
             assertEquals(fixture.clock.instant().getEpochSecond(), closed.path("UpdatedAt").asLong());
             assertEquals(id, fixture.list(fixture.json().put("SessionId", id))
-                    .path("Sessions").get(0).path("SessionId").asText());
+                    .path("Sessions").get(0).path("SessionId").asString());
             fixture.service.clear();
             assertTrue(fixture.list(fixture.json().put("Status", "CLOSED")).path("Sessions").isEmpty());
         }
@@ -105,7 +106,7 @@ class RedshiftDataListSessionsServiceTest {
             when(fixture.factory.open(any())).thenAnswer(invocation -> {
                 started.countDown();
                 assertTrue(release.await(10, TimeUnit.SECONDS));
-                return DriverManager.getConnection(fixture.url);
+                return JdbcConnections.open(fixture.url);
             });
             ObjectNode request = fixture.request("warehouse");
             request.remove("WaitTimeSeconds");
@@ -113,13 +114,13 @@ class RedshiftDataListSessionsServiceTest {
             try {
                 assertTrue(started.await(5, TimeUnit.SECONDS));
                 JsonNode busy = fixture.list(fixture.json().put("Status", "BUSY")).path("Sessions").get(0);
-                assertEquals(response.path("Id").asText(), busy.path("CurrentStatementId").asText());
-                assertEquals(response.path("SessionId").asText(), busy.path("SessionId").asText());
+                assertEquals(response.path("Id").asString(), busy.path("CurrentStatementId").asString());
+                assertEquals(response.path("SessionId").asString(), busy.path("SessionId").asString());
             } finally {
                 release.countDown();
             }
             await().atMost(Duration.ofSeconds(5)).untilAsserted(() ->
-                    assertEquals("AVAILABLE", fixture.list().path("Sessions").get(0).path("Status").asText()));
+                    assertEquals("AVAILABLE", fixture.list().path("Sessions").get(0).path("Status").asString()));
         }
     }
 
@@ -130,7 +131,7 @@ class RedshiftDataListSessionsServiceTest {
             fixture.clock.advance(Duration.ofSeconds(60));
             assertTrue(fixture.list().path("Sessions").isEmpty());
             assertEquals("CLOSED", fixture.list(fixture.json().put("SessionId", id))
-                    .path("Sessions").get(0).path("Status").asText());
+                    .path("Sessions").get(0).path("Status").asString());
             fixture.clock.advance(Duration.ofHours(24));
             assertTrue(fixture.list(fixture.json().put("Status", "CLOSED")).path("Sessions").isEmpty());
             assertEquals("ResourceNotFoundException", assertThrows(AwsException.class,
@@ -153,10 +154,10 @@ class RedshiftDataListSessionsServiceTest {
                     .put("MaxResults", 1);
             ObjectNode page = fixture.list(filter);
             Set<String> ids = new HashSet<>();
-            ids.add(page.path("Sessions").get(0).path("SessionId").asText());
+            ids.add(page.path("Sessions").get(0).path("SessionId").asString());
             assertTrue(page.has("NextToken"));
-            ObjectNode last = fixture.list(filter.deepCopy().put("NextToken", page.path("NextToken").asText()));
-            ids.add(last.path("Sessions").get(0).path("SessionId").asText());
+            ObjectNode last = fixture.list(filter.deepCopy().put("NextToken", page.path("NextToken").asString()));
+            ids.add(last.path("Sessions").get(0).path("SessionId").asString());
             assertEquals(Set.of(first, second), ids);
             assertFalse(last.has("NextToken"));
             assertTrue(fixture.list(fixture.json().put("Database", "missing")).path("Sessions").isEmpty());
@@ -176,7 +177,7 @@ class RedshiftDataListSessionsServiceTest {
             when(fixture.iam.resolvePrincipalArn("owner")).thenReturn(Optional.of("shared-role"));
             String id = fixture.create("warehouse");
             fixture.create("warehouse");
-            String token = fixture.list(fixture.json().put("MaxResults", 1)).path("NextToken").asText();
+            String token = fixture.list(fixture.json().put("MaxResults", 1)).path("NextToken").asString();
             when(fixture.iam.resolveCallerArn("other")).thenReturn(Optional.of("session-two"));
             when(fixture.iam.resolvePrincipalArn("other")).thenReturn(Optional.of("shared-role"));
             fixture.context.setAccessKeyId("other");
@@ -202,9 +203,9 @@ class RedshiftDataListSessionsServiceTest {
             ObjectNode request = fixture.request("unused");
             request.remove("ClusterIdentifier");
             request.put("WorkgroupName", arn);
-            String id = fixture.service.executeStatement(request, "us-east-1").path("SessionId").asText();
+            String id = fixture.service.executeStatement(request, "us-east-1").path("SessionId").asString();
             assertEquals(id, fixture.list(fixture.json().put("WorkgroupName", "analytics"))
-                    .path("Sessions").get(0).path("SessionId").asText());
+                    .path("Sessions").get(0).path("SessionId").asString());
             RedshiftDataSessions.Reservation foreign = fixture.sessions.reserve(new RedshiftDataSessions.Scope(
                     "111111111111", "us-east-1", "access-key:owner"), fixture.request("warehouse"),
                     new RedshiftDataResourceResolver.DatabaseTarget(AwsArnUtils.Arn.of("redshift", "us-east-1",
@@ -236,7 +237,7 @@ class RedshiftDataListSessionsServiceTest {
     }
 
     private static final class Fixture implements AutoCloseable {
-        private final ObjectMapper mapper = new ObjectMapper();
+        private final ObjectMapper mapper = JacksonConfig.jsonMapper();
         private final ManualClock clock = new ManualClock(Instant.parse("2026-10-29T00:00:00Z"));
         private final RequestContext context = new RequestContext();
         private final IamService iam = mock(IamService.class);
@@ -255,12 +256,12 @@ class RedshiftDataListSessionsServiceTest {
                 String region = invocation.getArgument(1);
                 boolean serverless = request.has("WorkgroupName");
                 String resource = serverless ? "workgroup/12345678-1234-1234-1234-123456789012"
-                        : "cluster:" + request.path("ClusterIdentifier").asText();
+                        : "cluster:" + request.path("ClusterIdentifier").asString();
                 return new RedshiftDataResourceResolver.DatabaseTarget(AwsArnUtils.Arn.of(
                         serverless ? "redshift-serverless" : "redshift", region, "000000000000", resource).toString(),
                         "localhost", 5439, "dev", "admin", "password", null, null, "admin", serverless ? "analytics" : null);
             });
-            when(factory.open(any())).thenAnswer(invocation -> DriverManager.getConnection(url));
+            when(factory.open(any())).thenAnswer(invocation -> JdbcConnections.open(url));
             service = new RedshiftDataService(resolver, factory, new RedshiftDataStatementStore(24, clock), mapper,
                     null, executor, null, context, iam, new RedshiftDataIdempotencyStore(
                     AccountAwareStorageBackend.inMemory("000000000000"), clock), sessions);
@@ -276,7 +277,7 @@ class RedshiftDataListSessionsServiceTest {
         }
 
         private String create(String cluster) {
-            return service.executeStatement(request(cluster), "us-east-1").path("SessionId").asText();
+            return service.executeStatement(request(cluster), "us-east-1").path("SessionId").asString();
         }
 
         private ObjectNode list() {

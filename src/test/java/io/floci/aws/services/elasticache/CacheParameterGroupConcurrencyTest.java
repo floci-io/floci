@@ -1,12 +1,13 @@
 package io.floci.aws.services.elasticache;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.elasticache.model.CacheParameterGroup;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -138,7 +139,9 @@ class CacheParameterGroupConcurrencyTest {
         // The records are persisted as JSON, so what a restart reloads has to carry the parameters
         // and tags that were set — and a record written before either field existed still has to
         // load.
-        ObjectMapper mapper = new ObjectMapper().findAndRegisterModules();
+        ObjectMapper mapper = JacksonConfig.jsonMapperBuilder()
+                .findAndAddModules()
+                .build();
         CacheParameterGroup group = new CacheParameterGroup("persisted-pg", "redis7", "persisted");
         group.setParameters(new LinkedHashMap<>(Map.of("maxmemory-policy", "allkeys-lru")));
         group.setTags(new LinkedHashMap<>(Map.of("env", "prod")));

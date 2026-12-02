@@ -1,6 +1,6 @@
 package io.floci.aws.services.apigateway;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
@@ -13,6 +13,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -164,7 +165,7 @@ class RestLambdaAuthorizerIntegrationTest {
                 .put(methodPath(resourceId) + "/integration").then().statusCode(201);
         when(lambdaService.invokeTarget(eq("us-east-1"), eq("arn:aws:lambda:us-east-1:000000000000:function:" + "context-proxy"), any(byte[].class), eq(InvocationType.RequestResponse)))
                 .thenAnswer(invocation -> {
-                    ObjectMapper mapper = new ObjectMapper();
+                    ObjectMapper mapper = JacksonConfig.jsonMapper();
                     String context = mapper.readTree((byte[]) invocation.getArgument(2))
                             .path("requestContext").path("authorizer").toString();
                     return new InvokeResult(200, null,
@@ -239,7 +240,7 @@ class RestLambdaAuthorizerIntegrationTest {
                         started.countDown();
                         assertTrue(release.await(10, TimeUnit.SECONDS), "Authorizer invocation was not released");
                     }
-                    byte[] payload = new ObjectMapper().writeValueAsBytes(Map.of("principalId", "verified",
+                    byte[] payload = JacksonConfig.jsonMapper().writeValueAsBytes(Map.of("principalId", "verified",
                             "policyDocument", policy(List.of(statement("Allow", "execute-api:Invoke", "*"))),
                             "context", Map.of("userClaims", first ? "stale" : "fresh")));
                     return new InvokeResult(200, null, payload, null, "lambda-request");
@@ -309,7 +310,7 @@ class RestLambdaAuthorizerIntegrationTest {
     @ValueSource(strings = {"Unauthorized", "failure"})
     void lambdaErrorsDistinguishUnauthorizedFromFailure(String message) throws Exception {
         configure("TOKEN", 300, "method.request.header.Authorization");
-        byte[] payload = new ObjectMapper().writeValueAsBytes(Map.of("errorMessage", message));
+        byte[] payload = JacksonConfig.jsonMapper().writeValueAsBytes(Map.of("errorMessage", message));
         when(lambdaService.invokeTarget(eq("us-east-1"), eq("arn:aws:lambda:us-east-1:000000000000:function:" + FUNCTION), any(byte[].class), eq(InvocationType.RequestResponse)))
                 .thenReturn(new InvokeResult(200, "Unhandled", payload, null, "lambda-error"));
         for (int i = 0; i < 2; i++) {
@@ -333,7 +334,7 @@ class RestLambdaAuthorizerIntegrationTest {
         when(lambdaService.invokeTarget(eq("us-east-1"), eq("arn:aws:lambda:us-east-1:000000000000:function:failing-proxy"),
                 any(byte[].class), eq(InvocationType.RequestResponse)))
                 .thenReturn(new InvokeResult(200, "Unhandled",
-                        new ObjectMapper().writeValueAsBytes(Map.of("errorMessage", "boom")), null, "proxy-error"));
+                        JacksonConfig.jsonMapper().writeValueAsBytes(Map.of("errorMessage", "boom")), null, "proxy-error"));
         deploy("test");
 
         given().header("Authorization", "token").get(execute("allowed"))
@@ -378,7 +379,7 @@ class RestLambdaAuthorizerIntegrationTest {
     }
 
     private void respond(Map<String, Object> output) throws Exception {
-        byte[] payload = new ObjectMapper().writeValueAsBytes(output);
+        byte[] payload = JacksonConfig.jsonMapper().writeValueAsBytes(output);
         when(lambdaService.invokeTarget(eq("us-east-1"), eq("arn:aws:lambda:us-east-1:000000000000:function:" + FUNCTION), any(byte[].class), eq(InvocationType.RequestResponse)))
                 .thenReturn(new InvokeResult(200, null, payload, null, "lambda-request"));
     }

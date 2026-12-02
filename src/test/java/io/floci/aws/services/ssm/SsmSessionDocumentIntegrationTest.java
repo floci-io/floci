@@ -1,7 +1,6 @@
 package io.floci.aws.services.ssm;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.ValidateSignaturesProfile;
 import io.quarkus.test.junit.QuarkusTest;
@@ -17,6 +16,8 @@ import software.amazon.awssdk.services.ssm.model.DocumentDescription;
 import software.amazon.awssdk.services.ssm.model.DocumentIdentifier;
 import software.amazon.awssdk.services.ssm.model.DocumentKeyValuesFilter;
 import software.amazon.awssdk.services.ssm.model.GetDocumentResponse;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 
@@ -26,7 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 @TestProfile(ValidateSignaturesProfile.class)
 class SsmSessionDocumentIntegrationTest {
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private SsmClient ssm;
 
     @BeforeEach
@@ -55,8 +56,8 @@ class SsmSessionDocumentIntegrationTest {
 
         GetDocumentResponse result = ssm.getDocument(r -> r.name(name).documentVersion(description.defaultVersion()));
         JsonNode content = objectMapper.readTree(result.content());
-        assertEquals("Port", content.path("sessionType").asText());
-        assertEquals(defaultPort, content.at("/parameters/portNumber/default").asText());
+        assertEquals("Port", content.path("sessionType").asString());
+        assertEquals(defaultPort, content.at("/parameters/portNumber/default").asString());
     }
 
     @Test

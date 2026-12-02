@@ -1,16 +1,12 @@
 package io.floci.aws.services.eventbridgev2;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -30,6 +26,12 @@ import io.floci.aws.services.secretsmanager.model.Secret;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
 import java.security.SecureRandom;
@@ -62,7 +64,7 @@ public class EventBridgeV2EventSources implements Resettable {
     private static final int GENERATED_SECRET_BYTES = 32;
     private static final String TOKEN_NAMESPACE = "event-sourcev2";
     private static final Duration ROTATION_TOKEN_MEMORY = Duration.ofHours(8);
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final Map<String, String> ROTATION_MEMBERS = Map.of(
             WebhookEventsConfigurations.STATIC_TOKEN, "StaticTokenSecretValue",
             WebhookEventsConfigurations.BASIC, "BasicHttpPassword",
@@ -112,10 +114,10 @@ public class EventBridgeV2EventSources implements Resettable {
      */
     EventSourceV2 create(JsonNode request, String region, Function<String, Optional<EventBusV2>> findBusByName) {
         EventBridgeV2RequestShapes.check("CreateEventSource", request);
-        String name = request.get("Name").textValue();
-        String eventBusArn = request.get("EventBusArn").textValue();
+        String name = request.get("Name").stringValue(null);
+        String eventBusArn = request.get("EventBusArn").stringValue(null);
         JsonNode configuration = request.get("Configuration");
-        String roleArn = configuration.path(WebhookEventsConfigurations.WEBHOOK).path("RoleArn").asText(null);
+        String roleArn = JsonNodes.asText(configuration.path(WebhookEventsConfigurations.WEBHOOK).path("RoleArn"), null);
 
         requireEndpointRegion(eventBusArn, region, "EventBusArn");
         if (roleArn != null) {
@@ -127,7 +129,7 @@ public class EventBridgeV2EventSources implements Resettable {
         String keyIdentifier = WebhookEventsConfigurations.keyIdentifier(
                 configuration.path(WebhookEventsConfigurations.WEBHOOK));
         WebhookEventsConfigurations.requireKeyArnOfCaller(keyIdentifier, region, regionResolver.getAccountId());
-        String clientToken = request.path("ClientToken").textValue();
+        String clientToken = request.path("ClientToken").stringValue(null);
         if (clientToken == null) {
             throw EventBridgeV2Service.invalidInput("ClientToken is required");
         }
@@ -165,7 +167,7 @@ public class EventBridgeV2EventSources implements Resettable {
         source.setName(name);
         source.setArn(sourceArn(region, "webhook", name));
         source.setEventBusArn(eventBusArn);
-        source.setDescription(request.path("Description").textValue());
+        source.setDescription(request.path("Description").stringValue(null));
         JsonNode echoed = WebhookEventsConfigurations.echo(webhook);
         if (keyIdentifier == null) {
             // Create's Describe leaves out an empty KmsKeyIdentifier, update's echoes it.
@@ -221,7 +223,7 @@ public class EventBridgeV2EventSources implements Resettable {
     private EventSourceV2 createServiceSource(JsonNode request, String region, String clientToken, JsonNode service,
                                               Map<String, String> tags,
                                               Function<String, Optional<EventBusV2>> findBusByName) {
-        String eventBusArn = request.get("EventBusArn").textValue();
+        String eventBusArn = request.get("EventBusArn").stringValue(null);
         checkServiceSource(service, region);
         String requestHash = Digests.sha256Hex(EventBridgeV2Service.withoutClientToken(request));
         Optional<EventSourceV2> retried = retriedSource(region, clientToken, requestHash);
@@ -232,7 +234,7 @@ public class EventBridgeV2EventSources implements Resettable {
             return retried.get();
         }
         requireBus(eventBusArn, findBusByName);
-        String name = request.get("Name").textValue();
+        String name = request.get("Name").stringValue(null);
         String key = EventBridgeV2Service.storageKey(region, name);
         if (sources.get(key).isPresent()) {
             throw EventBridgeV2Service.resourceAlreadyExists();
@@ -244,7 +246,7 @@ public class EventBridgeV2EventSources implements Resettable {
         source.setName(name);
         source.setArn(sourceArn(region, "aws.service", name));
         source.setEventBusArn(eventBusArn);
-        source.setDescription(request.path("Description").textValue());
+        source.setDescription(request.path("Description").stringValue(null));
         source.setConfiguration(ServiceEventsConfigurations.echo(service));
         source.setCreationTime(now);
         source.setLastModifiedTime(now);
@@ -280,7 +282,7 @@ public class EventBridgeV2EventSources implements Resettable {
         }
         String ruleName = id(source);
         Target target = new Target(ruleName, source.getEventBusArn(), null, null);
-        String deadLetterQueue = service.path("OnFailureConfiguration").path("Arn").textValue();
+        String deadLetterQueue = service.path("OnFailureConfiguration").path("Arn").stringValue(null);
         if (deadLetterQueue != null) {
             target.setDeadLetterConfig(new Target.DeadLetterConfig(deadLetterQueue));
         }
@@ -309,11 +311,11 @@ public class EventBridgeV2EventSources implements Resettable {
      */
     EventSourceV2 update(JsonNode request, String region, Function<String, Optional<EventBusV2>> findBusByName) {
         EventBridgeV2RequestShapes.check("UpdateEventSource", request);
-        String arn = request.get("EventSourceArn").textValue();
+        String arn = request.get("EventSourceArn").stringValue(null);
         checkArn(arn, region);
         JsonNode configuration = request.hasNonNull("Configuration") ? request.get("Configuration") : null;
         String roleArn = configuration == null ? null
-                : configuration.path(WebhookEventsConfigurations.WEBHOOK).path("RoleArn").asText(null);
+                : JsonNodes.asText(configuration.path(WebhookEventsConfigurations.WEBHOOK).path("RoleArn"), null);
         if (roleArn != null) {
             requireOwnAccount(roleArn);
         }
@@ -338,7 +340,7 @@ public class EventBridgeV2EventSources implements Resettable {
         }
 
         EventSourceV2 changed = copyOf(source);
-        changed.setDescription(request.hasNonNull("Description") ? request.get("Description").textValue()
+        changed.setDescription(request.hasNonNull("Description") ? request.get("Description").stringValue(null)
                 : source.getDescription());
         changed.setConfiguration(webhook == null ? source.getConfiguration()
                 : WebhookEventsConfigurations.echo(webhook));
@@ -368,7 +370,7 @@ public class EventBridgeV2EventSources implements Resettable {
         requireBus(source.getEventBusArn(), findBusByName);
 
         EventSourceV2 changed = copyOf(source);
-        changed.setDescription(request.hasNonNull("Description") ? request.get("Description").textValue()
+        changed.setDescription(request.hasNonNull("Description") ? request.get("Description").stringValue(null)
                 : source.getDescription());
         changed.setLastModifiedTime(clock.instant());
         boolean provisioned = true;
@@ -392,9 +394,9 @@ public class EventBridgeV2EventSources implements Resettable {
      */
     String rotateCredentials(JsonNode request, String region) {
         EventBridgeV2RequestShapes.check("RotateWebhookCredentials", request);
-        String arn = request.get("EventSourceArn").textValue();
+        String arn = request.get("EventSourceArn").stringValue(null);
         checkArn(arn, region);
-        String clientToken = request.path("ClientToken").textValue();
+        String clientToken = request.path("ClientToken").stringValue(null);
         if (clientToken == null) {
             throw EventBridgeV2Service.invalidInput("ClientToken is required");
         }
@@ -408,7 +410,7 @@ public class EventBridgeV2EventSources implements Resettable {
             throw EventBridgeV2Service.invalidInput("Credential must set " + member
                     + ", because the authentication type of this EventSource is " + authType);
         }
-        String value = given == null ? null : credential.get(given).textValue();
+        String value = given == null ? null : credential.get(given).stringValue(null);
         if (WebhookEventsConfigurations.HMAC.equals(authType) && value != null) {
             value = WebhookEventsConfigurations.rotatedHmacSecret(value,
                     webhook.path("AuthConfiguration").path(WebhookEventsConfigurations.HMAC));
@@ -481,8 +483,8 @@ public class EventBridgeV2EventSources implements Resettable {
 
     private static String usernameOf(String basicSecret) {
         try {
-            return JSON.readTree(basicSecret).path("username").textValue();
-        } catch (JsonProcessingException e) {
+            return JSON.readTree(basicSecret).path("username").stringValue(null);
+        } catch (JacksonException e) {
             throw new IllegalStateException("The secret of a Basic webhook event source is not JSON", e);
         }
     }
@@ -521,7 +523,7 @@ public class EventBridgeV2EventSources implements Resettable {
 
     private EventSourceV2 find(String operation, JsonNode request, String region) {
         EventBridgeV2RequestShapes.check(operation, request);
-        String arn = request.get("EventSourceArn").textValue();
+        String arn = request.get("EventSourceArn").stringValue(null);
         checkArn(arn, region);
         return require(arn, region);
     }
@@ -558,9 +560,9 @@ public class EventBridgeV2EventSources implements Resettable {
     PaginatedResult<EventSourceV2> list(JsonNode request, String region,
                                         Function<String, Optional<EventBusV2>> findBusByName) {
         EventBridgeV2RequestShapes.check("ListEventSources", request);
-        String eventBusArn = request.path("EventBusArn").textValue();
-        String namePrefix = request.path("NamePrefix").textValue();
-        String nextToken = request.path("NextToken").textValue();
+        String eventBusArn = request.path("EventBusArn").stringValue(null);
+        String namePrefix = request.path("NamePrefix").stringValue(null);
+        String nextToken = request.path("NextToken").stringValue(null);
         if (eventBusArn != null) {
             requireEndpointRegion(eventBusArn, region, "EventBusArn");
         }
@@ -578,7 +580,7 @@ public class EventBridgeV2EventSources implements Resettable {
                 .filter(source -> eventBusArn == null || eventBusArn.equals(source.getEventBusArn()))
                 .filter(source -> namePrefix == null || source.getName().startsWith(namePrefix))
                 .toList();
-        int maxResults = request.hasNonNull("MaxResults") ? request.get("MaxResults").intValue()
+        int maxResults = request.hasNonNull("MaxResults") ? JsonNodes.intValue(request.get("MaxResults"))
                 : EventBridgeV2Service.MAX_LIST_RESULTS;
         return Pagination.paginate(listed, EventBridgeV2EventSources::id, maxResults, nextToken, namespace,
                 token -> invalidNextToken());
@@ -712,14 +714,14 @@ public class EventBridgeV2EventSources implements Resettable {
         String secretString;
         if (WebhookEventsConfigurations.BASIC.equals(authType)) {
             JsonNode basic = auth.get(WebhookEventsConfigurations.BASIC);
-            secretString = basicSecret(basic.hasNonNull("Username") ? basic.get("Username").textValue() : generated(),
-                    basic.hasNonNull("Password") ? basic.get("Password").textValue() : generated());
+            secretString = basicSecret(basic.hasNonNull("Username") ? basic.get("Username").stringValue(null) : generated(),
+                    basic.hasNonNull("Password") ? basic.get("Password").stringValue(null) : generated());
         } else if (WebhookEventsConfigurations.HMAC.equals(authType)) {
             String given = WebhookEventsConfigurations.hmacSecretValue(auth.get(WebhookEventsConfigurations.HMAC));
             secretString = given != null ? given : generated();
         } else {
             JsonNode staticToken = auth.get(WebhookEventsConfigurations.STATIC_TOKEN);
-            secretString = staticToken.hasNonNull("SecretValue") ? staticToken.get("SecretValue").textValue()
+            secretString = staticToken.hasNonNull("SecretValue") ? staticToken.get("SecretValue").stringValue(null)
                     : generated();
         }
         return secrets.createSecret("events-webhook!" + UUID.randomUUID(), secretString, null, null, keyIdentifier,
@@ -841,7 +843,7 @@ public class EventBridgeV2EventSources implements Resettable {
         Map<String, String> tags = new LinkedHashMap<>();
         if (node != null && node.isObject()) {
             for (Map.Entry<String, JsonNode> tag : node.properties()) {
-                tags.put(tag.getKey(), tag.getValue().textValue());
+                tags.put(tag.getKey(), tag.getValue().stringValue(null));
             }
         }
         return tags;

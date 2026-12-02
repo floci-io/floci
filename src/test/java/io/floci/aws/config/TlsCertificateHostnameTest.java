@@ -1,7 +1,7 @@
 package io.floci.aws.config;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.Pem;
 import io.floci.aws.services.acm.CertificateGenerator;
 import io.floci.aws.services.acm.model.KeyAlgorithm;
@@ -420,7 +420,7 @@ class TlsCertificateHostnameTest {
         Files.writeString(tlsDir.resolve("floci-server.crt"), legacy.certificatePem());
         Files.writeString(tlsDir.resolve("floci-server.key"), legacy.privateKeyPem());
         Files.writeString(tlsDir.resolve("floci-server.metadata.json"),
-                new ObjectMapper().writeValueAsString(
+                JacksonConfig.jsonMapper().writeValueAsString(
                         CertificateMetadata.create(sans, "dev")));
 
         new TlsConfigSource();
@@ -449,7 +449,7 @@ class TlsCertificateHostnameTest {
         Files.writeString(tlsDir.resolve("floci-server.crt"), gen.toPem(expired));
         Files.writeString(tlsDir.resolve("floci-server.key"), gen.toPem(keyPair.getPrivate()));
         Files.writeString(tlsDir.resolve("floci-server.metadata.json"),
-                new ObjectMapper().writeValueAsString(CertificateMetadata.create(sans, "dev")));
+                JacksonConfig.jsonMapper().writeValueAsString(CertificateMetadata.create(sans, "dev")));
         assertTrue(ca.isIssuedByUs(expired), "the expired leaf is ours, so only validity can reject it");
 
         new TlsConfigSource();

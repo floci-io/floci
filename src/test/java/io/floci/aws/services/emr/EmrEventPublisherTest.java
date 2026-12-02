@@ -1,10 +1,10 @@
 package io.floci.aws.services.emr;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.emr.model.EmrCluster;
 import io.floci.aws.services.emr.model.EmrStep;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
 
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -60,7 +60,7 @@ class EmrEventPublisherTest {
                         + " (nightly) completed execution at " + minute(load.getEndDateTime())
                         + ". The step started running at " + minute(load.getStartDateTime())
                         + " and took 0 minutes to complete.");
-        assertEquals(report.getId(), published.get(6).at("/detail/stepId").asText());
+        assertEquals(report.getId(), published.get(6).at("/detail/stepId").asString());
         assertCluster(published.get(7), cluster, "WAITING", "INFO", "{\"code\":\"\"}",
                 "Amazon EMR cluster " + cluster.getId() + " (nightly) finished running all pending steps at "
                         + minute(report.getEndDateTime()) + ".");
@@ -73,7 +73,7 @@ class EmrEventPublisherTest {
         assertEquals(List.of("STARTING", "WAITING"), fixture.states());
         assertEquals("Amazon EMR cluster " + cluster.getId() + " (idle) was created at "
                 + minute(cluster.getReadyDateTime()) + " and is ready for use.",
-                published.get(1).at("/detail/message").asText());
+                published.get(1).at("/detail/message").asString());
     }
 
     @Test
@@ -98,7 +98,7 @@ class EmrEventPublisherTest {
 
         assertEquals(List.of("PENDING late", "RUNNING late", "COMPLETED late", "WAITING"), fixture.states());
         assertEquals("Amazon EMR cluster " + cluster.getId() + " (kept) finished running all pending steps at "
-                + minute(late.getEndDateTime()) + ".", published.get(3).at("/detail/message").asText());
+                + minute(late.getEndDateTime()) + ".", published.get(3).at("/detail/message").asString());
     }
 
     @Test
@@ -110,7 +110,7 @@ class EmrEventPublisherTest {
 
         assertEquals(List.of("PENDING late", "RUNNING late", "COMPLETED late", "TERMINATED"), fixture.states());
         assertEquals("{\"code\":\"ALL_STEPS_COMPLETED\",\"message\":\"All steps completed.\"}",
-                published.get(3).at("/detail/stateChangeReason").asText());
+                published.get(3).at("/detail/stateChangeReason").asString());
     }
 
     @Test
@@ -149,8 +149,8 @@ class EmrEventPublisherTest {
     @Test
     void aTargetThatEndsTheClusterOnItsStartingEventHearsOfItAfterTheRestOfTheCall() {
         fixture.target = event -> {
-            if ("STARTING".equals(event.at("/detail/state").asText())) {
-                service.terminateJobFlows(List.of(event.at("/detail/clusterId").asText()));
+            if ("STARTING".equals(event.at("/detail/state").asString())) {
+                service.terminateJobFlows(List.of(event.at("/detail/clusterId").asString()));
             }
         };
 
@@ -163,9 +163,9 @@ class EmrEventPublisherTest {
     void aTargetCallingBackFromAnotherThreadHearsOfItAfterTheRestOfTheCall() {
         AtomicReference<Throwable> failure = new AtomicReference<>();
         fixture.target = event -> {
-            if ("STARTING".equals(event.at("/detail/state").asText())) {
+            if ("STARTING".equals(event.at("/detail/state").asString())) {
                 // As an API destination would, from the thread serving its request, while this one waits.
-                String clusterId = event.at("/detail/clusterId").asText();
+                String clusterId = event.at("/detail/clusterId").asString();
                 Thread other = new Thread(() -> {
                     try {
                         service.terminateJobFlows(List.of(clusterId));
@@ -193,9 +193,9 @@ class EmrEventPublisherTest {
         JsonNode detail = fixture.objectMapper.readTree(
                 publisher.clusterStateChange(cluster, "TERMINATED", Instant.parse("2026-10-24T09:41:30Z")).detail());
 
-        assertEquals("CRITICAL", detail.path("severity").asText());
+        assertEquals("CRITICAL", detail.path("severity").asString());
         assertEquals("Amazon EMR Cluster " + cluster.getId() + " (failing) has terminated at 2026-10-24 09:41 UTC"
-                + " with a reason of STEP_FAILURE.", detail.path("message").asText());
+                + " with a reason of STEP_FAILURE.", detail.path("message").asString());
     }
 
     @Test
@@ -208,10 +208,10 @@ class EmrEventPublisherTest {
 
         assertEquals("EMR Step Status Change", event.detailType());
         JsonNode detail = fixture.objectMapper.readTree(event.detail());
-        assertEquals("WARN", detail.path("severity").asText());
+        assertEquals("WARN", detail.path("severity").asString());
         assertEquals("Cancellation request has succeeded for cluster step " + step.getId() + " (doomed) in Amazon EMR"
                 + " cluster " + cluster.getId() + " (cancelling) at 2026-10-24 09:41 UTC, and the step is now"
-                + " cancelled.", detail.path("message").asText());
+                + " cancelled.", detail.path("message").asString());
     }
 
     @Test
@@ -226,45 +226,45 @@ class EmrEventPublisherTest {
         JsonNode detail = fixture.objectMapper.readTree(event.detail());
         assertEquals(List.of("severity", "actionOnFailure", "stepId", "name", "clusterId", "state", "message"),
                 fieldNames(detail));
-        assertEquals("WARN", detail.path("severity").asText());
-        assertEquals("CANCEL_PENDING", detail.path("state").asText());
+        assertEquals("WARN", detail.path("severity").asString());
+        assertEquals("CANCEL_PENDING", detail.path("state").asString());
         assertEquals("Step " + step.getId() + " (doomed) in Amazon EMR cluster " + cluster.getId() + " (cancelling)"
                 + " was cancelled at 2026-10-24 09:41 UTC and is pending cancellation.",
-                detail.path("message").asText());
+                detail.path("message").asString());
     }
 
     private void assertCluster(JsonNode event, EmrCluster cluster, String state, String severity, String reason,
                                String message) {
-        assertEquals("EMR Cluster State Change", event.path("detail-type").asText());
+        assertEquals("EMR Cluster State Change", event.path("detail-type").asString());
         JsonNode detail = event.path("detail");
         assertEquals(List.of("severity", "stateChangeReason", "name", "clusterId", "state", "message"),
                 fieldNames(detail));
-        assertEquals(severity, detail.path("severity").asText());
-        assertEquals(reason, detail.path("stateChangeReason").asText());
-        assertEquals(cluster.getName(), detail.path("name").asText());
-        assertEquals(cluster.getId(), detail.path("clusterId").asText());
-        assertEquals(state, detail.path("state").asText());
-        assertEquals(message, detail.path("message").asText());
+        assertEquals(severity, detail.path("severity").asString());
+        assertEquals(reason, detail.path("stateChangeReason").asString());
+        assertEquals(cluster.getName(), detail.path("name").asString());
+        assertEquals(cluster.getId(), detail.path("clusterId").asString());
+        assertEquals(state, detail.path("state").asString());
+        assertEquals(message, detail.path("message").asString());
     }
 
     private void assertStep(JsonNode event, EmrCluster cluster, EmrStep step, String state, String severity,
                             String message) {
-        assertEquals("EMR Step Status Change", event.path("detail-type").asText());
+        assertEquals("EMR Step Status Change", event.path("detail-type").asString());
         JsonNode detail = event.path("detail");
         assertEquals(List.of("severity", "actionOnFailure", "stepId", "name", "clusterId", "state", "message"),
                 fieldNames(detail));
-        assertEquals(severity, detail.path("severity").asText());
-        assertEquals("CONTINUE", detail.path("actionOnFailure").asText());
-        assertEquals(step.getId(), detail.path("stepId").asText());
-        assertEquals(step.getName(), detail.path("name").asText());
-        assertEquals(cluster.getId(), detail.path("clusterId").asText());
-        assertEquals(state, detail.path("state").asText());
-        assertEquals(message, detail.path("message").asText());
+        assertEquals(severity, detail.path("severity").asString());
+        assertEquals("CONTINUE", detail.path("actionOnFailure").asString());
+        assertEquals(step.getId(), detail.path("stepId").asString());
+        assertEquals(step.getName(), detail.path("name").asString());
+        assertEquals(cluster.getId(), detail.path("clusterId").asString());
+        assertEquals(state, detail.path("state").asString());
+        assertEquals(message, detail.path("message").asString());
     }
 
     private static List<String> fieldNames(JsonNode node) {
         List<String> names = new ArrayList<>();
-        node.fieldNames().forEachRemaining(names::add);
+        node.propertyNames().iterator().forEachRemaining(names::add);
         return names;
     }
 

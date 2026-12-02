@@ -1,9 +1,10 @@
 package io.floci.aws.services.rdsdata;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.math.BigDecimal;
 import java.sql.Array;
@@ -25,7 +26,7 @@ import static org.mockito.Mockito.when;
 
 class RdsDataFieldMapperTest {
 
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
 
     @Test
     void mapsCoreDataApiFieldVariants() throws Exception {
@@ -34,7 +35,7 @@ class RdsDataFieldMapperTest {
         ObjectNode blobField = RdsDataFieldMapper.toField(objectMapper, new byte[] {1, 2, 3}, Types.BLOB);
         ObjectNode nullField = RdsDataFieldMapper.toField(objectMapper, null, Types.VARCHAR);
 
-        assertEquals("hello", stringField.get("stringValue").asText());
+        assertEquals("hello", stringField.get("stringValue").asString());
         assertEquals(42L, longField.get("longValue").asLong());
         assertArrayEquals(new byte[] {1, 2, 3}, blobField.get("blobValue").binaryValue());
         assertTrue(nullField.get("isNull").asBoolean());
@@ -64,15 +65,15 @@ class RdsDataFieldMapperTest {
         ObjectNode integerDecimalField = RdsDataFieldMapper.toField(objectMapper, new BigDecimal("42"), Types.DECIMAL);
         ObjectNode fractionalDecimalField = RdsDataFieldMapper.toField(objectMapper, new BigDecimal("42.25"), Types.DECIMAL);
 
-        assertEquals("2026-06-09 12:34:56.123456789", timestampField.get("stringValue").asText());
-        assertEquals("2021-03-04 05:06:07.891", localDateTimeField.get("stringValue").asText());
-        assertEquals("2021-03-04 05:06:07", wholeSecondLocalDateTimeField.get("stringValue").asText());
-        assertEquals("2026-06-09", dateField.get("stringValue").asText());
-        assertEquals("2021-03-04", localDateField.get("stringValue").asText());
-        assertEquals("12:34:56", timeField.get("stringValue").asText());
-        assertEquals("05:06:07.891", localTimeField.get("stringValue").asText());
-        assertEquals("42", integerDecimalField.get("stringValue").asText());
-        assertEquals("42.25", fractionalDecimalField.get("stringValue").asText());
+        assertEquals("2026-06-09 12:34:56.123456789", timestampField.get("stringValue").asString());
+        assertEquals("2021-03-04 05:06:07.891", localDateTimeField.get("stringValue").asString());
+        assertEquals("2021-03-04 05:06:07", wholeSecondLocalDateTimeField.get("stringValue").asString());
+        assertEquals("2026-06-09", dateField.get("stringValue").asString());
+        assertEquals("2021-03-04", localDateField.get("stringValue").asString());
+        assertEquals("12:34:56", timeField.get("stringValue").asString());
+        assertEquals("05:06:07.891", localTimeField.get("stringValue").asString());
+        assertEquals("42", integerDecimalField.get("stringValue").asString());
+        assertEquals("42.25", fractionalDecimalField.get("stringValue").asString());
     }
 
     @Test

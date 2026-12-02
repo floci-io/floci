@@ -1,9 +1,7 @@
 package io.floci.aws.services.apigateway;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.HttpServer;
+import io.floci.aws.core.common.JacksonConfig;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.builder.RequestSpecBuilder;
 import io.restassured.http.ContentType;
@@ -13,6 +11,9 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
@@ -31,7 +32,7 @@ import static org.junit.jupiter.api.Assertions.*;
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class ApiGatewayOpenApiImportTest {
 
-    private static final ObjectMapper mapper = new ObjectMapper();
+    private static final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private static String importedApiId;
     private static String overwriteApiId;
 
@@ -85,7 +86,7 @@ class ApiGatewayOpenApiImportTest {
                 .extract().body().asString();
 
         JsonNode node = mapper.readTree(body);
-        importedApiId = node.get("id").asText();
+        importedApiId = node.get("id").asString();
     }
 
     @Test
@@ -117,8 +118,8 @@ class ApiGatewayOpenApiImportTest {
         JsonNode resources = mapper.readTree(body).get("item");
         String healthResourceId = null;
         for (JsonNode r : resources) {
-            if ("/health".equals(r.get("path").asText())) {
-                healthResourceId = r.get("id").asText();
+            if ("/health".equals(r.get("path").asString())) {
+                healthResourceId = r.get("id").asString();
             }
         }
         assertNotNull(healthResourceId, "Should have /health resource");
@@ -176,7 +177,7 @@ class ApiGatewayOpenApiImportTest {
                 .body("name", equalTo("NestedAPI"))
                 .extract().body().asString();
 
-        String apiId = mapper.readTree(body).get("id").asText();
+        String apiId = mapper.readTree(body).get("id").asString();
 
         // Should have: /, /orders, /orders/{orderId}, /orders/{orderId}/items
         String resourcesBody = given()
@@ -191,7 +192,7 @@ class ApiGatewayOpenApiImportTest {
         JsonNode items = mapper.readTree(resourcesBody).get("item");
         boolean hasRoot = false, hasOrders = false, hasOrderId = false, hasItems = false;
         for (JsonNode r : items) {
-            String path = r.get("path").asText();
+            String path = r.get("path").asString();
             switch (path) {
                 case "/" -> hasRoot = true;
                 case "/orders" -> hasOrders = true;
@@ -257,7 +258,7 @@ class ApiGatewayOpenApiImportTest {
                 .statusCode(201)
                 .extract().body().asString();
 
-        String apiId = mapper.readTree(body).get("id").asText();
+        String apiId = mapper.readTree(body).get("id").asString();
 
         // Find /start resource
         String resourcesBody = given()
@@ -270,8 +271,8 @@ class ApiGatewayOpenApiImportTest {
 
         String startResourceId = null;
         for (JsonNode r : mapper.readTree(resourcesBody).get("item")) {
-            if ("/start".equals(r.get("path").asText())) {
-                startResourceId = r.get("id").asText();
+            if ("/start".equals(r.get("path").asString())) {
+                startResourceId = r.get("id").asString();
             }
         }
         assertNotNull(startResourceId);
@@ -329,7 +330,7 @@ class ApiGatewayOpenApiImportTest {
                 .statusCode(201)
                 .extract().body().asString();
 
-        overwriteApiId = mapper.readTree(body).get("id").asText();
+        overwriteApiId = mapper.readTree(body).get("id").asString();
     }
 
     @Test
@@ -385,7 +386,7 @@ class ApiGatewayOpenApiImportTest {
         JsonNode items = mapper.readTree(body).get("item");
         boolean hasUsers = false, hasUserId = false;
         for (JsonNode r : items) {
-            String path = r.get("path").asText();
+            String path = r.get("path").asString();
             if ("/users".equals(path)) hasUsers = true;
             if ("/users/{userId}".equals(path)) hasUserId = true;
         }
@@ -436,7 +437,7 @@ class ApiGatewayOpenApiImportTest {
                 .body("name", equalTo("Swagger2API"))
                 .extract().body().asString();
 
-        String apiId = mapper.readTree(body).get("id").asText();
+        String apiId = mapper.readTree(body).get("id").asString();
 
         // Verify resources
         given()
@@ -490,7 +491,7 @@ class ApiGatewayOpenApiImportTest {
                 .body("{\"name\": \"MergeTest\"}")
                 .post("/restapis")
                 .then().statusCode(201).extract().body().asString();
-        String apiId = mapper.readTree(apiBody).get("id").asText();
+        String apiId = mapper.readTree(apiBody).get("id").asString();
 
         String spec = """
                 {"openapi": "3.0.1", "info": {"title": "Merged", "version": "1.0"}, "paths": {}}
@@ -541,7 +542,7 @@ class ApiGatewayOpenApiImportTest {
                 .body("name", equalTo("YamlAPI"))
                 .extract().body().asString();
 
-        String apiId = mapper.readTree(body).get("id").asText();
+        String apiId = mapper.readTree(body).get("id").asString();
 
         given()
                 .contentType(ContentType.JSON)
@@ -593,7 +594,7 @@ class ApiGatewayOpenApiImportTest {
                 .statusCode(201)
                 .extract().body().asString();
 
-        String apiId = mapper.readTree(body).get("id").asText();
+        String apiId = mapper.readTree(body).get("id").asString();
 
         // Should have root "/" and "/sub"
         String resourcesBody = given()
@@ -609,8 +610,8 @@ class ApiGatewayOpenApiImportTest {
         JsonNode items = mapper.readTree(resourcesBody).get("item");
         String rootId = null;
         for (JsonNode r : items) {
-            if ("/".equals(r.get("path").asText())) {
-                rootId = r.get("id").asText();
+            if ("/".equals(r.get("path").asString())) {
+                rootId = r.get("id").asString();
             }
         }
         assertNotNull(rootId);
@@ -668,7 +669,7 @@ class ApiGatewayOpenApiImportTest {
                 .statusCode(201)
                 .extract().body().asString();
 
-        String apiId = mapper.readTree(body).get("id").asText();
+        String apiId = mapper.readTree(body).get("id").asString();
 
         // Deploy
         String deployBody = given()
@@ -680,7 +681,7 @@ class ApiGatewayOpenApiImportTest {
                 .statusCode(201)
                 .extract().body().asString();
 
-        String deployId = mapper.readTree(deployBody).get("id").asText();
+        String deployId = mapper.readTree(deployBody).get("id").asString();
 
         // Create stage
         given()
@@ -759,7 +760,7 @@ class ApiGatewayOpenApiImportTest {
                 .statusCode(201)
                 .extract().body().asString();
 
-        String apiId = mapper.readTree(body).get("id").asText();
+        String apiId = mapper.readTree(body).get("id").asString();
 
         // Verify models were created
         given()
@@ -791,8 +792,8 @@ class ApiGatewayOpenApiImportTest {
 
         String ordersResourceId = null;
         for (JsonNode r : mapper.readTree(resourcesBody).get("item")) {
-            if ("/orders".equals(r.get("path").asText())) {
-                ordersResourceId = r.get("id").asText();
+            if ("/orders".equals(r.get("path").asString())) {
+                ordersResourceId = r.get("id").asString();
             }
         }
         assertNotNull(ordersResourceId);
@@ -858,7 +859,7 @@ class ApiGatewayOpenApiImportTest {
                 .statusCode(201)
                 .extract().body().asString();
 
-        String apiId = mapper.readTree(body).get("id").asText();
+        String apiId = mapper.readTree(body).get("id").asString();
 
         // Verify validators were created
         String validatorsBody = given()
@@ -875,13 +876,13 @@ class ApiGatewayOpenApiImportTest {
         String fullValidatorId = null;
         String paramsOnlyValidatorId = null;
         for (JsonNode v : validators) {
-            if ("full".equals(v.get("name").asText())) {
-                fullValidatorId = v.get("id").asText();
+            if ("full".equals(v.get("name").asString())) {
+                fullValidatorId = v.get("id").asString();
                 assertTrue(v.get("validateRequestBody").asBoolean());
                 assertTrue(v.get("validateRequestParameters").asBoolean());
             }
-            if ("params-only".equals(v.get("name").asText())) {
-                paramsOnlyValidatorId = v.get("id").asText();
+            if ("params-only".equals(v.get("name").asString())) {
+                paramsOnlyValidatorId = v.get("id").asString();
                 assertFalse(v.get("validateRequestBody").asBoolean());
                 assertTrue(v.get("validateRequestParameters").asBoolean());
             }
@@ -900,11 +901,11 @@ class ApiGatewayOpenApiImportTest {
         String validatedResourceId = null;
         String paramsCheckedResourceId = null;
         for (JsonNode r : mapper.readTree(resourcesBody).get("item")) {
-            if ("/validated".equals(r.get("path").asText())) {
-                validatedResourceId = r.get("id").asText();
+            if ("/validated".equals(r.get("path").asString())) {
+                validatedResourceId = r.get("id").asString();
             }
-            if ("/params-checked".equals(r.get("path").asText())) {
-                paramsCheckedResourceId = r.get("id").asText();
+            if ("/params-checked".equals(r.get("path").asString())) {
+                paramsCheckedResourceId = r.get("id").asString();
             }
         }
 
@@ -977,7 +978,7 @@ class ApiGatewayOpenApiImportTest {
                 .statusCode(201)
                 .extract().body().asString();
 
-        String apiId = mapper.readTree(body).get("id").asText();
+        String apiId = mapper.readTree(body).get("id").asString();
 
         // Find validators
         String validatorsBody = given()
@@ -987,8 +988,8 @@ class ApiGatewayOpenApiImportTest {
 
         String fullId = null, bodyOnlyId = null;
         for (JsonNode v : mapper.readTree(validatorsBody).get("item")) {
-            if ("full".equals(v.get("name").asText())) fullId = v.get("id").asText();
-            if ("body-only".equals(v.get("name").asText())) bodyOnlyId = v.get("id").asText();
+            if ("full".equals(v.get("name").asString())) fullId = v.get("id").asString();
+            if ("body-only".equals(v.get("name").asString())) bodyOnlyId = v.get("id").asString();
         }
         assertNotNull(fullId);
         assertNotNull(bodyOnlyId);
@@ -998,8 +999,8 @@ class ApiGatewayOpenApiImportTest {
                 .then().extract().body().asString();
         String defaultResourceId = null, opOverrideResourceId = null;
         for (JsonNode r : mapper.readTree(resourcesBody).get("item")) {
-            if ("/default-validated".equals(r.get("path").asText())) defaultResourceId = r.get("id").asText();
-            if ("/op-override".equals(r.get("path").asText())) opOverrideResourceId = r.get("id").asText();
+            if ("/default-validated".equals(r.get("path").asString())) defaultResourceId = r.get("id").asString();
+            if ("/op-override".equals(r.get("path").asString())) opOverrideResourceId = r.get("id").asString();
         }
 
         // /default-validated GET should use API-level default "full"
@@ -1037,7 +1038,7 @@ class ApiGatewayOpenApiImportTest {
                 .then()
                 .statusCode(201)
                 .extract().body().asString();
-        String apiId = mapper.readTree(apiBody).get("id").asText();
+        String apiId = mapper.readTree(apiBody).get("id").asString();
 
         // Create a model
         String schema = "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"}}}";
@@ -1334,7 +1335,7 @@ class ApiGatewayOpenApiImportTest {
                 .then()
                 .statusCode(201)
                 .extract().body().asString();
-        String apiId = mapper.readTree(apiBody).get("id").asText();
+        String apiId = mapper.readTree(apiBody).get("id").asString();
 
         // Deploy
         String deployBody = given()
@@ -1342,7 +1343,7 @@ class ApiGatewayOpenApiImportTest {
                 .body("{}")
                 .post("/restapis/" + apiId + "/deployments")
                 .then().statusCode(201).extract().body().asString();
-        String deployId = mapper.readTree(deployBody).get("id").asText();
+        String deployId = mapper.readTree(deployBody).get("id").asString();
         given().contentType(ContentType.JSON)
                 .body("{\"stageName\":\"test\",\"deploymentId\":\"" + deployId + "\"}")
                 .post("/restapis/" + apiId + "/stages").then().statusCode(201);
@@ -1399,14 +1400,14 @@ class ApiGatewayOpenApiImportTest {
                 .body("{\"name\": \"ParamValidationAPI\"}")
                 .post("/restapis")
                 .then().statusCode(201).extract().body().asString();
-        String apiId = mapper.readTree(apiBody).get("id").asText();
+        String apiId = mapper.readTree(apiBody).get("id").asString();
 
         // Get root resource
         String resourcesBody = given().get("/restapis/" + apiId + "/resources")
                 .then().extract().body().asString();
         String rootId = null;
         for (JsonNode r : mapper.readTree(resourcesBody).get("item")) {
-            if ("/".equals(r.get("path").asText())) rootId = r.get("id").asText();
+            if ("/".equals(r.get("path").asString())) rootId = r.get("id").asString();
         }
 
         // Create /search resource
@@ -1415,7 +1416,7 @@ class ApiGatewayOpenApiImportTest {
                 .body("{\"pathPart\": \"search\"}")
                 .post("/restapis/" + apiId + "/resources/" + rootId)
                 .then().statusCode(201).extract().body().asString();
-        String searchId = mapper.readTree(searchBody).get("id").asText();
+        String searchId = mapper.readTree(searchBody).get("id").asString();
 
         // Create request validator (params-only)
         String valBody = given()
@@ -1423,7 +1424,7 @@ class ApiGatewayOpenApiImportTest {
                 .body("{\"name\": \"params-only\", \"validateRequestBody\": false, \"validateRequestParameters\": true}")
                 .post("/restapis/" + apiId + "/requestvalidators")
                 .then().statusCode(201).extract().body().asString();
-        String validatorId = mapper.readTree(valBody).get("id").asText();
+        String validatorId = mapper.readTree(valBody).get("id").asString();
 
         // Create GET method with required query param and linked validator
         given()
@@ -1450,7 +1451,7 @@ class ApiGatewayOpenApiImportTest {
                 .body("{}")
                 .post("/restapis/" + apiId + "/deployments")
                 .then().statusCode(201).extract().body().asString();
-        String deployId = mapper.readTree(deployBody).get("id").asText();
+        String deployId = mapper.readTree(deployBody).get("id").asString();
         given().contentType(ContentType.JSON)
                 .body("{\"stageName\":\"test\",\"deploymentId\":\"" + deployId + "\"}")
                 .post("/restapis/" + apiId + "/stages").then().statusCode(201);
@@ -1505,7 +1506,7 @@ class ApiGatewayOpenApiImportTest {
                 .body("name", equalTo("OctetImport"))
                 .extract().body().asString();
 
-        String apiId = mapper.readTree(body).get("id").asText();
+        String apiId = mapper.readTree(body).get("id").asString();
         given().delete("/restapis/" + apiId);
     }
 
@@ -1517,7 +1518,7 @@ class ApiGatewayOpenApiImportTest {
                 .body("{\"name\": \"NoCtype\"}")
                 .post("/restapis")
                 .then().statusCode(201).extract().body().asString();
-        String apiId = mapper.readTree(createBody).get("id").asText();
+        String apiId = mapper.readTree(createBody).get("id").asString();
 
         String spec = """
                 {"openapi": "3.0.1", "info": {"title": "NoCtypeOverwritten", "version": "1.0"}, "paths": {}}
@@ -1542,7 +1543,7 @@ class ApiGatewayOpenApiImportTest {
                 .body("{\"name\": \"OctetOverwrite\"}")
                 .post("/restapis")
                 .then().statusCode(201).extract().body().asString();
-        String apiId = mapper.readTree(createBody).get("id").asText();
+        String apiId = mapper.readTree(createBody).get("id").asString();
 
         String spec = """
                 {"openapi": "3.0.1", "info": {"title": "OctetOverwritten", "version": "1.0"}, "paths": {}}
@@ -1599,7 +1600,7 @@ class ApiGatewayOpenApiImportTest {
         String apiId = mapper.readTree(given()
                 .contentType(ContentType.JSON).queryParam("mode", "import").body(spec)
                 .when().post("/restapis").then().statusCode(201)
-                .extract().body().asString()).get("id").asText();
+                .extract().body().asString()).get("id").asString();
 
         // The security scheme became an Authorizer (previously dropped on import).
         String authId = given()
@@ -1680,7 +1681,7 @@ class ApiGatewayOpenApiImportTest {
         String apiId = mapper.readTree(given()
                 .contentType(ContentType.JSON).queryParam("mode", "import").body(spec)
                 .when().post("/restapis").then().statusCode(201)
-                .extract().body().asString()).get("id").asText();
+                .extract().body().asString()).get("id").asString();
 
         given()
                 .when().get("/restapis/" + apiId + "/authorizers")
@@ -1700,8 +1701,8 @@ class ApiGatewayOpenApiImportTest {
                 .then().statusCode(200).extract().body().asString();
         String cogResourceId = null;
         for (JsonNode resource : mapper.readTree(resources).get("item")) {
-            if ("/cog".equals(resource.path("path").asText())) {
-                cogResourceId = resource.path("id").asText();
+            if ("/cog".equals(resource.path("path").asString())) {
+                cogResourceId = resource.path("id").asString();
             }
         }
         assertNotNull(cogResourceId);
@@ -1794,7 +1795,7 @@ class ApiGatewayOpenApiImportTest {
         String apiId = mapper.readTree(given()
                 .contentType(ContentType.JSON).queryParam("mode", "import").body(spec)
                 .when().post("/restapis").then().statusCode(201)
-                .extract().body().asString()).get("id").asText();
+                .extract().body().asString()).get("id").asString();
 
         given()
                 .contentType(ContentType.JSON).queryParam("mode", "overwrite").body(spec)
@@ -1851,7 +1852,7 @@ class ApiGatewayOpenApiImportTest {
                 .contentType(ContentType.JSON).queryParam("mode", "import").body(spec)
                 .when().post("/restapis")
                 .then().statusCode(201)
-                .extract().body().asString()).get("id").asText();
+                .extract().body().asString()).get("id").asString();
 
         try {
             given()
@@ -1892,7 +1893,7 @@ class ApiGatewayOpenApiImportTest {
                 .contentType(ContentType.JSON).queryParam("mode", "import").body(originalSpec)
                 .when().post("/restapis")
                 .then().statusCode(201)
-                .extract().body().asString()).get("id").asText();
+                .extract().body().asString()).get("id").asString();
 
         try {
             String invalidSpec = requestAuthorizerSpec("MustNotReplaceAPI", "", "/replacement");
@@ -1939,7 +1940,7 @@ class ApiGatewayOpenApiImportTest {
         String apiId = mapper.readTree(given()
                 .contentType(ContentType.JSON).queryParam("mode", "import").body(originalSpec)
                 .when().post("/restapis").then().statusCode(201)
-                .extract().body().asString()).get("id").asText();
+                .extract().body().asString()).get("id").asString();
 
         try {
             given()

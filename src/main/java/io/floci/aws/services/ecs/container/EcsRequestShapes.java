@@ -1,9 +1,10 @@
 package io.floci.aws.services.ecs.container;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestShapeCheck;
 import io.floci.aws.core.common.RequestShapeCheck.ByPosition;
 import io.floci.aws.core.common.RequestShapeModel;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.Set;
 
@@ -22,7 +23,7 @@ final class EcsRequestShapes {
 
     static final String RESOURCE_NAME = "aws/ecs-request-shapes.json";
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private static final String UNEXPECTED_FIELD_TYPE = "Unexpected field type";
     private static final ByPosition SCALAR_FOR_STRUCTURE =

@@ -1,8 +1,6 @@
 package io.floci.aws.services.iam;
-
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JacksonExceptions;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.redshift.TempCredential;
@@ -28,6 +26,9 @@ import software.amazon.awssdk.services.applicationautoscaling.ApplicationAutoSca
 import software.amazon.awssdk.services.applicationautoscaling.model.ApplicationAutoScalingException;
 import software.amazon.awssdk.services.applicationautoscaling.model.PutScheduledActionRequest;
 import software.amazon.awssdk.services.applicationautoscaling.model.ScalableTargetAction;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -92,7 +93,7 @@ class IamRequestResourceEnforcementIntegrationTest {
             + "\"arn:aws:elasticloadbalancing:*:*:loadbalancer/app/*/*\"],\"Condition\":{\"StringEquals\":"
             + "{\"elasticloadbalancing:CreateAction\":[\"CreateTargetGroup\",\"CreateLoadBalancer\"]},"
             + "\"Null\":{\"aws:RequestTag/elbv2.k8s.aws/cluster\":\"false\"}}}";
-    private static final ObjectMapper CBOR_MAPPER = new ObjectMapper(new CBORFactory());
+    private static final ObjectMapper CBOR_MAPPER = JacksonConfig.cborMapper();
     private static final String PASS = "{\\\"StartAt\\\":\\\"P\\\",\\\"States\\\":{\\\"P\\\":{\\\"Type\\\":\\\"Pass\\\",\\\"End\\\":true}}}";
 
     @TestHTTPResource("/")
@@ -321,8 +322,8 @@ class IamRequestResourceEnforcementIntegrationTest {
         JsonNode error = CBOR_MAPPER.readTree(user.cbor("states")
                 .header("X-Amz-Target", "AWSStepFunctions.CreateStateMachine").body(body)
                 .post("/service/SFN/operation/DescribeStateMachine").then().statusCode(403).extract().asByteArray());
-        assertEquals("AccessDeniedException", error.path("__type").asText());
-        assertTrue(error.path("message").asText().contains("states:DescribeStateMachine"), error.toString());
+        assertEquals("AccessDeniedException", error.path("__type").asString());
+        assertTrue(error.path("message").asString().contains("states:DescribeStateMachine"), error.toString());
     }
 
     /**
@@ -563,7 +564,7 @@ class IamRequestResourceEnforcementIntegrationTest {
                 "events:CreateEventBus");
         String createdArn = CBOR_MAPPER.readTree(eventsV2(user, "CreateEventBus",
                 Map.of("Name", created, "ClientToken", suffix())).statusCode(200).extract().asByteArray())
-                .path("EventBusArn").asText();
+                .path("EventBusArn").asString();
         cleanup.register(() -> deleteEventBusV2(createdArn));
         assertTrue(createdArn.startsWith(EVENTS + "event-busv2/" + created + "/"), createdArn);
 
@@ -578,7 +579,7 @@ class IamRequestResourceEnforcementIntegrationTest {
                         "RoleArn", role),
                 "Tags", Map.of("team", "orders"));
         String subscriberArn = CBOR_MAPPER.readTree(eventsV2(user, "CreateSubscriber", subscriberRequest)
-                .statusCode(200).extract().asByteArray()).path("SubscriberArn").asText();
+                .statusCode(200).extract().asByteArray()).path("SubscriberArn").asString();
         cleanup.register(() -> deleteSubscriberV2(subscriberArn));
         user.policy(allowOn("iam:PassRole", role) + "," + allowOn("events:CreateSubscriber", bus) + ","
                 + allowOn("events:CreateSubscriber", EVENTS + "subscriber/*") + ","
@@ -3446,14 +3447,14 @@ class IamRequestResourceEnforcementIntegrationTest {
         String second = configRule("res-rule-b-" + suffix());
         JsonNode firstRule = describeConfigRule(first);
         User user = user("res-config-put");
-        user.policy(allowOn("config:PutConfigRule", firstRule.path("ConfigRuleArn").asText()));
+        user.policy(allowOn("config:PutConfigRule", firstRule.path("ConfigRuleArn").asString()));
 
         send(user, "config", "StarlingDoveService.PutConfigRule", "1.1", "{\"ConfigRule\":{\"ConfigRuleId\":\""
-                + firstRule.path("ConfigRuleId").asText() + "\",\"ConfigRuleName\":\"" + second + "\","
+                + firstRule.path("ConfigRuleId").asString() + "\",\"ConfigRuleName\":\"" + second + "\","
                 + "\"Description\":\"changed\",\"Source\":{\"Owner\":\"AWS\","
                 + "\"SourceIdentifier\":\"S3_BUCKET_VERSIONING_ENABLED\"}}}").statusCode(200);
-        assertEquals("changed", describeConfigRule(first).path("Description").asText());
-        assertTrue(!"changed".equals(describeConfigRule(second).path("Description").asText()));
+        assertEquals("changed", describeConfigRule(first).path("Description").asString());
+        assertTrue(!"changed".equals(describeConfigRule(second).path("Description").asString()));
     }
 
     /**
@@ -3508,10 +3509,10 @@ class IamRequestResourceEnforcementIntegrationTest {
 
     private static JsonNode describeConfigRule(String name) {
         try {
-            return new ObjectMapper().readTree(config("DescribeConfigRules", "{\"ConfigRuleNames\":[\"" + name
+            return JacksonConfig.jsonMapper().readTree(config("DescribeConfigRules", "{\"ConfigRuleNames\":[\"" + name
                     + "\"]}").statusCode(200).extract().asString()).path("ConfigRules").path(0);
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
+        } catch (JacksonException e) {
+            throw new UncheckedIOException(JacksonExceptions.asIOException(e));
         }
     }
 
@@ -4318,7 +4319,7 @@ class IamRequestResourceEnforcementIntegrationTest {
                 .contentType("application/cbor").accept("application/cbor")
                 .body(CBOR_MAPPER.writeValueAsBytes(Map.of("Name", name)))
                 .post("/service/AWSEventsV2/operation/CreateEventBus").then().statusCode(200).extract().asByteArray())
-                .path("EventBusArn").asText();
+                .path("EventBusArn").asString();
         cleanup.register(() -> deleteEventBusV2(arn));
         return arn;
     }
@@ -4328,8 +4329,8 @@ class IamRequestResourceEnforcementIntegrationTest {
             admin("events").header("smithy-protocol", "rpc-v2-cbor").contentType("application/cbor")
                     .accept("application/cbor").body(CBOR_MAPPER.writeValueAsBytes(Map.of("EventBusArn", arn)))
                     .post("/service/AWSEventsV2/operation/DeleteEventBus");
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
+        } catch (JacksonException e) {
+            throw new UncheckedIOException(JacksonExceptions.asIOException(e));
         }
     }
 
@@ -4338,8 +4339,8 @@ class IamRequestResourceEnforcementIntegrationTest {
             admin("events").header("smithy-protocol", "rpc-v2-cbor").contentType("application/cbor")
                     .accept("application/cbor").body(CBOR_MAPPER.writeValueAsBytes(Map.of("SubscriberArn", arn)))
                     .post("/service/AWSEventsV2/operation/DeleteSubscriber");
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
+        } catch (JacksonException e) {
+            throw new UncheckedIOException(JacksonExceptions.asIOException(e));
         }
     }
 
@@ -4357,8 +4358,8 @@ class IamRequestResourceEnforcementIntegrationTest {
     /** An RPC v2 CBOR service refuses with {@code AccessDeniedException}, a 403, naming the missing permission. */
     private static void refusedCbor(ValidatableResponse response, String action) throws IOException {
         JsonNode error = CBOR_MAPPER.readTree(response.statusCode(403).extract().asByteArray());
-        assertEquals("AccessDeniedException", error.path("__type").asText());
-        assertTrue(error.path("message").asText().contains(action), error.toString());
+        assertEquals("AccessDeniedException", error.path("__type").asString());
+        assertTrue(error.path("message").asString().contains(action), error.toString());
     }
 
     private static String publishVersion(String arn) {

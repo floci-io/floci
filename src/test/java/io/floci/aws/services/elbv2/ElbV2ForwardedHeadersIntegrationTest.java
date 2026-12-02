@@ -20,6 +20,7 @@ import io.vertx.core.http.HttpMethod;
 import io.vertx.core.http.HttpServer;
 import io.vertx.core.http.RequestOptions;
 import io.vertx.core.http.WebSocket;
+import io.vertx.core.http.WebSocketClient;
 import io.vertx.core.http.WebSocketConnectOptions;
 import io.vertx.core.net.SocketAddress;
 import jakarta.inject.Inject;
@@ -228,9 +229,9 @@ class ElbV2ForwardedHeadersIntegrationTest {
     @Test
     void webSocketHandshakeCarriesTheForwardedHeaders() throws Exception {
         startHttpListener();
-        HttpClient client = vertx.createHttpClient();
+        WebSocketClient client = vertx.createWebSocketClient();
         try {
-            WebSocket socket = client.webSocket(new WebSocketConnectOptions()
+            WebSocket socket = client.connect(new WebSocketConnectOptions()
                             .setHost("127.0.0.1")
                             .setPort(listenerPort)
                             .setURI("/socket")

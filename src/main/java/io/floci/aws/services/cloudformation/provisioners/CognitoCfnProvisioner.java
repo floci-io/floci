@@ -1,10 +1,9 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cognito.CognitoService;
 import io.floci.aws.services.cognito.model.UserPool;
@@ -12,6 +11,9 @@ import io.floci.aws.services.cognito.model.UserPoolClient;
 import io.floci.aws.services.cognito.model.UserPoolDomain;
 import jakarta.enterprise.context.ApplicationScoped;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -48,7 +50,7 @@ import java.util.function.Supplier;
 public class CognitoCfnProvisioner implements CfnResourceProvisioner {
 
     private static final Logger LOG = Logger.getLogger(CognitoCfnProvisioner.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String NOT_FOUND = "ResourceNotFoundException";
 
     private static final String USER_POOL = "AWS::Cognito::UserPool";
@@ -194,7 +196,7 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
             } else {
                 cognitoService.restoreUserPoolClientSettings(MAPPER.readValue(raw, UserPoolClient.class));
             }
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Could not read the Cognito update snapshot for "
                     + resource.getLogicalId(), e);
         }
@@ -205,7 +207,7 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
     private static void snapshot(StackResource r, Object settings) {
         try {
             r.getAttributes().put(CfnRollback.COGNITO_UPDATE_SNAPSHOT_ATTR, MAPPER.writeValueAsString(settings));
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Could not snapshot " + r.getLogicalId() + " before its update", e);
         }
     }
@@ -278,7 +280,7 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
     private void applyEnabledMfas(String poolId, JsonNode props, ProvisionContext ctx) {
         JsonNode resolved = props != null ? ctx.engine().resolveNode(props) : MAPPER.createObjectNode();
         Set<String> factors = new HashSet<>();
-        resolved.path("EnabledMfas").forEach(factor -> factors.add(factor.asText()));
+        resolved.path("EnabledMfas").forEach(factor -> factors.add(JsonNodes.asText(factor)));
 
         Boolean softwareTokenEnabled = factors.contains("SOFTWARE_TOKEN_MFA") ? Boolean.TRUE : null;
         Map<String, Object> smsMfaConfiguration = null;
@@ -295,15 +297,15 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
             putIfText(emailMfaConfiguration, "Message", resolved.path("EmailAuthenticationMessage"));
             putIfText(emailMfaConfiguration, "Subject", resolved.path("EmailAuthenticationSubject"));
         }
-        String mfaConfiguration = resolved.path("MfaConfiguration").isTextual()
-                ? resolved.path("MfaConfiguration").asText() : null;
+        String mfaConfiguration = resolved.path("MfaConfiguration").isString()
+                ? JsonNodes.asText(resolved.path("MfaConfiguration")) : null;
         cognitoService.replaceUserPoolMfaConfig(poolId, mfaConfiguration, softwareTokenEnabled,
                 smsMfaConfiguration, emailMfaConfiguration);
     }
 
     private static void putIfText(Map<String, Object> target, String key, JsonNode value) {
-        if (value.isTextual()) {
-            target.put(key, value.asText());
+        if (value.isString()) {
+            target.put(key, JsonNodes.asText(value));
         }
     }
 
@@ -501,10 +503,10 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
             return null;
         }
         Map<String, Object> config = new LinkedHashMap<>();
-        resolved.fields().forEachRemaining(field -> {
+        resolved.properties().iterator().forEachRemaining(field -> {
             // A JSON null is an absent value, not the text "null" that asText() would make of it.
             if (!field.getValue().isNull()) {
-                config.put(field.getKey(), field.getValue().asText());
+                config.put(field.getKey(), JsonNodes.asText(field.getValue()));
             }
         });
         return config;
@@ -556,13 +558,13 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
             return null;
         }
         Map<String, String> out = new LinkedHashMap<>();
-        resolved.fields().forEachRemaining(e -> out.put(e.getKey(), e.getValue().asText()));
+        resolved.properties().iterator().forEachRemaining(e -> out.put(e.getKey(), JsonNodes.asText(e.getValue())));
         return out;
     }
 
     private static Map<String, Object> jsonObjectToMap(JsonNode node) {
         Map<String, Object> out = new LinkedHashMap<>();
-        node.fields().forEachRemaining(e -> out.put(e.getKey(), jsonNodeToValue(e.getValue())));
+        node.properties().iterator().forEachRemaining(e -> out.put(e.getKey(), jsonNodeToValue(e.getValue())));
         return out;
     }
 
@@ -579,14 +581,14 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
             return values;
         }
         if (node.isBoolean()) {
-            return node.asBoolean();
+            return JsonNodes.asBoolean(node, false);
         }
         if (node.isIntegralNumber()) {
-            return node.asLong();
+            return JsonNodes.asLong(node, 0L);
         }
         if (node.isFloatingPointNumber()) {
-            return node.asDouble();
+            return JsonNodes.asDouble(node, 0.0);
         }
-        return node.asText();
+        return JsonNodes.asText(node);
     }
 }

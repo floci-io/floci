@@ -1,9 +1,8 @@
 package io.floci.aws.services.codedeploy;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.codedeploy.model.Deployment;
 import io.floci.aws.services.ec2.Ec2Service;
@@ -19,6 +18,8 @@ import io.floci.aws.services.ssm.SsmCommandService;
 import io.floci.aws.testing.MutableClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -50,7 +51,7 @@ class CodeDeployServiceTest {
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT_ID = "000000000000";
     private static final String ROLE_ARN = "arn:aws:iam::000000000000:role/CodeDeployRole";
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
 
     private LambdaService lambdaService;
     private SsmCommandService ssmCommandService;
@@ -71,7 +72,7 @@ class CodeDeployServiceTest {
 
     private CodeDeployService newService(Duration hookCallbackTimeout, Clock clock) {
         CodeDeployService svc = new CodeDeployService(lambdaService, mock(EcsService.class),
-                mock(ElbV2Service.class), ssmCommandService, ec2Service, new ObjectMapper(),
+                mock(ElbV2Service.class), ssmCommandService, ec2Service, JacksonConfig.jsonMapper(),
                 new RegionResolver(REGION, ACCOUNT_ID), null, hookCallbackTimeout, clock);
         svc.initializeStorage();
         return svc;
@@ -616,7 +617,7 @@ class CodeDeployServiceTest {
     private static String executionIdFrom(byte[] payload) {
         try {
             JsonNode node = JSON.readTree(payload);
-            return node.get("LifecycleEventHookExecutionId").asText();
+            return node.get("LifecycleEventHookExecutionId").asString();
         } catch (Exception e) {
             throw new IllegalStateException("Could not parse hook payload", e);
         }

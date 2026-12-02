@@ -1,7 +1,6 @@
 package io.floci.aws.services.cloudtrail;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -13,6 +12,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 
@@ -24,7 +25,7 @@ class CloudTrailManagementEventTest {
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT = "661100000002";
     private static final String SOURCE = "secretsmanager.amazonaws.com";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private CloudTrailService service;
 
     @BeforeEach
@@ -52,9 +53,9 @@ class CloudTrailManagementEventTest {
         assertTrue(service.emitManagementEvent(event(REGION)).isEmpty());
         service.startLogging(REGION, "management-trail");
         ObjectNode record = service.emitManagementEvent(event(REGION)).orElseThrow();
-        assertEquals("Management", record.path("eventCategory").asText());
-        assertEquals("AwsApiCall", record.path("eventType").asText());
-        assertEquals(ACCOUNT, record.path("recipientAccountId").asText());
+        assertEquals("Management", record.path("eventCategory").asString());
+        assertEquals("AwsApiCall", record.path("eventType").asString());
+        assertEquals(ACCOUNT, record.path("recipientAccountId").asString());
         assertTrue(record.path("managementEvent").asBoolean());
         assertFalse(record.path("readOnly").asBoolean());
         assertEquals(1, service.pendingRecordCount(new CloudTrailService.TrailKey(REGION, "management-trail", REGION)));
@@ -138,12 +139,12 @@ class CloudTrailManagementEventTest {
         service.startLogging(REGION, "management-trail");
         service.startLogging(REGION, "another-trail");
         ObjectNode returned = service.emitManagementEvent(event(REGION)).orElseThrow();
-        String id = returned.path("eventID").asText();
+        String id = returned.path("eventID").asString();
         returned.put("eventName", "changed-by-caller");
         for (String name : List.of("management-trail", "another-trail")) {
             ObjectNode queued = service.drainPendingRecords(new CloudTrailService.TrailKey(REGION, name, REGION)).getFirst();
-            assertEquals(id, queued.path("eventID").asText());
-            assertEquals("PutSecretValue", queued.path("eventName").asText());
+            assertEquals(id, queued.path("eventID").asString());
+            assertEquals("PutSecretValue", queued.path("eventName").asString());
         }
     }
 }

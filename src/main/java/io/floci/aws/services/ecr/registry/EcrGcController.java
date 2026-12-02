@@ -1,5 +1,6 @@
 package io.floci.aws.services.ecr.registry;
 
+import io.floci.aws.core.common.MediaTypes;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.POST;
@@ -17,7 +18,7 @@ import java.util.Map;
  */
 @ApplicationScoped
 @Path("_floci/ecr/gc")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class EcrGcController {
 
     private static final Logger LOG = Logger.getLogger(EcrGcController.class);

@@ -1,15 +1,17 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.eventbridge.model.Archive;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Map;
 import java.util.Set;
@@ -35,7 +37,7 @@ import java.util.regex.Pattern;
 public class EventsArchiveCfnProvisioner implements CfnResourceProvisioner {
 
     private static final String TYPE = "AWS::Events::Archive";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final int ARCHIVE_NAME_MAX_LENGTH = 48;
     /** The registry schema's {@code ArchiveName} constraint: its pattern within lengths 1 to 48. */
     private static final Pattern ARCHIVE_NAME = Pattern.compile("[.\\-_A-Za-z0-9]{1,48}");
@@ -120,7 +122,7 @@ public class EventsArchiveCfnProvisioner implements CfnResourceProvisioner {
      */
     private static String resolvePresent(JsonNode props, String name, ProvisionContext ctx) {
         String value = ctx.resolveOptional(props, name);
-        boolean literal = props != null && props.path(name).isTextual();
+        boolean literal = props != null && props.path(name).isString();
         return literal || (value != null && !value.isBlank()) ? value : null;
     }
 
@@ -221,20 +223,20 @@ public class EventsArchiveCfnProvisioner implements CfnResourceProvisioner {
         JsonNode snapshot;
         try {
             snapshot = MAPPER.readTree(raw);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Could not read the archive update snapshot for "
                     + resource.getLogicalId(), e);
         }
-        eventBridgeService.updateArchive(snapshot.path("name").asText(),
+        eventBridgeService.updateArchive(JsonNodes.asText(snapshot.path("name")),
                 textOrEmpty(snapshot.path("description")),
                 textOrEmpty(snapshot.path("eventPattern")),
-                snapshot.path("retentionDays").asInt(),
-                snapshot.path("region").asText());
+                JsonNodes.asInt(snapshot.path("retentionDays"), 0),
+                JsonNodes.asText(snapshot.path("region")));
         resource.getAttributes().remove(CfnRollback.ARCHIVE_UPDATE_SNAPSHOT_ATTR);
         return true;
     }
 
     private static String textOrEmpty(JsonNode value) {
-        return value.isTextual() ? value.textValue() : "";
+        return value.isString() ? value.stringValue(null) : "";
     }
 }

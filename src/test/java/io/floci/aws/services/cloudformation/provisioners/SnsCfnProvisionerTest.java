@@ -1,8 +1,8 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.sns.SnsService;
@@ -13,6 +13,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -40,7 +42,7 @@ import static org.mockito.Mockito.when;
 /** {@code AWS::SNS::Topic}, {@code AWS::SNS::Subscription} and {@code AWS::SNS::TopicPolicy}. */
 class SnsCfnProvisionerTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String REGION = "us-east-1";
     private static final String TOPIC_ARN = "arn:aws:sns:us-east-1:000000000000:events";
 
@@ -59,7 +61,7 @@ class SnsCfnProvisionerTest {
         // ""), resolveJsonAttribute() serializes the document.
         when(engine.resolve(any())).thenAnswer(i -> {
             JsonNode node = i.getArgument(0);
-            return node == null || node.isMissingNode() || node.isNull() ? null : node.asText();
+            return node == null || node.isMissingNode() || node.isNull() ? null : JsonNodes.asText(node);
         });
         when(engine.resolveJsonAttribute(any())).thenAnswer(i -> {
             JsonNode node = i.getArgument(0);
@@ -69,7 +71,7 @@ class SnsCfnProvisionerTest {
             JsonNode node = i.getArgument(0);
             List<String> values = new ArrayList<>();
             if (node != null && node.isArray()) {
-                node.forEach(element -> values.add(element.asText()));
+                node.forEach(element -> values.add(element.asString()));
             }
             return values;
         });
@@ -583,7 +585,7 @@ class SnsCfnProvisionerTest {
         r.setLogicalId("Topic");
         r.setResourceType("AWS::SNS::Topic");
         JsonNode resolved = props(json);
-        String priorName = resolved.path("TopicName").asText(null);
+        String priorName = resolved.path("TopicName").asString(null);
         r.setAttributes(new HashMap<>(Map.of("TopicName", priorName)));
         r.setPhysicalId(TOPIC_ARN);
         JsonNode prior = priorJson == null ? null : props(priorJson);

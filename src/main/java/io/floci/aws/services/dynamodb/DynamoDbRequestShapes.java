@@ -1,15 +1,17 @@
 package io.floci.aws.services.dynamodb;
 
-import com.fasterxml.jackson.core.JsonFactory;
-import com.fasterxml.jackson.core.JsonLocation;
-import com.fasterxml.jackson.core.JsonParser;
-import com.fasterxml.jackson.core.JsonToken;
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonExceptions;
 import io.floci.aws.core.common.RequestShapeCheck;
 import io.floci.aws.core.common.RequestShapeCheck.ByPosition;
 import io.floci.aws.core.common.RequestShapeModel;
 import io.floci.aws.core.common.RequestShapeModel.Shape;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.JsonParser;
+import tools.jackson.core.JsonToken;
+import tools.jackson.core.TokenStreamLocation;
+import tools.jackson.core.json.JsonFactory;
+import tools.jackson.databind.JsonNode;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -35,7 +37,8 @@ public final class DynamoDbRequestShapes {
     // How the SearchVectors frontend names the type a null required member should have had.
     private static final Map<String, String> SEARCH_VECTORS_TYPE_NAMES = Map.of(
             "string", "a string", "list", "a sequence", "integer", "i32");
-    private static final JsonFactory JSON = new JsonFactory();
+    private static final JsonFactory JSON = JsonFactory.builder()
+            .build();
     private static final ByPosition SCALAR_FOR_CONTAINER = new ByPosition("Unexpected field type", UNKNOWN_ERROR);
 
     private static final RequestShapeCheck.Messages MESSAGES = new RequestShapeCheck.Messages(
@@ -113,7 +116,7 @@ public final class DynamoDbRequestShapes {
         Shape input = searchVectorsInput(model);
         try (JsonParser parser = JSON.createParser(body.getBytes(StandardCharsets.UTF_8))) {
             parser.nextToken();
-            while (parser.nextToken() == JsonToken.FIELD_NAME) {
+            while (parser.nextToken() == JsonToken.PROPERTY_NAME) {
                 String name = parser.currentName();
                 String memberShape = input.members().get(name);
                 if (parser.nextToken() == JsonToken.VALUE_NULL && input.required().contains(name)) {
@@ -132,12 +135,12 @@ public final class DynamoDbRequestShapes {
                             + position(parser.currentTokenLocation(), 0), 400);
                 }
             }
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
+        } catch (JacksonException e) {
+            throw new UncheckedIOException(JacksonExceptions.asIOException(e));
         }
     }
 
-    private static String position(JsonLocation location, int columnOffset) {
+    private static String position(TokenStreamLocation location, int columnOffset) {
         return "line " + location.getLineNr() + " column " + (location.getColumnNr() + columnOffset);
     }
 }

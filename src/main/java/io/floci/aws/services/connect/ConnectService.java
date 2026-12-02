@@ -1,9 +1,8 @@
 package io.floci.aws.services.connect;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.TagHandler;
@@ -15,6 +14,8 @@ import io.floci.aws.services.iam.ServiceLinkedRoles;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
 
 import java.time.Instant;
 import java.util.LinkedHashMap;
@@ -371,7 +372,7 @@ public class ConnectService implements TagHandler {
         if (storageTypeNode == null || storageTypeNode.isNull()) {
             throw new AwsException("InvalidRequestException", "StorageConfig.StorageType is required", 400);
         }
-        String storageType = storageTypeNode.asText();
+        String storageType = JsonNodes.asText(storageTypeNode);
         String member = STORAGE_TYPE_MEMBERS.get(storageType);
         if (member == null) {
             throw new AwsException("InvalidParameterException",

@@ -1,12 +1,9 @@
 package io.floci.aws.services.eventbridgev2;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.eventbridge.EventBridgeService;
@@ -23,6 +20,10 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -52,7 +53,7 @@ import static org.mockito.Mockito.when;
 class EventBridgeV2LambdaDeliveryTest {
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT = "000000000000";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String FUNCTION = "arn:aws:lambda:us-east-1:000000000000:function:handler";
     private static final String QUEUE = "arn:aws:sqs:us-east-1:000000000000:orders";
     private static final String ROLE = "arn:aws:iam::000000000000:role/EventBusDelivery";
@@ -88,9 +89,9 @@ class EventBridgeV2LambdaDeliveryTest {
         SubscriberV2 subscriber = service.createSubscriber(json(request("s", invoke(FUNCTION,
                 ",\"LambdaParameters\":{\"InvocationType\":\"EVENT\",\"InvocationTimeoutSeconds\":\"30\"}"))), REGION);
 
-        assertEquals(FUNCTION, subscriber.getInvokeConfiguration().path("TargetArn").asText());
+        assertEquals(FUNCTION, subscriber.getInvokeConfiguration().path("TargetArn").asString());
         assertEquals("EVENT", subscriber.getInvokeConfiguration().path("LambdaParameters").path("InvocationType")
-                .asText());
+                .asString());
         assertNull(subscriber.getInvokeConfiguration().get("SqsParameters"));
     }
 
@@ -186,7 +187,7 @@ class EventBridgeV2LambdaDeliveryTest {
         assertEquals(patternMessage(slashed), e.getMessage());
         assertEquals("arn:aws:sqs:us-east-1:000000000000:dead",
                 service.describeSubscriber(json("{\"SubscriberArn\":\"" + created.getArn() + "\"}"), REGION)
-                        .getOnFailureConfiguration().path("Arn").asText());
+                        .getOnFailureConfiguration().path("Arn").asString());
     }
 
     @ParameterizedTest
@@ -201,7 +202,7 @@ class EventBridgeV2LambdaDeliveryTest {
     void createSubscriber_deadLetterQueueNameAtTheLimit_accepted(int length) {
         String arn = "arn:aws:sqs:us-east-1:000000000000:" + "q".repeat(length) + (length == 75 ? ".fifo" : "");
         SubscriberV2 subscriber = service.createSubscriber(json(request("s", invoke(FUNCTION, ""), arn)), REGION);
-        assertEquals(arn, subscriber.getOnFailureConfiguration().path("Arn").asText());
+        assertEquals(arn, subscriber.getOnFailureConfiguration().path("Arn").asString());
     }
 
     @Test
@@ -218,7 +219,7 @@ class EventBridgeV2LambdaDeliveryTest {
         SubscriberV2 subscriber = service.createSubscriber(json(request("s", invoke(FUNCTION, ""),
                 "arn:aws:sqs:us-east-1:000000000000:dead.fifo")), REGION);
         assertEquals("arn:aws:sqs:us-east-1:000000000000:dead.fifo",
-                subscriber.getOnFailureConfiguration().path("Arn").asText());
+                subscriber.getOnFailureConfiguration().path("Arn").asString());
     }
 
     @Test
@@ -235,7 +236,7 @@ class EventBridgeV2LambdaDeliveryTest {
                 + "'000000000000'", e.getMessage());
         assertEquals("arn:aws:sqs:us-east-1:000000000000:dead",
                 service.describeSubscriber(json("{\"SubscriberArn\":\"" + created.getArn() + "\"}"), REGION)
-                        .getOnFailureConfiguration().path("Arn").asText());
+                        .getOnFailureConfiguration().path("Arn").asString());
     }
 
     @Test
@@ -308,8 +309,8 @@ class EventBridgeV2LambdaDeliveryTest {
         SubscriberV2 updated = service.updateSubscriber(json("{\"SubscriberArn\":\"" + created.getArn()
                 + "\",\"InvokeConfiguration\":{\"RoleArn\":\"" + ROLE
                 + "\",\"LambdaParameters\":{\"InvocationType\":\"EVENT\"}}}"), REGION);
-        assertEquals(FUNCTION, updated.getInvokeConfiguration().path("TargetArn").asText());
-        assertEquals("EVENT", updated.getInvokeConfiguration().path("LambdaParameters").path("InvocationType").asText());
+        assertEquals(FUNCTION, updated.getInvokeConfiguration().path("TargetArn").asString());
+        assertEquals("EVENT", updated.getInvokeConfiguration().path("LambdaParameters").path("InvocationType").asString());
     }
 
     @Test

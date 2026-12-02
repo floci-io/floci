@@ -1,9 +1,8 @@
 package io.floci.aws.services.eks;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.services.eks.model.Addon;
@@ -35,6 +34,9 @@ import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -49,7 +51,7 @@ import java.util.Set;
  * or Query protocol.
  */
 @Path("/")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class EksController {
 
@@ -102,7 +104,7 @@ public class EksController {
             EksRequestShapes.check("CreateCluster", body);
             try {
                 request = objectMapper.treeToValue(body, CreateClusterRequest.class);
-            } catch (JsonProcessingException e) {
+            } catch (JacksonException e) {
                 throw new AwsException("SerializationException", e.getOriginalMessage(), 400);
             }
         }
@@ -374,14 +376,14 @@ public class EksController {
         UpdateClusterConfigRequest request = null;
         if (body != null) {
             EksRequestShapes.check("UpdateClusterConfig", body);
-            for (String member : (Iterable<String>) body::fieldNames) {
+            for (String member : body.propertyNames()) {
                 if (!UPDATE_CONFIG_MEMBERS.contains(member)) {
                     throw new AwsException("InvalidParameterException",
                             "Floci does not support updating " + member + " through UpdateClusterConfig yet", 400);
                 }
             }
             JsonNode network = body.path("kubernetesNetworkConfig");
-            for (String member : (Iterable<String>) network::fieldNames) {
+            for (String member : network.propertyNames()) {
                 // The Terraform AWS provider sends the cluster's current ipFamily and serviceIpv4Cidr with
                 // elasticLoadBalancing, as EKS accepts them unchanged; only a change is one Floci doesn't apply.
                 if (!"elasticLoadBalancing".equals(member)
@@ -391,7 +393,7 @@ public class EksController {
                                     + " through UpdateClusterConfig yet", 400);
                 }
             }
-            for (String member : (Iterable<String>) network.path("elasticLoadBalancing")::fieldNames) {
+            for (String member : network.path("elasticLoadBalancing").propertyNames()) {
                 if (!"enabled".equals(member)) {
                     throw new AwsException("InvalidParameterException",
                             "Floci does not support updating kubernetesNetworkConfig.elasticLoadBalancing." + member
@@ -405,7 +407,7 @@ public class EksController {
             }
             try {
                 request = objectMapper.treeToValue(body, UpdateClusterConfigRequest.class);
-            } catch (JsonProcessingException e) {
+            } catch (JacksonException e) {
                 throw new AwsException("SerializationException", e.getOriginalMessage(), 400);
             }
         }
@@ -417,7 +419,7 @@ public class EksController {
      * names the cluster's current value: {@code ipFamily} (case aside) or {@code serviceIpv4Cidr}.
      */
     private boolean unchangedNetworkMember(String name, String member, JsonNode value) {
-        if (!value.isTextual()) {
+        if (!value.isString()) {
             return false;
         }
         KubernetesNetworkConfig current = eksService.requireClusterInRequestRegion(name).getKubernetesNetworkConfig();
@@ -425,8 +427,8 @@ public class EksController {
             return false;
         }
         return switch (member) {
-            case "ipFamily" -> value.asText().equalsIgnoreCase(current.getIpFamily());
-            case "serviceIpv4Cidr" -> value.asText().equals(current.getServiceIpv4Cidr());
+            case "ipFamily" -> JsonNodes.asText(value).equalsIgnoreCase(current.getIpFamily());
+            case "serviceIpv4Cidr" -> JsonNodes.asText(value).equals(current.getServiceIpv4Cidr());
             default -> false;
         };
     }

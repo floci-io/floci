@@ -1,12 +1,9 @@
 package io.floci.aws.services.msk;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -28,6 +25,10 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -470,7 +471,7 @@ public class MskScramSecretsService {
         JsonNode credentials;
         try {
             credentials = objectMapper.readTree(secretString);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new AwsException("InvalidSecretArn", "The provided secret has an invalid schema.", 400);
         }
         if (credentials != null && credentials.isNull()) {
@@ -481,13 +482,13 @@ public class MskScramSecretsService {
             throw new AwsException("InvalidSecretArn", "The provided secret has an invalid schema.", 400);
         }
         JsonNode username = credentials.path("username");
-        if ((!username.isTextual() && !username.isNumber()) || username.asText().isBlank()) {
+        if ((!username.isString() && !username.isNumber()) || JsonNodes.asText(username).isBlank()) {
             throw new AwsException("InvalidSecretArn", "The provided secret has an invalid schema.", 400);
         }
         JsonNode password = credentials.path("password");
-        if ((!password.isTextual() && !password.isBoolean()) || password.asText().isBlank()) {
+        if ((!password.isString() && !password.isBoolean()) || JsonNodes.asText(password).isBlank()) {
             throw new AwsException("InvalidSecretArn", "The provided secret has an invalid schema.", 400);
         }
-        return new ScramCredentials(username.asText(), password.asText());
+        return new ScramCredentials(JsonNodes.asText(username), JsonNodes.asText(password));
     }
 }

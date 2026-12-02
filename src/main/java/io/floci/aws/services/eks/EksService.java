@@ -1,14 +1,10 @@
 package io.floci.aws.services.eks;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AvailabilityZoneIds;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -66,6 +62,11 @@ import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -102,7 +103,7 @@ import java.util.stream.Stream;
 public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaunchListener {
 
     private static final Logger LOG = Logger.getLogger(EksService.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private record UserDataClaim(String userData, CompletableFuture<UserDataPipeline.ExecutionResult> future) {}
     private record ClusterCreateClaim(JsonNode request, CompletableFuture<Cluster> result) {}
@@ -890,7 +891,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         if (!(bound instanceof ObjectNode object) || !raw.isObject()) {
             return;
         }
-        raw.fields().forEachRemaining(field -> {
+        raw.properties().iterator().forEachRemaining(field -> {
             JsonNode value = object.get(field.getKey());
             if (value == null || (value.isNull() && !field.getValue().isNull())) {
                 object.set(field.getKey(), field.getValue().deepCopy());
@@ -1635,7 +1636,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
     private static String json(Object value) {
         try {
             return MAPPER.writeValueAsString(value);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new AwsException("InternalFailure", "Could not serialize the update parameter", 500);
         }
     }

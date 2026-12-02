@@ -1,8 +1,9 @@
 package io.floci.aws.services.sns;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JsonNodes;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 import java.util.Locale;
@@ -36,21 +37,21 @@ record SnsHttpDeliveryPolicy(int numRetries, int numNoDelayRetries, int numMinDe
                                            ObjectMapper objectMapper) {
         JsonNode topic = parse(topicDeliveryPolicy, objectMapper).path("http");
         JsonNode topicRetry = topic.path("defaultHealthyRetryPolicy");
-        boolean overridesDisabled = topic.path("disableSubscriptionOverrides").asBoolean(false);
+        boolean overridesDisabled = JsonNodes.asBoolean(topic.path("disableSubscriptionOverrides"), false);
         JsonNode subscriptionRetry = parse(subscriptionDeliveryPolicy, objectMapper).path("healthyRetryPolicy");
         JsonNode retry = !overridesDisabled && subscriptionRetry.isObject() ? subscriptionRetry : topicRetry;
         if (!retry.isObject()) {
             return DEFAULT;
         }
-        int numRetries = clamp(retry.path("numRetries").asInt(DEFAULT.numRetries), 0, MAX_RETRIES);
-        int minDelay = clamp(retry.path("minDelayTarget").asInt(DEFAULT.minDelayTarget), 0, MAX_DELAY_SECONDS);
-        int maxDelay = clamp(retry.path("maxDelayTarget").asInt(DEFAULT.maxDelayTarget), minDelay, MAX_DELAY_SECONDS);
+        int numRetries = clamp(JsonNodes.asInt(retry.path("numRetries"), DEFAULT.numRetries), 0, MAX_RETRIES);
+        int minDelay = clamp(JsonNodes.asInt(retry.path("minDelayTarget"), DEFAULT.minDelayTarget), 0, MAX_DELAY_SECONDS);
+        int maxDelay = clamp(JsonNodes.asInt(retry.path("maxDelayTarget"), DEFAULT.maxDelayTarget), minDelay, MAX_DELAY_SECONDS);
         return new SnsHttpDeliveryPolicy(numRetries,
-                Math.max(0, retry.path("numNoDelayRetries").asInt(0)),
-                Math.max(0, retry.path("numMinDelayRetries").asInt(0)),
-                Math.max(0, retry.path("numMaxDelayRetries").asInt(0)),
+                Math.max(0, JsonNodes.asInt(retry.path("numNoDelayRetries"), 0)),
+                Math.max(0, JsonNodes.asInt(retry.path("numMinDelayRetries"), 0)),
+                Math.max(0, JsonNodes.asInt(retry.path("numMaxDelayRetries"), 0)),
                 minDelay, maxDelay,
-                retry.path("backoffFunction").asText(DEFAULT.backoffFunction).toLowerCase(Locale.ROOT));
+                JsonNodes.asText(retry.path("backoffFunction"), DEFAULT.backoffFunction).toLowerCase(Locale.ROOT));
     }
 
     /** How long to wait before retry number {@code retry}, counted from 1 up to {@link #numRetries}. */

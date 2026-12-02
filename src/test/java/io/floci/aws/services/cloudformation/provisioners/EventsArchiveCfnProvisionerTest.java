@@ -1,15 +1,16 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.eventbridge.model.Archive;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
 import java.util.List;
@@ -42,7 +43,7 @@ import static org.mockito.Mockito.when;
  */
 class EventsArchiveCfnProvisionerTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT = "000000000000";
     private static final String STACK = "my-stack";
@@ -67,7 +68,7 @@ class EventsArchiveCfnProvisionerTest {
             if (node == null || node.isMissingNode() || node.isNull()) {
                 return null;
             }
-            return isNoValue(node) ? "" : node.asText();
+            return isNoValue(node) ? "" : node.asString();
         });
         when(engine.resolveNode(any())).thenAnswer(i -> i.getArgument(0));
         when(engine.resolveJsonAttribute(any())).thenAnswer(i -> {
@@ -78,7 +79,7 @@ class EventsArchiveCfnProvisionerTest {
             if (isNoValue(node)) {
                 return "";
             }
-            return node.isTextual() ? node.asText() : node.toString();
+            return node.isString() ? node.asString() : node.toString();
         });
         when(events.createArchive(anyString(), anyString(), any(), any(), anyInt(), eq(REGION))).thenAnswer(i -> {
             Archive archive = archive(i.getArgument(0), i.getArgument(1), i.getArgument(2), i.getArgument(3),
@@ -476,7 +477,7 @@ class EventsArchiveCfnProvisionerTest {
     }
 
     private static boolean isNoValue(JsonNode node) {
-        return node.isObject() && "AWS::NoValue".equals(node.path("Ref").asText());
+        return node.isObject() && "AWS::NoValue".equals(node.path("Ref").asString());
     }
 
     private static Archive archive(String name, String sourceArn, String description, String eventPattern,
