@@ -82,6 +82,15 @@ public class IotFleetIndexingController {
         return Response.ok(response).build();
     }
 
+    @POST
+    @Path("/things/{thingName}/connectivity-data")
+    public Response getThingConnectivityData(@Context HttpHeaders headers, @PathParam("thingName") String thingName,
+                                             String body) {
+        return Response.ok(fleetIndexingService.getThingConnectivityData(thingName,
+                IotRequestBody.read(objectMapper, body), regionResolver.getAccountId(),
+                regionResolver.resolveRegion(headers))).build();
+    }
+
     @GET
     @Path("/indices/{indexName}")
     public Response describeIndex(@Context HttpHeaders headers, @PathParam("indexName") String indexName) {

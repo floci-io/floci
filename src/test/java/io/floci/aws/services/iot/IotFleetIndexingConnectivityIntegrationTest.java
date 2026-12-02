@@ -3,6 +3,7 @@ package io.floci.aws.services.iot;
 import io.floci.aws.testing.S3EnforceAuthProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.restassured.common.mapper.TypeRef;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.eclipse.paho.client.mqttv3.MqttClient;
 import org.eclipse.paho.client.mqttv3.MqttConnectOptions;
@@ -42,6 +43,7 @@ class IotFleetIndexingConnectivityIntegrationTest {
         given().contentType("application/json").body(INDEXING).when().post("/indexing/config").then().statusCode(200);
         given().contentType("application/json").body("{}").when().post("/things/" + thingName).then().statusCode(200);
         assertEquals(Map.of("clientId", thingName, "connected", false, "timestamp", 0), connectivity(null, thingName));
+        assertEquals(Map.of("thingName", thingName, "connected", false), deviceConnectivity(thingName));
 
         MqttClient client = new MqttClient(brokerUri(), thingName, new MemoryPersistence());
         client.setTimeToWait(10_000);
@@ -50,6 +52,10 @@ class IotFleetIndexingConnectivityIntegrationTest {
         long afterConnect = System.currentTimeMillis();
         Map<String, Object> connected = connectivity(null, thingName);
         long connectedAt = ((Number) connected.get("timestamp")).longValue();
+        Map<String, Object> device = deviceConnectivity(thingName);
+        assertEquals(true, device.get("connected"));
+        assertEquals("NONE", device.get("disconnectReason"));
+        assertEquals(connectedAt / 1000.0, ((Number) device.get("timestamp")).doubleValue(), 0.001);
         assertTrue(connectedAt >= beforeConnect && connectedAt <= afterConnect, "connect timestamp " + connectedAt);
         assertEquals(Map.of("connected", true, "timestamp", connected.get("timestamp"), "keepAliveDuration", 30,
                 "cleanSession", true, "clientId", thingName), connected);
@@ -70,9 +76,14 @@ class IotFleetIndexingConnectivityIntegrationTest {
                 .when().post("/things/" + thingName).then().statusCode(200);
         assertEquals(Map.of("clientId", thingName, "connected", false, "timestamp", 0),
                 connectivity(otherAccount, thingName));
+        assertEquals(Map.of("thingName", thingName, "connected", false), given()
+                .header("Authorization", otherAccount).contentType("application/json").body("{}")
+                .post("/things/{name}/connectivity-data", thingName)
+                .then().statusCode(200).extract().as(new TypeRef<Map<String, Object>>() {}));
 
         client.disconnect();
         Map<String, Object> disconnected = awaitDisconnected(thingName);
+        assertEquals("CLIENT_INITIATED_DISCONNECT", deviceConnectivity(thingName).get("disconnectReason"));
         assertTrue(((Number) disconnected.get("timestamp")).longValue() >= connectedAt);
         assertEquals(Map.of("connected", false, "timestamp", disconnected.get("timestamp"),
                 "disconnectReason", "CLIENT_INITIATED_DISCONNECT", "keepAliveDuration", 30, "cleanSession", true,
@@ -108,6 +119,12 @@ class IotFleetIndexingConnectivityIntegrationTest {
             .statusCode(200)
             .body("things.thingName", contains(thingName));
         deleted.close(true);
+    }
+
+    private static Map<String, Object> deviceConnectivity(String thingName) {
+        return given().contentType("application/json").body("{}")
+                .post("/things/{name}/connectivity-data", thingName)
+                .then().statusCode(200).extract().as(new TypeRef<Map<String, Object>>() {});
     }
 
     private static Map<String, Object> connectivity(String authorization, String thingName) {
