@@ -258,8 +258,9 @@ public class PostgresProtocolHandler {
      * <p>{@code slotFunctionsSql}, when not null, is run in the session's database before the session is handed
      * to the client, over a connection of its own as that superuser, wherever the built-in
      * {@code pg_create_logical_replication_slot} is still in place: in a database created from {@code template0}
-     * after the instance started, for one. A replication connection skips the check. An error PostgreSQL reports
-     * there is logged and the session goes ahead.
+     * after the instance started, for one. A replication connection skips the check. A failure of the check or of
+     * the install, whether PostgreSQL reports it or the connection fails or times out, is logged and the session
+     * goes ahead.
      */
     public static AuthenticatedSession authenticate(Socket client, BackendConnector backendConnector,
                                       String masterUsername, String masterPassword, String dbName,
@@ -653,7 +654,8 @@ public class PostgresProtocolHandler {
             }
 
             if (slotFunctionsSql != null && !endsWithErrorResponse(bufferedMessages)
-                    && !requestsReplication(startup.parameters()) && lacksSlotFunctions(backendIn, backendOut)) {
+                    && !requestsReplication(startup.parameters())
+                    && lacksSlotFunctions(backendIn, backendOut, effectiveDbName)) {
                 installSlotFunctions(backendConnector, handoverLogin != null ? handoverLogin
                                 : new BackendLogin(masterUsername, masterPassword),
                         effectiveDbName, slotFunctionsSql, handshakeTimeoutMillis);
@@ -1346,12 +1348,18 @@ public class PostgresProtocolHandler {
             + "OPERATOR(pg_catalog.=) 'pg_create_logical_replication_slot' AND pronamespace OPERATOR(pg_catalog.=) "
             + "'pg_catalog'::pg_catalog.regnamespace AND prolang OPERATOR(pg_catalog.=) 12";
 
-    private static boolean lacksSlotFunctions(InputStream in, OutputStream out) throws IOException {
-        return runQuery(in, out, UNWRAPPED_SLOT_FUNCTIONS_QUERY).stream().anyMatch(message -> message[0] == 'D');
+    private static boolean lacksSlotFunctions(InputStream in, OutputStream out, String database) throws IOException {
+        List<byte[]> messages = runQuery(in, out, UNWRAPPED_SLOT_FUNCTIONS_QUERY);
+        if (endsWithErrorResponse(messages)) {
+            LOG.warnv("Could not check for the replication slot functions in database {0}: {1}",
+                    SigV4RequestValidator.sanitizeForLog(database), errorMessage(messages.getLast(), "unknown error"));
+            return false;
+        }
+        return messages.stream().anyMatch(message -> message[0] == 'D');
     }
 
     private static void installSlotFunctions(BackendConnector backendConnector, BackendLogin superuser,
-                                             String database, String sql, int timeoutMillis) throws IOException {
+                                             String database, String sql, int timeoutMillis) {
         try (Socket backend = backendConnector.connect()) {
             backend.setSoTimeout(timeoutMillis);
             InputStream in = backend.getInputStream();
@@ -1368,6 +1376,9 @@ public class PostgresProtocolHandler {
                         SigV4RequestValidator.sanitizeForLog(database),
                         errorMessage(messages.getLast(), "unknown error"));
             }
+        } catch (IOException e) {
+            LOG.warnv(e, "Could not install the replication slot functions in database {0}",
+                    SigV4RequestValidator.sanitizeForLog(database));
         }
     }
 

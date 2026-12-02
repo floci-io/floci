@@ -1077,20 +1077,22 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
      * Lets a member of {@code rds_replication}, directly or through another role, call the SQL replication slot
      * functions for logical slots, as on RDS, where stock PostgreSQL allows them only to a superuser or a role with
      * {@code REPLICATION}. Each built-in that runs PostgreSQL's own slot permission check is renamed with a
-     * {@code floci_} prefix, and a {@code SECURITY DEFINER} SQL function owned by the superuser that runs this takes
-     * its name, signature, argument names and defaults, as this server's catalog has them. It lets a superuser, a
-     * role with {@code REPLICATION} and, for a logical slot, a member of {@code rds_replication} through, judged on
-     * {@code session_user}, and otherwise raises the error the built-in would. Creating, copying, dropping or
-     * advancing a physical slot is refused to a member. A renamed built-in called directly still runs PostgreSQL's
-     * own check against its caller.
+     * {@code floci_} prefix, and a SQL function takes its name, signature, argument names and defaults, as this
+     * server's catalog has them. Where the current role is a superuser or has {@code REPLICATION}, it calls the
+     * built-in with the caller's own privileges, so PostgreSQL decides as it would without it. Otherwise it calls a
+     * {@code SECURITY DEFINER} function owned by the superuser that runs this, which lets a {@code session_user}
+     * that is no superuser and a member of {@code rds_replication} use a logical slot, and otherwise raises the
+     * error the built-in would. Creating, copying, dropping or advancing a physical slot is refused there. A
+     * renamed built-in called directly still runs PostgreSQL's own check against its caller.
      *
      * <p>Run as a superuser in one database; it does nothing where the built-ins are already wrapped, and two runs
-     * in one database at once are serialized by a transaction-level advisory lock.
+     * in one database at once are serialized by a transaction-level advisory lock, waited for at most five seconds.
      */
     public static String postgresSlotFunctionsSql() {
         return """
                 BEGIN ISOLATION LEVEL READ COMMITTED READ WRITE;
                 SET LOCAL search_path = pg_catalog, pg_temp;
+                SET LOCAL lock_timeout = '5s';
                 DO $floci$
                 DECLARE
                     builtin record;
@@ -1102,11 +1104,15 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                             AND pronamespace = 'pg_catalog'::regnamespace AND prolang = 12) THEN
                         RETURN;
                     END IF;
+                    CREATE OR REPLACE FUNCTION floci_slot_native() RETURNS boolean
+                    LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $native$
+                        SELECT EXISTS (SELECT FROM pg_roles WHERE rolname = current_user AND (rolsuper OR rolreplication))
+                    $native$;
                     CREATE OR REPLACE FUNCTION floci_check_slot_permissions(physical boolean) RETURNS void
                     LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $check$
                     BEGIN
-                        IF EXISTS (SELECT FROM pg_roles WHERE rolname = session_user AND (rolsuper OR rolreplication))
-                                OR (NOT physical AND pg_has_role(session_user, 'rds_replication', 'MEMBER')) THEN
+                        IF NOT physical AND EXISTS (SELECT FROM pg_roles WHERE rolname = session_user AND NOT rolsuper)
+                                AND pg_has_role(session_user, 'rds_replication', 'MEMBER') THEN
                             RETURN;
                         END IF;
                         IF current_setting('server_version_num')::int >= 160000 THEN
@@ -1144,13 +1150,20 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                             ELSE 'false' END;
                         EXECUTE format('ALTER FUNCTION %I(%s) RENAME TO %I',
                             builtin.proname, builtin.identity, 'floci_' || builtin.proname);
-                        -- PL/pgSQL rejects an input and an output parameter of the same name, as slot_name is.
                         EXECUTE format('CREATE FUNCTION pg_catalog.%I(%s) RETURNS %s LANGUAGE sql %s SECURITY DEFINER'
                                 || ' SET search_path = pg_catalog, pg_temp AS %L',
-                            builtin.proname, builtin.signature, builtin.result,
+                            'floci_member_' || builtin.proname, builtin.signature, builtin.result,
                             CASE WHEN builtin.proisstrict THEN 'STRICT' ELSE 'CALLED ON NULL INPUT' END,
                             format('SELECT floci_check_slot_permissions(%s); SELECT * FROM %I(%s)',
                                 physical, 'floci_' || builtin.proname, arguments));
+                        EXECUTE format('CREATE FUNCTION pg_catalog.%I(%s) RETURNS %s LANGUAGE sql %s'
+                                || ' SET search_path = pg_catalog, pg_temp AS %L',
+                            builtin.proname, builtin.signature, builtin.result,
+                            CASE WHEN builtin.proisstrict THEN 'STRICT' ELSE 'CALLED ON NULL INPUT' END,
+                            format('SELECT * FROM %I(%s) WHERE floci_slot_native()'
+                                    || ' UNION ALL SELECT * FROM %I(%s) WHERE NOT floci_slot_native()',
+                                'floci_' || builtin.proname, arguments,
+                                'floci_member_' || builtin.proname, arguments));
                     END LOOP;
                 END
                 $floci$;
@@ -1161,17 +1174,21 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
     /**
      * A shell script that runs {@link #postgresSlotFunctionsSql} as the superuser named by its first argument in
      * every database that accepts connections, {@code template1} included, so a database created from it has the
-     * functions too.
+     * functions too. The names are read NUL-delimited, so any name PostgreSQL accepts is kept as it is.
      */
     static String postgresSlotFunctionsScript() {
         return """
                 set -e
-                databases=$(psql -h 127.0.0.1 -X -A -t -v ON_ERROR_STOP=1 -U "$1" -d postgres \\
-                  -c "SELECT datname FROM pg_catalog.pg_database WHERE datallowconn")
-                printf '%s\\n' "$databases" | while read -r database; do
-                  [ -z "$database" ] && continue
-                  PGDATABASE="$database" psql -h 127.0.0.1 -X -q -v ON_ERROR_STOP=1 -U "$1" <<'SQL'
-                """ + postgresSlotFunctionsSql() + "SQL\ndone\n";
+                SLOT_FUNCTIONS_SQL=$(cat <<'SQL'
+                """ + postgresSlotFunctionsSql() + """
+                SQL
+                )
+                export SLOT_FUNCTIONS_SQL
+                psql -h 127.0.0.1 -X -A -t -0 -v ON_ERROR_STOP=1 -U "$1" -d postgres -o /tmp/slot-databases \
+                  -c "SELECT datname FROM pg_catalog.pg_database WHERE datallowconn"
+                xargs -0 -n 1 sh -c 'PGDATABASE="$1" psql -h 127.0.0.1 -X -q -v ON_ERROR_STOP=1 -U "$0" \
+                  -c "$SLOT_FUNCTIONS_SQL"' "$1" < /tmp/slot-databases
+                """;
     }
 
     static final class PostgresStartupSignal implements Consumer<String> {
@@ -1239,7 +1256,8 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                 "-c", sql
         };
         execUntilSuccess(containerName, containerId, cmd, "PostgreSQL IAM role");
-        execUntilSuccess(containerName, containerId, postgresSlotFunctionsCommand(superuser),
+        execUntilSuccess(containerName, containerId,
+                new String[]{"sh", "-c", postgresSlotFunctionsScript(), "sh", superuser},
                 "PostgreSQL replication slot functions");
         return new RdsContainerHandle.PostgresSuperuser(superuser, password);
     }
@@ -1587,7 +1605,8 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
      * so a dump of an older backend, whose master user was the bootstrap superuser, restores with the master
      * as RDS has it, and that role gets back the password of this start, which the dump replaced. The dump
      * recreates its databases from {@code template0}, so the replication slot functions of
-     * {@link #postgresSlotFunctionsSql} are installed in every database again.
+     * {@link #postgresSlotFunctionsSql} are installed in each database as the dump connects to it, before its
+     * schema, where a view may name a renamed built-in.
      */
     public void restorePostgresSnapshot(String containerId, String masterUsername, String sqlDump) {
         String master = effectivePostgresMaster(masterUsername);
@@ -1609,14 +1628,6 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                 execUntilSuccess(containerId, containerId, cmd, "PostgreSQL superuser password");
             }
         }
-        try (Lease _ = holdContainer(containerId)) {
-            execUntilSuccess(containerId, containerId, postgresSlotFunctionsCommand(superuser),
-                    "PostgreSQL replication slot functions");
-        }
-    }
-
-    private static String[] postgresSlotFunctionsCommand(String superuser) {
-        return new String[]{"sh", "-c", postgresSlotFunctionsScript(), "sh", superuser};
     }
 
     /**
@@ -1872,7 +1883,7 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                 USER="$1"
                 # The dump holds every database; leave none behind. Exit 2 means the server is not up:
                 # the caller retries, and needs it.
-                trap 'rc=$?; [ "$rc" = 2 ] || rm -f /tmp/dump.sql /tmp/dump_filtered.sql' EXIT
+                trap 'rc=$?; [ "$rc" = 2 ] || rm -f /tmp/dump.sql /tmp/dump_filtered.sql /tmp/slot-functions.sql' EXIT
 
                 # Drop every database but postgres, template0 and template1, including template
                 # databases an image creates at startup (PostGIS's template_postgis), which the dump
@@ -1885,8 +1896,14 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                       psql -v ON_ERROR_STOP=1 -U "$USER" -d postgres -c "DROP DATABASE IF EXISTS \\"$db\\" WITH (FORCE)"
                     done
 
-                # Exclude the master user CREATE ROLE statement to avoid conflicts during restore
-                sed -e "s/^CREATE ROLE \\\"\\?$USER\\\"\\?.*;/-- &/" /tmp/dump.sql > /tmp/dump_filtered.sql
+                cat > /tmp/slot-functions.sql <<'SQL'
+                """ + postgresSlotFunctionsSql() + """
+                SQL
+
+                # Exclude the master user CREATE ROLE statement to avoid conflicts during restore, and install
+                # the replication slot functions in each database the dump connects to
+                sed -e "s/^CREATE ROLE \\\"\\?$USER\\\"\\?.*;/-- &/" /tmp/dump.sql \\
+                  | awk '{ print } /^\\\\connect / { print "\\\\i /tmp/slot-functions.sql" }' > /tmp/dump_filtered.sql
                 mv /tmp/dump_filtered.sql /tmp/dump.sql
                 chmod 600 /tmp/dump.sql
 

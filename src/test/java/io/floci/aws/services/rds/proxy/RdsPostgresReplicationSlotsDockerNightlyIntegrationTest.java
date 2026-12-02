@@ -54,19 +54,19 @@ class RdsPostgresReplicationSlotsDockerNightlyIntegrationTest {
     private static final String UNWRAP = """
             DO $$
             DECLARE
-                wrapper record;
+                item record;
             BEGIN
-                FOR wrapper IN SELECT p.oid::regprocedure AS signature FROM pg_proc p
-                        WHERE p.pronamespace = 'pg_catalog'::regnamespace AND p.prosecdef
-                          AND EXISTS (SELECT FROM pg_proc b WHERE b.proname = 'floci_' || p.proname) LOOP
-                    EXECUTE 'DROP FUNCTION ' || wrapper.signature;
+                FOR item IN SELECT p.oid::regprocedure AS signature FROM pg_proc p
+                        WHERE p.pronamespace = 'pg_catalog'::regnamespace AND p.prolang <> 12
+                          AND (p.proname LIKE 'floci\\_%'
+                              OR EXISTS (SELECT FROM pg_proc b WHERE b.proname = 'floci_' || p.proname)) LOOP
+                    EXECUTE 'DROP FUNCTION ' || item.signature;
                 END LOOP;
-                FOR wrapper IN SELECT p.oid::regprocedure AS signature, substr(p.proname, 7) AS original
+                FOR item IN SELECT p.oid::regprocedure AS signature, substr(p.proname, 7) AS original
                         FROM pg_proc p WHERE p.pronamespace = 'pg_catalog'::regnamespace AND p.prolang = 12
                           AND p.proname LIKE 'floci\\_%' LOOP
-                    EXECUTE format('ALTER FUNCTION %s RENAME TO %I', wrapper.signature, wrapper.original);
+                    EXECUTE format('ALTER FUNCTION %s RENAME TO %I', item.signature, item.original);
                 END LOOP;
-                DROP FUNCTION pg_catalog.floci_check_slot_permissions(boolean);
             END
             $$""";
 
@@ -108,8 +108,11 @@ class RdsPostgresReplicationSlotsDockerNightlyIntegrationTest {
             asMaster(port, "appdb", "CREATE ROLE replicators", "GRANT rds_replication TO replicators",
                     "CREATE ROLE indirect LOGIN PASSWORD '" + APP_PASSWORD + "'", "GRANT replicators TO indirect",
                     "CREATE ROLE outsider LOGIN PASSWORD '" + APP_PASSWORD + "'",
-                    "CREATE ROLE replicator LOGIN PASSWORD '" + APP_PASSWORD + "'");
+                    "CREATE ROLE replicator LOGIN PASSWORD '" + APP_PASSWORD + "'",
+                    "CREATE ROLE physical_replicator", "CREATE ROLE switcher LOGIN PASSWORD '" + APP_PASSWORD + "'",
+                    "GRANT physical_replicator TO switcher");
             asSuperuser(id, "appdb", "ALTER ROLE replicator REPLICATION");
+            asSuperuser(id, "appdb", "ALTER ROLE physical_replicator REPLICATION");
 
             Properties indirect = login("indirect", APP_PASSWORD);
             indirect.setProperty("options", "-c search_path=public");
@@ -133,6 +136,13 @@ class RdsPostgresReplicationSlotsDockerNightlyIntegrationTest {
                         "SELECT slot_name FROM pg_create_physical_replication_slot('replicator_physical')"));
                 sql.execute("SELECT pg_drop_replication_slot('replicator_physical')");
             }
+            try (Connection connection = connect(port, "appdb", login("switcher", APP_PASSWORD));
+                 Statement sql = connection.createStatement()) {
+                refusedToUseSlots(sql, "SELECT pg_create_physical_replication_slot('switcher_physical')", "16");
+                sql.execute("SET ROLE physical_replicator");
+                assertEquals("switcher_physical", row(sql, "SELECT slot_name FROM "
+                        + "pg_create_physical_replication_slot('switcher_physical', false, true)"));
+            }
         } finally {
             deleteInstance(id);
             rds("DeleteDBParameterGroup").formParam("DBParameterGroupName", id).when().post("/");
@@ -140,14 +150,17 @@ class RdsPostgresReplicationSlotsDockerNightlyIntegrationTest {
     }
 
     @Test
-    void aDatabaseWithoutTheFunctionsGetsThemFromItsFirstSessions() throws Exception {
+    void aDatabaseWithoutTheFunctionsGetsThemFromItsFirstSessionsAndKeepsThemThroughASnapshot() throws Exception {
         String id = uniqueId();
+        String snapshot = id + "-snap";
+        String restored = id + "-restored";
         ExecutorService sessions = Executors.newFixedThreadPool(4);
         try {
             int port = createInstance(id, "16");
             asMaster(port, "appdb", "CREATE ROLE app_user LOGIN PASSWORD '" + APP_PASSWORD + "'",
                     "GRANT rds_replication TO app_user", "CREATE DATABASE fresh TEMPLATE template0");
             assertEquals("t", asSuperuser(id, "fresh", UNWRAPPED));
+            asSuperuser(id, "fresh", "CREATE VIEW changes AS SELECT * FROM pg_logical_slot_peek_changes('none', NULL, NULL)");
 
             CountDownLatch start = new CountDownLatch(1);
             List<Future<String>> slots = new ArrayList<>();
@@ -175,8 +188,18 @@ class RdsPostgresReplicationSlotsDockerNightlyIntegrationTest {
                 assertEquals("again", row(sql, "SELECT slot_name FROM pg_create_logical_replication_slot("
                         + "'again', 'test_decoding', true)"));
             }
+
+            rds("CreateDBSnapshot").formParam("DBInstanceIdentifier", id)
+                    .formParam("DBSnapshotIdentifier", snapshot).when().post("/").then().statusCode(200);
+            rds("RestoreDBInstanceFromDBSnapshot").formParam("DBInstanceIdentifier", restored)
+                    .formParam("DBSnapshotIdentifier", snapshot).when().post("/").then().statusCode(200);
+            waitForAvailableInstance(restored);
+            assertEquals("f", asSuperuser(restored, "fresh", UNWRAPPED));
+            assertEquals("1", asSuperuser(restored, "fresh", "SELECT count(*) FROM pg_views WHERE viewname = 'changes'"));
         } finally {
             sessions.shutdownNow();
+            deleteInstance(restored);
+            rds("DeleteDBSnapshot").formParam("DBSnapshotIdentifier", snapshot).when().post("/");
             deleteInstance(id);
             rds("DeleteDBParameterGroup").formParam("DBParameterGroupName", id).when().post("/");
         }
