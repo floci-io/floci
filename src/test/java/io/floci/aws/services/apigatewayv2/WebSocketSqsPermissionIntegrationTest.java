@@ -26,6 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * With IAM enforcement on, a WebSocket SQS integration without {@code credentialsArn} calls SQS only when the
@@ -133,6 +134,27 @@ class WebSocketSqsPermissionIntegrationTest {
     }
 
     @Test
+    void getQueueUrlIsDecidedByThePolicyOfTheQueueItNames() throws Exception {
+        route("$default", "Action=GetQueueUrl&QueueName=" + queue, null, "$input.body");
+        allow("sqs:GetQueueUrl", sourceArn(apiId, "*"));
+
+        send();
+
+        String reply = capture.getNextMessage(10, TimeUnit.SECONDS);
+        assertNotNull(reply, "no reply on the connection");
+        assertTrue(reply.contains("<GetQueueUrlResponse"), reply);
+        assertTrue(reply.contains(queue), reply);
+    }
+
+    @Test
+    void getQueueUrlOfAnotherQueueIsNotGrantedByThisQueuesPolicy() throws Exception {
+        route("$default", "Action=GetQueueUrl&QueueName=other-" + queue, null);
+        allow("sqs:GetQueueUrl", sourceArn(apiId, "*"));
+
+        assertInternalServerError();
+    }
+
+    @Test
     void refusedSendOnConnectRefusesTheUpgrade() {
         route("$connect", SEND, null);
 
@@ -166,6 +188,10 @@ class WebSocketSqsPermissionIntegrationTest {
     }
 
     private void route(String routeKey, String requestTemplate, String credentialsArn) {
+        route(routeKey, requestTemplate, credentialsArn, null);
+    }
+
+    private void route(String routeKey, String requestTemplate, String credentialsArn, String responseTemplate) {
         Map<String, Object> integration = new HashMap<>(Map.of(
                 "integrationType", "AWS", "integrationMethod", "POST",
                 "integrationUri", "arn:aws:apigateway:" + REGION + ":sqs:path/" + ACCOUNT + "/" + queue,
@@ -174,9 +200,16 @@ class WebSocketSqsPermissionIntegrationTest {
         if (credentialsArn != null) {
             integration.put("credentialsArn", credentialsArn);
         }
+        if (responseTemplate != null) {
+            integration.put("responseTemplates", Map.of("$default", responseTemplate));
+        }
         String integrationId = create("/v2/apis/" + apiId + "/integrations", integration, "integrationId");
-        create("/v2/apis/" + apiId + "/routes",
-                Map.of("routeKey", routeKey, "target", "integrations/" + integrationId), "routeId");
+        Map<String, Object> route = new HashMap<>(
+                Map.of("routeKey", routeKey, "target", "integrations/" + integrationId));
+        if (responseTemplate != null) {
+            route.put("routeResponseSelectionExpression", "$default");
+        }
+        create("/v2/apis/" + apiId + "/routes", route, "routeId");
     }
 
     private void allow(String action, String sourceArn) {
