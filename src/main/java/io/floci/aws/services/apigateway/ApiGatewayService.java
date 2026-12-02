@@ -3791,12 +3791,8 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
      * @return the domain's routing scope if found, or null if no domain matches
      */
     public CustomDomainRoute findDomainByRegionalHostname(String regionalDomainName) {
-        if (!regionalDomainName.endsWith(".regional.local")) {
-            return null;
-        }
-        String domainName = regionalDomainName.substring(0,
-                regionalDomainName.length() - ".regional.local".length());
-        return findDomainByName(domainName);
+        String domainName = domainNameOfRegional(regionalDomainName);
+        return domainName == null ? null : findDomainByName(domainName);
     }
 
     /**
@@ -3807,12 +3803,8 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
      */
     public CustomDomainRoute findDomainByName(String domainName) {
         String keySuffix = "::" + domainName;
-        // Every request of every service gets here, and scanAllAccountEntries copies every key.
-        if (domainStore.scanRaw(rawKey -> rawKey.endsWith(keySuffix)).isEmpty()) {
-            return null;
-        }
         List<AccountAwareStorageBackend.AccountEntry<CustomDomain>> matches =
-                domainStore.scanAllAccountEntries(key -> key.endsWith(keySuffix));
+                domainEntries(key -> key.endsWith(keySuffix));
         if (matches.size() > 1) {
             throw new AwsException("ConflictException",
                     "Custom domain '" + domainName + "' is ambiguous across accounts or regions", 409);
@@ -3834,18 +3826,30 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
      */
     public List<CustomDomain> findDomainsByRegionalDomainName(String regionalDomainName) {
         String normalized = regionalDomainName.toLowerCase(Locale.ROOT);
-        if (!normalized.endsWith(".regional.local")) {
+        String domainName = domainNameOfRegional(normalized);
+        if (domainName == null) {
             return List.of();
         }
-        String keySuffix = "::" + normalized.substring(0, normalized.length() - ".regional.local".length());
-        Predicate<String> matchesKey = key -> key.toLowerCase(Locale.ROOT).endsWith(keySuffix);
-        if (domainStore.scanRaw(matchesKey).isEmpty()) {
-            return List.of();
-        }
-        return domainStore.scanAllAccountEntries(matchesKey).stream()
+        String keySuffix = "::" + domainName;
+        return domainEntries(key -> key.toLowerCase(Locale.ROOT).endsWith(keySuffix)).stream()
                 .map(AccountAwareStorageBackend.AccountEntry::value)
                 .filter(domain -> normalized.equalsIgnoreCase(domain.getRegionalDomainName()))
                 .toList();
+    }
+
+    private static String domainNameOfRegional(String regionalDomainName) {
+        if (!regionalDomainName.endsWith(".regional.local")) {
+            return null;
+        }
+        return regionalDomainName.substring(0, regionalDomainName.length() - ".regional.local".length());
+    }
+
+    private List<AccountAwareStorageBackend.AccountEntry<CustomDomain>> domainEntries(Predicate<String> matchesKey) {
+        // Every request of every service gets here, and scanAllAccountEntries copies every key.
+        if (domainStore.scanRaw(matchesKey).isEmpty()) {
+            return List.of();
+        }
+        return domainStore.scanAllAccountEntries(matchesKey);
     }
 
     /**

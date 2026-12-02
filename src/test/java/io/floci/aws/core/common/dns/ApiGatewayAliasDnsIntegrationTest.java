@@ -11,19 +11,18 @@ import software.amazon.awssdk.services.apigateway.ApiGatewayClient;
 import software.amazon.awssdk.services.apigateway.model.CreateDomainNameResponse;
 import software.amazon.awssdk.services.apigateway.model.EndpointType;
 import software.amazon.awssdk.services.route53.Route53Client;
-import software.amazon.awssdk.services.route53.model.AliasTarget;
-import software.amazon.awssdk.services.route53.model.Change;
 import software.amazon.awssdk.services.route53.model.ChangeAction;
 import software.amazon.awssdk.services.route53.model.ResourceRecordSet;
 
-import java.net.DatagramPacket;
-import java.net.InetAddress;
 import java.nio.ByteBuffer;
-import java.util.Arrays;
 import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
+import static io.floci.aws.core.common.dns.DnsTestQuery.alias;
+import static io.floci.aws.core.common.dns.DnsTestQuery.change;
+import static io.floci.aws.core.common.dns.DnsTestQuery.query;
+import static io.floci.aws.core.common.dns.DnsTestQuery.rcode;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -58,13 +57,13 @@ class ApiGatewayAliasDnsIntegrationTest {
                 zone = route53.createHostedZone(r -> r.name(zoneName)
                         .callerReference(UUID.randomUUID().toString())).hostedZone().id();
 
-                installed = alias(name, domain.regionalDomainName(), domain.regionalHostedZoneId());
+                installed = alias(name, "A", domain.regionalDomainName(), domain.regionalHostedZoneId(), false);
                 change(route53, zone, ChangeAction.CREATE, installed);
-                assertAddress(query(listener, name), "127.0.0.1");
+                assertAddress(query(listener, name, 1), "127.0.0.1");
 
-                installed = alias(name, domain.regionalDomainName(), "WRONG");
+                installed = alias(name, "A", domain.regionalDomainName(), "WRONG", false);
                 change(route53, zone, ChangeAction.UPSERT, installed);
-                assertEquals(5, rcode(query(listener, name)));
+                assertEquals(5, rcode(query(listener, name, 1)));
 
                 change(route53, zone, ChangeAction.DELETE, installed);
                 installed = null;
@@ -108,16 +107,16 @@ class ApiGatewayAliasDnsIntegrationTest {
                 ownerDomain = true;
                 zone = route53.createHostedZone(r -> r.name(zoneName)
                         .callerReference(UUID.randomUUID().toString())).hostedZone().id();
-                installed = alias(name, domain.regionalDomainName().toUpperCase(Locale.ROOT),
-                        domain.regionalHostedZoneId());
+                installed = alias(name, "A", domain.regionalDomainName().toUpperCase(Locale.ROOT),
+                        domain.regionalHostedZoneId(), false);
                 change(route53, zone, ChangeAction.CREATE, installed);
-                assertAddress(query(listener, name), "127.0.0.1");
+                assertAddress(query(listener, name, 1), "127.0.0.1");
 
                 other.createDomainName(r -> r.domainName(name)
                         .regionalCertificateArn(CERTIFICATE_ARN.replace("us-east-1", "eu-west-1"))
                         .endpointConfiguration(c -> c.types(EndpointType.REGIONAL)));
                 otherDomain = true;
-                assertEquals(5, rcode(query(listener, name)));
+                assertEquals(5, rcode(query(listener, name, 1)));
             } finally {
                 if (listener != null) {
                     listener.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
@@ -137,34 +136,6 @@ class ApiGatewayAliasDnsIntegrationTest {
                 }
             }
         }
-    }
-
-    private static ResourceRecordSet alias(String name, String target, String zone) {
-        return ResourceRecordSet.builder().name(name).type("A").aliasTarget(AliasTarget.builder()
-                .dnsName(target + ".").hostedZoneId(zone).evaluateTargetHealth(false).build()).build();
-    }
-
-    private static void change(Route53Client client, String zone, ChangeAction action, ResourceRecordSet record) {
-        client.changeResourceRecordSets(r -> r.hostedZoneId(zone).changeBatch(b -> b.changes(
-                Change.builder().action(action).resourceRecordSet(record).build())));
-    }
-
-    private static byte[] query(DatagramSocket listener, String name) throws Exception {
-        byte[] request = DnsTestQuery.query(name, 1, 1234);
-        // Vert.x and the JDK both name their UDP socket DatagramSocket.
-        try (java.net.DatagramSocket client = new java.net.DatagramSocket(
-                0, InetAddress.getByName("127.0.0.1"))) {
-            client.connect(InetAddress.getByName(listener.localAddress().host()), listener.localAddress().port());
-            client.setSoTimeout(5000);
-            client.send(new DatagramPacket(request, request.length));
-            DatagramPacket reply = new DatagramPacket(new byte[4096], 4096);
-            client.receive(reply);
-            return Arrays.copyOf(reply.getData(), reply.getLength());
-        }
-    }
-
-    private static int rcode(byte[] answer) {
-        return ByteBuffer.wrap(answer).getShort(2) & 15;
     }
 
     private static void assertAddress(byte[] answer, String address) {
