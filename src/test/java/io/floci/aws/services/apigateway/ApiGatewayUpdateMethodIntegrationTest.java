@@ -89,7 +89,7 @@ class ApiGatewayUpdateMethodIntegrationTest {
     }
 
     @Test
-    void testUnknownPatchPathRejectedAndNothingApplied() {
+    void unknownPatchPathRejectedAndNothingApplied() {
         String url = newMethod();
         patch(url, "{\"op\":\"replace\",\"path\":\"/apiKeyRequired\",\"value\":\"true\"},"
                 + "{\"op\":\"replace\",\"path\":\"/httpMethod\",\"value\":\"POST\"}")
@@ -98,7 +98,7 @@ class ApiGatewayUpdateMethodIntegrationTest {
     }
 
     @Test
-    void testCustomAuthorizationTypeWithoutAuthorizerRejected() {
+    void customAuthorizationTypeWithoutAuthorizerRejected() {
         String url = newMethod();
         patch(url, "{\"op\":\"replace\",\"path\":\"/authorizationType\",\"value\":\"CUSTOM\"}")
                 .statusCode(400).body("message", equalTo("Invalid authorizer ID specified. Setting the "
@@ -116,7 +116,7 @@ class ApiGatewayUpdateMethodIntegrationTest {
     }
 
     @Test
-    void testAuthorizationScopesPatchedPerEntry() {
+    void authorizationScopesPatchedPerEntry() {
         String url = newMethod();
         patch(url, "{\"op\":\"add\",\"path\":\"/authorizationScopes/a\"},"
                 + "{\"op\":\"add\",\"path\":\"/authorizationScopes/b\"}").statusCode(200);
@@ -125,7 +125,7 @@ class ApiGatewayUpdateMethodIntegrationTest {
     }
 
     @Test
-    void testAuthorizationScopeInValueAddedAndRemoved() {
+    void authorizationScopeInValueAddedAndRemoved() {
         String url = newMethod();
         patch(url, "{\"op\":\"add\",\"path\":\"/authorizationScopes\",\"value\":\"x\"}").statusCode(200);
         given().get(url).then().body("authorizationScopes", contains("x"));
@@ -134,7 +134,7 @@ class ApiGatewayUpdateMethodIntegrationTest {
     }
 
     @Test
-    void testReplaceOnOneScopeRefusedAndNothingApplied() {
+    void replaceOnOneScopeRefusedAndNothingApplied() {
         String url = newMethod();
         patch(url, "{\"op\":\"replace\",\"path\":\"/apiKeyRequired\",\"value\":\"true\"},"
                 + "{\"op\":\"replace\",\"path\":\"/authorizationScopes/a\",\"value\":\"a\"}")
@@ -144,7 +144,7 @@ class ApiGatewayUpdateMethodIntegrationTest {
     }
 
     @Test
-    void testOperationTheApplyLoopWouldSkipRefusedAndNothingApplied() {
+    void operationTheApplyLoopWouldSkipRefusedAndNothingApplied() {
         String url = newMethod();
         for (String skipped : new String[] {
                 "{\"op\":\"move\",\"path\":\"/authorizationScopes\"}",
@@ -158,7 +158,7 @@ class ApiGatewayUpdateMethodIntegrationTest {
     }
 
     @Test
-    void testMalformedAuthorizationScopesRejectedAndNothingApplied() {
+    void malformedAuthorizationScopesRejectedAndNothingApplied() {
         String url = newMethod();
         patch(url, "{\"op\":\"replace\",\"path\":\"/apiKeyRequired\",\"value\":\"true\"},"
                 + "{\"op\":\"replace\",\"path\":\"/authorizationScopes\",\"value\":\"not json\"}")
@@ -170,7 +170,7 @@ class ApiGatewayUpdateMethodIntegrationTest {
     }
 
     @Test
-    void testBareScopeAddWithoutValueRefusedAndNothingApplied() {
+    void bareScopeAddWithoutValueRefusedAndNothingApplied() {
         String url = newMethod();
         patch(url, "{\"op\":\"replace\",\"path\":\"/apiKeyRequired\",\"value\":\"true\"},"
                 + "{\"op\":\"add\",\"path\":\"/authorizationScopes\"}")
@@ -180,14 +180,14 @@ class ApiGatewayUpdateMethodIntegrationTest {
     }
 
     @Test
-    void testBareScopeAddWithBlankValueRefused() {
+    void bareScopeAddWithBlankValueRefused() {
         String url = newMethod();
         patch(url, "{\"op\":\"add\",\"path\":\"/authorizationScopes\",\"value\":\"\"}").statusCode(400);
         given().get(url).then().body("authorizationScopes", anyOf(nullValue(), empty()));
     }
 
     @Test
-    void testDuplicateBareScopeAddKeepsOneEntry() {
+    void duplicateBareScopeAddKeepsOneEntry() {
         String url = newMethod();
         patch(url, "{\"op\":\"add\",\"path\":\"/authorizationScopes\",\"value\":\"x\"},"
                 + "{\"op\":\"add\",\"path\":\"/authorizationScopes\",\"value\":\"x\"}").statusCode(200);
@@ -195,27 +195,27 @@ class ApiGatewayUpdateMethodIntegrationTest {
     }
 
     @Test
-    void testPatchNotTouchingAuthorizationAllowedOnCustomMethodWithoutAuthorizer() {
+    void patchNotTouchingAuthorizationAllowedOnCustomMethodWithoutAuthorizer() {
         String url = newMethod("CUSTOM");
         patch(url, "{\"op\":\"replace\",\"path\":\"/apiKeyRequired\",\"value\":\"true\"}").statusCode(200);
         given().get(url).then().body("apiKeyRequired", equalTo(true));
     }
 
     @Test
-    void testNullPathRefusedAsBadRequest() {
+    void nullPathRefusedAsBadRequest() {
         String url = newMethod();
         patch(url, "{\"op\":\"replace\",\"path\":null,\"value\":\"x\"}").statusCode(400);
     }
 
     @Test
-    void testEmptyScopeNameRefusedAndNothingStored() {
+    void emptyScopeNameRefusedAndNothingStored() {
         String url = newMethod();
         patch(url, "{\"op\":\"add\",\"path\":\"/authorizationScopes/\"}").statusCode(400);
         given().get(url).then().body("authorizationScopes", anyOf(nullValue(), empty()));
     }
 
     @Test
-    void testAddOnScalarPathsActsAsReplace() {
+    void addOnScalarPathsActsAsReplace() {
         String url = newMethod();
         patch(url, "{\"op\":\"add\",\"path\":\"/apiKeyRequired\",\"value\":\"true\"},"
                 + "{\"op\":\"add\",\"path\":\"/authorizationType\",\"value\":\"AWS_IAM\"},"
@@ -227,7 +227,7 @@ class ApiGatewayUpdateMethodIntegrationTest {
     }
 
     @Test
-    void testValueLessOrEmptyAuthorizationTypeRefusedAndTypeUnchanged() {
+    void valueLessOrEmptyAuthorizationTypeRefusedAndTypeUnchanged() {
         String url = newMethod("AWS_IAM");
         patch(url, "{\"op\":\"add\",\"path\":\"/authorizationType\"}").statusCode(400)
                 .body("message", containsString("a add of /authorizationType requires a value"));
@@ -237,21 +237,21 @@ class ApiGatewayUpdateMethodIntegrationTest {
     }
 
     @Test
-    void testValueLessAddOnRequestModelsRefusedWithRequiresAValue() {
+    void valueLessAddOnRequestModelsRefusedWithRequiresAValue() {
         String url = newMethod();
         patch(url, "{\"op\":\"add\",\"path\":\"/requestModels/application~1json\"}").statusCode(400)
                 .body("message", containsString("a add of /requestModels/application~1json requires a value"));
     }
 
     @Test
-    void testReplaceOperationNameStored() {
+    void replaceOperationNameStored() {
         String url = newMethod();
         patch(url, "{\"op\":\"replace\",\"path\":\"/operationName\",\"value\":\"getIt\"}").statusCode(200);
         given().get(url).then().body("operationName", equalTo("getIt"));
     }
 
     @Test
-    void testRemoveClearsOptionalScalars() {
+    void removeClearsOptionalScalars() {
         String url = newMethod();
         patch(url, "{\"op\":\"add\",\"path\":\"/operationName\",\"value\":\"getIt\"},"
                 + "{\"op\":\"add\",\"path\":\"/requestValidatorId\",\"value\":\"v1\"},"
@@ -264,7 +264,7 @@ class ApiGatewayUpdateMethodIntegrationTest {
     }
 
     @Test
-    void testRemoveAuthorizerIdOnCustomMethodRefusedAndAddAuthorizationTypeGuarded() {
+    void removeAuthorizerIdOnCustomMethodRefusedAndAddAuthorizationTypeGuarded() {
         String url = newMethod("CUSTOM");
         patch(url, "{\"op\":\"add\",\"path\":\"/authorizationType\",\"value\":\"COGNITO_USER_POOLS\"}")
                 .statusCode(400).body("message", containsString("Invalid authorizer ID specified"));

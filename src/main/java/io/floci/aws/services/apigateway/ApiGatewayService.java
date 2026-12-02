@@ -4135,14 +4135,24 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         boolean add = "add".equals(op);
         boolean remove = "remove".equals(op);
         boolean replace = "replace".equals(op);
-        if (path.startsWith("/requestParameters/")) return add || remove || replace;
-        if (path.startsWith("/requestModels/")) return add || remove || replace;
+        if (path.startsWith("/requestParameters/")) {
+            return add || remove || replace;
+        }
+        if (path.startsWith("/requestModels/")) {
+            return add || remove || replace;
+        }
         if (path.startsWith("/authorizationScopes/") && path.length() > "/authorizationScopes/".length()) {
             return add || remove;
         }
-        if ("/authorizationScopes".equals(path)) return add || remove || replace;
-        if (UPDATE_METHOD_REQUIRED_SCALARS.contains(path)) return add || replace;
-        if (UPDATE_METHOD_OPTIONAL_SCALARS.contains(path)) return add || remove || replace;
+        if ("/authorizationScopes".equals(path)) {
+            return add || remove || replace;
+        }
+        if (UPDATE_METHOD_REQUIRED_SCALARS.contains(path)) {
+            return add || replace;
+        }
+        if (UPDATE_METHOD_OPTIONAL_SCALARS.contains(path)) {
+            return add || remove || replace;
+        }
         return null;
     }
 
@@ -4185,12 +4195,17 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                     throw new AwsException("BadRequestException", path + " must not be empty", 400);
                 }
                 if (sets) {
-                    if ("/authorizationType".equals(path)) nextAuthType = value;
-                    else if ("/authorizerId".equals(path)) nextAuthorizerId = value;
+                    if ("/authorizationType".equals(path)) {
+                        nextAuthType = value;
+                    } else if ("/authorizerId".equals(path)) {
+                        nextAuthorizerId = value;
+                    }
                 } else if ("remove".equals(opType) && "/authorizerId".equals(path)) {
                     nextAuthorizerId = null;
                 }
-                if ("replace".equals(opType) && "/authorizationScopes".equals(path)) parseAuthorizationScopes(value);
+                if ("replace".equals(opType) && "/authorizationScopes".equals(path)) {
+                    parseAuthorizationScopes(value);
+                }
                 if ("/authorizationScopes".equals(path) && ("add".equals(opType) || "remove".equals(opType))
                         && (value == null || value.isBlank())) {
                     throw new AwsException("BadRequestException",
@@ -4256,14 +4271,18 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                 // add acts as replace on a scalar, and remove clears an optional one.
                 String scalar = "remove".equals(opType) ? null : value;
                 if ("/authorizationScopes".equals(path)) {
-                    if ("replace".equals(opType)) method.setAuthorizationScopes(parseAuthorizationScopes(value));
-                } else if ("/authorizationType".equals(path)) method.setAuthorizationType(value);
-                else if ("/apiKeyRequired".equals(path)) method.setApiKeyRequired(Boolean.parseBoolean(value));
-                else if ("/authorizerId".equals(path)) method.setAuthorizerId(scalar);
-                else if ("/operationName".equals(path)) {
+                    if ("replace".equals(opType)) {
+                        method.setAuthorizationScopes(parseAuthorizationScopes(value));
+                    }
+                } else if ("/authorizationType".equals(path)) {
+                    method.setAuthorizationType(value);
+                } else if ("/apiKeyRequired".equals(path)) {
+                    method.setApiKeyRequired(Boolean.parseBoolean(value));
+                } else if ("/authorizerId".equals(path)) {
+                    method.setAuthorizerId(scalar);
+                } else if ("/operationName".equals(path)) {
                     method.setOperationName(scalar == null || scalar.isEmpty() ? null : scalar);
-                }
-                else if ("/requestValidatorId".equals(path)) {
+                } else if ("/requestValidatorId".equals(path)) {
                     method.setRequestValidatorId(scalar == null || scalar.isEmpty() ? null : scalar);
                 }
             }
