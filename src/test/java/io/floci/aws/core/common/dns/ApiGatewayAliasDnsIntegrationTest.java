@@ -20,6 +20,7 @@ import java.net.DatagramPacket;
 import java.net.InetAddress;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
+import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
@@ -83,6 +84,61 @@ class ApiGatewayAliasDnsIntegrationTest {
         }
     }
 
+    @Test
+    void anAliasResolvesAnotherAccountsDomainAndIsRefusedOnceTheNameIsDuplicated() throws Exception {
+        try (ApiGatewayClient owner = AwsTestClients.create(
+                     ApiGatewayClient.builder(), "730000000003", Region.US_EAST_1);
+             ApiGatewayClient other = AwsTestClients.create(
+                     ApiGatewayClient.builder(), "730000000004", Region.EU_WEST_1);
+             Route53Client route53 = AwsTestClients.create(
+                     Route53Client.builder(), "730000000004", Region.US_EAST_1)) {
+            String zoneName = UUID.randomUUID() + ".example.test";
+            String name = "gateway." + zoneName;
+            String zone = null;
+            ResourceRecordSet installed = null;
+            DatagramSocket listener = null;
+            boolean ownerDomain = false;
+            boolean otherDomain = false;
+            try {
+                listener = dns.bind(vertx, "127.0.0.1", 0, false)
+                        .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+                CreateDomainNameResponse domain = owner.createDomainName(r -> r.domainName(name)
+                        .regionalCertificateArn(CERTIFICATE_ARN)
+                        .endpointConfiguration(c -> c.types(EndpointType.REGIONAL)));
+                ownerDomain = true;
+                zone = route53.createHostedZone(r -> r.name(zoneName)
+                        .callerReference(UUID.randomUUID().toString())).hostedZone().id();
+                installed = alias(name, domain.regionalDomainName().toUpperCase(Locale.ROOT),
+                        domain.regionalHostedZoneId());
+                change(route53, zone, ChangeAction.CREATE, installed);
+                assertAddress(query(listener, name), "127.0.0.1");
+
+                other.createDomainName(r -> r.domainName(name)
+                        .regionalCertificateArn(CERTIFICATE_ARN.replace("us-east-1", "eu-west-1"))
+                        .endpointConfiguration(c -> c.types(EndpointType.REGIONAL)));
+                otherDomain = true;
+                assertEquals(5, rcode(query(listener, name)));
+            } finally {
+                if (listener != null) {
+                    listener.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+                }
+                if (installed != null) {
+                    change(route53, zone, ChangeAction.DELETE, installed);
+                }
+                if (zone != null) {
+                    String created = zone;
+                    route53.deleteHostedZone(r -> r.id(created));
+                }
+                if (ownerDomain) {
+                    owner.deleteDomainName(r -> r.domainName(name));
+                }
+                if (otherDomain) {
+                    other.deleteDomainName(r -> r.domainName(name));
+                }
+            }
+        }
+    }
+
     private static ResourceRecordSet alias(String name, String target, String zone) {
         return ResourceRecordSet.builder().name(name).type("A").aliasTarget(AliasTarget.builder()
                 .dnsName(target + ".").hostedZoneId(zone).evaluateTargetHealth(false).build()).build();
@@ -95,6 +151,7 @@ class ApiGatewayAliasDnsIntegrationTest {
 
     private static byte[] query(DatagramSocket listener, String name) throws Exception {
         byte[] request = DnsTestQuery.query(name, 1, 1234);
+        // Vert.x and the JDK both name their UDP socket DatagramSocket.
         try (java.net.DatagramSocket client = new java.net.DatagramSocket(
                 0, InetAddress.getByName("127.0.0.1"))) {
             client.connect(InetAddress.getByName(listener.localAddress().host()), listener.localAddress().port());
